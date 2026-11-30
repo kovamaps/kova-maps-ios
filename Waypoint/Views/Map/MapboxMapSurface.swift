@@ -127,6 +127,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Bumped with every route fit (`MapViewModel.fitRevision`), so a fit to the same framing
     /// as before still applies, and counts as being back on the framing after a pan.
     var fitRevision = 0
+    /// Bumped once the sheet has settled after a rotation or fold: the route is framed again
+    /// for the new layout, unless the map has been moved off the framing.
+    var layoutRefitRevision = 0
     let flight: MapCameraFlight?
     let mode: MapMode
     /// The map's light, chosen separately from the phone's appearance.
@@ -563,6 +566,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
         .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+        .onChange(of: layoutRefitRevision) { _, _ in
+            guard refitsFramedRoute, position.rect != nil, !followsPuck, !movedSinceFit else { return }
+            apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
+        }
         .onChange(of: fitRevision) { _, _ in
             movedSinceFit = false
             guard position.rect != nil, !followsPuck else { return }
@@ -2161,6 +2168,10 @@ enum MapOrnamentLayout {
 
     /// Converts a screen-edge margin to Mapbox's safe-area coordinates. The bottom of the
     /// Duo's status column is empty, so this can place an ornament inside the column.
+    /// How far in from a side edge a docked card may start: its own margin (about 12pt) plus
+    /// a landscape safe area.
+    static let dockedEdgeTolerance: CGFloat = 40
+
     static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
         wanted - statusColumn
     }
@@ -2182,12 +2193,19 @@ enum MapOrnamentLayout {
     /// A card that isn't docked down a side reaches nowhere sideways: on an upright window iOS
     /// gives a bottom sheet (the open Duo held upright measured nearly full width), and on any
     /// window a card spanning nearly the whole width is one.
-    /// A card centred in the window is an inset bottom sheet, not one docked to a side.
+    /// Docked means hugging a side edge, within `dockedEdgeTolerance` (its margin plus a safe
+    /// area); a sheet inset from both edges is a bottom sheet, however off-centre it sits.
     static func dockedCardReach(frame: CGRect, windowWidth: CGFloat, windowHeight: CGFloat) -> CGFloat {
         guard windowWidth > 0, frame.width > 0, windowDocksCards(width: windowWidth, height: windowHeight),
-              frame.width < windowWidth * 0.9,
-              abs(frame.minX - (windowWidth - frame.maxX)) > windowWidth * 0.1 else { return 0 }
-        let reach = frame.midX <= windowWidth / 2 ? frame.maxX : windowWidth - frame.minX
+              frame.width < windowWidth * 0.9 else { return 0 }
+        let reach: CGFloat
+        if frame.minX <= dockedEdgeTolerance {
+            reach = frame.maxX
+        } else if frame.maxX >= windowWidth - dockedEdgeTolerance {
+            reach = windowWidth - frame.minX
+        } else {
+            return 0
+        }
         return (min(max(0, reach), windowWidth * 0.75) / 4).rounded() * 4
     }
 
@@ -2245,4 +2263,27 @@ enum MapOrnamentLayout {
         return 0
     }
 
+}
+
+/// The one route fit owed once the sheet settles: asked for by a detent change (an explicit
+/// fit, which also brings a panned map back) or by a rotation or fold (a layout refit, which
+/// leaves a panned map alone). Made when the sheet's settled height lands, or at a deadline
+/// if it never changes, and only once per settle.
+struct PendingRouteFit: Equatable {
+    enum Kind: Int, Comparable {
+        case layout, explicit
+        static func < (a: Kind, b: Kind) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    private(set) var pending: Kind?
+
+    mutating func request(_ kind: Kind) { pending = max(pending ?? kind, kind) }
+
+    /// The sheet has settled: the fit to make now, if one is owed. Cleared once taken.
+    mutating func settle() -> Kind? {
+        defer { pending = nil }
+        return pending
+    }
+
+    mutating func cancel() { pending = nil }
 }

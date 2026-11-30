@@ -83,8 +83,11 @@ struct MapScreen: View {
     /// `searchSheetHeight` once it has held still for a moment: what the map's coverage (route
     /// fit, credits, centring) follows, so a drag doesn't re-fit the map every 4pt.
     @State private var settledSheetHeight: CGFloat = 0
-    /// The one route fit a detent change asks for, made once the sheet has settled there.
-    @State private var routeFitAfterSettle: Task<Void, Never>?
+    /// The one route fit owed once the sheet settles (see `PendingRouteFit`), and the deadline
+    /// that makes it if the settled height never changes.
+    @State private var pendingRouteFit = PendingRouteFit()
+    @State private var routeFitDeadline: Task<Void, Never>?
+    @State private var layoutRefitRevision = 0
     /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
     /// whether this window has ever shown it (see `usesInlineCard`).
     @State private var railWidth: CGFloat = 0
@@ -973,18 +976,12 @@ struct MapScreen: View {
             // Pulling the card down is how you ask to see the route, so give the whole thing back
             // rather than leaving the map wherever the expanded card had it. Lifting it from
             // there back to rest keeps the whole route in view above the taller card.
-            // Made once the sheet's settled height has caught up (`SheetAndKeyboardTracking`
-            // waits 150ms), so the fit is framed against the card where it came to rest, and
-            // is the only fit for that settle.
-            routeFitAfterSettle?.cancel()
-            let asksForRoute = MapOrnamentLayout.detentChangeRefitsRoute(from: old, to: detent)
-            guard asksForRoute, !navigationViewModel.isActive else { return }
-            routeFitAfterSettle = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled, searchDetent == detent, !navigationViewModel.isActive,
-                      let selected = directionsViewModel.selectedRoute else { return }
-                viewModel.fitCamera(toRoute: selected.boundingMapRect)
-            }
+            // Made when the sheet's settled height lands (`SheetAndKeyboardTracking` waits for
+            // it to hold still), however late, so the fit is framed against the card where it
+            // came to rest; once per settle.
+            guard MapOrnamentLayout.detentChangeRefitsRoute(from: old, to: detent),
+                  !navigationViewModel.isActive else { return }
+            owesRouteFit(.explicit)
         }
         .onChange(of: navigationViewModel.isActive, initial: true) { _, active in
             // Both Apple and Google keep the screen on for a trip; Settings can turn it off.
@@ -1053,13 +1050,21 @@ struct MapScreen: View {
         // the 466pt outer one and kept the wide layout. This fires on every size change.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
-        .onChange(of: screenWidth) { _, _ in DuoStatusBar.reassert() }
+        .onChange(of: screenWidth) { _, _ in
+            DuoStatusBar.reassert()
+            // A rotation or fold: the old settled height may be a side card's, not this
+            // layout's. Fall back to the detent until the sheet settles again, then frame the
+            // route once for the new layout (a panned map is left alone).
+            settledSheetHeight = 0
+            if directionsViewModel.isActive, !navigationViewModel.isActive { owesRouteFit(.layout) }
+        }
         .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
         // The card's frame is kept across a rotation: its reach is worked out against the
         // current width (`searchSheetReach`), and a reset could wipe a reading that landed
         // first. Its height goes when the inline card and the sheet trade places (below).
         .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented, usesInlineCard: usesInlineCard,
                                            sheetHeight: $searchSheetHeight, settledSheetHeight: $settledSheetHeight,
+                                           onSettled: makeOwedRouteFit,
                                            sheetFrame: $searchSheetFrame,
                                            keyboardBottomInset: $keyboardBottomSafeArea,
                                            keyboardFreeBottomInset: $keyboardFreeBottomSafeArea))
@@ -1319,6 +1324,7 @@ struct MapScreen: View {
         MapboxMapSurface(
             position: viewModel.cameraPosition,
             fitRevision: viewModel.fitRevision,
+            layoutRefitRevision: layoutRefitRevision,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
                 ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
@@ -2883,6 +2889,28 @@ struct MapScreen: View {
         searchSheetFrame == .zero ? nil
             : MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth,
                                                 windowHeight: screenHeight)
+    }
+
+    private func owesRouteFit(_ kind: PendingRouteFit.Kind) {
+        pendingRouteFit.request(kind)
+        // If the settled height never changes (the same height again), no settle arrives.
+        routeFitDeadline?.cancel()
+        routeFitDeadline = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            makeOwedRouteFit()
+        }
+    }
+
+    private func makeOwedRouteFit() {
+        guard let kind = pendingRouteFit.settle() else { return }
+        routeFitDeadline?.cancel()
+        guard directionsViewModel.isActive, !navigationViewModel.isActive,
+              let selected = directionsViewModel.selectedRoute else { return }
+        switch kind {
+        case .explicit: viewModel.fitCamera(toRoute: selected.boundingMapRect)
+        case .layout: layoutRefitRevision &+= 1
+        }
     }
 
     /// The docked card's trailing edge before it has been measured: its share of the open Duo on its
@@ -4500,6 +4528,8 @@ private struct SheetAndKeyboardTracking: ViewModifier {
     let usesInlineCard: Bool
     @Binding var sheetHeight: CGFloat
     @Binding var settledSheetHeight: CGFloat
+    /// Called each time a settled height lands.
+    let onSettled: () -> Void
     @Binding var sheetFrame: CGRect
     @Binding var keyboardBottomInset: CGFloat
     @Binding var keyboardFreeBottomInset: CGFloat
@@ -4522,6 +4552,7 @@ private struct SheetAndKeyboardTracking: ViewModifier {
                     try? await Task.sleep(for: .milliseconds(150))
                     guard !Task.isCancelled else { return }
                     settledSheetHeight = height
+                    onSettled()
                 }
             }
             // The closed Duo's inline card and the sheet trading places: one's height means
