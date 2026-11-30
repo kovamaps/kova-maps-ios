@@ -75,10 +75,12 @@ def dc():
     for f in arcgis(url, "ACTIVE_STATUS='Active'"):
         a = f["attributes"]
         kind = kinds.get(a.get("ENFORCEMENT_TYPE"))
-        if not kind or a.get("CAMERA_STATUS") != "Live" or not dc_fixed(a, kind):
+        if kind and (not a.get("CAMERA_LATITUDE") or not a.get("CAMERA_LONGITUDE")):
+            # Listed with no point today, whatever its status says (a blanked row can lose both):
+            # if it is live, it is not removed unseen.
+            UNPLACED["dc_ddot"].add(f"dc:{a['OBJECTID']}")
             continue
-        if not a.get("CAMERA_LATITUDE") or not a.get("CAMERA_LONGITUDE"):
-            UNPLACED["dc_ddot"].add(f"dc:{a['OBJECTID']}")    # listed, no point today: not removed unseen
+        if not kind or a.get("CAMERA_STATUS") != "Live" or not dc_fixed(a, kind):
             continue
         desc = (a.get("LOCATION_DESCRIPTION") or "").strip()
         mph = a.get("SPEED_LIMIT")
@@ -1462,11 +1464,14 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
             seen[op] += got[op]
     added, changed, renamed, nudged = (sorted(seen[op], key=lambda c: c["id"].encode())
                                        for op in ("added", "changed", "renamed", "nudged"))
-    lines = [live[i] for i in removed] + [c["line"] for c in added + changed + renamed + nudged]
+    unplaced = [i for i in removed if is_unplaced(source, i)]
+    # A removed camera the publisher still lists without a point is bound as "!id ..." (publish
+    # builds the same line from p_unplaced), so an approval of a plain removal does not cover it.
+    lines = [("!" + live[i][1:]) if i in unplaced else live[i] for i in removed] \
+        + [c["line"] for c in added + changed + renamed + nudged]
     digest = approval_digest(lines)
     print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed, "
           f"{len(changed)} changed, {len(renamed)} renamed, {len(nudged)} nudged (approval {digest})", file=sys.stderr)
-    unplaced = [i for i in removed if is_unplaced(source, i)]
     for i in removed:
         print(f"    removed {shown(live[i])}" + (" (listed by the publisher without a point)" if i in unplaced else ""),
               file=sys.stderr)
@@ -1478,8 +1483,14 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     changed = [c["id"] for c in changed]
     # A camera the publisher still lists, only without a point today, is not silently removed.
     # Nudged lines are bound; they count only once they move more than 10% of the source themselves.
-    big = removal_refused(len(live), len(lines) - len(nudged)) or removal_refused(len(live), len(nudged)) \
-        or bool(unplaced)
+    why = [w for w, on in (
+        ("added, removed, changed and renamed cameras are over 10% of the live rows",
+         removal_refused(len(live), len(lines) - len(nudged)) and len(live) > 0),
+        ("it is the source's first import", len(live) == 0 and bool(lines)),
+        ("nudged cameras alone are over 10% of the live rows", removal_refused(len(live), len(nudged)) and len(live) > 0),
+        (f"it removes {len(unplaced)} camera(s) the publisher lists without a point", bool(unplaced)),
+    ) if on]
+    big = bool(why)
     if approved is not None and approved != digest:
         raise ImportFailed(f"{source}: --allow-removed={approved}, but this run's cameras have approval {digest}")
     if plan:
@@ -1499,14 +1510,13 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
         print(f"  {source}: preflight ok (read committed, own transaction, timeouts, may stage and publish, "
               f"digests agree)", file=sys.stderr)
         if big and approved is None:
-            print(f"  {source}: removes, changes, adds and renames more than 10%: check the lists, then upload with "
+            print(f"  {source}: approval needed ({'; '.join(why)}): check the lists, then upload with "
                   f"--allow-removed={digest}", file=sys.stderr)
         return source, 0
     if big and approved is None:
         raise ImportFailed(f"{source}: removes {len(removed)}, changes {len(changed)}, adds {len(added)}, "
-                           f"renames {len(renamed)} and nudges {len(nudged)} of {len(live)} live rows; check the "
-                           f"lists (--plan) and pass "
-                           f"--allow-removed={digest}")
+                           f"renames {len(renamed)} and nudges {len(nudged)} of {len(live)} live rows; approval "
+                           f"needed ({'; '.join(why)}): check the lists (--plan) and pass --allow-removed={digest}")
     imp = uuid.uuid4()
     at = (fetched_at or server_clock(retried)).isoformat()
     for i in range(0, len(rows), 500):

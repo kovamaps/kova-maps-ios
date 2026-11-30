@@ -300,11 +300,11 @@ def row(i, lat, lon, source="dc_ddot", bearing=None, kind="speed", name=None):
             "travel_bearing": bearing, "mph": None, "name": name}
 
 
-def fake_digest(removed=(), changed=(), added=(), renamed=()):
+def fake_digest(removed=(), changed=(), added=(), renamed=(), unplaced=()):
     """The approval digest for server(): its lines are "-id", "~id", "+id" and "=id" for a removed,
     changed, added and renamed camera (the database's lines carry the values; tested in the SQL
     suite)."""
-    return ci.approval_digest([f"-{i}" for i in removed] + [f"~{i}" for i in changed]
+    return ci.approval_digest([f"-{i}" for i in removed] + [f"!{i}" for i in unplaced] + [f"~{i}" for i in changed]
                               + [f"+{i}" for i in added] + [f"={i}" for i in renamed])
 
 
@@ -533,9 +533,9 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch.dict(ci.UNPLACED, {}, clear=True):
             self.assertEqual(ci.upload(rows, run=server(server_live)), ("dc_ddot", 19))   # a plain removal
             ci.UNPLACED["dc_ddot"] = {"dc_ddot:2"}                                       # listed, no point
-            with self.assertRaisesRegex(ci.ImportFailed, f"--allow-removed={fake_digest(['dc_ddot:2'])}"):
+            with self.assertRaisesRegex(ci.ImportFailed, f"--allow-removed={fake_digest(unplaced=['dc_ddot:2'])}"):
                 ci.upload(rows, run=server(server_live))
-            self.assertEqual(ci.upload(rows, approved=fake_digest(["dc_ddot:2"]), run=server(server_live)),
+            self.assertEqual(ci.upload(rows, approved=fake_digest(unplaced=["dc_ddot:2"]), run=server(server_live)),
                              ("dc_ddot", 19))
 
     def test_only_a_connection_lost_after_sending_may_have_committed(self):
@@ -573,6 +573,13 @@ class Publishing(unittest.TestCase):
             with self.assertRaisesRegex(ci.ImportFailed, "without id"):
                 ci.check_rows("s", [dict(row(0, 38.9, -77.0), id=bad)])
         ci.check_rows("s", [dict(row(0, 38.9, -77.0), id="il:a & b|NB")])
+
+    def test_a_dc_camera_without_a_point_is_unplaced_whatever_its_status(self):
+        feats = [{"attributes": {"OBJECTID": 5, "ENFORCEMENT_TYPE": "Red Light", "CAMERA_STATUS": None,
+                                 "CAMERA_LATITUDE": None, "CAMERA_LONGITUDE": None}}]
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            self.assertEqual(list(ci.dc()), [])
+        self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc:5"})
 
     def test_dc_limit_and_ids_without_a_value(self):
         self.assertEqual([ci.dc_limit(v) for v in (25, "25", "25 MPH", "25.0", "", None, "n/a", 0)],
@@ -1080,7 +1087,7 @@ class SourceRules(unittest.TestCase):
         log = []
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), \
                 mock.patch.dict(ci.UNPLACED, {"dc_ddot": {"dc_ddot:2"}}, clear=True):
-            ci.upload(rows, approved=fake_digest(["dc_ddot:2"]), run=server(server_live, log=log))
+            ci.upload(rows, approved=fake_digest(unplaced=["dc_ddot:2"]), run=server(server_live, log=log))
         self.assertTrue(log[-1].endswith(f"'{SNAPSHOT}', $rows$[\"dc_ddot:2\"]$rows$::jsonb);"))
 
     def test_seattle_held_back_by_site_and_other_nameless_fail(self):

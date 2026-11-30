@@ -200,13 +200,13 @@ class ImportSession(unittest.TestCase):
         """The live rows' snapshot as the importer reads it: the p_seen a publish now needs."""
         return json.loads(self.importer(f"select kova_import.live_rows(:'token', '{source}');"))["snapshot"]
 
-    def approval(self, removed=(), rows=(), source="dc_ddot"):
+    def approval(self, removed=(), rows=(), source="dc_ddot", unplaced=()):
         """The digest --plan would print for removing these live ids and publishing these rows
         (those added, changed or renamed count), from the database's own approval lines as they
         stand now."""
         live = {r["id"]: r["line"] for r in json.loads(self.importer(
             f"select kova_import.live_rows(:'token', '{source}');"))["cameras"]}
-        lines = [live[i] for i in removed]
+        lines = [("!" + live[i][1:]) if i in unplaced else live[i] for i in removed]
         if rows:
             got = json.loads(self.importer(f"select kova_import.changes(:'token', '{source}', {ci._literal(list(rows))});"))
             lines += [c["line"] for op in ("added", "changed", "renamed", "nudged") for c in got[op]]
@@ -693,7 +693,9 @@ class ImportSession(unittest.TestCase):
                 f"'{self.snap()}', '[\"dc_ddot:2\"]');")
         with self.assertRaisesRegex(ci.ImportFailed, r"\(1 listed without a point\) without approval"):
             self.importer(call.format("null"))
-        self.assertEqual(self.importer(call.format(f"'{self.approval(['dc_ddot:2'])}'")), "19")
+        with self.assertRaisesRegex(ci.ImportFailed, "not this publish's digest"):   # a plain removal's
+            self.importer(call.format(f"'{self.approval(['dc_ddot:2'])}'"))
+        self.assertEqual(self.importer(call.format(f"'{self.approval(['dc_ddot:2'], unplaced=['dc_ddot:2'])}'")), "19")
 
     def test_small_moves_are_bound_but_not_counted(self):
         self.seed([row(i) for i in range(10)])
@@ -765,6 +767,29 @@ class ImportSession(unittest.TestCase):
         self.assertFalse(loose["timeouts_ok"])
         block = json.loads(self.importer("begin;\n" + call + "\ncommit;"))
         self.assertFalse(block["own_transaction"])
+
+    def test_ids_with_control_characters_and_unknown_kinds_refused(self):
+        imp = "00000000-0000-0000-0000-0000000007a1"
+        for bad in (dict(row(0), id="dc_ddot:1\n+dc_ddot:2"), dict(row(0), id=" dc_ddot:1"),
+                    dict(row(0), kind="speed\n+x"), dict(row(0), kind=None)):
+            with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
+                self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([bad])});")
+            with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
+                self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])});")
+
+    def test_a_no_change_publish_does_not_wait_on_a_locked_unchanged_row(self):
+        import time
+        self.seed([row(i) for i in range(3)])
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "postgres", "postgres"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        holder.stdin.write("begin; select 1 from public.enforcement_cameras where id = 'dc_ddot:1' for update; "
+                           "select pg_sleep(4); commit;\n")
+        holder.stdin.close()
+        time.sleep(0.5)
+        started = time.monotonic()
+        self.assertEqual(ci.upload([row(i) for i in range(3)]), ("dc_ddot", 3))
+        self.assertLess(time.monotonic() - started, 3)            # it did not wait for the row lock
+        holder.wait(10)
 
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):

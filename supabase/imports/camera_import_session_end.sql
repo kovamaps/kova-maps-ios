@@ -37,6 +37,8 @@ end $$;
 -- 3. Drop everything in one transaction: both go, or neither; and only if the role is still the
 -- one this run found (a session started meanwhile by another operator is not ended here).
 begin;
+-- The setup's lock: a session cannot be created between this check and the drops.
+do $$ begin perform pg_advisory_xact_lock(hashtext('kova_import_session')); end $$;
 do $$ begin
   if coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0)
      <> current_setting('kova.importer_oid')::oid then

@@ -67,6 +67,8 @@ select :'valid_until'::timestamptz between now() and now() + interval '24 hours'
 \endif
 
 begin;
+-- Setup and teardown (camera_import_session_end.sql) take this lock, so one cannot run inside the other.
+do $$ begin perform pg_advisory_xact_lock(hashtext('kova_import_session')); end $$;
 create role kova_camera_importer login password :'verifier' valid until :'valid_until'
   noinherit connection limit 3;
 -- A statement is cancelled by the server before psql's own 300 s timeout gives up on it, so a call
@@ -240,6 +242,7 @@ begin
   perform kova_import.check_token(p_token);
   perform kova_import.check_owner();
   if jsonb_typeof(p_rows) is distinct from 'array' then raise exception 'bad arguments'; end if;
+  perform kova_import.check_ids(p_rows);
   if (select count(distinct r->>'id') <> count(*) from jsonb_array_elements(p_rows) r) then
     raise exception 'an id repeated within the batch';
   end if;
@@ -272,6 +275,19 @@ set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
      and current_setting('idle_in_transaction_session_timeout') not in ('0', '')
      and current_setting('idle_in_transaction_session_timeout')::interval <= interval '60 s'
 $$;
+
+-- Refuses rows whose id has a control character or whose kind is not one the table takes: an id
+-- or kind goes verbatim into an approval line, and a newline in it could make one row read as two.
+create function kova_import.check_ids(p_rows jsonb) returns void language plpgsql
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
+begin
+  if exists (select 1 from jsonb_array_elements(p_rows) r
+             where r->>'id' ~ '[[:cntrl:]]' or r->>'id' <> btrim(r->>'id') or r->>'id' = ''
+                or r->>'kind' is null
+                or r->>'kind' not in ('speed', 'red_light', 'average_speed', 'stop_sign', 'bus_lane')) then
+    raise exception 'a row with an id holding a control character or space at an end, or an unknown kind';
+  end if;
+end $$;
 
 create function kova_import.preflight(p_token text, p_lines jsonb)
 returns json language plpgsql
@@ -322,6 +338,7 @@ begin
              or r->>'id' is null) then
     raise exception 'rows of another source or without id';
   end if;
+  perform kova_import.check_ids(p_rows);
   if (select count(distinct r->>'id') <> count(*) from jsonb_array_elements(p_rows) r) then
     raise exception 'an id repeated within the batch';
   end if;
@@ -452,8 +469,11 @@ begin
     raise exception 'the live rows changed: this would change % kept rows, not the % reported',
       cardinality(changing), jsonb_array_length(p_changed);
   end if;
-  lines := lines || array(select kova_import.removed_line(c) from public.enforcement_cameras c
-                          where c.source = p_source and c.id = any(removing));
+  lines := lines || array(
+    select case when c.id in (select jsonb_array_elements_text(p_unplaced))
+                then '!' || substr(kova_import.removed_line(c), 2)    -- listed without a point
+                else kova_import.removed_line(c) end
+    from public.enforcement_cameras c where c.source = p_source and c.id = any(removing));
   if p_seen is distinct from kova_import.snapshot(p_source) then
     raise exception 'the live rows changed: a camera of % was edited since the importer read it', p_source;
   end if;
@@ -479,7 +499,12 @@ begin
   insert into public.enforcement_cameras as c (id, source, kind, lat, lon, travel_bearing, mph, name)
   select row->>'id', p_source, row->>'kind', (row->>'lat')::float8, (row->>'lon')::float8,
          (row->>'travel_bearing')::float8, (row->>'mph')::int, row->>'name'
-  from kova_import.camera_stage where import_id = p_import
+  from kova_import.camera_stage s where s.import_id = p_import
+    and not exists (select 1 from public.enforcement_cameras l   -- unchanged: not touched, not locked
+                    where l.id = s.id and l.source = p_source
+                      and (l.kind, l.lat, l.lon, l.travel_bearing, l.mph, l.name) is not distinct from
+                          (s.row->>'kind', (s.row->>'lat')::float8, (s.row->>'lon')::float8,
+                           (s.row->>'travel_bearing')::float8, (s.row->>'mph')::int, s.row->>'name'))
   on conflict (id) do update set kind = excluded.kind, lat = excluded.lat, lon = excluded.lon,
     travel_bearing = excluded.travel_bearing, mph = excluded.mph, name = excluded.name, updated_at = now()
   where c.source = p_source         -- and only a camera whose values changed is written
@@ -524,7 +549,8 @@ do $$ declare f text; begin
            select 'table ' || c.oid::regclass::text from pg_class c join pg_namespace n on n.oid = c.relnamespace
            where n.nspname not in ('pg_catalog', 'information_schema', 'kova_import') and n.nspname !~ '^pg_'
              and c.relkind in ('r', 'p', 'v') and has_schema_privilege('kova_camera_importer', n.oid, 'usage')
-             and has_table_privilege('kova_camera_importer', c.oid, 'insert, update, delete, truncate')
+             and (has_table_privilege('kova_camera_importer', c.oid, 'insert, update, delete, truncate')
+                  or has_any_column_privilege('kova_camera_importer', c.oid, 'insert, update'))
            order by 1 loop
     raise warning 'the importer login can reach %, through PUBLIC', f;
   end loop;
