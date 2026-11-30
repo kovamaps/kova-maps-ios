@@ -5,8 +5,9 @@
 --   { printf "\\set token_sha256 '%s'\n" "$SHA"; cat camera_import_session_end.sql; } | psql -X
 --
 -- Setup and the drop below take public.enforcement_cameras in SHARE UPDATE EXCLUSIVE mode, so they
--- never interleave; the importer login has no privilege to take it. The session is expired, its
--- connections ended and its login disabled before that lock is waited for.
+-- never interleave. The importer has no privilege on the table, but a publish it runs (security
+-- definer) holds SHARE ROW EXCLUSIVE, which conflicts: so the session is expired, its connections
+-- ended and its login disabled before that lock is waited for.
 \set ON_ERROR_STOP 1
 -- Which session to end: its token_sha256, as given to camera_import_session.sql. A run for another
 -- session (one an operator opened since) refuses instead of ending it.

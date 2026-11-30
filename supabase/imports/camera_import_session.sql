@@ -85,8 +85,10 @@ select :'valid_until' ~ '[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9
 
 begin;
 -- Setup and teardown (camera_import_session_end.sql) take this lock, so one cannot run inside the
--- other; the importer login has no privilege on the table, so it can never hold it. A wait for
--- it fails after 30 s instead of hanging.
+-- other. The importer login has no privilege on the table itself, but publish (security definer)
+-- takes SHARE ROW EXCLUSIVE on it for the importer, which conflicts with this lock: teardown
+-- therefore ends the importer's connections before it waits here. A wait for it fails after
+-- 30 s instead of hanging.
 set local lock_timeout = '30s';
 lock table public.enforcement_cameras in share update exclusive mode;
 create role kova_camera_importer login password :'verifier' valid until :'valid_until'
@@ -227,8 +229,6 @@ set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   from public.enforcement_cameras c where c.source = p_source
 $$;
 
--- The source's live cameras, read once: {snapshot, cameras: [{id, line}]}, line being the
--- approval line if the camera were removed.
 -- Refuses a source this session was not set up for (reads included).
 create function kova_import.check_source(p_source text) returns void language plpgsql
 set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
@@ -238,6 +238,8 @@ begin
   end if;
 end $$;
 
+-- The source's live cameras, read once: {snapshot, cameras: [{id, line}]}, line being the
+-- approval line if the camera were removed.
 create function kova_import.live_rows(p_token text, p_source text) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 begin
@@ -313,11 +315,6 @@ begin
   return result;
 end $$;
 
--- What --plan checks before an upload spends the session, over the same connection path: the
--- isolation level, timeouts and own-transaction condition publish will see,
--- that this login may stage and publish, and the digest the database computes for p_lines (the
--- approval lines the importer got from live_rows and changes; it compares it with its own).
--- Reads nothing but the catalog and the session's token row.
 -- Whether this session runs under the role's timeouts (statement 240 s, idle in transaction 60 s),
 -- neither turned off nor loosened; publish requires it.
 create function kova_import.timeouts_ok() returns boolean language sql stable
@@ -344,6 +341,11 @@ begin
   end if;
 end $$;
 
+-- What --plan checks before an upload spends the session, over the same connection path: the
+-- isolation level, timeouts and own-transaction condition publish will see,
+-- that this login may stage and publish, and the digest the database computes for p_lines (the
+-- approval lines the importer got from live_rows and changes; it compares it with its own).
+-- Reads nothing but the catalog and the session's token row.
 create function kova_import.preflight(p_token text, p_lines jsonb)
 returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$

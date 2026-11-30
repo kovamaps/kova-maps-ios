@@ -986,7 +986,8 @@ class ImportSession(unittest.TestCase):
         # createrole_self_grant is unset, so it holds no privileges of the role it created. The end
         # script must still drop what the importer owns, and the role.
         self.admin(self.end_sql())
-        self.admin("create role kova_ops login createrole bypassrls; grant create on database postgres to kova_ops; "
+        self.admin("create role kova_ops login createrole bypassrls; grant pg_signal_backend to kova_ops; "
+                   "grant create on database postgres to kova_ops; "
                    "grant all on public.enforcement_cameras to kova_ops; grant usage on schema public to kova_ops")
         try:
             out = subprocess.run([PSQL, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-h", self.dir, "-p", str(self.port),
@@ -995,12 +996,25 @@ class ImportSession(unittest.TestCase):
                                  + text("camera_import_session.sql"))
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(self.admin("select pg_has_role('kova_ops', 'kova_camera_importer', 'usage')").stdout.strip(), "f")
+            # publish works under functions owned by this admin (it bypasses RLS like Supabase's postgres)
+            self.seed([row(i) for i in range(20)])
+            self.assertEqual(ci.upload([row(i) for i in range(21)]), ("dc_ddot", 21))
+            self.assertEqual(len(self.live().split(",")), 21)
             self.admin("create table public.leftover (x int); alter table public.leftover owner to kova_camera_importer")
+            held = subprocess.Popen([PSQL, "-X", "-At", "-h", "127.0.0.1", "-p", str(self.port), "-U", "kova_camera_importer",
+                                     "postgres", "-c", "select pg_sleep(30)"], env={**os.environ, "PGPASSWORD": self.password},
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import time
+            for _ in range(50):
+                if self.admin("select count(*) from pg_stat_activity where usename = 'kova_camera_importer'").stdout.strip() != "0":
+                    break
+                time.sleep(0.1)
             out = subprocess.run([PSQL, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-h", self.dir, "-p", str(self.port),
                                   "-U", "kova_ops", "postgres"], capture_output=True, text=True, input=self.end_sql())
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
             self.assertEqual(self.admin("select to_regclass('public.leftover') is null").stdout.strip(), "t")
+            self.assertNotEqual(held.wait(10), 0)          # ended by the non-superuser (pg_signal_backend)
         finally:
             self.admin("drop table if exists public.leftover")
             self.admin(self.end_sql(), check=False)
