@@ -1114,7 +1114,7 @@ class SourceRules(unittest.TestCase):
         feats = [f(1), f(2, mobility="Fixed"), f(3, mobility="Portable"), f(4, mobility=" portable\xa0"),
                  f(5, status="Warning"), f(6, status="Configuration"), f(7, kind="Clear Lane"),
                  f(8, kind="Red Light"), f(9, kind="Red Light", mobility="Portable"), f(10, mobility="\xa0")]
-        with mock.patch.object(ci, "arcgis", return_value=feats):
+        with mock.patch.object(ci, "arcgis", return_value=feats), mock.patch.object(ci, "DC_BLANK_MOBILITY_IS_FIXED", False):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:2", "dc:8"])   # blank speed mobility held back
         with mock.patch.object(ci, "arcgis", return_value=feats), mock.patch.object(ci, "DC_BLANK_MOBILITY_IS_FIXED", True):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:1", "dc:2", "dc:8", "dc:10"])

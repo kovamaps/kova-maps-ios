@@ -110,10 +110,10 @@ def plausible_limit(mph):
 
 
 # DEVICE_MOBILITY is "Fixed" for 50 live speed cameras, "Portable" for 22 and blank for 131, and
-# DDOT's metadata does not say what blank means. Until DDOT confirms that blank is fixed, speed
-# cameras load only when marked Fixed. Red-light and stop-sign cameras are mounted at the junction
+# DDOT's metadata does not say what blank means. Blank is treated as fixed (owner's call,
+# 2026-11-30); set this False to load only speed cameras marked Fixed. Red-light and stop-sign cameras are mounted at the junction
 # they watch, so they load whatever the field says unless it says Portable.
-DC_BLANK_MOBILITY_IS_FIXED = False
+DC_BLANK_MOBILITY_IS_FIXED = True
 
 
 def dc_fixed(a, kind):
