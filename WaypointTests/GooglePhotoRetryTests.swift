@@ -577,6 +577,26 @@ final class GooglePhotoRetryTests: XCTestCase {
         XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 2)
     }
 
+    /// A caller that stops waiting leaves its load running: asking again joins it, one request.
+    func testAskingAgainAfterCancellingJoinsTheLoad() async {
+        let backend = FakePhotoBackend()
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        let hold = TestSignal()
+        backend.placesHold = hold
+        backend.placesEntered = TestSignal()
+        let photoURL = url
+        let first = Task { await fetcher.load(photoURL) }
+        await backend.placesEntered.wait()
+        first.cancel()
+        _ = await first.value
+        let again = Task { await fetcher.load(photoURL) }
+        for _ in 0..<50 { await Task.yield() }
+        hold.fire()
+        let outcome = await again.value
+        XCTAssertTrue(isImage(outcome))
+        XCTAssertEqual(backend.places, 1)
+    }
+
     /// A card closed while its photos waited on the probe: they buy nothing once the probe ends.
     func testAPhotoNobodyWaitsForAnyMoreBuysNothing() async {
         let backend = FakePhotoBackend()

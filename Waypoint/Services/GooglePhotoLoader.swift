@@ -168,11 +168,16 @@ actor GooglePhotoFetcher {
         // behind the probe then buys nothing for nobody (`hasSubscribers`).
         defer { subscribers[url, default: 1] -= 1; if subscribers[url] == 0 { subscribers[url] = nil } }
         if let task = running[url] { return await waitCancellably(task) }
+        // The load clears its own entry when it ends, not the caller: a caller that stops
+        // waiting leaves it running, and one asking again joins it rather than buying another.
         let task = Task { await self.fetch(url) }
         running[url] = task
-        let outcome = await waitCancellably(task)
+        Task { _ = await task.value; self.finished(url, task) }
+        return await waitCancellably(task)
+    }
+
+    private func finished(_ url: URL, _ task: Task<GooglePhotoLoader.Outcome, Never>) {
         if running[url] == task { running[url] = nil }
-        return outcome
     }
 
     /// Callers still waiting on each URL's load.
@@ -391,7 +396,9 @@ actor GooglePhotoFetcher {
         hostPause = nil
         probeAfterPause = false
         hostAnswered = reconnects
-        endProbe()
+        // Ends the probe only if it's this photo's, or the host is known to answer on the network
+        // now: a download begun before a reconnect says nothing about the new network.
+        if hostProbe == url || reconnects == deps.reconnects() { endProbe() }
         // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the bitmap
         // decode to the main thread at draw time.
         let ready = await deps.store(data, image, url, generation)

@@ -154,7 +154,7 @@ struct GooglePlacesService {
     /// and reopening the same card would pay for the same answer. Kept in memory, and on disk so
     /// a relaunch doesn't pay again either (`noMatchStore`).
     private static let noMatches = Mutex<[String: Date]>([:])
-    private static let noMatchStore = DiskCache<Date>(name: "details-misses", ttl: noMatchLifetime)
+    private static let noMatchStore = DiskCache<Date>(name: "details-misses-v1", ttl: noMatchLifetime)
     /// How long a miss is believed.
     static let noMatchLifetime: TimeInterval = 86_400
 

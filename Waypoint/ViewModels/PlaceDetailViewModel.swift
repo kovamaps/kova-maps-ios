@@ -69,9 +69,12 @@ final class PlaceDetailViewModel {
 
         if googleService.isConfigured {
             do {
-                place = try await Self.retryingOnce {
+                let found = try await Self.retryingOnce {
                     try await googleService.details(name: result.title, coordinate: result.coordinate)
                 }
+                // A lookup this card moved on from (another place tapped) doesn't overwrite it.
+                guard !Task.isCancelled else { return }
+                place = found
                 return
             } catch {
                 Logger.places.error("Google Places details failed, falling back to MapKit: \(String(describing: error), privacy: .public)")
@@ -80,8 +83,11 @@ final class PlaceDetailViewModel {
         }
 
         do {
-            place = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
+            let found = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
+            guard !Task.isCancelled else { return }
+            place = found
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = "Couldn't load place details."
         }
     }
