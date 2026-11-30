@@ -118,8 +118,10 @@ Where a cell comes from, in order:
 2. The cell's saved snapshot (`Caches/IndoorMaps/<row>_<column>.snapshot`), if current: one file
    per cell, a metadata line (`{"v":1,"landside":…,"expires":…,"build":…,"provisional":…}`) then
    the Overpass JSON, written atomically, so a relaunch reads exactly what was last drawn. A
-   snapshot from another build is stale. `provisional` marks a Pages stand-in for an R2 cell, so
-   after a relaunch an upgrade of it still owes R2's copy. Files from before snapshots
+   snapshot from another build is stale. `provisional` marks a stand-in (Pages' copy of an R2 cell, or
+   Overpass's raw answer while the CDN was down), so after a relaunch an upgrade of it still owes
+   the CDN's copy. A Pages stand-in replaces an Overpass one; an Overpass stand-in for a cell
+   neither CDN turns out to have becomes final as it is, without asking Overpass again. Files from before snapshots
    (`<row>_<column>[_L].json`) are read only as a stale fallback: the `_L` copy when it is at
    least as new as the plain one, else the plain copy with what only the `_L` copy had (its
    garages and stations) added. Both are deleted once the cell's snapshot is written.
@@ -163,7 +165,9 @@ Where a cell comes from, in order:
    is empty is drawn empty, and any other Overpass answer is saved as a stand-in (stale, the CDN
    asked again after 60 s and next launch) rather than as a final 14-day copy: with no list on
    hand yet, the cell may well be on R2. A cell R2's list names that both CDNs still answer 404
-   for (R2's edge lags its list) is the same, asked again once the 404 is 10 minutes old.
+   for (R2's edge lags its list) is the same, asked again once the 404 is 10 minutes old (a
+   built copy or stand-in on screen waits as long). A cell R2's list says is empty is drawn
+   empty without asking either CDN.
 
 R2 and Pages share one 6 s deadline on a monotonic clock that cancels both requests (a
 trickling response can't outlast it). If both fail, Overpass is asked at once. A neighbour takes

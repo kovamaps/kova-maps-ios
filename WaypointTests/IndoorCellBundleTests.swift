@@ -1446,6 +1446,7 @@ final class IndoorCellBundleTests: XCTestCase {
         _ = await service.load(cell)
         let ids = await service.cachedFeatures(in: [cell]).map(\.id)
         XCTAssertEqual(ids, [9], "R2's copy replaces it")
+        XCTAssertFalse(CDNStub.hosts.contains { !$0.contains("kovamaps.com") }, "Overpass isn't asked again")
     }
 
     /// R2's list says the cell is empty and R2 doesn't answer: drawn empty, not raw OpenStreetMap.
@@ -1463,6 +1464,73 @@ final class IndoorCellBundleTests: XCTestCase {
         let ids = await service.cachedFeatures(in: [cell]).map(\.id)
         XCTAssertTrue(ids.isEmpty)
         XCTAssertFalse(CDNStub.hosts.contains { !$0.contains("kovamaps.com") }, "Overpass isn't asked")
+        XCTAssertFalse(CDNStub.hosts.contains("tiles.kovamaps.com"), "nor R2: the list answers")
+    }
+
+    // MARK: Round 7
+
+    /// Overpass's stand-in (the CDN was down) for a cell neither CDN turns out to have becomes the
+    /// final copy as it is: Overpass is asked once in all.
+    func testOverpassStandInBecomesFinalWhenNeitherCDNHasTheCell() async throws {
+        let cell = Cell(row: 320, column: 320)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 503) : .init(body: Self.overpassBody(id: 5))
+        }
+        let service = makeService()
+        _ = await service.load(cell)
+        XCTAssertEqual(IndoorMapService.stored(cell)?.provisional, true)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 404) : .init(body: Self.overpassBody(id: 6))
+        }
+        let later = Date().addingTimeInterval(IndoorMapService.retryDelay + 1)
+        IndoorMapService.now = { later }
+        let loaded = await service.load(cell)
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count, 1, "Overpass asked once in all")
+        let saved = try XCTUnwrap(IndoorMapService.stored(cell))
+        XCTAssertEqual(saved.features.map(\.id), [5])
+        XCTAssertEqual(saved.provisional, false)
+        XCTAssertGreaterThan(saved.expires ?? .distantPast, later, "final: a fresh 14 days")
+    }
+
+    /// While R2 stays down, Pages' built copy replaces Overpass's raw stand-in (as a stand-in).
+    func testPagesStandInReplacesAnOverpassStandIn() async throws {
+        let cell = Cell(row: 321, column: 321)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 503) : .init(body: Self.overpassBody(id: 5))
+        }
+        let service = makeService()
+        _ = await service.load(cell)
+        CDNStub.respond = { request in
+            request.url?.host == "kovamaps.com"
+                ? .init(body: #"{"generator":"waypoint-site scripts/build_indoor_plans.py","landside":true,"elements":[{"type":"node","id":7,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}]}"#)
+                : .init(status: 503)
+        }
+        IndoorMapService.now = { Date().addingTimeInterval(IndoorMapService.retryDelay + 1) }
+        _ = await service.load(cell)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [7], "Pages' copy is drawn")
+        XCTAssertEqual(IndoorMapService.stored(cell)?.provisional, true, "still a stand-in: R2 owed")
+    }
+
+    /// A saved Overpass stand-in read by the next launch, with the CDN still down: kept, and
+    /// Overpass isn't asked again.
+    func testSavedOverpassStandInIsKeptAcrossALaunchWhileTheCDNIsDown() async {
+        let cell = Cell(row: 322, column: 322)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 503) : .init(body: Self.overpassBody(id: 5))
+        }
+        _ = await makeService().load(cell)
+        let overpassAsked = CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count
+        let relaunched = makeService()
+        _ = await relaunched.load(cell)
+        XCTAssertEqual(CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count, overpassAsked)
+        let ids = await relaunched.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [5])
+        // Older than a download lasts, with the CDN still unreachable: refreshed from Overpass.
+        IndoorMapService.now = { Date().addingTimeInterval(IndoorMapService.downloadLifetime + 1) }
+        _ = await makeService().load(cell)
+        XCTAssertEqual(CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count, overpassAsked + 1)
     }
 
     // MARK: Helpers

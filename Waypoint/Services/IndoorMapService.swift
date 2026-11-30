@@ -74,7 +74,8 @@ actor IndoorMapService {
         var fromPages = false
     }
     /// What a full fetch came to: an answer to commit, a Pages copy already landed, or nothing.
-    private enum Outcome { case answer(Fetched), provisionalLanded, nothing }
+    /// `kept`: a failed refresh that keeps what's drawn, asked again at the given time.
+    private enum Outcome { case answer(Fetched), provisionalLanded, kept(until: Date), nothing }
     /// Bumped each time a cell's contents change, so a neighbourhood worked out from them is
     /// known to be stale.
     private var revisions: [Cell: Int] = [:]
@@ -124,8 +125,9 @@ actor IndoorMapService {
     /// The Pages copy each provisional cell draws, so it can still be saved (as a stand-in) once
     /// its own operation is gone and the next one gets no CDN answer.
     private var standIns: [Cell: Stored] = [:]
-    /// Cells whose copy is a Pages one (provisional, or a landside upgrade of one): it keeps R2's
-    /// retry deadline rather than being stamped fresh.
+    /// Cells whose copy is a stand-in (Pages' copy of an R2 cell, or Overpass's raw answer while
+    /// the CDN was down), or a landside upgrade of one: it keeps its CDN retry deadline rather
+    /// than being stamped fresh.
     private var pagesSourced: Set<Cell> = []
     /// Cells whose (final) copy is Pages' because R2 didn't carry them, saved as such: once R2's
     /// list names the cell, R2's copy is fetched rather than the Pages one kept for its 14 days.
@@ -291,7 +293,7 @@ actor IndoorMapService {
     /// A Pages copy, drawn while R2 is still asked. Only for a cell with nothing real drawn: a
     /// stale copy on hand stays until there's a final answer.
     private func drawProvisional(_ stored: Stored, for cell: Cell) {
-        guard owns(cell), cache[cell] == nil || provisionalCells.contains(cell) else { return }
+        guard owns(cell), cache[cell] == nil || provisionalCells.contains(cell) || drawsRawStandIn(cell) else { return }
         remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: .data(stored.data))
         provisionalOwners[cell] = .some(Self.currentOperation)
         standIns[cell] = stored
@@ -334,16 +336,29 @@ actor IndoorMapService {
     @discardableResult
     private func land(_ stored: Stored, for cell: Cell) -> Bool {
         if stored.provisional {
-            if cache[cell] != nil, !provisionalCells.contains(cell) { return false }
+            if cache[cell] != nil, !provisionalCells.contains(cell), !drawsRawStandIn(cell) { return false }
             return commitProvisional(stored, for: cell)
         }
         return commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell,
                       fromPages: stored.fromPages)
     }
 
-    /// An attempt that got no answer (not one that was cancelled): with a copy drawn, it stays
-    /// and is tried again after `retryDelay`; with nothing drawn, after a growing back-off.
-    /// `cdnOnly`: a neighbour's CDN request, which holds back the CDN only.
+    /// The cell draws a saved stand-in that is Overpass's raw answer (the CDN was down): a Pages
+    /// stand-in, built, replaces it, and once neither CDN has the cell it becomes final as it is.
+    private func drawsRawStandIn(_ cell: Cell) -> Bool {
+        cache[cell] != nil && pagesSourced.contains(cell) && !provisionalCells.contains(cell)
+            && drawnData(cell).map(Self.isBuilt) == false
+    }
+
+    /// An Overpass stand-in saved longer ago than a download lasts: with the CDN still out of reach
+    /// (a network that blocks it, say), it is refreshed from Overpass rather than aging forever.
+    private func rawStandInIsOld(_ cell: Cell) -> Bool {
+        guard drawsRawStandIn(cell), let url = Self.snapshotURL(for: cell),
+              let saved = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        else { return false }
+        return Self.now().timeIntervalSince(saved) >= Self.downloadLifetime
+    }
+
     /// The manifest the running code decided against: its operation's (`Operation.manifestStamp`),
     /// or the current one outside any operation. A list that arrived meanwhile is still unchecked.
     private func decidedAgainst(_ cell: Cell) -> Date? {
@@ -352,6 +367,9 @@ actor IndoorMapService {
         return running.manifestStamp
     }
 
+    /// An attempt that got no answer (not one that was cancelled): with a copy drawn, it stays
+    /// and is tried again after `retryDelay`; with nothing drawn, after a growing back-off.
+    /// `cdnOnly`: a neighbour's CDN request, which holds back the CDN only.
     private func noteFailure(_ cell: Cell, cdnOnly: Bool = false) {
         guard owns(cell) else { return }
         let now = Self.now()
@@ -660,6 +678,7 @@ actor IndoorMapService {
         switch outcome {
         case .answer(let fetched): result = fetched
         case .provisionalLanded: return   // a Pages copy is the answer for now
+        case .kept(let until): retryAfter[cell] = until; return
         case .nothing:
             if upgrading {
                 landsideFailures[cell, default: 0] += 1
@@ -733,6 +752,12 @@ actor IndoorMapService {
         // the next load upgrades it from Overpass while this one is already on screen. A cell
         // neither CDN has goes straight to Overpass. A neighbour's CDN back-off doesn't hold this
         // back: the camera's own cell asks the CDN once itself.
+        // R2's list says it's empty: the list is the answer (as for a neighbour), not R2's copy
+        // or, should R2 not answer, raw OpenStreetMap.
+        if manifestEntry(cell) == .empty {
+            let empty = manifestEmptyData(cell)
+            return .answer(Fetched(features: [], hasLandside: empty.landside, data: empty.data))
+        }
         var cdnFailed = false, cdnLacks = true
         if !unpublishedIsKnown(cell) {
             cdnLacks = false
@@ -751,11 +776,12 @@ actor IndoorMapService {
         }
         if Task.isCancelled { return .nothing }
         // R2's list names the cell, yet neither CDN served it: R2's edge lags its list for a while.
+        // (Decided from the list now on hand; answers are stamped with the one the load started under.)
         let listedButMissing = cdnLacks && manifestEntry(cell) == .listed
-        // R2's list says it's empty and R2 didn't answer: the list is the answer, not raw OSM.
-        if cdnFailed, manifestEntry(cell) == .empty {
-            let empty = manifestEmptyData(cell)
-            return .answer(Fetched(features: [], hasLandside: empty.landside, data: empty.data))
+        // Overpass's stand-in (saved when the CDN was down) for a cell neither CDN has after all:
+        // it is the final answer as it is, without asking Overpass a second time.
+        if cdnLacks, !listedButMissing, drawsRawStandIn(cell), let data = drawnData(cell) {
+            return .answer(Fetched(features: cache[cell] ?? [], hasLandside: landsideCells.contains(cell), data: data))
         }
         if cdnFailed || listedButMissing {
             // No CDN answer, but a Pages stand-in on screen (an abandoned load's): it is saved as
@@ -767,7 +793,14 @@ actor IndoorMapService {
             // overwritten by Overpass's raw answer as a fresh final copy. An Overpass answer saved
             // earlier (an older build's file, say) is refreshed from Overpass as before.
             // A saved stand-in stays too (its CDN retry is still owed): Overpass isn't asked again.
-            if cache[cell] != nil, pagesSourced.contains(cell) || drawnData(cell).map(Self.isBuilt) == true { return .nothing }
+            // Asked again after `retryDelay`, or once a 404 is old enough to ask about again.
+            // (An Overpass stand-in older than a download lasts is refreshed from Overpass.)
+            if cache[cell] != nil, !rawStandInIsOld(cell), pagesSourced.contains(cell) || drawnData(cell).map(Self.isBuilt) == true {
+                let now = Self.now()
+                if cdnFailed { return .kept(until: now.addingTimeInterval(Self.retryDelay)) }
+                let missExpires = [misses[cell], pagesMisses[cell]].compactMap { $0 }.filter { $0 > now }.min()
+                return .kept(until: missExpires ?? now.addingTimeInterval(Self.missLifetime))
+            }
         }
         guard let answer = await fetchFromOverpass(cell, includesLandside: includesLandside) else {
             if !Task.isCancelled { dropProvisional(cell) }
@@ -969,7 +1002,8 @@ actor IndoorMapService {
         let due = manifestSavedAt.map { now.timeIntervalSince($0) >= Self.manifestLifetime } ?? true
         guard due, !stopped, RemoteFlags.allows(.indoorMaps), manifestFetch == nil,
               manifestRetryAfter.map({ now >= $0 }) ?? true else { return }
-        manifestFetch = Task { await self.fetchManifest() }
+        // Not part of whichever cell's operation happened to ask (`currentOperation`).
+        manifestFetch = Self.$currentOperation.withValue(nil) { Task { await self.fetchManifest() } }
     }
 
     private func fetchManifest() async {
@@ -1081,8 +1115,9 @@ actor IndoorMapService {
         var url: URL? = nil
         /// Answered by the empty-cell index rather than a file.
         var fromIndex = false
-        /// A Pages stand-in for a cell R2 carries (R2 didn't answer in time): drawn, saved stale
-        /// with this flag, and R2 asked again. Pages' copy of a cell R2 lacks is final, not this.
+        /// A stand-in for a CDN copy: Pages' for a cell R2 carries (R2 didn't answer in time), or
+        /// Overpass's raw answer when the CDN didn't answer (`drawsRawStandIn`). Drawn, saved stale
+        /// with this flag, and the CDN asked again. Pages' copy of a cell R2 lacks is final, not this.
         var provisional = false
         /// Pages' copy (final when not `provisional`: R2 didn't carry the cell when it was fetched).
         var fromPages = false
