@@ -1232,7 +1232,9 @@ struct MapScreen: View {
     }
 
     private var mapSurface: some View {
-        MapboxMapSurface(
+        // Read the fill-ins during SwiftUI's view update. Mapbox evaluates its content later.
+        let streetFillIns = allowsStreetPlaces ? streetPlaces.fillIns : []
+        return MapboxMapSurface(
             position: viewModel.cameraPosition,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
@@ -1295,7 +1297,7 @@ struct MapScreen: View {
                 if let location = viewModel.currentLocation { openVenueIfArrived(location) }
             }
         ) {
-            mapOverlays
+            mapOverlays(streetFillIns: streetFillIns)
         }
         #if DEBUG
         // UI audits on iPhone Duo: the map's accessibility tree is big enough that XCTest's
@@ -1328,7 +1330,7 @@ struct MapScreen: View {
     }
 
     @MapboxMaps.MapContentBuilder
-    private var mapOverlays: some MapboxMaps.MapContent {
+    private func mapOverlays(streetFillIns: [IndoorPOI]) -> some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
         MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: colorScheme == .dark)
@@ -1349,10 +1351,10 @@ struct MapScreen: View {
                 searchViewModel.selectMapItem(item)
             }
         }
-        if drawsStreetPlaces {
+        if !streetFillIns.isEmpty {
             // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
             // Apple's place search, drawn among them in the same style.
-            StreetPlaceLayers(places: streetPlaces.fillIns, isDark: mapLook.isDark(systemIsDark: colorScheme == .dark)) { item in
+            StreetPlaceLayers(places: streetFillIns, isDark: mapLook.isDark(systemIsDark: colorScheme == .dark)) { item in
                 searchViewModel.selectMapItem(item)
             }
         }
@@ -1801,8 +1803,6 @@ struct MapScreen: View {
             && !navigationViewModel.isActive && !directionsViewModel.isActive
             && mapMode != .transit && mapMode != .satellite
     }
-
-    private var drawsStreetPlaces: Bool { allowsStreetPlaces && !streetPlaces.fillIns.isEmpty }
 
     private var visibleRegionalLines: [TransitLine] {
         guard drawsSystemwideTransit, (currentCamera?.distance ?? .greatestFiniteMagnitude) <= TransitNetwork.lineMaxCameraDistance

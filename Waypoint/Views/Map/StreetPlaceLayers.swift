@@ -11,15 +11,6 @@ struct StreetPlaceLayers: MapboxMaps.MapContent {
     static let sourceID = "kova-street-places"
     static let layerID = "kova-street-places-labels"
 
-    /// Above Standard's place labels. (`-WaypointDebugStreetSlot middle` tries below them,
-    /// lifted to the rooftops, to compare the two on a device.)
-    static var slot: Slot {
-        #if DEBUG
-        if UserDefaults.standard.string(forKey: "WaypointDebugStreetSlot") == "middle" { return "middle" }
-        #endif
-        return "top"
-    }
-
     let places: [IndoorPOI]
     let isDark: Bool
     var onSelect: @MainActor (MKMapItem) -> Void
@@ -58,8 +49,8 @@ struct StreetPlaceLayers: MapboxMaps.MapContent {
             // Night lighting would otherwise dim the discs to mud.
             .iconEmissiveStrength(1)
             .textEmissiveStrength(1)
-            .slot(Self.slot)
-            .symbolZElevate(Self.slot.rawValue == "middle")
+            // The middle slot obscured storefront labels at street level, even with elevation.
+            .slot(.top)
 
         TapInteraction(.layer(Self.layerID)) { feature, _ in
             guard case let .point(point) = feature.geometry,
