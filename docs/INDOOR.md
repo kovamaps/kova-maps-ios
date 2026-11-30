@@ -120,8 +120,10 @@ Where a cell comes from, in order:
    the Overpass JSON, written atomically, so a relaunch reads exactly what was last drawn. A
    snapshot from another build is stale. `provisional` marks a stand-in (Pages' copy of an R2 cell, or
    Overpass's raw answer while the CDN was down), so after a relaunch an upgrade of it still owes
-   the CDN's copy. A Pages stand-in replaces an Overpass one; an Overpass stand-in for a cell
-   neither CDN turns out to have (and R2's list doesn't name) becomes final as it is, without asking
+   the CDN's copy. A temporary Pages copy keeps the airport surroundings from the Overpass copy
+   it replaces. If the temporary copy is dropped, the app restores the displaced Overpass copy.
+   Airport surroundings also carry over when a CDN plan replaces a stand-in. An Overpass
+   stand-in for a cell neither CDN has (and R2's list doesn't name) becomes final without asking
    Overpass again, for the rest of 14 days from when it was fetched; neighbours do the same. The
    metadata line also records `fetched`, when the plan was fetched (kept through a landside
    upgrade of a built base, which adds surroundings, not a fresher plan; an upgrade of a raw base
@@ -229,7 +231,10 @@ bytes it doesn't know (another run's) are read back to see if they're empty, and
 the ETag the read returned (the cell may have changed since the listing). A partial cell (an
 Overpass `remark`) stops the publish before any upload, and one already on R2 is left out of the
 list. Tests:
-`python3 -m unittest supabase/imports/test_publish_indoor.py`.
+`python3 -m unittest discover -s supabase/imports -p test_publish_indoor.py`.
+The 2026-11-29 smoke test with botocore 1.44 verified first and repeat publishes against a
+scratch R2 bucket. R2 rejected conflicting conditional writes with HTTP 412, and a partial cell
+stopped the publish before any upload.
 
 **Empty-cell recheck.** An indexed empty cell is drawn empty at once, then checked against R2
 (R2, then Pages only if R2 doesn't carry the cell) 30 days after the later of its last check (`Caches/IndoorMapsChecked/row_column`, kept

@@ -1752,6 +1752,83 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertEqual(ids, [9], "R2's copy a minute later")
     }
 
+    // MARK: Round 10
+
+    /// A Pages stand-in an abandoned load drew over a saved Overpass stand-in, then dropped on a
+    /// double 404: the saved copy is drawn again (and made final), not a blank cell.
+    func testDroppedStandInRestoresTheSavedOverpassCopy() async {
+        IndoorMapService.abandonGrace = 0.05
+        let cell = Cell(row: 350, column: 350)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 503) : .init(body: Self.overpassBody(id: 5))
+        }
+        let service = makeService()
+        _ = await service.load(cell)
+        XCTAssertEqual(IndoorMapService.stored(cell)?.provisional, true, "an Overpass stand-in")
+        let t1 = Date().addingTimeInterval(IndoorMapService.retryDelay + 1)
+        IndoorMapService.now = { t1 }
+        IndoorMapService.pagesHedgeDelay = 0
+        IndoorMapService.publishedDeadline = 30
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(trickle: true) : .init(body: Self.body(id: 7, landside: true))
+        }
+        let abandoned = Task { await service.load(cell) }
+        let drawn = await Self.poll { await service.cachedFeatures(in: [cell]).map(\.id) == [7] }
+        XCTAssertTrue(drawn, "Pages' stand-in drawn over it")
+        abandoned.cancel()
+        _ = await abandoned.value
+        let cancelled = await Self.poll { CDNStub.cancelledHosts.contains("tiles.kovamaps.com") }
+        XCTAssertTrue(cancelled, "the abandoned R2 request stopped")
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 404) : .init(body: Self.overpassBody(id: 6))
+        }
+        let overpassBefore = CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count
+        IndoorMapService.now = { t1.addingTimeInterval(IndoorMapService.retryDelay + 1) }
+        _ = await service.load(cell)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [5], "the saved Overpass copy, not a blank cell")
+        XCTAssertEqual(CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count, overpassBefore, "Overpass not asked again")
+    }
+
+    /// At an airport, Pages' stand-in (built without the surroundings) replacing an Overpass
+    /// stand-in that has them keeps the parking: no gap until the next upgrade.
+    func testPagesStandInKeepsTheOverpassStandInsSurroundings() async {
+        let cell = Cell(row: 351, column: 351)
+        let withParking = #"{"elements":[{"type":"node","id":5,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}},{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking","name":"Garage"}}]}"#
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 503) : .init(body: withParking)
+        }
+        let service = makeService()
+        _ = await service.load(cell, includesLandside: true)
+        let first = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(Set(first), [5, 2])
+        CDNStub.respond = { request in
+            request.url?.host == "kovamaps.com"
+                ? .init(body: #"{"generator":"waypoint-site scripts/build_indoor_plans.py","landside":false,"elements":[{"type":"node","id":7,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}]}"#)
+                : request.url?.host == "tiles.kovamaps.com" ? .init(status: 503) : .init(status: 500)
+        }
+        let overpassBefore = CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count
+        IndoorMapService.now = { Date().addingTimeInterval(IndoorMapService.retryDelay + 1) }
+        _ = await service.load(cell, includesLandside: true)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(Set(ids), [7, 2], "Pages' plan, with the garage kept")
+        let complete = await service.hasLoaded(cell, includesLandside: true)
+        XCTAssertTrue(complete, "still has its surroundings")
+        XCTAssertEqual(CDNStub.hosts.filter { !$0.contains("kovamaps.com") }.count, overpassBefore, "no upgrade needed")
+        XCTAssertEqual(IndoorMapService.stored(cell)?.provisional, true, "still a stand-in: R2 owed")
+
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com"
+                ? .init(body: #"{"generator":"waypoint-site scripts/build_indoor_plans.py","landside":false,"elements":[{"type":"node","id":9,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}]}"#)
+                : .init(status: 500)
+        }
+        IndoorMapService.now = { Date().addingTimeInterval(2 * (IndoorMapService.retryDelay + 1)) }
+        _ = await service.load(cell, includesLandside: true)
+        let final = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(Set(final), [9, 2], "R2's plan also keeps the garage")
+        XCTAssertEqual(IndoorMapService.stored(cell)?.provisional, false)
+    }
+
     // MARK: Helpers
 
     final class Retried: @unchecked Sendable {
