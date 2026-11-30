@@ -112,15 +112,26 @@ struct GooglePlacesService {
         let (data, response) = try await session.data(for: request)
         try Self.validate(response)
         guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
+            // Checked: Google has nothing here. The list row's photo lookup won't guess one.
+            await PlaceIDStore.shared.remember(nil, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
             throw GooglePlacesError.noMatch
         }
 
         let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
+            await PlaceIDStore.shared.remember(nil, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
             throw GooglePlacesError.noMatch
         }
         await DetailsCache.store(place, forKey: key)
+        // Lets this row's list photo find its place without another lookup (place ids may be
+        // kept indefinitely).
+        await PlaceIDStore.shared.remember(place.id, photoName: place.photos?.first?.name, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
         return place
+    }
+
+    /// The card's cached match for a MapKit result, if one was opened. No network.
+    static func cachedCardPlace(name: String, coordinate: CLLocationCoordinate2D) async -> DetailedPlace? {
+        await DetailsCache.place(forKey: DetailsCache.lookupKey(name: name, coordinate: coordinate))
     }
 
     /// Text Search matches on a name string, so "Starbucks" or "Duane Reade" can resolve to the

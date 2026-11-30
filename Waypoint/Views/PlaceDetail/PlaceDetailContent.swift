@@ -348,6 +348,11 @@ struct PlaceDetailContent: View {
                 .offset(y: -stretch)
             }
             .frame(height: 230)
+        } else if let cover = PlacePhoto.url(for: place, maxWidthPx: 400) {
+            // No Google photos on this card yet (still loading, or Google is off for now): the
+            // cover its list row already showed, from the phone only. Never a purchase of its
+            // own, so it can't buy the photo the full card is about to fetch anyway.
+            CachedCoverPhoto(url: cover)
         } else {
             Color.clear.frame(height: 56)
         }
@@ -899,6 +904,30 @@ struct PlaceDetailContent: View {
     }
 }
 
+
+/// A place card's cover from the phone's photo cache only: the photo its list row showed, at once,
+/// while the card's own photos load. Nothing cached: the card keeps its short photo-less header.
+private struct CachedCoverPhoto: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 230)
+                    .clipped()
+                    .accessibilityIdentifier("placeCachedCoverPhoto")
+            } else {
+                Color.clear.frame(height: 56)
+            }
+        }
+        .task(id: url) { image = await GooglePhotoLoader.cached(url) }
+    }
+}
 
 /// The hero photo's tap area: its whole frame, with holes where the floating controls sit.
 /// Filled even-odd, so each hole (kept inside the frame and apart from the others) is cut out.

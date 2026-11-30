@@ -41,6 +41,12 @@ struct GooglePhotoImage<Content: View>: View {
                 }
                 fadesIn = true
                 phase = .empty
+                // A list cover is bought only once its row has stayed on screen a moment: a fling
+                // through a long list or directory cancels this task before then, and buys nothing.
+                if url.scheme == PlacePhoto.scheme {
+                    try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                    if Task.isCancelled { return }
+                }
                 guard let ready = await GooglePhotoLoader.image(at: url) else {
                     phase = .failure
                     return
