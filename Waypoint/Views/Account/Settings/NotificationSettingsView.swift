@@ -92,22 +92,21 @@ struct NotificationSettingsView: View {
     private func refresh() async {
         lookup += 1
         let asked = lookup
-        // Gives up waiting after 3 seconds, on the first lookup or a later one (back from iOS
-        // Settings). Each wait is bounded, so a lookup iOS never answers doesn't leave this
-        // page's task suspended for good.
-        if let answer = await NavigationNotificationService.authorizationStatus() {
-            guard lookup == asked else { return }
-            status = answer
-            isUnavailable = false
-            return
+        // One lookup per refresh. After 3 seconds without an answer the row says
+        // "Unavailable" (on the first lookup or a later one, back from iOS Settings); the same
+        // lookup's answer still replaces that if it comes within 30 seconds. The wait is
+        // bounded, so a lookup iOS never answers doesn't leave this page's task suspended.
+        let unavailableAfter = Task {
+            try? await Task.sleep(for: NavigationNotificationService.permissionTimeout)
+            guard !Task.isCancelled, lookup == asked else { return }
+            status = nil
+            isUnavailable = true
         }
-        guard lookup == asked else { return }
-        status = nil
-        isUnavailable = true
-        // A late answer still replaces "Unavailable", within a further 30 seconds.
-        guard let late = await NavigationNotificationService.authorizationStatus(within: .seconds(30)),
-              lookup == asked else { return }
-        status = late
+        let answer = await NavigationNotificationService.authorizationStatus(
+            within: NavigationNotificationService.permissionTimeout + .seconds(30))
+        unavailableAfter.cancel()
+        guard let answer, lookup == asked else { return }
+        status = answer
         isUnavailable = false
     }
 

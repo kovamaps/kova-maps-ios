@@ -1048,12 +1048,6 @@ final class CarPlayController: NSObject {
         previewAsk += 1
         setTripTracking(true)
         isShowingOverview = false
-        // The trip starts from Settings' Voice Guidance as it is now, changed on the phone with
-        // the car connected or not: the speaker button and the voice both, before the button is
-        // drawn, so its icon and its first tap agree with what is spoken.
-        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
-        voice.resetToPreference()
-        configureButtons()
         maneuvers = [:]
         shownRouteID = route.id
         navigation.isWalking = false
@@ -1066,6 +1060,11 @@ final class CarPlayController: NSObject {
         // A new generation, perhaps over a trip still gliding: its dot, zoom and turn hold are
         // not carried into this one.
         mapViewController.beginTrip()
+        // The shared start set the trip's one mute from Settings' Voice Guidance; the car's
+        // voice takes it from there.
+        voice.adoptTripMute()
+        // Drawn after the start, so the speaker button shows this trip's mute from the outset.
+        configureButtons()
         sessionTrip = navigation.tripGeneration
         shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         mapViewController.draw(route: route.coordinates)
@@ -1238,7 +1237,7 @@ final class CarPlayController: NSObject {
     /// Ends the trip from the car: the shared trip stops, so the phone's screen ends with it.
     private func endNavigation(forPreview: Bool = false) {
         ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation)
-        clearTrip(forPreview: forPreview)
+        clearTrip(forPreview: forPreview, endingTrip: true)
         navigation.end()
         // Shared with the phone: reset only when the trip itself ends.
         laneGuidance.reset()
@@ -1249,7 +1248,9 @@ final class CarPlayController: NSObject {
     /// Puts the car screen back to the plain map. Leaves the shared trip alone.
     /// `forPreview`: a trip preview is about to take the screen, with its own buttons and
     /// framing, so neither is set here first.
-    private func clearTrip(forPreview: Bool = false) {
+    /// `endingTrip`: the car is ending the shared trip itself, so it is still active here but
+    /// its mute is done with.
+    private func clearTrip(forPreview: Bool = false, endingTrip: Bool = false) {
         maneuvers = [:]
         // The lane service and the camera warnings are shared with the phone: only the car's
         // own row and banner go here; they are reset when the trip ends.
@@ -1277,9 +1278,15 @@ final class CarPlayController: NSObject {
         limitRequest?.cancel()
         limitRequest = nil
         isShowingOverview = false
-        // The speaker button mutes one trip; the next starts from the setting again.
-        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
-        voice.resetToPreference()
+        // The speaker button mutes one trip; the next starts from the setting again. A trip the
+        // phone has already started in its place keeps its own mute (set at its start, perhaps
+        // tapped since): only with no trip running does the setting come back here.
+        if navigation.isActive, !endingTrip {
+            voice.adoptTripMute()
+        } else {
+            CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+            voice.resetToPreference()
+        }
         mapViewController.clearRoute()
         guard !forPreview else { return }
         configureButtons()
