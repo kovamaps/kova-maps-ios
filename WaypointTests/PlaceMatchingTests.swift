@@ -157,6 +157,15 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertFalse(after)
     }
 
+    /// On the spot, a name in another script or a short leading brand still matches.
+    func testCrossScriptAndShortBrandsMatchOnTheSpot() {
+        XCTAssertTrue(GooglePlacesService.differentScripts("東京タワー", "Tokyo Tower"))
+        XCTAssertFalse(GooglePlacesService.differentScripts("Joe's", "Joe Allen"))
+        XCTAssertTrue(GooglePlacesService.shortNameLeads("BP", "BP Gas Station"))
+        XCTAssertTrue(GooglePlacesService.shortNameLeads("76 Gas Station", "76"))
+        XCTAssertFalse(GooglePlacesService.shortNameLeads("TD", "Chase Bank"))
+    }
+
     /// Details asks in the phone's language, so Google's name is in the map's language.
     func testDetailsAsksInThePhonesLanguage() {
         let url = GooglePlacesService.detailsURL(placeID: "abc", language: "es-MX")

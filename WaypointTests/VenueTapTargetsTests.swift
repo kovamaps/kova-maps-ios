@@ -67,7 +67,7 @@ final class VenueTapTargetsTests: XCTestCase {
             (ring.map(\.latitude).max()! - small.center.latitude) * 111_320
         }
         XCTAssertEqual(radius(near), 40, accuracy: 1)
-        XCTAssertEqual(radius(far), VenueTapTargets.discRadius.lowerBound, accuracy: 1)
+        XCTAssertEqual(radius(far), VenueTapTargets.fingerRadius(at: small.center), accuracy: 1)
     }
 
     func testFarOutWorksNothingOut() {
@@ -87,7 +87,7 @@ final class VenueTapTargetsTests: XCTestCase {
         let ring = VenueTapTargets.farTarget(for: big, outline: nil)
         let east = ring.map(\.longitude).max()! - big.center.longitude
         let metres = east * 111_320 * cos(big.center.latitude * .pi / 180)
-        XCTAssertEqual(metres, VenueTapTargets.discRadius.upperBound, accuracy: 1)
+        XCTAssertEqual(metres, VenueTapTargets.maxDiscRadius, accuracy: 1)
     }
 
     func testTheStoredOutlineHoldingTheVenueIsItsTarget() throws {

@@ -6,7 +6,13 @@ import SwiftUI
 @MainActor
 final class SearchViewModel {
     var queryText: String = "" {
-        didSet { completerService.updateQuery(queryText) }
+        didSet {
+            completerService.updateQuery(queryText)
+            // Typing a search outdates a building's address still on its way: landing, it would
+            // open over the search and replace what was typed. (A card's own title, set as it
+            // opens, comes after its lookup has finished.)
+            if queryText != oldValue, buildingLookup != nil, queryText != selectedResult?.title { cancelBuildingLookup() }
+        }
     }
 
     private(set) var selectedResult: SearchResult? {

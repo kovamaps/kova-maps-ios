@@ -257,11 +257,6 @@ enum GoogleCallGate {
             count -= 1
             defaults.set(count, forKey: GoogleCallGate.countKey(bucket))
         }
-        mutating func release(on d: String, bucket: Bucket) {
-            guard d == day, count > 0 else { return }
-            count -= 1
-            UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
-        }
     }
 
     static func dayKey(_ b: Bucket) -> String { "googleCallGate.day.\(b.rawValue)" }

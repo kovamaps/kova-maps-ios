@@ -298,6 +298,18 @@ final class BuildingSelectionTests: XCTestCase {
         model.clearCategory()
     }
 
+    /// Typing a search while a building's address is on its way: the address doesn't land.
+    func testTypingASearchOutdatesABuildingLookup() async {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
+        model.queryText = "cof"
+        geocoder.answer(BuildingAddress(name: nil, address: "625 Atlantic Ave", coordinate: at))
+        await lookup?.value
+        XCTAssertNil(model.selectedResult)
+        XCTAssertEqual(model.queryText, "cof")
+    }
+
     func testAMissOpensNothing() async {
         let geocoder = HeldGeocoder()
         let model = model(geocoder)

@@ -1,6 +1,5 @@
 import Network
 import Observation
-import Synchronization
 
 /// Tracks whether the device currently has a usable network path.
 ///
@@ -12,12 +11,7 @@ import Synchronization
 final class NetworkMonitor {
     static let shared = NetworkMonitor()
 
-    private(set) var isConnected = true {
-        didSet { if isConnected, !oldValue { reconnects += 1 } }
-    }
-    /// How many times the phone has come back online. A load notes it when it starts, so a
-    /// reconnect during the attempt (before its failure is known) still counts as one after it.
-    private(set) var reconnects = 0
+    private(set) var isConnected = true
 
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.danielguzman.waypoint.network-monitor")
@@ -31,15 +25,10 @@ final class NetworkMonitor {
     /// falls back anyway. Written only from `pathUpdateHandler`, which NWPathMonitor serialises
     /// onto one queue.
     nonisolated(unsafe) private(set) static var isOffline = false
-    /// `reconnects`, readable from any isolation domain (the photo fetcher's actor): bumped on
-    /// the monitor's queue the moment the path comes back, before the main actor hears of it.
-    nonisolated static var reconnectCount: Int { reconnectCounter.load(ordering: .relaxed) }
-    nonisolated private static let reconnectCounter = Atomic<Int>(0)
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let connected = path.status == .satisfied
-            if connected, NetworkMonitor.isOffline { NetworkMonitor.reconnectCounter.add(1, ordering: .relaxed) }
             NetworkMonitor.isOffline = !connected
             Task { @MainActor in
                 self?.isConnected = connected

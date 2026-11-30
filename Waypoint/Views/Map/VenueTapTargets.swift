@@ -52,10 +52,10 @@ final class VenueTapTargets {
     nonisolated static let maxRegionSpan = 0.12
     /// Venues given a target at once: those on screen first, nearest the middle.
     nonisolated static let maxVenues = 16
-    /// The far disc's radius bounds: wide enough to hit from zoom 14 anywhere (44 pt across at
-    /// the equator's 4.8 m a point), and never wider than a big mall, so the streets round a
-    /// venue listed with a generous radius keep their own building taps.
-    nonisolated static let discRadius: ClosedRange<Double> = 110...220
+    /// The far disc's widest: never wider than a big mall, so the streets round a venue listed
+    /// with a generous radius keep their own taps. Its narrowest is a finger's width at zoom 14
+    /// where the venue stands (`fingerRadius`).
+    nonisolated static let maxDiscRadius = 150.0
     /// The near disc's: the venue's own size, within reason.
     nonisolated static let nearDiscRadius: ClosedRange<Double> = 25...220
     /// The narrowest a far target may be at `minZoom`, in points: Apple's smallest tap target.
@@ -213,7 +213,11 @@ final class VenueTapTargets {
     /// too small to hit from `minZoom` (a station's entrance hall). Pure, for tests.
     nonisolated static func farTarget(for venue: KnownVenue, outline: Ring?) -> Ring {
         guard let outline, widthInPoints(outline, atZoom: minZoom) >= minimumWidth else {
-            return disc(around: venue.center, radius: venue.radius, within: discRadius)
+            // No wider than it must be: a finger's width at zoom 14 where it stands (every tap
+            // in it that misses a place or building buys the venue's card), else its own size.
+            let finger = fingerRadius(at: venue.center)
+            return disc(around: venue.center, radius: venue.radius,
+                        within: finger...max(finger, maxDiscRadius))
         }
         return outline
     }
@@ -280,6 +284,13 @@ final class VenueTapTargets {
 
     /// Under 3D buildings, landmark icons and place labels, which win a tap over a target.
     nonisolated static let slot: MapboxMaps.Slot? = .middle
+
+    /// The radius in metres of a disc `minimumWidth` points across at `minZoom`, here. Pure.
+    nonisolated static func fingerRadius(at center: CLLocationCoordinate2D) -> Double {
+        let metresPerPoint = 40_075_016.686 * cos(center.latitude * .pi / 180) / (512 * pow(2, minZoom))
+        // A 32-gon's narrowest width is a little under its diameter.
+        return minimumWidth / 2 * metresPerPoint * 1.02
+    }
 
     /// A 32-sided stand-in for a venue with no outline on hand, its radius kept `within`.
     nonisolated static func disc(around center: CLLocationCoordinate2D, radius: Double,

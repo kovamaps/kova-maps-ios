@@ -122,7 +122,9 @@ final class PlaceDetailViewModel {
             throw GooglePlacesError.requestFailed(status)
         } catch {
             // The card moved on: asking again would buy another Text Search for nobody.
-            if Task.isCancelled || error is CancellationError { throw error }
+            // (A shared lookup every other card left can end in CancellationError for this
+            // still-open one: that is retried like any other failure.)
+            if Task.isCancelled { throw error }
             try? await Task.sleep(for: .milliseconds(600))
             if Task.isCancelled { throw CancellationError() }
             return try await work()

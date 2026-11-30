@@ -93,7 +93,9 @@ struct GooglePlacesService {
         // kept, it would send every later open (once a miss expires) back to Google.
         if let cached = await DetailsCache.place(forKey: key) {
             if Self.resolved(cached, matches: name, near: coordinate) { return cached }
-            await DetailsCache.remove(forKey: key)
+            // Its by-id copy too: the fresh lookup's Details would otherwise be served the same
+            // stale record, fail again, and be remembered as a miss for a day.
+            await DetailsCache.remove(forKey: key, id: cached.id)
         }
         // Already paid to learn Google has nothing that matches here: reopening asks nothing.
         if await Self.knownNoMatch(key) { throw GooglePlacesError.noMatch }
@@ -115,6 +117,10 @@ struct GooglePlacesService {
 
     /// The billed half of `details(name:coordinate:)`.
     private func lookUp(name: String, coordinate: CLLocationCoordinate2D, key: String) async throws -> DetailedPlace {
+        // A Text Search already paid for this card (it closed before its Details): straight on.
+        if let placeID = await Self.matchedIDs.value(forKey: key) {
+            return try await finish(placeID: placeID, name: name, coordinate: coordinate, key: key)
+        }
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
@@ -143,8 +149,18 @@ struct GooglePlacesService {
             throw GooglePlacesError.noMatch
         }
 
+        // Kept, so reopening the card doesn't pay for this Text Search again.
+        await Self.matchedIDs.store(placeID, forKey: key)
         // Every card that asked has closed: the Text Search is paid, but the Details call needn't be.
         guard await Self.lookups.callers(key) > 0 else { throw CancellationError() }
+        return try await finish(placeID: placeID, name: name, coordinate: coordinate, key: key)
+    }
+
+    /// Text Search answers by lookup key (place ids may be kept indefinitely).
+    static let matchedIDs = DiskCache<String>(name: "details-ids-v1", ttl: 30 * 86_400)
+
+    /// The Details half of a lookup: the place for `placeID`, if it is the one asked for.
+    private func finish(placeID: String, name: String, coordinate: CLLocationCoordinate2D, key: String) async throws -> DetailedPlace {
         let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
             Self.rememberNoMatch(key)
@@ -232,8 +248,27 @@ struct GooglePlacesService {
         }
         // Right there, a shared word is enough ("Dunkin'" for "Dunkin Donuts"), but not nothing:
         // the pharmacy next door is no match for a bank, however close.
+        // On the spot, two names that can't share a word still agree: one in another script
+        // ("東京タワー" for "Tokyo Tower"), or a short brand leading the other ("BP Gas Station").
+        if metres <= 30, differentScripts(foundName, name) || shortNameLeads(foundName, name) { return true }
         if metres <= 75 { return namesAgree(place.displayName?.text ?? "", name) || shareAWord(place.displayName?.text ?? "", name) }
         return namesAgree(place.displayName?.text ?? "", name)
+    }
+
+    /// One name is written in Latin letters and the other has none. Pure, for tests.
+    static func differentScripts(_ a: String, _ b: String) -> Bool {
+        func latin(_ s: String) -> Bool { s.unicodeScalars.contains { $0.isASCII && CharacterSet.letters.contains($0) } }
+        func other(_ s: String) -> Bool { s.unicodeScalars.contains { !$0.isASCII && CharacterSet.letters.contains($0) } }
+        return (latin(a) && !other(a) && other(b) && !latin(b)) || (latin(b) && !other(b) && other(a) && !latin(a))
+    }
+
+    /// A name of three characters or fewer ("BP", "76") is the other's first whole word.
+    static func shortNameLeads(_ a: String, _ b: String) -> Bool {
+        let left = wordList(a), right = wordList(b)
+        guard let first = left.first, let other = right.first else { return false }
+        if left.count == 1, first.count <= 3, first == other { return true }
+        if right.count == 1, other.count <= 3, first == other { return true }
+        return false
     }
 
     /// Long enough that two different places nearby are unlikely to share it.
@@ -527,8 +562,9 @@ private enum DetailsCache {
         if let key { await store.store(place, forKey: key) }
     }
 
-    static func remove(forKey key: String) async {
+    static func remove(forKey key: String, id: String) async {
         await store.remove(forKey: key)
+        await byIDStore.remove(forKey: id)
     }
 
     /// Name + coordinate rounded to ~11m, matching the Text Search bias radius, so two lookups of
