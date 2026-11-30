@@ -67,12 +67,26 @@ end $$;
 -- 2b. No new login. After step 2, since the importer could hold its own role row (an open
 -- ALTER ROLE ... PASSWORD) and make this wait; its connections are gone now. Then end anything
 -- that logged in meanwhile.
-do $$ begin
-  if current_setting('kova.importer_oid')::oid <> 0
-     and exists (select 1 from pg_roles where rolname = 'kova_camera_importer'
-                 and oid = current_setting('kova.importer_oid')::oid) then
-    alter role kova_camera_importer nologin;
-  end if;
+-- Each try waits at most 1 s for the role row; if a new connection holds it, that connection is
+-- ended and the pair tried again, up to 10 times.
+do $$ declare tries int := 0; importer oid := current_setting('kova.importer_oid')::oid; begin
+  perform set_config('lock_timeout', '1s', true);
+  loop
+    begin
+      if importer <> 0 and exists (select 1 from pg_roles where rolname = 'kova_camera_importer'
+                                   and oid = importer) then
+        alter role kova_camera_importer nologin;
+      end if;
+      exit;
+    exception when lock_not_available then
+      tries := tries + 1;
+      if tries >= 10 then
+        raise exception 'could not set the importer role NOLOGIN: its row stayed locked';
+      end if;
+      perform pg_terminate_backend(pid) from pg_stat_activity where usesysid = importer;
+      perform pg_sleep(0.2);
+    end;
+  end loop;
 end $$;
 do $$ declare waited int := 0; quiet int := 0; importer oid := current_setting('kova.importer_oid')::oid; begin
   loop
@@ -105,6 +119,12 @@ end $$;
 drop schema if exists kova_import cascade;
 do $$ begin      -- anything else the login made (a large object, a table where PUBLIC may create)
   if exists (select 1 from pg_roles where rolname = 'kova_camera_importer') then
+    -- On Supabase postgres is not a superuser (CREATEROLE only, createrole_self_grant unset), so
+    -- it holds no privileges of the role it created; drop owned needs them. It has ADMIN OPTION on
+    -- that role, so it grants itself membership first (gone with the role, in this transaction).
+    if not pg_has_role(current_user, 'kova_camera_importer', 'usage') then
+      execute format('grant kova_camera_importer to %I with inherit true', current_user);
+    end if;
     execute 'drop owned by kova_camera_importer';
   end if;
 end $$;

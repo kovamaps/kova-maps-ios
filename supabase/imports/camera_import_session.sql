@@ -379,9 +379,7 @@ begin
   insert into kova_import.camera_import values (p_import, p_source, p_fetched_at)
   on conflict (import_id) do nothing;
   select * into owner from kova_import.camera_import where import_id = p_import;
-  if not exists (select 1 from kova_import.allowed_source where source = p_source) then
-    raise exception 'source % is not one this session may publish', p_source;
-  end if;
+  perform kova_import.check_source(p_source);
   if owner.source <> p_source or owner.fetched_at <> p_fetched_at then
     raise exception 'import % is for % fetched %, not % fetched %', p_import, owner.source,
       owner.fetched_at, p_source, p_fetched_at;
@@ -477,6 +475,7 @@ begin
   lock table public.enforcement_cameras in share row exclusive mode;
   perform kova_import.check_token(p_token);   -- again: the session may have ended while it waited
   perform kova_import.check_owner();
+  perform kova_import.check_source(p_source);
   select * into done from kova_import.camera_publish where import_id = p_import;
   if found then
     if done.source <> p_source then raise exception 'import % was %', p_import, done.source; end if;

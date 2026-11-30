@@ -981,6 +981,40 @@ class ImportSession(unittest.TestCase):
         with self.assertRaisesRegex(ci.ImportFailed, "not one this session may publish"):
             self.importer("select kova_import.live_rows(:'token', 'il_chicago_speed');")
 
+    def test_session_end_as_a_createrole_non_superuser(self):
+        # As on Supabase: the operator is not a superuser, only CREATEROLE (with BYPASSRLS), and
+        # createrole_self_grant is unset, so it holds no privileges of the role it created. The end
+        # script must still drop what the importer owns, and the role.
+        self.admin(self.end_sql())
+        self.admin("create role kova_ops login createrole bypassrls; grant create on database postgres to kova_ops; "
+                   "grant all on public.enforcement_cameras to kova_ops; grant usage on schema public to kova_ops")
+        try:
+            out = subprocess.run([PSQL, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-h", self.dir, "-p", str(self.port),
+                                  "-U", "kova_ops", "postgres"], capture_output=True, text=True,
+                                 input=self.header(self.token, ci.scram_verifier(self.password), soon())
+                                 + text("camera_import_session.sql"))
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(self.admin("select pg_has_role('kova_ops', 'kova_camera_importer', 'usage')").stdout.strip(), "f")
+            self.admin("create table public.leftover (x int); alter table public.leftover owner to kova_camera_importer")
+            out = subprocess.run([PSQL, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-h", self.dir, "-p", str(self.port),
+                                  "-U", "kova_ops", "postgres"], capture_output=True, text=True, input=self.end_sql())
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
+            self.assertEqual(self.admin("select to_regclass('public.leftover') is null").stdout.strip(), "t")
+        finally:
+            self.admin("drop table if exists public.leftover")
+            self.admin(self.end_sql(), check=False)
+            self.admin("drop owned by kova_ops; drop role kova_ops")
+        self.start_session(self.token, self.password, soon())       # for tearDown
+
+    def test_string_coordinates_refused(self):
+        bad = dict(row(0), lat="38.9", lon="-77.0")
+        with self.assertRaisesRegex(ci.ImportFailed, "numeric point"):
+            self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])}, '{self.snap("dc_ddot")}');")
+        with self.assertRaisesRegex(ci.ImportFailed, "numeric point"):
+            self.importer(f"select kova_import.stage(:'token', '00000000-0000-0000-0000-0000000007a1', 'dc_ddot', "
+                          f"'{fetched(1)}', {ci._literal([bad])});")
+
     def run_quiet(self, f):
         try:
             return ("ok", f())
