@@ -98,6 +98,43 @@ def empties_changed(s3, bucket, have, published):
         if etag != have.get(PREFIX + name): return True
     return False
 
+LOCK = PREFIX + ".publish.lock"
+LOCK_STALE = 3600   # a lock older than this was left by a run that died: taken over
+
+def acquire_lock(s3, bucket, now=None):
+    """One publish at a time: uploads and the index write happen under a lock object created with
+    If-None-Match, so no other run can upload a cell between this run's empty-cell checks and its
+    index write (which could otherwise list a cell another run just filled as empty). A lock older
+    than LOCK_STALE is taken over with If-Match on its ETag. Returns the lock's token."""
+    import datetime
+    token = uuid.uuid4().hex
+    body = json.dumps({"token": token}).encode()
+    try:
+        s3.put_object(Bucket=bucket, Key=LOCK, Body=body, IfNoneMatch="*")
+        return token
+    except Exception as error:
+        if not is_conflict(error): raise
+    head = s3.head_object(Bucket=bucket, Key=LOCK)
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    age = (now - head["LastModified"]).total_seconds()
+    if age < LOCK_STALE:
+        raise SystemExit(f"another publish holds the lock ({int(age)} s old); run this again when it is done")
+    try:
+        s3.put_object(Bucket=bucket, Key=LOCK, Body=body, IfMatch=head["ETag"])
+    except Exception as error:
+        if not is_conflict(error): raise
+        raise SystemExit("another publish took the stale lock first; run this again when it is done")
+    print(f"took over a stale publish lock ({int(age)} s old)", flush=True)
+    return token
+
+def release_lock(s3, bucket, token):
+    """Deletes the lock if it is still this run's (a run that outlived LOCK_STALE may have lost it)."""
+    try:
+        held = json.loads(s3.get_object(Bucket=bucket, Key=LOCK)["Body"].read()).get("token")
+    except Exception:
+        return
+    if held == token: s3.delete_object(Bucket=bucket, Key=LOCK)
+
 def write_index(s3, bucket, known):
     """Writes index.json from R2 as it is now; retries when another run wrote it meanwhile.
     `known`: {etag: cell_info} for bytes this run has read. Returns the number of cells listed."""
@@ -153,30 +190,40 @@ def main():
                                     request_checksum_calculation="when_required",
                                     response_checksum_validation="when_required"))
     bucket = os.environ["R2_BUCKET"]
-    have = list_cells(s3, bucket)
-    upload_all = "--all" in sys.argv
-    files = sorted(SRC.glob("indoor_*.json"))
-    partial = [path.name for path in files if has_elements(path.read_bytes()) is None]
+    publish(s3, bucket, "--all" in sys.argv)
+
+def publish(s3, bucket, upload_all=False):
+    """Uploads every changed cell and writes the index, under the publish lock."""
+    # Each file read once: what's classified is exactly what's uploaded.
+    cells = [(path.name, path.read_bytes()) for path in sorted(SRC.glob("indoor_*.json"))]
+    infos = {name: cell_info(body) for name, body in cells}
+    partial = [name for name, info in infos.items() if info is None]
     if partial:
         raise SystemExit(f"{len(partial)} cells are partial Overpass answers (a remark), nothing uploaded; "
                          f"fetch them again: {', '.join(partial[:10])}")
+    token = acquire_lock(s3, bucket)
+    try:
+        have = list_cells(s3, bucket)
 
-    def put(path):
-        body = path.read_bytes()
-        key, etag = PREFIX + path.name, hashlib.md5(body).hexdigest()
-        sent = 0
-        if upload_all or have.get(key) != etag:
-            s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json",
-                          CacheControl="public, max-age=86400")
-            sent = len(body)
-        return etag, cell_info(body), sent
+        def put(cell):
+            name, body = cell
+            key, etag = PREFIX + name, hashlib.md5(body).hexdigest()
+            sent = 0
+            if upload_all or have.get(key) != etag:
+                s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json",
+                              CacheControl="public, max-age=86400")
+                sent = len(body)
+            return etag, infos[name], sent
 
-    with ThreadPoolExecutor(32) as pool: results = list(pool.map(put, files))
-    sent = [size for _, _, size in results if size]
-    print(f"{len(files)} cells, {len(sent)} uploaded ({sum(sent) / 1e6:.1f} MB)", flush=True)
-    # After the cells, so the list never names one that isn't there yet.
-    count = write_index(s3, bucket, {etag: info for etag, info, _ in results})
-    print(f"index.json uploaded ({count} cells)", flush=True)
+        with ThreadPoolExecutor(32) as pool: results = list(pool.map(put, cells))
+        sent = [size for _, _, size in results if size]
+        print(f"{len(cells)} cells, {len(sent)} uploaded ({sum(sent) / 1e6:.1f} MB)", flush=True)
+        # After the cells, so the list never names one that isn't there yet.
+        count = write_index(s3, bucket, {etag: info for etag, info, _ in results})
+        print(f"index.json uploaded ({count} cells)", flush=True)
+        return count
+    finally:
+        release_lock(s3, bucket, token)
 
 if __name__ == "__main__":
     main()

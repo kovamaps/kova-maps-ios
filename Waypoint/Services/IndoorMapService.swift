@@ -258,7 +258,6 @@ actor IndoorMapService {
         failureCounts[cell] = nil
         provisionalOwners[cell] = nil
         standIns[cell] = nil
-        displacedStandIns[cell] = nil
         fetchedAt[cell] = nil
         revisionCounter += 1
         revisions[cell] = revisionCounter
@@ -279,6 +278,8 @@ actor IndoorMapService {
                         expires: Date? = nil, retryAt: Date? = nil, provisional: Bool = false,
                         fromPages: Bool = false, fetched: Date? = nil) -> Bool {
         guard owns(cell) else { return false }
+        // The copy a stand-in was drawn over is kept until a final copy lands (or it's restored).
+        if !provisional { displacedStandIns[cell] = nil }
         let expires = expires ?? Self.now().addingTimeInterval(Self.downloadLifetime)
         let fetched = fetched ?? Self.now()
         let fromPages = fromPages && !provisional
@@ -303,16 +304,22 @@ actor IndoorMapService {
     /// stale copy on hand stays until there's a final answer.
     private func drawProvisional(_ stored: Stored, for cell: Cell) {
         guard owns(cell), cache[cell] == nil || provisionalCells.contains(cell) || drawsRawStandIn(cell) else { return }
-        var displaced = displacedStandIns[cell]
-        if displaced == nil, let features = cache[cell], !provisionalCells.contains(cell), let data = drawnData(cell) {
-            displaced = Stored(features: features, answersLandside: landsideCells.contains(cell), data: data,
-                               provisional: true, expires: expiresAt[cell], fetched: fetchedAt[cell])
-        }
+        noteDisplaced(cell)
+        let displaced = displacedStandIns[cell]
         let stored = keepingSurroundings(stored, for: cell)
         remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: .data(stored.data))
         provisionalOwners[cell] = .some(Self.currentOperation)
         standIns[cell] = stored
         displacedStandIns[cell] = displaced
+    }
+
+    /// Before a stand-in replaces a saved copy (an Overpass stand-in), that copy is kept, so it can
+    /// be drawn again if the stand-in is dropped, or made final if neither CDN has the cell.
+    private func noteDisplaced(_ cell: Cell) {
+        guard displacedStandIns[cell] == nil, let features = cache[cell], !provisionalCells.contains(cell),
+              let data = drawnData(cell) else { return }
+        displacedStandIns[cell] = Stored(features: features, answersLandside: landsideCells.contains(cell), data: data,
+                                         provisional: true, expires: expiresAt[cell], fetched: fetchedAt[cell])
     }
 
     /// The final answer, when it is a Pages copy (R2 didn't answer in time): saved already stale,
@@ -328,10 +335,7 @@ actor IndoorMapService {
     /// one left behind by an operation that was abandoned.
     private func dropProvisional(_ cell: Cell) {
         guard owns(cell), let owner = provisionalOwners[cell], owner == nil || owner == Self.currentOperation else { return }
-        if let displaced = displacedStandIns[cell] {
-            remember(displaced, for: cell)
-            return
-        }
+        if restoreDisplaced(cell) { return }
         provisionalOwners[cell] = nil
         standIns[cell] = nil
         cache[cell] = nil
@@ -344,17 +348,36 @@ actor IndoorMapService {
         changed?()
     }
 
+    /// Draws (and saves again) the copy a stand-in displaced. Whether there was one. The retry and
+    /// back-off times are cleared; the caller re-arms them (noteFailure / noteUnpublished, or the
+    /// `.kept` outcome) after this.
+    @discardableResult
+    private func restoreDisplaced(_ cell: Cell) -> Bool {
+        guard let displaced = displacedStandIns[cell] else { return false }
+        commit(displaced.data, features: displaced.features, answersLandside: displaced.answersLandside, for: cell,
+               expires: displaced.expires, provisional: displaced.provisional, fetched: displaced.fetched)
+        retryAfter[cell] = nil
+        displacedStandIns[cell] = nil
+        return true
+    }
+
     /// A stand-in about to replace a drawn copy that has the airport's surroundings (an Overpass
     /// stand-in upgraded at an airport) keeps them: they're added to it as an upgrade would, so
     /// parking and stations don't vanish until the next upgrade.
     private func keepingSurroundings(_ stored: Stored, for cell: Cell) -> Stored {
-        guard !stored.answersLandside, cache[cell] != nil, landsideCells.contains(cell),
+        // Merged even into a copy built with the airport query: OSM may carry a garage it lacks.
+        // Only elements it lacks are added, so it is complete if either was.
+        guard cache[cell] != nil, landsideCells.contains(cell),
               let drawn = drawnData(cell),
               let merged = Self.mergeSurroundings(drawn, into: stored.data, landsideOnly: true),
               let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: merged) else { return stored }
+        // Everything but the contents is the incoming copy's; it is no longer that file's bytes.
         var kept = Stored(features: response.features, answersLandside: true, data: merged)
+        kept.fromIndex = stored.fromIndex
         kept.provisional = stored.provisional
         kept.fromPages = stored.fromPages
+        kept.expires = stored.expires
+        kept.fetched = stored.fetched
         return kept
     }
 
@@ -371,12 +394,23 @@ actor IndoorMapService {
     private func land(_ stored: Stored, for cell: Cell) -> Bool {
         if stored.provisional {
             if cache[cell] != nil, !provisionalCells.contains(cell), !drawsRawStandIn(cell) { return false }
+            if drawsRawStandIn(cell) { noteDisplaced(cell) }
             return commitProvisional(keepingSurroundings(stored, for: cell), for: cell)
         }
+        // A final copy is saved as it came, fresh for 14 days. The stand-in's surroundings (fetched
+        // with the stand-in, perhaps days ago) are only kept on screen: the cell still owes its
+        // own upgrade, so they aren't saved, and re-dated, as part of a fresh copy.
         let replacesStandIn = provisionalCells.contains(cell) || pagesSourced.contains(cell)
-        let stored = replacesStandIn ? keepingSurroundings(stored, for: cell) : stored
-        return commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell,
-                      fromPages: stored.fromPages)
+        let shown = replacesStandIn ? keepingSurroundings(stored, for: cell) : stored
+        guard commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell,
+                     fromPages: stored.fromPages) else { return false }
+        if shown.features.count != stored.features.count {
+            cache[cell] = shown.features
+            revisionCounter += 1
+            revisions[cell] = revisionCounter
+            changed?()
+        }
+        return true
     }
 
     /// The cell draws a saved stand-in that is Overpass's raw answer (the CDN was down): a Pages
@@ -626,8 +660,16 @@ actor IndoorMapService {
             return
         }
         let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
+        let listBefore = manifestSavedAt
         switch await fetchPublished(cell, limited: true, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
         case .hit(let stored):
+            // A list that arrived meanwhile says empty: that, not the older copy, is recorded.
+            if manifestSavedAt != listBefore, manifestEntry(cell) == .empty {
+                dropProvisional(cell)
+                let empty = manifestEmptyData(cell)
+                commit(empty.data, features: [], answersLandside: empty.landside, for: cell)
+                return
+            }
             if !land(stored, for: cell) { noteFailure(cell, cdnOnly: true) }
         case .missing:
             // A list that arrived meanwhile may say it's empty: recorded as such.
@@ -822,8 +864,15 @@ actor IndoorMapService {
         if !unpublishedIsKnown(cell) {
             cdnLacks = false
             let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
+            let listBefore = manifestSavedAt
             switch await fetchPublished(cell, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
             case .hit(let published):
+                // A list that arrived while the CDN was asked says empty: it is newer than this copy.
+                if manifestSavedAt != listBefore, manifestEntry(cell) == .empty {
+                    dropProvisional(cell)
+                    let empty = manifestEmptyData(cell)
+                    return .answer(Fetched(features: [], hasLandside: empty.landside, data: empty.data))
+                }
                 return land(published, for: cell) ? .landed : .nothing
             case .missing:
                 // Neither CDN has it: a Pages copy drawn meanwhile goes before Overpass is asked.
@@ -843,6 +892,11 @@ actor IndoorMapService {
         // R2's list names the cell, yet neither CDN served it: R2's edge lags its list for a while.
         // (Decided from the list now on hand; answers are stamped with the one the load started under.)
         let listedButMissing = cdnLacks && entry == .listed
+        // Neither CDN has it after all, while a saved Pages stand-in is drawn over an Overpass copy:
+        // that copy (kept since) is drawn again, and handled below as any Overpass stand-in.
+        if cdnLacks, !listedButMissing, !provisionalCells.contains(cell), pagesSourced.contains(cell) {
+            restoreDisplaced(cell)
+        }
         // What's drawn, read once: a raw Overpass stand-in (and how old), or a built copy.
         let rawStandIn = drawsRawStandIn(cell)
         let rawOld = rawStandIn && planIsOld(cell)

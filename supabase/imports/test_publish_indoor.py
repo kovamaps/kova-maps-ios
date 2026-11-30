@@ -1,5 +1,5 @@
 """python3 -m unittest supabase/imports/test_publish_indoor.py"""
-import hashlib, json, pathlib, sys, unittest
+import datetime, hashlib, json, pathlib, sys, unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import publish_indoor as p  # noqa: E402
@@ -17,6 +17,11 @@ class FakeR2:
     class exceptions: ClientError = Missing
     def __init__(self):
         self.objects, self.before_list, self.after_list, self.before_get, self.before_index_put, self.gets = {}, [], [], [], [], 0
+    clock = datetime.datetime.now(datetime.timezone.utc)
+    @property
+    def modified(self):
+        if not hasattr(self, "_modified"): self._modified = {}
+        return self._modified
     def etag(self, key): return hashlib.md5(self.objects[key]).hexdigest()
     def put(self, key, body): self.objects[key] = body
     def put_object(self, Bucket, Key, Body, IfMatch=None, IfNoneMatch=None, **_):
@@ -24,9 +29,11 @@ class FakeR2:
         if IfMatch is not None and (Key not in self.objects or f'"{self.etag(Key)}"' != IfMatch): raise Conflict()
         if IfNoneMatch == "*" and Key in self.objects: raise Conflict()
         self.objects[Key] = Body
+        self.modified[Key] = self.clock
+    def delete_object(self, Bucket, Key): self.objects.pop(Key, None)
     def head_object(self, Bucket, Key):
         if Key not in self.objects: raise Missing()
-        return {"ETag": f'"{self.etag(Key)}"'}
+        return {"ETag": f'"{self.etag(Key)}"', "LastModified": self.modified.get(Key, self.clock)}
     def get_object(self, Bucket, Key):
         self.gets += 1
         if self.before_get: self.before_get.pop(0)()
@@ -144,6 +151,59 @@ class WriteIndexTests(unittest.TestCase):
             return real_head(Bucket, Key)
         r2.head_object = head
         with self.assertRaises(Missing): p.write_index(r2, "b", {})
+
+    def cells_dir(self, cells):
+        import tempfile
+        d = tempfile.TemporaryDirectory(); self.addCleanup(d.cleanup)
+        for name, body in cells.items(): (pathlib.Path(d.name) / name).write_bytes(body)
+        old = p.SRC; p.SRC = pathlib.Path(d.name); self.addCleanup(lambda: setattr(p, "SRC", old))
+
+    def test_a_publish_runs_under_the_lock_and_releases_it(self):
+        r2 = FakeR2()
+        self.cells_dir({"indoor_1_1.json": cell([{"id": 1}]), "indoor_2_2.json": cell([])})
+        self.assertEqual(p.publish(r2, "b"), 2)
+        self.assertNotIn(p.LOCK, r2.objects, "released")
+        self.assertEqual(self.index(r2), {"1_1": True, "2_2": False})
+
+    def test_a_second_publish_cannot_mark_the_firsts_upload_empty(self):
+        # Sol's race: run A checks its empty cells, then run B uploads a filled copy of one of
+        # them before A writes the index. Under the lock, B can't start until A is done.
+        r2 = FakeR2()
+        r2.put(p.PREFIX + "indoor_1_1.json", cell([]))
+        self.cells_dir({"indoor_1_1.json": cell([])})
+        def other_run():
+            with self.assertRaises(SystemExit) as stop: p.acquire_lock(r2, "b")
+            self.assertIn("holds the lock", str(stop.exception))
+        r2.before_index_put = [other_run]
+        p.publish(r2, "b")
+        self.assertEqual(self.index(r2), {"1_1": False})
+        # Once A is done, B runs and lists its filled cell.
+        self.cells_dir({"indoor_1_1.json": cell([{"id": 1}])})
+        p.publish(r2, "b")
+        self.assertEqual(self.index(r2), {"1_1": True})
+
+    def test_a_stale_lock_is_taken_over_and_a_fresh_one_is_not(self):
+        r2 = FakeR2()
+        r2.put(p.LOCK, b'{"token":"dead"}')
+        later = FakeR2.clock + datetime.timedelta(seconds=p.LOCK_STALE + 1)
+        token = p.acquire_lock(r2, "b", now=later)
+        self.assertIn(token.encode(), r2.objects[p.LOCK])
+        with self.assertRaises(SystemExit): p.acquire_lock(r2, "b", now=FakeR2.clock)
+        p.release_lock(r2, "b", "someone-else")
+        self.assertIn(p.LOCK, r2.objects, "only the holder releases it")
+        p.release_lock(r2, "b", token)
+        self.assertNotIn(p.LOCK, r2.objects)
+
+    def test_each_file_is_read_once(self):
+        r2 = FakeR2()
+        self.cells_dir({"indoor_1_1.json": cell([{"id": 1}])})
+        reads = []
+        real = pathlib.Path.read_bytes
+        def counting(self_path): reads.append(self_path.name); return real(self_path)
+        pathlib.Path.read_bytes = counting
+        try: p.publish(r2, "b")
+        finally: pathlib.Path.read_bytes = real
+        self.assertEqual(reads, ["indoor_1_1.json"])
 
     def test_gives_up_when_the_index_keeps_changing(self):
         r2 = FakeR2()
