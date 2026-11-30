@@ -164,7 +164,9 @@ final class DirectionsViewModel {
             pickup: .currentLocation,
             dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress,
                                countryCode: Self.countryCode(of: destination) ?? rideCountryCode),
-            pickupCountry: !hasRidePickupFix ? .noFix
+            // No fix: only when location is off (denied, restricted) does the drop-off decide
+            // alone; otherwise one is on its way and Open waits for its country.
+            pickupCountry: !hasRidePickupFix ? (locationIsAvailable() ? .lookingUp : .noFix)
                 : ridePickupCountryAnswered && !ridePickupAnswerIsStale ? .known(ridePickupCountryCode) : .lookingUp
         )
     }
@@ -198,6 +200,24 @@ final class DirectionsViewModel {
         }
     }
     private var hasRidePickupFix = false
+    /// Whether the app may get a fix at all. Replaced in tests.
+    var locationIsAvailable: () -> Bool = {
+        let status = DirectionsViewModel.authorizationProbe.authorizationStatus
+        return status != .denied && status != .restricted
+    }
+    private static let authorizationProbe = CLLocationManager()
+    /// Back from the background: the last fix may be far behind the rider, so the pickup's
+    /// answer doesn't count until a fix arrives after returning.
+    @ObservationIgnored private var ridePickupAwaitsFreshFix = false {
+        didSet { updateRidePickupStaleness() }
+    }
+
+    /// Called when the app returns to the foreground.
+    func appDidBecomeActive() {
+        // (Not for an answer set up front by a UI test, which has no place to go stale from.)
+        if ridePickupCountryAnswered, ridePickupLookedUpAt != nil { ridePickupAwaitsFreshFix = true }
+        resolveRideCountryIfNeeded(networkIsBack: true)
+    }
     /// Where the pickup's country was last looked up. A fix this far from it asks again, keeping
     /// the old answer until the new one arrives.
     @ObservationIgnored private var ridePickupLookedUpAt: CLLocation? {
@@ -219,8 +239,8 @@ final class DirectionsViewModel {
     private var ridePickupAnswerIsStale = false
 
     private func updateRidePickupStaleness() {
-        var stale = false
-        if let fix = ridePickupLocation, let last = ridePickupLookedUpAt {
+        var stale = ridePickupAwaitsFreshFix
+        if !stale, let fix = ridePickupLocation, let last = ridePickupLookedUpAt {
             stale = fix.distance(from: last) > Self.ridePickupRefreshDistance
         }
         if stale != ridePickupAnswerIsStale { ridePickupAnswerIsStale = stale }
@@ -575,6 +595,7 @@ final class DirectionsViewModel {
         // the geocoder itself when it's the first or has moved on from the last one asked about,
         // so fixes arriving every second while offline don't each send a request (a failure is
         // retried on the next route, foreground or the delayed retry instead).
+        if ridePickupAwaitsFreshFix { ridePickupAwaitsFreshFix = false }
         ridePickupLocation = location
         // Only ever for the pickup: a drop-off lookup that failed waits for a route, the
         // foreground or its delayed retry, never for the next fix (which would be every second).
