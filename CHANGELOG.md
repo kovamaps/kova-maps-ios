@@ -5,7 +5,6 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
-- Fixed a crash when Kova was closed while still running in the background, such as swiping it away just after ending a drive, with or without CarPlay connected. It showed as a Mapbox crash right after End Route.
 - Transit trips: the Mapbox wordmark and (i) sit above the transit card instead of overlapping it (iPhone in landscape and the open Duo).
 - iPhone Duo, open: a fitted route is framed again when the docked place card's width is known or changes (first showing, fold, rotation), unless you've moved the map.
 - iPhone in landscape: You, Discover and Settings keep the system margins; only the open Duo on its side gets the readable middle column.
