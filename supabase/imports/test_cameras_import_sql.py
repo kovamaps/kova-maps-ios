@@ -188,7 +188,7 @@ class ImportSession(unittest.TestCase):
         self.assertEqual(self.live(), "dc_ddot:1")
 
     def importer(self, sql, token=None):
-        return ci.psql(sql, token or self.token)
+        return ci.psql(sql.replace(":'token'", ci.TOKEN), token or self.token)   # the tests' shorthand
 
     def seed(self, rows):
         """A first import of rows, approved as a whole (as every first import must be)."""
@@ -207,7 +207,7 @@ class ImportSession(unittest.TestCase):
         lines = [live[i] for i in removed]
         if rows:
             got = json.loads(self.importer(f"select kova_import.changes(:'token', '{source}', {ci._literal(list(rows))});"))
-            lines += [c["line"] for op in ("added", "changed", "renamed") for c in got[op]]
+            lines += [c["line"] for op in ("added", "changed", "renamed", "nudged") for c in got[op]]
         return ci.approval_digest(lines)
 
     def test_wrong_token_refused(self):
@@ -703,6 +703,15 @@ class ImportSession(unittest.TestCase):
         self.assertEqual(ci.upload(nudged), ("dc_ddot", 10))       # not counted: no approval needed
         with self.assertRaisesRegex(ci.ImportFailed, "this run's cameras have approval"):
             ci.upload([dict(r, lat=r["lat"] + 0.00002) for r in nudged], approved=self.approval([], nudged))
+
+    def test_preflight_sees_what_publish_would_refuse(self):
+        call = "select kova_import.preflight(:'token', '[]');"
+        ok = json.loads(self.importer(call))
+        self.assertEqual((ok["timeouts_ok"], ok["own_transaction"]), (True, True))
+        loose = json.loads(self.importer("set statement_timeout = 0;\n" + call))
+        self.assertFalse(loose["timeouts_ok"])
+        block = json.loads(self.importer("begin;\n" + call + "\ncommit;"))
+        self.assertFalse(block["own_transaction"])
 
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):

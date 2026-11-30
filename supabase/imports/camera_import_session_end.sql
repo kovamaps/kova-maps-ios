@@ -35,14 +35,23 @@ begin;
 drop schema if exists kova_import cascade;
 drop role if exists kova_camera_importer;
 commit;
--- 4. Anything of the role that still appeared (it can do nothing: its functions and grants are
--- gone) is ended too, and the script fails, to be run again.
-select count(*) = 0 as none_left from pg_stat_activity where usesysid = :importer_oid \gset
-select pg_terminate_backend(pid) from pg_stat_activity where usesysid = :importer_oid;
-\if :none_left
-\else
-  select 'an importer connection appeared after the drop; it was ended: run this again'::int;
-\endif
+-- 4. A connection of the role that still appeared (it can do nothing: its functions and grants
+-- are gone) is found by the oid captured at the start, ended, and waited for; the script fails if
+-- any is still there after 10 s. (psql does not substitute inside $$, so the oid goes by a setting.)
+select set_config('kova.importer_oid', :'importer_oid', false) is null as unset \gset kova_
+do $$ declare waited int := 0; importer oid := current_setting('kova.importer_oid')::oid; begin
+  if importer = 0 then return; end if;
+  loop
+    perform pg_stat_clear_snapshot();
+    exit when not exists (select 1 from pg_stat_activity where usesysid = importer);
+    if waited >= 100 then
+      raise exception 'a connection of the dropped importer role is still open 10 s after it was ended';
+    end if;
+    perform pg_terminate_backend(pid) from pg_stat_activity where usesysid = importer;
+    perform pg_sleep(0.1);
+    waited := waited + 1;
+  end loop;
+end $$;
 select count(*) from pg_roles where rolname = 'kova_camera_importer'
 union all select count(*) from pg_namespace where nspname = 'kova_import';
 select not exists (select 1 from pg_roles where rolname = 'kova_camera_importer')

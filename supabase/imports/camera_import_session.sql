@@ -27,6 +27,11 @@
 -- works; on Supabase, postgres is not one, and it needs membership in pg_signal_backend
 -- (Supabase grants it by default; check with: select pg_has_role('pg_signal_backend', 'member')).
 --
+-- KOVA_IMPORT_DSN must reach Postgres directly or through Supabase's session-mode pooler (port
+-- 5432), not the transaction-mode pooler (6543): the token is a session setting, and publish
+-- needs its statement to be its own transaction under the role's timeouts. --plan's preflight
+-- checks both over the same path.
+--
 -- Nothing is reachable from PostgREST: the schema is not exposed, and every grant is revoked from
 -- public, anon and authenticated before the transaction ends. The tests in
 -- test_cameras_import_sql.py run this file against a throwaway local Postgres.
@@ -222,7 +227,7 @@ set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 $$;
 
 -- p_rows (a batch of a planned import) as kova_import.row_changes sees them: {added, changed,
--- renamed: [{id, why, line}]}. Refuses a batch repeating an id, or an id live under another
+-- renamed, nudged: [{id, why, line}]}. Refuses a batch repeating an id, or an id live under another
 -- source (the key is global; publish would fail on it). Reads; writes nothing.
 create function kova_import.changes(p_token text, p_source text, p_rows jsonb) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
@@ -249,10 +254,21 @@ begin
     from kova_import.row_changes(p_source, p_rows) x);
 end $$;
 
--- What --plan checks before an upload spends the session: the isolation level publish will see,
+-- What --plan checks before an upload spends the session, over the same connection path: the
+-- isolation level, timeouts and own-transaction condition publish will see,
 -- that this login may stage and publish, and the digest the database computes for p_lines (the
 -- approval lines the importer got from live_rows and changes; it compares it with its own).
 -- Reads nothing but the catalog.
+-- Whether this session runs under the role's timeouts (statement 240 s, idle in transaction 60 s),
+-- neither turned off nor loosened; publish requires it.
+create function kova_import.timeouts_ok() returns boolean language sql stable
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
+  select current_setting('statement_timeout') not in ('0', '')
+     and current_setting('statement_timeout')::interval <= interval '240 s'
+     and current_setting('idle_in_transaction_session_timeout') not in ('0', '')
+     and current_setting('idle_in_transaction_session_timeout')::interval <= interval '60 s'
+$$;
+
 create function kova_import.preflight(p_token text, p_lines jsonb)
 returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
@@ -260,6 +276,8 @@ begin
   perform kova_import.check_token(p_token);
   return json_build_object(
     'isolation', current_setting('transaction_isolation'),
+    'timeouts_ok', kova_import.timeouts_ok(),
+    'own_transaction', transaction_timestamp() = statement_timestamp(),   -- as publish requires
     'can_stage', has_function_privilege(session_user,
                    'kova_import.stage(text, uuid, text, timestamptz, jsonb)', 'execute'),
     'can_publish', has_function_privilege(session_user,
@@ -369,9 +387,7 @@ begin
   if transaction_timestamp() <> statement_timestamp() then
     raise exception 'publish runs only as a statement of its own, not inside a transaction block';
   end if;
-  if current_setting('statement_timeout') in ('0', '') or current_setting('statement_timeout')::interval > interval '240 s'
-     or current_setting('idle_in_transaction_session_timeout') in ('0', '')
-     or current_setting('idle_in_transaction_session_timeout')::interval > interval '60 s' then
+  if not kova_import.timeouts_ok() then
     raise exception 'publish runs only under the role''s timeouts (statement 240 s, idle in transaction 60 s)';
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));

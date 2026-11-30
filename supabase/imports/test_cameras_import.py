@@ -226,7 +226,7 @@ class Kml(unittest.TestCase):
         self.assertEqual([(r["id"], r["travel_bearing"]) for r in rows],
                          [("de_deldot:12:NB", 0), ("de_deldot:12:SB", 180)])
         self.assertEqual(rows[0]["name"], "Route 13 & Route 72")
-        self.assertEqual(ci.UNPLACED["de_deldot"], {"de_deldot:line:all"})
+        self.assertEqual(ci.UNPLACED["de_deldot"], {"de_deldot:line:*"})
 
     def test_deldot_approaches(self):
         desc = list(ci.kml_points(KML))[0][1]
@@ -351,11 +351,12 @@ def server(live=(), publish=None, log=None):
             return json.dumps({"snapshot": SNAPSHOT, "cameras": [{"id": i, "line": f"-{i}"} for i in sorted(rows)]})
         if "preflight" in sql:
             lines = json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2))
-            return json.dumps({"isolation": "read committed", "can_stage": True, "can_publish": True,
+            return json.dumps({"isolation": "read committed", "timeouts_ok": True, "own_transaction": True,
+                               "can_stage": True, "can_publish": True,
                                "digest": ci.approval_digest(lines)})
         if "stage" in sql:
             return str(sql.count('"id"'))
-        return str(publish if publish is not None else int(re.search(r"publish\(:'token', '[^']+', '[^']+', (\d+),", sql).group(1)))
+        return str(publish if publish is not None else int(re.search(r"publish\(current_setting\('kova.token'\), '[^']+', '[^']+', (\d+),", sql).group(1)))
     return run
 
 
@@ -408,11 +409,11 @@ class Publishing(unittest.TestCase):
     def test_plan_fails_on_a_bad_preflight(self):
         def run(sql, token):
             if "preflight" in sql:
-                return json.dumps({"isolation": "repeatable read", "can_stage": True, "can_publish": False,
-                                   "digest": "000000000000"})
+                return json.dumps({"isolation": "repeatable read", "timeouts_ok": False, "own_transaction": False,
+                                   "can_stage": True, "can_publish": False, "digest": "000000000000"})
             return server()(sql, token)
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            with self.assertRaisesRegex(ci.ImportFailed, "repeatable read.*may not publish.*digest"):
+            with self.assertRaisesRegex(ci.ImportFailed, "repeatable read.*timeouts.*transaction block.*may not publish.*digest"):
                 ci.upload([row(1, 38.9, -77.0)], plan=True, run=run)
 
     def test_swapped_ids_need_approval_though_the_count_holds(self):
@@ -575,6 +576,56 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(ci.UNPLACED, {}, clear=True):
             ci.in_bounds("dc_ddot", [row(1, 38.9, -77.0), row(2, 38.9, 77.0)])
             self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc_ddot:2"})
+
+    def test_a_row_of_an_unknown_kind_code_counts_as_unplaced(self):
+        feats = [{"attributes": {"OBJECTID": i, "T": t}, "geometry": {"x": -77.0, "y": 38.9 + i * 0.001}}
+                 for i, t in ((1, "S"), (2, "Bus Lane"), (3, "Skip"))]
+        src = ci.layer("dc_ddot", "u", ci.mapped("dc_ddot", "T", {"S": "speed", "Skip": None}), lambda a: "x")
+        with mock.patch.object(ci, "arcgis", return_value=ci.Features(feats, "OBJECTID")), \
+                mock.patch("sys.stderr", io.StringIO()), mock.patch.dict(ci.UNPLACED, {}, clear=True):
+            self.assertEqual([r["id"] for r in src()], ["dc_ddot:1"])
+            self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc_ddot:2"})   # not 3: mapped to None on purpose
+
+    def test_the_token_is_named_in_the_templates_and_rows_are_sent_as_they_are(self):
+        log, name = [], "a :'token' b"
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            ci.upload([dict(row(1, 38.9, -77.0), name=name)], approved=first([row(1, 38.9, -77.0)]),
+                      run=server(log=log))
+        calls = [c for c in log if "kova_import." in c]
+        self.assertTrue(calls and all(f"({ci.TOKEN}, " in c for c in calls))
+        self.assertTrue(any(json.dumps(name) in c for c in calls))     # the row's text untouched
+        captured = {}
+        sql = "select 'a :''token'' b';"
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@127.0.0.1/db"}), \
+                mock.patch.object(ci, "psql_binary", return_value="psql"), \
+                mock.patch("subprocess.run", side_effect=lambda *a, **k: captured.update(k) or
+                           mock.Mock(returncode=0, stdout="1\n", stderr="")):
+            ci.psql(sql, "t" * 20)
+        self.assertTrue(captured["input"].endswith(sql))                 # psql() rewrites nothing
+
+    def test_the_transaction_pooler_is_refused(self):
+        for dsn in ("postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:6543/postgres",
+                    "postgresql://u:p@db.example.com:6543/postgres"):
+            with self.assertRaisesRegex(ci.ImportFailed, "transaction-mode pooler"):
+                ci.dsn_env(dsn)
+        env = ci.dsn_env("postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslrootcert=ca.crt")
+        self.assertEqual(env["PGPORT"], "5432")
+
+    def test_speed_limits_out_of_range_are_unknown(self):
+        feats = [{"attributes": {"OBJECTID": i, "L": v}, "geometry": {"x": -77.0, "y": 38.9 + i * 0.001}}
+                 for i, v in ((1, "25"), (2, "1e20"), (3, "inf"), (4, "-5"))]
+        src = ci.layer("dc_ddot", "u", "speed", lambda a: "x", mph=lambda a: a["L"])
+        with mock.patch.object(ci, "arcgis", return_value=ci.Features(feats, "OBJECTID")):
+            self.assertEqual([r["mph"] for r in src()], [25, None, None, None])
+        self.assertIsNone(ci.dc_limit("99999999999999999999"))
+
+    def test_a_deldot_site_without_a_point_covers_every_live_approach(self):
+        kml = KML.replace(b"<Point><coordinates>-75.6,39.6,0</coordinates></Point>", b"")
+        with mock.patch.object(ci, "kml_placemarks", return_value=list(ci.kml_points(kml))):
+            self.assertEqual(list(ci.deldot()), [])
+        self.assertTrue(ci.is_unplaced("de_deldot", "de_deldot:12:NB"))
+        self.assertTrue(ci.is_unplaced("de_deldot", "de_deldot:12:WB"))   # whatever the text lists now
+        self.assertFalse(ci.is_unplaced("de_deldot", "de_deldot:120:NB"))
 
     def test_upload_refuses_a_short_publish(self):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
@@ -816,7 +867,7 @@ class Secrets(unittest.TestCase):
         def fake(args, **kw):
             seen.update(args=args, env=kw["env"], input=kw["input"])
             return mock.Mock(returncode=0, stdout="7\n", stderr="")
-        dsn = ("postgresql://kova_camera_importer.ref:s3cr%40t@pooler.example:6543/postgres"
+        dsn = ("postgresql://kova_camera_importer.ref:s3cr%40t@pooler.example:5432/postgres"
                "?sslmode=verify-full&sslrootcert=/ca.pem")
         token = "tok_" + "a" * 40
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": dsn}), mock.patch("subprocess.run", side_effect=fake), \
@@ -950,10 +1001,10 @@ class Round3(unittest.TestCase):
                          "Northbound S. Dale Mabry Highway at W. Kennedy Boulevard")
 
     def test_dsn_parameters(self):
-        env = ci.dsn_env("postgresql://u:p@db.example:6543/postgres?sslmode=verify-full&sslrootcert=/ca.pem")
+        env = ci.dsn_env("postgresql://u:p@db.example:5432/postgres?sslmode=verify-full&sslrootcert=/ca.pem")
         self.assertEqual((env["PGSSLMODE"], env["PGSSLROOTCERT"]), ("verify-full", "/ca.pem"))
         with self.assertRaisesRegex(ci.ImportFailed, "sslmode=verify-ca"):  # no host name check
-            ci.dsn_env("postgresql://u:p@db.example:6543/postgres?sslmode=verify-ca&sslrootcert=/ca.pem")
+            ci.dsn_env("postgresql://u:p@db.example:5432/postgres?sslmode=verify-ca&sslrootcert=/ca.pem")
         with self.assertRaisesRegex(ci.ImportFailed, "sslrootcert"):        # verify-full needs the CA
             ci.dsn_env("postgresql://u:p@db.example/postgres")
         for weak in ("require", "prefer", "disable"):

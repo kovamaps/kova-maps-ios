@@ -93,7 +93,7 @@ def dc():
 def dc_limit(value):
     """DC's SPEED_LIMIT as an int, or None when it is empty or not a number ("25 MPH" gives 25)."""
     m = re.fullmatch(r"\s*(\d+)(?:\.0+)?\s*(?:mph)?\s*", str(value or ""), re.I)
-    return int(m.group(1)) or None if m else None
+    return int(m.group(1)) if m and 0 < int(m.group(1)) <= 200 else None
 
 
 # DEVICE_MOBILITY is "Fixed" for 50 live speed cameras, "Portable" for 22 and blank for 131, and
@@ -201,10 +201,12 @@ def mapped(source, field, table):
 
     def kind(a):
         code = a.get(field)
-        if code not in table and code not in unknown:
+        kind.unknown = code not in table      # a code mapped to None on purpose is not unknown
+        if kind.unknown and code not in unknown:
             unknown.add(code)
             print(f"  {source}: unknown {field} {code!r}, left out", file=sys.stderr)
         return table.get(code)
+    kind.unknown = False
     return kind
 
 
@@ -246,16 +248,19 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
                 held[held_key(a)] += 1
                 continue
             k = kind(a) if callable(kind) else kind
+            ident = a.get(oid) if oid else a.get("OBJECTID", a.get("FID", a.get("ObjectId")))
+            if ident is None:
+                ident = f"{round(g['y'], 5)},{round(g['x'], 5)}"
             if not k:                    # before keep: a row of a kind left out is never checked
+                if getattr(kind, "unknown", False):   # still listed, under a code we do not know
+                    UNPLACED[source].add(f"{source}:{ident}")
                 continue
             if not keep(a):
                 continue
             limit = mph(a) if mph else None
-            ident = a.get(oid) if oid else a.get("OBJECTID", a.get("FID", a.get("ObjectId")))
-            if ident is None:
-                ident = f"{round(g['y'], 5)},{round(g['x'], 5)}"
             try:
-                limit = int(float(limit)) if limit not in (None, "") else None
+                limit = float(limit) if limit not in (None, "") else None
+                limit = int(limit) if limit is not None and 0 < limit <= 200 else None   # "1e20": unknown
             except (ValueError, OverflowError):      # "abc", or "inf" 
                 limit = None
             yield {"id": f"{source}:{ident}", "source": source,
@@ -640,8 +645,8 @@ def deldot():
     for name, desc, lat, lon in kml_placemarks(url):
         place, bounds = deldot_approaches(desc)
         for b in bounds or [None]:
-            if lat is None:
-                UNPLACED["de_deldot"].add(f"de_deldot:{name.split('_')[0]}:{b or 'all'}")
+            if lat is None:                   # every live approach of the site, whatever the text says
+                UNPLACED["de_deldot"].add(f"de_deldot:{name.split('_')[0]}:*")
                 continue
             yield {"id": f"de_deldot:{name.split('_')[0]}:{b or 'all'}", "source": "de_deldot",
                    "kind": "red_light", "lat": lat, "lon": lon,
@@ -1276,6 +1281,11 @@ def dsn_env(dsn):
         if k not in DSN_PARAMS:
             raise ImportFailed(f"KOVA_IMPORT_DSN: parameter {k!r} is not supported here")
         env[DSN_PARAMS[k]] = v
+    if env["PGPORT"] == "6543" or "pooler" in u.hostname and env["PGPORT"] != "5432":
+        # Transaction pooling may run each statement on another backend: the token, a session
+        # setting, would not reach the call, and publish must be its own transaction.
+        raise ImportFailed("KOVA_IMPORT_DSN: use a direct connection or the session-mode pooler (port "
+                           "5432), not the transaction-mode pooler (6543)")
     if u.hostname not in ("localhost", "127.0.0.1", "::1"):
         # A remote server must prove who it is: verify-full with the provider's CA (Supabase:
         # Project Settings > Database > SSL certificate, saved and named by sslrootcert).
@@ -1307,6 +1317,9 @@ def psql_binary():
     return found if isinstance(found, str) else found[0]
 
 
+TOKEN = "current_setting('kova.token')"   # how every call names the token psql() set for its session
+
+
 def psql(sql, token):
     """Runs SQL as the temporary importer role (KOVA_IMPORT_DSN) and returns the last output line.
     The connection goes in libpq's environment and the token in a psql variable set on stdin, so
@@ -1320,7 +1333,7 @@ def psql(sql, token):
     # there (current_setting), so the long-running statements that pg_stat_activity shows to other
     # sessions of the role, and that a refusal may log, never carry it.
     script = (f"\\set token '{token}'\nselect set_config('kova.token', :'token', false) is null as unset \\gset kova_\n"
-              + sql.replace(":'token'", "current_setting('kova.token')"))
+              + sql)
     try:
         out = subprocess.run([psql_binary(), "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"], input=script,
                              capture_output=True, text=True, timeout=300, env=env)
@@ -1359,6 +1372,13 @@ def removal_refused(live, affected):
     """Whether a run removes, materially changes, adds and renames more than 10% of a source's live
     rows together, which needs those cameras approved (a first import, with none live, always does)."""
     return affected > live * 0.1
+
+
+def is_unplaced(source, ident):
+    """Whether a live id is one the publisher still lists without a usable point: listed exactly,
+    or under a listed prefix ending in ":*" (a DelDOT site whose approaches cannot be read)."""
+    marks = UNPLACED.get(source, set())
+    return ident in marks or any(m.endswith(":*") and ident.startswith(m[:-1]) for m in marks)
 
 
 def server_clock(call):
@@ -1408,13 +1428,13 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                     raise
                 time.sleep(2 * (i + 1))
 
-    got = json.loads(retried(f"select kova_import.live_rows(:'token', '{source}');"))
+    got = json.loads(retried(f"select kova_import.live_rows({TOKEN}, '{source}');"))
     snapshot, live = got["snapshot"], {r["id"]: r["line"] for r in got["cameras"]}
     new = {r["id"] for r in rows}
     removed = sorted(live.keys() - new, key=str.encode)
     seen = {"added": [], "changed": [], "renamed": [], "nudged": []}
     for i in range(0, len(rows), 500):
-        got = json.loads(retried(f"select kova_import.changes(:'token', '{source}', {_literal(rows[i:i + 500])});"))
+        got = json.loads(retried(f"select kova_import.changes({TOKEN}, '{source}', {_literal(rows[i:i + 500])});"))
         for op in seen:
             seen[op] += got[op]
     added, changed, renamed, nudged = (sorted(seen[op], key=lambda c: c["id"].encode())
@@ -1423,7 +1443,7 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     digest = approval_digest(lines)
     print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed, "
           f"{len(changed)} changed, {len(renamed)} renamed, {len(nudged)} nudged (approval {digest})", file=sys.stderr)
-    unplaced = sorted(set(removed) & UNPLACED.get(source, set()), key=str.encode)
+    unplaced = [i for i in removed if is_unplaced(source, i)]
     for i in removed:
         print(f"    removed {live[i]}" + (" (listed by the publisher without a point)" if i in unplaced else ""),
               file=sys.stderr)
@@ -1438,17 +1458,20 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     if approved is not None and approved != digest:
         raise ImportFailed(f"{source}: --allow-removed={approved}, but this run's cameras have approval {digest}")
     if plan:
-        check = json.loads(retried(f"select kova_import.preflight(:'token', {_literal(lines)});"))
+        check = json.loads(retried(f"select kova_import.preflight({TOKEN}, {_literal(lines)});"))
         problems = [p for p, bad in (
             (f"publish would run at {check.get('isolation')}, not read committed",
              check.get("isolation") != "read committed"),
+            ("publish would run without the role's timeouts (a pooler or options?)", not check.get("timeouts_ok")),
+            ("publish would run inside a transaction block (a pooler?)", not check.get("own_transaction")),
             ("this login may not stage", not check.get("can_stage")),
             ("this login may not publish", not check.get("can_publish")),
             (f"the database's approval digest {check.get('digest')} is not {digest}", check.get("digest") != digest),
         ) if bad]
         if problems:
             raise ImportFailed(f"{source}: preflight: " + "; ".join(problems))
-        print(f"  {source}: preflight ok (read committed, may stage and publish, digests agree)", file=sys.stderr)
+        print(f"  {source}: preflight ok (read committed, own transaction, timeouts, may stage and publish, "
+              f"digests agree)", file=sys.stderr)
         if big and approved is None:
             print(f"  {source}: removes, changes, adds and renames more than 10%: check the lists, then upload with "
                   f"--allow-removed={digest}", file=sys.stderr)
@@ -1460,8 +1483,8 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     imp = uuid.uuid4()
     at = (fetched_at or server_clock(retried)).isoformat()
     for i in range(0, len(rows), 500):
-        retried(f"select kova_import.stage(:'token', '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
-    call = (f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, {_literal(removed)}, "
+        retried(f"select kova_import.stage({TOKEN}, '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
+    call = (f"select kova_import.publish({TOKEN}, '{imp}', '{source}', {len(rows)}, {_literal(removed)}, "
             f"{repr(approved) if approved else 'null'}, {_literal(changed)}, '{snapshot}', {_literal(unplaced)});")
     try:
         total = int(retried(call))
