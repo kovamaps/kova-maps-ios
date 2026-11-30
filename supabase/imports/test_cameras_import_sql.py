@@ -668,11 +668,16 @@ class ImportSession(unittest.TestCase):
     def test_the_token_is_not_in_the_query_text_other_sessions_see(self):
         import threading
         import time
-        t = threading.Thread(target=lambda: self.importer("select kova_import.live_rows(:'token', 'dc_ddot'), pg_sleep(1.5);"))
+        t = threading.Thread(target=lambda: self.importer("select kova_import.live_rows(:'token', 'dc_ddot'), pg_sleep(5);"))
         t.start()
-        time.sleep(0.8)
-        seen = self.admin("select string_agg(query, ' | ') from pg_stat_activity where usename = 'kova_camera_importer'").stdout
-        t.join(10)
+        seen = ""
+        for _ in range(40):              # poll: a loaded machine can take seconds to connect
+            seen = self.admin("select coalesce(string_agg(query, ' | '), '') from pg_stat_activity "
+                              "where usename = 'kova_camera_importer' and query like '%pg_sleep%'").stdout.strip()
+            if seen:
+                break
+            time.sleep(0.1)
+        t.join(30)
         self.assertIn("current_setting('kova.token')", seen)
         self.assertNotIn(self.token, seen)
 

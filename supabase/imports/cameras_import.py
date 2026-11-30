@@ -10,8 +10,8 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
   (camera_import_session.sql); --plan reads the live rows and prints each camera an upload would
   add, remove, change materially (a kept id moved over 10 m, turned over 10 degrees, of another
   kind or limit), rename or nudge (move or turn below those thresholds), with its values, under a
-  digest of all of them, and runs the
-  database's preflight, sending nothing. A run whose added, removed, changed and renamed cameras
+  digest of all of them, and runs the database's preflight (read-only calls; nothing is staged
+  or published). A run whose added, removed, changed and renamed cameras
   together exceed 10% of a source's live rows (any at all on a source's first import), or that
   removes a camera the publisher still lists without a point, is refused unless
   --allow-removed=DIGEST names exactly those cameras with exactly those values (the flag's name
@@ -256,7 +256,7 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
                 ident = f"{round(g['y'], 5)},{round(g['x'], 5)}"
             try:
                 limit = int(float(limit)) if limit not in (None, "") else None
-            except ValueError:
+            except (ValueError, OverflowError):      # "abc", or "inf" 
                 limit = None
             yield {"id": f"{source}:{ident}", "source": source,
                    "kind": k, "lat": round(g["y"], 6), "lon": round(g["x"], 6),
@@ -1556,7 +1556,7 @@ def main(argv):
           + (f", {len(SKIPPED[key])} listed entries not placed" if SKIPPED.get(key) else ""), file=sys.stderr)
     if sending:
         source, n = upload(rows, approved, fetched_at, plan="--plan" in argv)
-        print(f"planned {source}, nothing sent" if "--plan" in argv else f"uploaded {source} {n}", file=sys.stderr)
+        print(f"planned {source}, nothing staged or published" if "--plan" in argv else f"uploaded {source} {n}", file=sys.stderr)
     else:
         json.dump(rows, sys.stdout, indent=1)
 

@@ -12,9 +12,12 @@
 --                 stops then, and check_token refuses every call after it, also on a connection
 --                 opened before it.
 --
--- The token travels as a literal in each kova_import call, so a refused call (shrink, stale,
--- count) may write it to the server log. It is worthless without the login, and both end with
--- the session; KOVA_IMPORT_DSN must use sslmode=verify-full with Supabase's CA for a remote host.
+-- The token reaches the server once per importer connection, in a short set_config statement
+-- (cameras_import.psql); every kova_import call reads it with current_setting, so the calls,
+-- refused ones included, never carry it. That one statement can still show in pg_stat_activity
+-- (to the role and to pg_read_all_stats members) while it runs, or in a log with
+-- log_statement = all. The token is worthless without the login, and both end with the session;
+-- KOVA_IMPORT_DSN must use sslmode=verify-full with Supabase's CA for a remote host.
 --   { printf "\\set token_sha256 '%s'\n\\set verifier '%s'\n\\set valid_until '%s'\n" \
 --       "$SHA" "$VERIFIER" "$UNTIL"
 --     cat camera_import_session.sql; } | psql -X -v ON_ERROR_STOP=1
@@ -83,7 +86,7 @@ revoke all on all tables in schema kova_import from public, anon, authenticated,
 -- VALID UNTIL only stops new logins, so the deadline is checked here too, on the clock (not the
 -- transaction's start), for a connection held open across it.
 create function kova_import.check_token(p_token text) returns void language plpgsql
-set search_path = pg_catalog, pg_temp as $$
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 declare s kova_import.session;
 begin
   select * into s from kova_import.session
@@ -100,7 +103,7 @@ end $$;
 -- rows: --plan would report every camera as added and publish would find nothing to guard. On
 -- Supabase the owner (postgres) has BYPASSRLS; this refuses to run where it does not.
 create function kova_import.check_owner() returns void language plpgsql
-set search_path = pg_catalog, pg_temp as $$
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 begin
   if row_security_active('public.enforcement_cameras') then
     raise exception 'refused: row security applies to % on enforcement_cameras, so it would see no rows',
@@ -114,7 +117,7 @@ end $$;
 -- publish applies the same function under its lock, so the importer and the server cannot
 -- disagree at a threshold. A new name alone is not material (--plan lists it).
 create function kova_import.change_reason(c public.enforcement_cameras, r jsonb) returns text
-language sql immutable set search_path = pg_catalog, pg_temp as $$
+language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select case
     when c.kind is distinct from r->>'kind' then c.kind || ' -> ' || coalesce(r->>'kind', 'none')
     when c.mph is distinct from (r->>'mph')::int
@@ -137,37 +140,37 @@ $$;
 -- it cannot split the line).
 -- Approval lines are built only here, so the importer never formats them.
 create function kova_import.row_text(p_kind text, p_lat float8, p_lon float8, p_bearing float8, p_mph int,
-  p_name text) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
+  p_name text) returns text language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select coalesce(p_kind, 'none') || ' ' || p_lat::text || ',' || p_lon::text
       || ' dir ' || coalesce(p_bearing::text, 'none')
       || ' limit ' || coalesce(p_mph::text, 'none') || ' ' || coalesce(to_json(p_name)::text, 'null')
 $$;
 create function kova_import.row_text(c public.enforcement_cameras) returns text
-language sql immutable set search_path = pg_catalog, pg_temp as $$
+language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select kova_import.row_text(c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name)
 $$;
 create function kova_import.row_text(r jsonb) returns text
-language sql immutable set search_path = pg_catalog, pg_temp as $$
+language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select kova_import.row_text(r->>'kind', (r->>'lat')::float8, (r->>'lon')::float8,
                               (r->>'travel_bearing')::float8, (r->>'mph')::int, r->>'name')
 $$;
 -- The line an approval binds for a removed camera ("-id values") and a changed one
 -- ("~id values before -> values after").
 create function kova_import.removed_line(c public.enforcement_cameras) returns text
-language sql immutable set search_path = pg_catalog, pg_temp as $$
+language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select '-' || c.id || ' ' || kova_import.row_text(c)
 $$;
 create function kova_import.changed_line(c public.enforcement_cameras, r jsonb) returns text
-language sql immutable set search_path = pg_catalog, pg_temp as $$
+language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select '~' || c.id || ' ' || kova_import.row_text(c) || ' -> ' || kova_import.row_text(r)
 $$;
 
--- The digest an approval names: its lines (added, removed, changed and renamed cameras with their
+-- The digest an approval names: its lines (added, removed, changed, renamed and nudged cameras with their
 -- values) sorted
 -- by bytes (collate "C", as the importer sorts), joined by newlines; the first 20 hex (80 bits) of their
 -- sha256 (cameras_import.approval_digest).
 create function kova_import.digest(p_lines text[]) returns text
-language sql immutable set search_path = pg_catalog, pg_temp as $$
+language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select left(encode(sha256(convert_to(coalesce(string_agg(x, E'\n' order by x collate "C"), ''), 'UTF8')),
               'hex'), 20)
   from unnest(p_lines) x
@@ -177,7 +180,7 @@ $$;
 -- refuses unless it is what the importer read, so no edit made since (however small, to any
 -- camera of the source) is overwritten unseen.
 create function kova_import.snapshot(p_source text) returns text language sql stable
-set search_path = pg_catalog, pg_temp as $$
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select encode(sha256(convert_to(coalesce(string_agg(
     jsonb_build_array(c.id, c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name)::text, E'\n'
     order by c.id collate "C"), ''), 'UTF8')), 'hex')                  -- all 64 hex: no one types it
@@ -187,7 +190,7 @@ $$;
 -- The source's live cameras, read once: {snapshot, cameras: [{id, line}]}, line being the
 -- approval line if the camera were removed.
 create function kova_import.live_rows(p_token text, p_source text) returns json language plpgsql
-security definer set search_path = pg_catalog, pg_temp as $$
+security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 begin
   perform kova_import.check_token(p_token);
   perform kova_import.check_owner();
@@ -205,7 +208,7 @@ end $$;
 -- are left out.
 create function kova_import.row_changes(p_source text, p_rows jsonb)
 returns table (op text, id text, why text, line text) language sql stable
-set search_path = pg_catalog, pg_temp as $$
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select case when c.id is null then 'added' when w.why is not null then 'changed'
               when c.name is distinct from r->>'name' then 'renamed' else 'nudged' end,
          r->>'id', w.why,
@@ -222,7 +225,7 @@ $$;
 -- renamed: [{id, why, line}]}. Refuses a batch repeating an id, or an id live under another
 -- source (the key is global; publish would fail on it). Reads; writes nothing.
 create function kova_import.changes(p_token text, p_source text, p_rows jsonb) returns json language plpgsql
-security definer set search_path = pg_catalog, pg_temp as $$
+security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 declare clash text;
 begin
   perform kova_import.check_token(p_token);
@@ -252,7 +255,7 @@ end $$;
 -- Reads nothing but the catalog.
 create function kova_import.preflight(p_token text, p_lines jsonb)
 returns json language plpgsql
-security definer set search_path = pg_catalog, pg_temp as $$
+security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 begin
   perform kova_import.check_token(p_token);
   return json_build_object(
@@ -269,7 +272,7 @@ end $$;
 -- the same id with other content, and a batch for an import already published.
 create function kova_import.stage(p_token text, p_import uuid, p_source text, p_fetched_at timestamptz,
   p_rows jsonb)
-returns int language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+returns int language plpgsql security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 declare owner kova_import.camera_import;
 begin
   perform kova_import.check_token(p_token);
@@ -347,7 +350,7 @@ end $$;
 -- count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
   p_removed jsonb, p_approved text, p_changed jsonb, p_seen text, p_unplaced jsonb default '[]') returns int language plpgsql security definer
-set search_path = pg_catalog, pg_temp as $$
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 declare n int; k int; live int; adding int; renaming int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
@@ -459,7 +462,7 @@ end $$;
 -- The deadline, again at commit: deferred, so it runs as the publishing transaction commits (see
 -- publish for what SET CONSTRAINTS ... IMMEDIATE allows).
 create function kova_import.check_deadline() returns trigger language plpgsql
-security definer set search_path = pg_catalog, pg_temp as $$
+security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 begin
   if clock_timestamp() >= (select valid_until from kova_import.session) then
     raise exception 'refused: the session ended before the publish could commit';

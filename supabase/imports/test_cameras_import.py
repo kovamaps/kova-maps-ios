@@ -630,12 +630,14 @@ class Layer(unittest.TestCase):
     def test_rows_from_features(self):
         feats = [{"attributes": {"OBJECTID": 7, "Loc": "NB 45TH ST NE", "Lim": "25.0"}, "geometry": {"x": -122.3, "y": 47.6}},
                  {"attributes": {"OBJECTID": 8, "Loc": "x", "Lim": None}, "geometry": {}},
-                 {"attributes": {"OBJECTID": 9, "Loc": "SB Main", "Lim": "abc"}, "geometry": {"x": -122.31, "y": 47.61}}]
+                 {"attributes": {"OBJECTID": 9, "Loc": "SB Main", "Lim": "abc"}, "geometry": {"x": -122.31, "y": 47.61}},
+                 {"attributes": {"OBJECTID": 10, "Loc": "EB Pine", "Lim": "inf"}, "geometry": {"x": -122.32, "y": 47.62}}]
         with mock.patch.object(ci, "arcgis", return_value=feats):
             rows = list(ci.layer("wa_seattle", "u", "speed", lambda a: a["Loc"], texts=("Loc",),
                                  mph=lambda a: a["Lim"])())
         self.assertEqual([(r["id"], r["travel_bearing"], r["mph"], r["name"]) for r in rows],
-                         [("wa_seattle:7", 0, 25, "NB 45th St NE"), ("wa_seattle:9", 180, None, "SB Main")])
+                         [("wa_seattle:7", 0, 25, "NB 45th St NE"), ("wa_seattle:9", 180, None, "SB Main"),
+                          ("wa_seattle:10", 90, None, "EB Pine")])
 
     def test_seattle_block_the_box_left_out_quietly(self):
         feats = [{"attributes": {"OBJECTID": 1, "Camera_Type": "Block-the-Box", "SPD_Camera_Name": "3rd Ave & Pine St",
