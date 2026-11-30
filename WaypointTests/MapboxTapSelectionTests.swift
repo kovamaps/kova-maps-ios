@@ -43,6 +43,14 @@ final class MapboxTapSelectionTests: XCTestCase {
         XCTAssertNil(MapboxTapSelection.venueItem(properties: ["role": .string("slab")], geometry: square))
     }
 
+    /// A loaded list blocks a building or venue only right at one of its pins, not everywhere.
+    func testOnlyANearMissOnAResultPinBlocksATap() {
+        let pins = [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 500)]
+        XCTAssertTrue(MapboxTapSelection.isNearPin(CGPoint(x: 110, y: 112), pins: pins))
+        XCTAssertFalse(MapboxTapSelection.isNearPin(CGPoint(x: 200, y: 300), pins: pins))
+        XCTAssertFalse(MapboxTapSelection.isNearPin(CGPoint(x: 110, y: 112), pins: []))
+    }
+
     /// A tap doesn't cancel the building lookup its own handler just started; moving the map does.
     func testOnlyGesturesThatMoveTheMapOutdateABuildingLookup() {
         XCTAssertFalse(MapboxTapSelection.movesMap(.singleTap))

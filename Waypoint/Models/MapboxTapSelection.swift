@@ -22,6 +22,16 @@ enum MapboxTapSelection {
     /// on a store beside a mall doesn't swap its card for the mall's.
     static func venueOpens(hasOpenCard: Bool) -> Bool { !hasOpenCard }
 
+    /// How near a result pin, in points, a tap counts as meant for it: about a pin's width.
+    static let pinSlack: CGFloat = 28
+
+    /// Whether a tap at `tap` (screen points) is a near-miss on one of the result pins at `pins`:
+    /// then the building or venue under it doesn't open, and the search stays up. Elsewhere on the
+    /// map, a list being loaded doesn't stop a building or venue opening.
+    static func isNearPin(_ tap: CGPoint, pins: [CGPoint]) -> Bool {
+        pins.contains { hypot($0.x - tap.x, $0.y - tap.y) <= pinSlack }
+    }
+
     /// A landmark icon (a library, a tower): its name, where it stands.
     static func landmarkItem(name: String?, shortName: String?, geometry: Geometry) -> MKMapItem? {
         guard let title = [name, shortName].lazy.compactMap(trimmed).first,

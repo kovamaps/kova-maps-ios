@@ -185,6 +185,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var venueAt: (CLLocationCoordinate2D, Double) -> MKMapItem? = { _, _ in nil }
     /// A place card is up: a building tap doesn't swap it for an address.
     var hasOpenCard = false
+    /// Where the search's result pins are: a near-miss on one opens nothing under it.
+    var pinCoordinates: [CLLocationCoordinate2D] = []
+    /// Whether a shown floor plan of ours holds the point at that zoom: a building tap there is
+    /// the plan's, and opens nothing (`IndoorViewModel.planHolds`).
+    var planHolds: (CLLocationCoordinate2D, Double) -> Bool = { _, _ in false }
+    /// A tap nothing on the map took: it outdates a building's address still being looked up.
+    var onEmptyTap: () -> Void = {}
     /// Building taps open cards; off on a trip and a route preview.
     var allowsBuildingTaps = true
     /// The map went away (the car took it, the screen closed): lookups it started are moot.
@@ -264,12 +271,20 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     /// The venue's own card, from its target (`VenueTapTargets`), with no card up. Inside
     /// a plan, a tap is the floor's (`IndoorPlanLayers`' unit taps).
-    private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
-        guard MapboxTapSelection.venueOpens(hasOpenCard: hasOpenCard) else { return false }
+    private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext, map: MapboxMap?) -> Bool {
+        guard MapboxTapSelection.venueOpens(hasOpenCard: hasOpenCard),
+              !isNearPin(context, map: map),
+              !planHolds(context.coordinate, Double(map?.cameraState.zoom ?? 0)) else { return false }
         guard let item = MapboxTapSelection.venueItem(properties: feature.properties, geometry: feature.geometry)
         else { return false }
         onSelectVenue(item)
         return true
+    }
+
+    /// Whether the tap is a near-miss on a result pin (`MapboxTapSelection.isNearPin`).
+    private func isNearPin(_ context: InteractionContext, map: MapboxMap?) -> Bool {
+        guard let map, !pinCoordinates.isEmpty else { return false }
+        return MapboxTapSelection.isNearPin(context.point, pins: pinCoordinates.map { map.point(for: $0) })
     }
 
     private static func setTileCache(on map: MapboxMap?, megabytes: UInt64) {
@@ -362,15 +377,26 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // up. Its targets lie under place labels, landmark icons and buildings
             // (`VenueTapTargets.slot`), and the floor plan, dots, gates and the "Look Inside"
             // badge above it all; a venue hands its taps to its plan once the plan is on screen.
-            TapInteraction(.layer(VenueTapTargets.farLayerID), action: selectVenue)
-            TapInteraction(.layer(VenueTapTargets.nearLayerID), action: selectVenue)
+            TapInteraction(.layer(VenueTapTargets.farLayerID)) { selectVenue($0, $1, map: proxy.map) }
+            TapInteraction(.layer(VenueTapTargets.nearLayerID)) { selectVenue($0, $1, map: proxy.map) }
             // A building: Standard gives it no name, so its card is its address, as Apple's is.
             // Not over another card, nor on a trip or a route preview (`buildingOpens`).
             TapInteraction(.standardBuildings) { building, context in
                 guard MapboxTapSelection.buildingOpens(hasOpenCard: hasOpenCard, allowsBuildingTaps: allowsBuildingTaps)
                 else { return false }
+                // A near-miss on a result pin: the search stays up, nothing opens.
+                if isNearPin(context, map: proxy.map) {
+                    onEmptyTap()
+                    return true
+                }
+                let zoom = Double(proxy.map?.cameraState.zoom ?? 0)
+                // Inside a shown floor plan, between its rooms: the plan's, not the building's.
+                if planHolds(context.coordinate, zoom) {
+                    onEmptyTap()
+                    return true
+                }
                 // The venue's own building (inside its real outline) is the venue.
-                if let venue = venueAt(context.coordinate, Double(proxy.map?.cameraState.zoom ?? 0)) {
+                if let venue = venueAt(context.coordinate, zoom) {
                     onSelectVenue(venue)
                     return true
                 }
@@ -378,6 +404,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 guard CLLocationCoordinate2DIsValid(at) else { return false }
                 onSelectBuilding(at)
                 return true
+            }
+            // A tap nothing above took (water, a road, an empty stretch): it outdates a building's
+            // address still being looked up, as a tap elsewhere on Apple's map does.
+            TapInteraction { _ in
+                onEmptyTap()
+                return false
             }
         }
         .mapStyle(chosenStyle)

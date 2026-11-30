@@ -1328,9 +1328,12 @@ struct MapScreen: View {
             onMapMoveGesture: { searchViewModel.cancelBuildingLookup() },
             onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
             venueAt: { venueTargets.venue(at: $0, zoom: $1) },
-            // Search results pinned count too: a near-miss on a pin would otherwise open the
-            // building under it and replace the search with its address.
-            hasOpenCard: searchViewModel.selectedResult != nil || !searchViewModel.categoryResults.isEmpty,
+            hasOpenCard: searchViewModel.selectedResult != nil,
+            // A near-miss on a result pin would open the building under it and replace the
+            // search with its address; elsewhere a loaded list doesn't block building taps.
+            pinCoordinates: searchViewModel.categoryPins.map { $0.mapItem.location.coordinate },
+            planHolds: { indoor.planHolds($0, zoom: $1) },
+            onEmptyTap: { searchViewModel.cancelBuildingLookup() },
             allowsBuildingTaps: !navigationViewModel.isActive && !directionsViewModel.isActive,
             onTeardown: { searchViewModel.cancelBuildingLookup() },
             onBaseMapPlaces: baseMapPlacesReader,
@@ -1458,11 +1461,15 @@ struct MapScreen: View {
         IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
                                       ? indoor.planContent(isDark: dark)
                                       : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D) { id in selectIndoorPlace(id) }
+                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         // A mall, a district, a park: no floor plan, so its places are named on the map.
         IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
                                                    : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
             // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
@@ -1479,7 +1486,9 @@ struct MapScreen: View {
         // way Apple Maps names them around an airport.
         IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
                                                      : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         if !navigationViewModel.isActive, !directionsViewModel.isActive {
             // Added after the plan layers so it draws, and is hit, above a venue's outline:
             // a tap on the badge steps inside rather than opening the venue's card.

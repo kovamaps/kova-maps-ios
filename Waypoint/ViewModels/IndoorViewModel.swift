@@ -80,6 +80,19 @@ final class IndoorViewModel {
         venueID != nil && drawsOwnFloorPlan && venueBoundary.count >= 4 ? venueBoundary : nil
     }
 
+    /// Whether the floor plan on screen holds `point` at `zoom`: inside any of its outlines (every
+    /// wing, not only the largest), from where its floors take taps. A building tapped there is
+    /// the plan's, between its rooms, and opens nothing.
+    func planHolds(_ point: CLLocationCoordinate2D, zoom: Double) -> Bool {
+        guard zoom >= IndoorPlanLayers.takesTapsFrom, shownPlanOutline != nil else { return false }
+        return Self.holds(point, outlines: features.filter { $0.kind == .footprint }.map(\.coordinates) + [venueBoundary])
+    }
+
+    /// Whether any of `outlines` (with at least a triangle) holds `point`. Pure, for tests.
+    nonisolated static func holds(_ point: CLLocationCoordinate2D, outlines: [[CLLocationCoordinate2D]]) -> Bool {
+        outlines.contains { $0.count >= 3 && contains($0, point) }
+    }
+
     /// A venue's outline from what is stored for its cell and the ones around it (bundled or
     /// already on disk; never the network), for its tap target (`VenueTapTargets`).
     func storedOutline(for venue: KnownVenue) async -> [CLLocationCoordinate2D]? {

@@ -234,6 +234,28 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertNil(IndoorPlanLayers.unitPlace(in: shape(content, 2)?.properties ?? [:], level: 0))
     }
 
+    /// Between rooms a tap goes to the footprint's own layer, under Standard's labels and
+    /// buildings, and every outline (each wing) is in it, not only the largest.
+    func testEveryOutlineTakesTapsBetweenRoomsUnderTheLabels() {
+        XCTAssertEqual(IndoorPlanLayers.footprintSlot, .middle)
+        func outline(_ id: Int64, south: Double) -> IndoorFeature {
+            let ring = [(south, -73.0), (south, -72.999), (south + 0.001, -72.999), (south + 0.001, -73.0), (south, -73.0)]
+                .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+            return IndoorFeature(id: id, kind: .footprint, name: nil, levels: [0], coordinates: ring, isArea: true)
+        }
+        let room = unit(9, south: 40.0002, west: -72.9998, size: 0.0002, levels: [0])
+        let content = IndoorPlanLayers.content(features: [outline(1, south: 40), outline(2, south: 40.002), room], pois: [],
+                                               isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "footprint") }, .boolean(true))
+        XCTAssertEqual(shape(content, 2).flatMap { property($0, "footprint") }, .boolean(true), "the other wing too")
+        XCTAssertEqual(shape(content, 9).flatMap { property($0, "footprint") }, .boolean(false))
+        // A building tapped inside either wing is the plan's.
+        let wing = CLLocationCoordinate2D(latitude: 40.0025, longitude: -72.9995)
+        XCTAssertTrue(IndoorViewModel.holds(wing, outlines: [outline(1, south: 40).coordinates, outline(2, south: 40.002).coordinates]))
+        XCTAssertFalse(IndoorViewModel.holds(CLLocationCoordinate2D(latitude: 40.0015, longitude: -72.9995),
+                                             outlines: [outline(1, south: 40).coordinates, outline(2, south: 40.002).coordinates]))
+    }
+
     func testAStoreBeatsARestroomPinForItsUnitsTint() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
         let (_, primary) = IndoorPlanLayers.placesInUnits(

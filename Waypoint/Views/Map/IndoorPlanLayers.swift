@@ -66,9 +66,13 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// The map is tilted: the floor's units rise as short walls and the venue's slab as a block.
     var is3D = false
     var onSelect: @MainActor @Sendable (String) -> Void = { _ in }
+    /// A tap the plan took and opened nothing with (a corridor, between rooms): like a tap on an
+    /// empty stretch of map, it outdates a building's address still being looked up.
+    var onEmptyTap: @MainActor @Sendable () -> Void = {}
 
     var body: some MapboxMaps.MapContent {
         let select = onSelect
+        let empty = onEmptyTap
         let prefix = content.prefix
         ForEvery(content.images, id: \.id) { image in
             StyleImage(id: image.id, image: image.image, contentInsets: image.contentInsets)
@@ -108,12 +112,19 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         TapInteraction(.layer(Self.hitLayerID(prefix: prefix, set: phase.front ? "a" : "b"))) { feature, _ in
             if let id = Self.unitPlace(in: feature.properties, level: shownLevel) {
                 Task { @MainActor in select(id) }
+            } else {
+                Task { @MainActor in empty() }
             }
             return true
         }
         // Inside the venue but on no room of this floor (an atrium, a smaller upper floor, the
-        // moment of a floor change): still the plan's, under every room.
-        TapInteraction(.layer(Self.footprintHitLayerID(prefix: prefix))) { _, _ in true }
+        // moment of a floor change): still the plan's. Under Standard's place labels, landmark
+        // icons and buildings (`footprintSlot`), so a place in an atrium keeps its tap; a
+        // building tap inside the plan is swallowed by the map (`IndoorViewModel.planHolds`).
+        TapInteraction(.layer(Self.footprintHitLayerID(prefix: prefix))) { _, _ in
+            Task { @MainActor in empty() }
+            return true
+        }
         // A tenant's dot, where its name didn't fit: above the venue's outline, so it wins.
         TapInteraction(.layer("\(prefix)-dots")) { feature, _ in
             guard let id = feature.properties["id"]??.string else { return false }
@@ -141,6 +152,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     /// The layer a floor set's taps land on (`planLayers`).
     static func hitLayerID(prefix: String, set: String) -> String { "\(prefix)-hit-\(set)" }
+    /// Where the footprint's tap layer lies: under Standard's labels and buildings, which win.
+    static let footprintSlot: MapboxMaps.Slot? = .middle
     /// The venue's footprint, under the floors, for taps that land on no room (`venueLayers`).
     static func footprintHitLayerID(prefix: String) -> String { "\(prefix)-hit-footprint" }
 
@@ -181,14 +194,15 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .fillOpacity(Self.zoomFade(1))
             .fillEmissiveStrength(1)
             .slot(.top)
-        // The footprint's taps, under the floors' (`footprintHitLayerID`), from where they take
-        // theirs (`takesTapsFrom`).
-        FillLayer(id: Self.footprintHitLayerID(prefix: prefix), source: "\(prefix)-venue")
-            .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
+        // The footprint's taps (`footprintHitLayerID`): every outline of the plan, not only the
+        // largest the slab is drawn from, so a tap between rooms in another wing is the plan's
+        // too. From where the floors take theirs (`takesTapsFrom`).
+        FillLayer(id: Self.footprintHitLayerID(prefix: prefix), source: "\(prefix)-shapes")
+            .filter(Exp(.eq) { Exp(.get) { "footprint" }; true })
             .fillColor(UIColor.black)
             .fillOpacity(0.004)
             .minZoom(Self.takesTapsFrom)
-            .slot(.top)
+            .slot(Self.footprintSlot)
         // Tilted, the venue stands as a block from afar and settles to a slab's edge as you step
         // in. Under the plan: flat layers after it paint over its top, so the floor shows on it.
         let rise = StyleTransition(duration: Self.riseDuration, delay: 0)
@@ -232,7 +246,12 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         // over (`takesTapsFrom`). Below that the venue's target, place labels and buildings keep
         // their taps; the floor itself still fades in from 15.6.
         FillLayer(id: Self.hitLayerID(prefix: prefix, set: set), source: "\(prefix)-shapes")
-            .filter(Exp(.all) { Self.onFloor(level); Exp(.eq) { Exp(.geometryType); "Polygon" } })
+            // Rooms only: between them a tap goes to the footprint's layer, under the labels.
+            .filter(Exp(.all) {
+                Self.onFloor(level)
+                Exp(.eq) { Exp(.geometryType); "Polygon" }
+                Exp(.neq) { Exp(.get) { "footprint" }; true }
+            })
             // Stacked as the floor is, so the room on top is the one a tap opens.
             .fillSortKey(Exp(.get) { "order" })
             .fillColor(UIColor.black)
@@ -644,6 +663,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 "stroke": .string(style.stroke),
                 "width": .number(style.width),
                 "order": .number(style.order),
+                // Its outline takes the taps between rooms (`footprintHitLayerID`).
+                "footprint": .boolean(feature.kind == .footprint),
             ]
             for (level, place) in placeOfUnit[feature.id] ?? [:] { shape.properties?[placeKey(level)] = .string(place) }
             shapes.append(shape)
