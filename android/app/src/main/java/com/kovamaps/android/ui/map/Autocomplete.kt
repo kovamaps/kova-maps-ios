@@ -40,6 +40,9 @@ class AutocompleteGuard {
         if (text.length < 2) { asked = null; return null }
         if (text == quiet) return null
         if (text == asked) return SHOWING
+        // Each question its own token: a newer one supersedes it, and its cleanup can't touch
+        // a later question about the same text.
+        generation++
         asked = text
         askedToken = generation
         return generation
@@ -72,9 +75,12 @@ class AutocompleteRunner<S>(
     private val fetch: suspend (String) -> List<S>,
     private val publish: (List<S>) -> Unit,
 ) {
-    /** The request on its way: its text, the token its reply is checked against, its job. */
-    private class Pending(val text: String, @Volatile var token: Int) { lateinit var job: Job }
-    private var pending: Pending? = null
+    /** The last request: its text, the token its reply is checked against, its job, and its reply once it came. */
+    private class Pending<S>(val text: String, var token: Int) {
+        lateinit var job: Job
+        var result: List<S>? = null
+    }
+    private var pending: Pending<S>? = null
 
     @OptIn(FlowPreview::class)
     fun start(queries: Flow<String>): Job = scope.launch {
@@ -83,24 +89,28 @@ class AutocompleteRunner<S>(
 
     private fun onText(text: String) {
         val p = pending
-        if (p != null && p.text == text && p.job.isActive) {
-            // Still on its way for this very text: never cancelled and asked again (that pays
-            // twice). If its reply would now be dropped (the box was answered another way since),
-            // it is given a fresh token so the same, already paid-for reply shows.
-            if (guard.isCurrent(p.token)) return
+        if (p != null && p.text == text && (p.job.isActive || p.result != null)) {
+            // The last request was for this very text: never asked again (that pays twice).
+            // Still on its way with its reply wanted: leave it.
+            if (p.job.isActive && guard.isCurrent(p.token)) return
             val token = guard.begin(text) ?: run { p.job.cancel(); pending = null; publish(emptyList()); return }
-            if (token != AutocompleteGuard.SHOWING) p.token = token
+            if (token == AutocompleteGuard.SHOWING) return
+            // Its reply would have been dropped (the box was answered another way since): a fresh
+            // token lets the same, already paid-for reply show, now or when it lands.
+            p.token = token
+            p.result?.let(publish)
             return
         }
         p?.job?.cancel()
         pending = null
         val token = guard.begin(text) ?: run { publish(emptyList()); return }
         if (token == AutocompleteGuard.SHOWING) return
-        val next = Pending(text, token)
+        val next = Pending<S>(text, token)
         pending = next
         next.job = scope.launch {
             try {
                 val found = fetch(text)
+                next.result = found
                 if (guard.isCurrent(next.token)) publish(found)
             } catch (e: CancellationException) {
                 guard.failed(text, next.token)

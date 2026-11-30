@@ -650,6 +650,24 @@ class GoogleCostTests {
         scope.advanceTimeBy(1_100)
         assertEquals(1, asked.count { it == "Toast" })
         assertEquals(listOf("Toast!"), shown)
+        // Enter pressed, the reply lands (and is dropped), then the same words are typed back: the
+        // reply that already came is shown, not bought again.
+        type("Soup"); scope.advanceTimeBy(230)
+        guard.setByApp("Soup")
+        scope.advanceTimeBy(1_100)
+        assertEquals(listOf("Toast!"), shown)
+        type("Sou"); scope.advanceTimeBy(50); type("Soup"); scope.advanceTimeBy(230)
+        assertEquals(1, asked.count { it == "Soup" })
+        assertEquals(listOf("Soup!"), shown)
+        // On its way, then the app puts the same words in the box itself (a recent search tapped):
+        // the request is cancelled and the list cleared, and nothing more is asked.
+        type("Stew"); scope.advanceTimeBy(230)
+        type("Stewx"); scope.advanceTimeBy(50)
+        guard.setByApp("Stew"); box.value = "Stew"
+        scope.advanceTimeBy(1_500)
+        assertEquals(1, asked.count { it == "Stew" })
+        assertEquals(0, asked.count { it == "Stewx" })
+        assertTrue(shown.isEmpty())
         watching.cancel()
     }
 
