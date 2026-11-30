@@ -24,13 +24,15 @@ again, so the list never calls a cell empty that no longer is.
 Needs boto3 with botocore 1.36 or later (If-Match on PutObject).
 
 R2_ACCOUNT, R2_BUCKET, R2_KEY_ID and R2_SECRET come from the environment."""
-import hashlib, json, os, pathlib, re, sys, uuid
+import hashlib, json, os, pathlib, re, sys, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 
 SRC = pathlib.Path(__file__).resolve().parent.parent.parent / "IndoorCells"
 PREFIX = "indoor/v1/"
 INDEX = PREFIX + "index.json"
 ATTEMPTS = 5
+# Between attempts (another publish still uploading): 2, 4, 8, 16 s. Tests replace it.
+sleep = time.sleep
 
 CELL_KEY = re.compile(r"indoor_(-?\d+)_(-?\d+)\.json")
 
@@ -89,14 +91,17 @@ def empties_changed(s3, bucket, have, published):
         if non_empty: continue
         try:
             etag = s3.head_object(Bucket=bucket, Key=PREFIX + name)["ETag"].strip('"')
-        except s3.exceptions.ClientError:
-            return True   # gone, or unreadable: list again
+        except s3.exceptions.ClientError as error:
+            # Gone since the listing: list again. Anything else (no access, R2 failing) is raised.
+            if error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"): return True
+            raise
         if etag != have.get(PREFIX + name): return True
     return False
 
 def write_index(s3, bucket, known):
     """Writes index.json from R2 as it is now; retries when another run wrote it meanwhile.
     `known`: {etag: cell_info} for bytes this run has read. Returns the number of cells listed."""
+    empties_moved = False
     for attempt in range(1, ATTEMPTS + 1):
         expected = index_etag(s3, bucket)
         have = list_cells(s3, bucket)
@@ -117,8 +122,10 @@ def write_index(s3, bucket, known):
         # The ETag quoted, as HTTP sends it (and as S3 and R2 return it).
         # The cells the list calls empty still hold the bytes listed: another run's upload since
         # (finished or not) is listed again rather than marked empty from old bytes.
-        if empties_changed(s3, bucket, have, published):
+        empties_moved = empties_changed(s3, bucket, have, published)
+        if empties_moved:
             print(f"cells changed during the listing (another publish); listing again ({attempt}/{ATTEMPTS})", flush=True)
+            if attempt < ATTEMPTS: sleep(2 ** attempt)
             continue
         condition = {"IfMatch": f'"{expected}"'} if expected else {"IfNoneMatch": "*"}
         try:
@@ -128,6 +135,9 @@ def write_index(s3, bucket, known):
         except Exception as error:  # botocore's ClientError; a fake's in tests
             if not is_conflict(error): raise
             print(f"index.json changed during the listing (another publish); listing again ({attempt}/{ATTEMPTS})", flush=True)
+            if attempt < ATTEMPTS: sleep(2 ** attempt)
+    if empties_moved:
+        raise SystemExit("cells kept changing on R2 after the listing (another publish uploading?); run this again when it is done")
     raise SystemExit("index.json kept changing: another publish is running; run this again when it is done")
 
 def main():
@@ -137,7 +147,11 @@ def main():
         raise SystemExit(f"botocore {botocore.__version__} has no If-Match on PutObject (1.36+): pip install -U boto3")
     s3 = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT']}.r2.cloudflarestorage.com",
                       aws_access_key_id=os.environ["R2_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET"],
-                      region_name="auto", config=Config(max_pool_connections=32, retries={"max_attempts": 8, "mode": "adaptive"}))
+                      region_name="auto", config=Config(max_pool_connections=32, retries={"max_attempts": 8, "mode": "adaptive"},
+                                    # botocore 1.36 adds CRC32 checksums to every upload by default,
+                                    # which R2 has rejected: only when an operation requires them.
+                                    request_checksum_calculation="when_required",
+                                    response_checksum_validation="when_required"))
     bucket = os.environ["R2_BUCKET"]
     have = list_cells(s3, bucket)
     upload_all = "--all" in sys.argv

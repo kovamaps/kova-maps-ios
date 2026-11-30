@@ -365,14 +365,15 @@ actor IndoorMapService {
     /// refreshed from Overpass rather than aging forever, and never made final as it is.
     private func planIsOld(_ cell: Cell) -> Bool {
         guard let fetched = fetchedAt[cell] else { return false }
-        return Self.now().timeIntervalSince(fetched) >= Self.downloadLifetime
+        return Self.now().timeIntervalSince(min(fetched, Self.now())) >= Self.downloadLifetime
     }
 
     /// A raw Overpass stand-in for a cell neither CDN has after all becomes the final copy as it
     /// is, without asking Overpass again. Its 14 days count from when it was fetched.
     private func promoteRawStandIn(_ cell: Cell) -> Bool {
         guard let data = drawnData(cell), let features = cache[cell] else { return false }
-        let fetched = fetchedAt[cell] ?? Self.now()
+        // Never later than now (a clock moved back): 14 days at most.
+        let fetched = min(fetchedAt[cell] ?? Self.now(), Self.now())
         return commit(data, features: features, answersLandside: landsideCells.contains(cell), for: cell,
                       expires: fetched.addingTimeInterval(Self.downloadLifetime), fetched: fetched)
     }
@@ -396,7 +397,8 @@ actor IndoorMapService {
         guard owns(cell) else { return }
         let now = Self.now()
         if cache[cell] != nil, !provisionalCells.contains(cell) {
-            retryAfter[cell] = now.addingTimeInterval(Self.retryDelay)
+            // A longer wait already owed (an old stand-in's 15 minutes) isn't cut short.
+            retryAfter[cell] = max(retryAfter[cell] ?? now, now.addingTimeInterval(Self.retryDelay))
             return
         }
         let count = failureCounts[cell, default: 0] + 1
@@ -732,7 +734,10 @@ actor IndoorMapService {
         // one stays stale), its pending retry and its Pages origin; only a bundled or index base
         // starts a fresh 14 days.
         let expires = expiresAt[cell], retryAt = retryAfter[cell], provisional = pagesSourced.contains(cell)
-        let fromPages = pagesFinal.contains(cell), fetched = fetchedAt[cell]
+        // A built base keeps its plan (only surroundings are added), so its fetch time stays; an
+        // unbuilt one takes Overpass's elements over its own, a fresh plan.
+        let fromPages = pagesFinal.contains(cell)
+        let fetched = base.map(Self.isBuilt) == true ? fetchedAt[cell] : nil
         if let base, let mergedData = Self.mergeSurroundings(result.data, into: base),
            let merged = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: mergedData) {
             commit(mergedData, features: merged.features, answersLandside: true, for: cell,
@@ -742,7 +747,7 @@ actor IndoorMapService {
             // save fails the answer is held (`commit`): any cell can turn out to be at an airport
             // as the camera moves, and the upgrade must merge into what's drawn.
             commit(result.data, features: result.features, answersLandside: true, for: cell,
-                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages, fetched: fetched)
+                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages)
         }
     }
 
@@ -835,9 +840,10 @@ actor IndoorMapService {
             // A saved stand-in stays too (its CDN retry is still owed): Overpass isn't asked again.
             // Asked again after `retryDelay`, or once a 404 is old enough to ask about again.
             // (An Overpass stand-in older than a download lasts is refreshed from Overpass.)
-            if cache[cell] != nil, !rawOld, rawStandIn || pagesSourced.contains(cell) || drawnData(cell).map(Self.isBuilt) == true {
+            if cache[cell] != nil, !rawOld, pagesSourced.contains(cell) || drawnData(cell).map(Self.isBuilt) == true {
                 let now = Self.now()
-                if cdnFailed { return .kept(until: now.addingTimeInterval(Self.retryDelay)) }
+                // R2 not asked yet (the list named the cell only once this load was under way): soon.
+                if cdnFailed || !r2MissIsKnown(cell) { return .kept(until: now.addingTimeInterval(Self.retryDelay)) }
                 let missExpires = [misses[cell], pagesMisses[cell]].compactMap { $0 }.filter { $0 > now }.min()
                 return .kept(until: missExpires ?? now.addingTimeInterval(Self.missLifetime))
             }
@@ -855,7 +861,7 @@ actor IndoorMapService {
         // again after `retryDelay`, or `missLifetime` after a 404, and next launch), not as a final
         // 14-day copy.
         if cdnFailed || listedButMissing {
-            let retry = cdnFailed ? Self.retryDelay : Self.missLifetime
+            let retry = cdnFailed || !r2MissIsKnown(cell) ? Self.retryDelay : Self.missLifetime
             let landed = commit(answer.data, features: answer.features, answersLandside: includesLandside, for: cell,
                                 expires: Date(timeIntervalSince1970: 0), retryAt: Self.now().addingTimeInterval(retry),
                                 provisional: true)

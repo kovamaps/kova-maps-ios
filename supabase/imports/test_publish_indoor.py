@@ -3,12 +3,13 @@ import hashlib, json, pathlib, sys, unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import publish_indoor as p  # noqa: E402
+p.sleep = lambda _: None
 
 class Conflict(Exception):
     def __init__(self): self.response = {"Error": {"Code": "PreconditionFailed"}, "ResponseMetadata": {"HTTPStatusCode": 412}}
 
 class Missing(Exception):
-    def __init__(self): self.response = {"Error": {"Code": "404"}}
+    def __init__(self, code="404"): self.response = {"Error": {"Code": code}}
 
 class FakeR2:
     """Just enough of an S3 client: objects with md5 ETags, conditional PUTs, and a hook that runs
@@ -124,6 +125,25 @@ class WriteIndexTests(unittest.TestCase):
         r2.after_list = [lambda: r2.put(p.PREFIX + "indoor_1_1.json", full)]
         p.write_index(r2, "b", {hashlib.md5(empty).hexdigest(): (False, True)})
         self.assertEqual(self.index(r2), {"1_1": True}, "listed again: 1_1 isn't called empty")
+
+    def test_an_empty_cell_deleted_after_the_listing_is_listed_again(self):
+        r2 = FakeR2()
+        empty = cell([])
+        r2.put(p.PREFIX + "indoor_1_1.json", empty)
+        r2.put(p.PREFIX + "indoor_2_2.json", cell([{"id": 2}]))
+        r2.after_list = [lambda: r2.objects.pop(p.PREFIX + "indoor_1_1.json")]
+        p.write_index(r2, "b", {hashlib.md5(empty).hexdigest(): (False, True)})
+        self.assertEqual(self.index(r2), {"2_2": True})
+
+    def test_a_head_error_other_than_404_is_raised(self):
+        r2 = FakeR2()
+        r2.put(p.PREFIX + "indoor_1_1.json", cell([]))
+        real_head = r2.head_object
+        def head(Bucket, Key):
+            if Key != p.INDEX: raise Missing("403")
+            return real_head(Bucket, Key)
+        r2.head_object = head
+        with self.assertRaises(Missing): p.write_index(r2, "b", {})
 
     def test_gives_up_when_the_index_keeps_changing(self):
         r2 = FakeR2()

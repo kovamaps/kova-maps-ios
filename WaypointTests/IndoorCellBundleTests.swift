@@ -1662,6 +1662,96 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertEqual(saved.provisional, false, "final")
     }
 
+    // MARK: Round 9
+
+    /// A neighbour whose list turns "empty" while it asks the CDN is recorded empty, not left to
+    /// a 404 back-off.
+    func testNeighbourListSayingEmptyMidFetchIsRecordedEmpty() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"cells":{}}"#)
+        let cell = Cell(row: 340, column: 340)
+        CDNStub.respond = { request in
+            if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"cells":{"340_340":false}}"#) }
+            return .init(status: 404, gate: "pages")
+        }
+        let start = Date()
+        IndoorMapService.now = { start }
+        let service = makeService()
+        let neighbours = Task { await service.loadNeighboursFromCDN([cell]) }
+        let asked = await Self.poll { CDNStub.hosts.contains("kovamaps.com") }
+        XCTAssertTrue(asked)
+        IndoorMapService.now = { start.addingTimeInterval(IndoorMapService.manifestLifetime + 1) }
+        await service.manifestSettled()
+        CDNStub.open("pages")
+        await neighbours.value
+        let done = await service.hasLoaded(cell)
+        XCTAssertTrue(done, "recorded")
+        XCTAssertEqual(IndoorMapService.stored(cell)?.features.isEmpty, true)
+    }
+
+    /// A landside upgrade of a raw stand-in takes Overpass's plan, so its fetch time is the
+    /// upgrade's, not the stand-in's.
+    func testUpgradeOfARawBaseStartsAFreshFetchTime() async throws {
+        let cell = Cell(row: 341, column: 341)
+        let t0 = Date()
+        IndoorMapService.now = { t0 }
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 503) : .init(body: Self.overpassBody(id: 5))
+        }
+        let service = makeService()
+        _ = await service.load(cell)
+        XCTAssertEqual(IndoorMapService.stored(cell)?.fetched?.timeIntervalSince(t0) ?? -1, 0, accuracy: 1)
+        IndoorMapService.now = { t0.addingTimeInterval(30) }   // inside the stand-in's retry: an upgrade
+        let loaded = await service.load(cell, includesLandside: true)
+        XCTAssertTrue(loaded)
+        let saved = try XCTUnwrap(IndoorMapService.stored(cell))
+        XCTAssertEqual(saved.answersLandside, true)
+        XCTAssertEqual(saved.fetched?.timeIntervalSince(t0) ?? -1, 30, accuracy: 1, "the upgrade's fetch time")
+    }
+
+    /// A list naming the cell arrives while a refresh that skipped R2 (the old list didn't name it)
+    /// waits on Pages' 404: the built copy stays, and R2 is asked a minute later, not hours later.
+    func testListNamingTheCellMidRefreshAsksR2Soon() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"cells":{}}"#)
+        let cell = Cell(row: 342, column: 342)
+        let built = #"{"generator":"waypoint-site scripts/build_indoor_plans.py","landside":true,"elements":[{"type":"node","id":7,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}]}"#
+        let t0 = Date()
+        IndoorMapService.now = { t0 }
+        CDNStub.respond = { request in request.url?.host == "kovamaps.com" ? .init(body: built) : .init(status: 404) }
+        let service = makeService()
+        _ = await service.load(cell)
+        XCTAssertEqual(IndoorMapService.stored(cell)?.fromPages, true)
+        // Stale now, with a current list that still doesn't name it (R2 skipped).
+        let later = t0.addingTimeInterval(IndoorMapService.downloadLifetime + 60)
+        IndoorMapService.now = { later }
+        CDNStub.respond = { _ in .init(body: #"{"version":1,"cells":{}}"#) }
+        await service.manifestSettled()
+        // Pages no longer has it; its 404 is held until a list naming the cell has arrived.
+        CDNStub.reset()
+        CDNStub.respond = { request in
+            if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"cells":{"342_342":true}}"#) }
+            if request.url?.host == "kovamaps.com" { return .init(status: 404, gate: "pages") }
+            return request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.body(id: 9, landside: true)) : .init(status: 500)
+        }
+        let refresh = Task { await service.load(cell) }
+        let asked = await Self.poll { CDNStub.hosts.contains("kovamaps.com") }
+        XCTAssertTrue(asked)
+        XCTAssertEqual(tilesCount(), 0, "R2 skipped: the list doesn't name the cell")
+        let listed = later.addingTimeInterval(IndoorMapService.manifestLifetime + 1)
+        IndoorMapService.now = { listed }
+        await service.manifestSettled()
+        CDNStub.open("pages")
+        _ = await refresh.value
+        let kept = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(kept, [7], "the built copy stays")
+        XCTAssertFalse(CDNStub.hosts.contains { !$0.contains("kovamaps.com") }, "Overpass isn't asked")
+        IndoorMapService.now = { listed.addingTimeInterval(IndoorMapService.retryDelay + 1) }
+        _ = await service.load(cell)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [9], "R2's copy a minute later")
+    }
+
     // MARK: Helpers
 
     final class Retried: @unchecked Sendable {
