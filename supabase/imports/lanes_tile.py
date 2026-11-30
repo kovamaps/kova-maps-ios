@@ -448,16 +448,17 @@ def locked_build(out, sources, now):
         # Cleanup that fails is reported, never raised over the build's own error; a second
         # signal cannot cut it short.
         with signals_ignored():
-          try:
-            if stage: shutil.rmtree(stage)
-            if made and not ok: shutil.rmtree(out)   # this run made it: nothing in it is worth keeping
+            def tidy(step):
+                try: step()
+                except OSError as e:
+                    print(f"warning: could not clean up {e.filename or out} ({e.strerror or e}); delete it by hand",
+                          file=sys.stderr, flush=True)
+            if stage: tidy(lambda: shutil.rmtree(stage))     # each on its own: one failing never skips the other
+            if made and not ok: tidy(lambda: shutil.rmtree(out))   # this run made it: nothing in it is worth keeping
             elif not ok:                             # it held nothing visible when this build began: all of it is this run's
                 for f in visible(out):
                     path = os.path.join(out, f)
-                    shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
-          except OSError as e:
-            print(f"warning: could not clean up {e.filename or out} ({e.strerror or e}); delete it by hand",
-                  file=sys.stderr, flush=True)
+                    tidy(lambda: shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path))
 
 
 def fingerprint_file(path):
@@ -698,6 +699,19 @@ def put_manifest(s3, bucket, body, state):
     manifest's head must then show the ETag the put returned, or the run stops before recording
     it. state["etag"] follows the manifest this run last read or put."""
     s3.put_object(Bucket=bucket, Key=RECORD, Body=b"{}", ContentType="application/json", CacheControl="no-store")
+    # A signal waits for the put, its head and the record: stopping between them would leave a
+    # manifest this run put but did not record, which the next run must then treat as a hand restore.
+    run = current()
+    run.depth += 1
+    try:
+        modified = switch_and_record(s3, bucket, body, state)
+    finally:
+        run.depth -= 1
+    honour_signal()
+    return modified
+
+
+def switch_and_record(s3, bucket, body, state):
     cond = {"IfMatch": state["etag"]} if state["etag"] else {"IfNoneMatch": "*"}
     try:
         put = inflight(s3.put_object, Bucket=bucket, Key="lanes/v1/manifest.json", Body=body,
@@ -721,7 +735,6 @@ def put_manifest(s3, bucket, body, state):
     modified = stamp_of(h["LastModified"].astimezone(datetime.timezone.utc))
     s3.put_object(Bucket=bucket, Key=RECORD, ContentType="application/json", CacheControl="no-store",
                   Body=json.dumps({"etag": h["ETag"], "modified": modified}).encode())
-    honour_signal()                 # one that came during a put recovered from above
     return modified
 
 
@@ -995,8 +1008,28 @@ def answered(e):
     request was not carried out. With no answer (a timeout, a dropped connection) or a 5xx it may
     have been, or may yet be."""
     status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    if throttled(e): return True     # turned away before it was carried out
     return error_code(e) is not None and not (status and status >= 500) \
-        and error_code(e) not in ("InternalError", "ServiceUnavailable", "SlowDown")
+        and error_code(e) not in ("InternalError", "ServiceUnavailable")
+
+
+def throttled(e):
+    """A request the bucket turned away to slow the client down (SlowDown, or HTTP 429)."""
+    status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    return error_code(e) in ("SlowDown", "TooManyRequests") or status == 429
+
+
+def retry_after(e):
+    """The wait a throttled reply asks for (Retry-After, in seconds), 5 s if none, 1 to 60 s."""
+    got = (((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPHeaders") or {}).get("retry-after")
+    try: wait = float(got)
+    except (TypeError, ValueError): wait = 5.0
+    return min(max(wait, 1.0), 60.0)
+
+
+def pause(seconds):
+    import time
+    time.sleep(seconds)
 
 
 def honour_signal():
@@ -1185,12 +1218,16 @@ def prune_dry_run(gen, fp, s3, bucket, clock, rollback=False):
     t = clock()
     gens = generations(s3, bucket)
     if live is None: print("no live manifest: this build would go live and nothing be deleted", flush=True)
-    known = {r["generation"] for r in (live or {}).get("retired", [])}
+    carried = {r["generation"]: r["retired"] for r in (live or {}).get("retired", [])}
+    known = set(carried)
     retired = history(gen, live["retired"] if live else [], gens, t, floor=floor,
                       also=[live["generation"]] if live and live["generation"] != gen else [])   # unknown ones, and the live build, get now
     for r in retired:
         if r["generation"] not in known:
             print(f"would record {r['generation']} as retired now ({r['retired']}): kept {KEEP_DAYS} days, then pruned", flush=True)
+        elif r["retired"] != carried[r["generation"]]:
+            print(f"would move {r['generation']}'s retirement from {carried[r['generation']]} up to {r['retired']}: "
+                  f"the live manifest is not the one upload last put, so no time in it is trusted before then", flush=True)
     prune_generations({"generation": gen, "retired": retired}, s3, bucket, t, dry_run=True)
 
 
@@ -1336,8 +1373,18 @@ def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
     for i in range(0, len(stale), 1000):
         if expect is not None: still_live(s3, bucket, expect)
         # One attempt: a retry that succeeds would hide a first attempt still on its way.
+        # Turned away to slow down (SlowDown, 429) is a definite answer: nothing was deleted, so the
+        # batch is sent again after the wait asked for. Any other 5xx, or no answer, keeps the lock.
         once = getattr(s3, "lanes_single_attempt", s3)
-        r = inflight(once.delete_objects, Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
+        for attempt in range(6):
+            try:
+                r = inflight(once.delete_objects, Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
+                break
+            except Exception as e:
+                if not throttled(e) or attempt == 5: raise
+                wait = retry_after(e)
+                print(f"note: the bucket asked to slow down; sending this batch of deletes again in {wait:g}s", flush=True)
+                pause(wait)
         failed += r.get("Errors", [])
     print(f"pruned {len(stale) - len(failed)} tiles of old generations", flush=True)
     if failed:
@@ -1380,6 +1427,8 @@ def check_r2(s3=None, bucket=None):
         else:
             # What read_live and put_manifest rely on: one ETag and LastModified, however asked.
             h, g = s3.head_object(Bucket=bucket, Key=key), read_object(s3, bucket, key)[1]
+            if not ((h.get("ResponseMetadata") or {}).get("HTTPHeaders") or {}).get("date"):
+                failures.append("a Date header on replies (prune's check of this machine's clock)")
             if landed.get("ETag") != f'"{hashlib.md5(b"third").hexdigest()}"':
                 failures.append(f"the ETag of a single put is its body's MD5 ({landed.get('ETag')}: how upload "
                                 f"tells a tile already there, and its own manifest put)")
@@ -1403,7 +1452,7 @@ def check_r2(s3=None, bucket=None):
                  "do not upload to this bucket from more than one machine, and never hand-edit it mid-run.")
     print("the bucket passes: If-None-Match and If-Match on put (claims, the lock and the manifest switch are "
           "atomic), MD5 ETags with one ETag and LastModified however asked (upload's record of its own puts), "
-          "and delete_objects (prune)", flush=True)
+          "a Date header (prune's clock check), and delete_objects (prune)", flush=True)
 
 
 def main(argv):

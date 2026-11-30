@@ -83,14 +83,19 @@ This holds as long as:
     batch of prune deletes, which has no retry). Signals are ignored while the lock is
     released, so a second one cannot cut the release short. If the release fails, the run
     says so (the lock stays held) without hiding its own error.
-  - **No request may land after the lock is let go.** A signal that comes while the manifest
-    put or a batch of prune deletes is under way takes effect when that request returns, or
-    when the run has recovered from it (the manifest put's own retry refused). If one
-    of those ends with its outcome unknown (no answer, a timeout, a 5xx, an interrupt that got
-    through: the bucket may have carried it out, or may yet), the run keeps the lock and says
-    so. A 4xx answer (a refusal, access denied) is definite. The prune deletes are the only
-    unconditional writes, so they go through a client with no SDK retries: a retry that
-    succeeded would hide a first attempt still on its way.
+  - **No request may land after the lock is let go.** A signal that comes while the lock put,
+    the manifest switch or a batch of prune deletes is under way takes effect when that request
+    returns. For the switch, that means once the manifest is put, checked by `head_object` and
+    recorded, so a stopped run never leaves a manifest it put but did not record. If one of
+    those requests ends with its outcome unknown (no answer, a timeout, a 5xx, an interrupt
+    that got through: the bucket may have carried it out, or may yet), the run keeps the lock
+    and says so. A 4xx answer (a refusal, access denied) is definite. So is a request turned
+    away to slow down (`SlowDown`, HTTP 429): nothing was carried out.
+  - **Prune deletes get one attempt each.** They are the only unconditional writes, so they go
+    through a client with no SDK retries: a retry that succeeded would hide a first attempt
+    still on its way. A batch turned away to slow down is sent again after the `Retry-After`
+    it asks for (1 to 60 s, 5 s if none), up to six times. Any other 5xx on a delete keeps the
+    lock held: free it with `unlock` once you have checked what is live.
   - **A run killed outright** (power, `kill -9`) leaves the lock held. Once you are sure no
     upload is running, run `lanes_tile.py unlock`. It shows the holder and age, refuses while
     the holder's pid is still running on this machine, and frees the lock only after you type
@@ -420,8 +425,9 @@ writes), which the claim, the lock and the manifest switch rely on.
    there (the claim and the lock); a put with `If-Match` on a wrong ETag is refused and the
    bytes kept, and one on the right ETag lands (the manifest switch, and the lock going from
    held to free and back); that put, head and get give one ETag, and head and get one
-   `LastModified`; and that a single put's ETag is the MD5 of its body (how upload tells a tile
-   already there, and recognises its own manifest put). Then it deletes the key with
+   `LastModified`; that replies carry a `Date` (prune's check of this machine's clock); and
+   that a single put's ETag is the MD5 of its body (how upload tells a tile already there, and
+   recognises its own manifest put). Then it deletes the key with
    `delete_objects`, pass or fail. That is how prune deletes, so a delete that fails, or leaves
    the key there, fails the check too. No conditional delete is needed anywhere. A bucket that
    fails any check, including by refusing a put after writing it, fails as a whole and names
@@ -469,8 +475,8 @@ ends.
      hand: a tile dropped from `populated`, say), it puts the build's manifest up again, with
      the history completed. That is the recovery when a manifest is put back by hand after its
      tiles were pruned, or tiles were deleted: run `upload` on that build's directory. It can be
-     run again safely. If no build directory with the right fingerprint survives, delete the manifest
-     key and upload a new build instead. With `--prune`, it also completes the live manifest's
+     run again safely. If no build directory with the right fingerprint survives, delete the
+     manifest key and upload a new build instead. With `--prune`, it also completes the live manifest's
      history from the bucket, and puts the manifest again if that changed it.
      So a manifest copied back by hand, whether a build directory's or a saved live one,
      cannot make prune take a build that was live before the copy went up. Deleting the key and
@@ -513,9 +519,11 @@ interrupted upload is cleaned up two days after it is first recorded.
 file count and recorded retirement, and writes nothing: no lock, tile, manifest or record. It
 refuses what the real run would refuse before writing (a newer live build without `--rollback`,
 an id held by another build). It completes the live manifest's history in memory as the real
-run would, and lists the generations that run would only record as retired now. If the build is not
-the live one, the live build counts as retired now, which no prune takes for two days. The
-real run can still differ if the bucket changes in between.
+run would, and lists the generations that run would only record as retired now, and those
+whose retirement it would move up to the floor (a live manifest put back by hand: no time in it
+counts as earlier than its put). If the build is not the live one, the live build counts as
+retired now, which no prune takes for two days. The real run can still differ if the bucket
+changes in between.
 
 Failed deletes are listed and the command exits with an error. Only keys under a generation
 folder (`lanes/v1/gYYYYMMDDTHHMMSSZ/`) are ever deleted: never the manifest, the claims, or

@@ -699,7 +699,11 @@ class FakeS3:
         return {"Body": Body(self.objects[Key][0]), "LastModified": self.objects[Key][1], "ETag": etag(self.objects[Key][0])}
     def head_object(self, Bucket, Key):
         if Key not in self.objects: raise Missing()
-        return {"LastModified": self.objects[Key][1], "ETag": etag(self.objects[Key][0])}
+        h = {"LastModified": self.objects[Key][1], "ETag": etag(self.objects[Key][0])}
+        if "/.probe-" in Key:        # check-r2 looks for a Date; prune's clock tests set their own
+            import email.utils
+            h["ResponseMetadata"] = {"HTTPHeaders": {"date": email.utils.format_datetime(self.clock, usegmt=True)}}
+        return h
     def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, IfMatch=None):
         if Key == self.fail_put: raise OSError("network")
         if IfNoneMatch == "*" and Key in self.objects: raise Taken()
@@ -2535,7 +2539,8 @@ def test_a_signal_during_a_delete_or_the_switch_waits_for_it_to_return(tmp_path,
         assert s3.deleted == ["lanes/v1/g20261001T000000Z/14/1/1.json"]
     else:
         assert "lanes/v1/manifest.json" in s3.objects
-        assert json.loads(s3.objects[lt.RECORD][0]) == {}      # stopped straight after: the safe side
+        record = json.loads(s3.objects[lt.RECORD][0])          # the signal waited for the record too
+        assert record["etag"] == etag(s3.objects["lanes/v1/manifest.json"][0])
 
 
 @pytest.mark.parametrize("during", ["delete", "manifest"])
@@ -2615,7 +2620,7 @@ def test_a_second_build_into_the_same_directory_is_refused_and_leaves_the_first_
 @pytest.mark.parametrize("error, known", [
     (Denied(), True), (Taken(), True), (OSError("connection reset"), False),
     (type("E", (Exception,), {"response": {"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 500}}})(), False),
-    (type("E", (Exception,), {"response": {"Error": {"Code": "SlowDown"}}})(), False),
+    (type("E", (Exception,), {"response": {"Error": {"Code": "SlowDown"}}})(), True),      # turned away, not carried out
 ])
 def test_only_a_4xx_answer_is_a_known_outcome(error, known):
     assert lt.answered(error) is known
@@ -3299,3 +3304,91 @@ def test_check_r2_says_everything_it_proved(capsys):
     lt.check_r2(FakeS3(), "b")
     said = capsys.readouterr().out
     assert "If-None-Match and If-Match on put" in said and "MD5 ETags" in said and "delete_objects" in said
+
+
+
+# Round 4 (Opus)
+
+class Throttled(Exception):
+    def __init__(self, wait="2"):
+        self.response = {"Error": {"Code": "SlowDown"},
+                         "ResponseMetadata": {"HTTPStatusCode": 503, "HTTPHeaders": {"retry-after": wait}}}
+
+
+def test_a_throttled_batch_of_deletes_is_sent_again_after_the_wait_asked_for(tmp_path, monkeypatch, capsys):
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    waits, real = [], s3.delete_objects
+    turns = iter([Throttled("3"), Throttled("200")])
+    def slow(Bucket, Delete):
+        e = next(turns, None)
+        if e: raise e
+        return real(Bucket=Bucket, Delete=Delete)
+    s3.delete_objects = slow
+    monkeypatch.setattr(lt, "pause", waits.append)
+    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert waits == [3.0, 60.0] and s3.deleted == ["lanes/v1/g20261001T000000Z/14/1/1.json"] and free(s3)
+    assert "asked to slow down" in capsys.readouterr().out
+
+
+def test_deletes_throttled_six_times_stop_the_run_and_release_the_lock(tmp_path, monkeypatch):
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    def always(Bucket, Delete): raise Throttled()
+    s3.delete_objects = always
+    monkeypatch.setattr(lt, "pause", lambda s: None)
+    with pytest.raises(Throttled):
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert free(s3)                       # turned away every time: nothing can still land
+
+
+def test_a_503_on_a_prune_delete_keeps_the_lock(tmp_path, capsys):
+    class Unavailable(Exception):
+        response = {"Error": {"Code": "ServiceUnavailable"}, "ResponseMetadata": {"HTTPStatusCode": 503}}
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    def down(Bucket, Delete): raise Unavailable()
+    s3.delete_objects = down
+    with pytest.raises(Unavailable):
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert not free(s3) and "is kept" in capsys.readouterr().err
+
+
+def test_staging_and_directory_cleanup_are_tried_each_on_its_own(tmp_path, monkeypatch, capsys):
+    src = fixture(tmp_path)
+    out = tmp_path / "out"
+    def fails(*a): raise RuntimeError("scan failed")
+    monkeypatch.setattr(lt, "build_tiles", fails)
+    real = shutil.rmtree
+    def stuck_stage(path, *a, **kw):
+        if ".staging-" in str(path): raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **kw)
+    monkeypatch.setattr(lt.shutil, "rmtree", stuck_stage)
+    with pytest.raises(RuntimeError):
+        lt.build(str(out), [src], now=NOW)
+    assert ".staging-" in capsys.readouterr().err
+    assert not (out / "coverage-orlando.json").exists()         # the rest was still cleaned up
+
+
+def test_check_r2_needs_a_date_on_replies():
+    class NoDate(FakeS3):
+        def head_object(self, Bucket, Key):
+            h = super().head_object(Bucket, Key); h.pop("ResponseMetadata", None); return h
+    s3 = NoDate()
+    with pytest.raises(SystemExit) as e:
+        lt.check_r2(s3, "b")
+    assert "a Date header on replies" in str(e.value) and s3.objects == {}
+
+
+def test_a_dry_run_says_which_retirement_times_move_up_to_the_floor(tmp_path, capsys):
+    """A manifest put back by hand: times in it are not trusted before it was put, and the dry run
+    says which move up, as the real run would record them."""
+    q, mq, n, s3, q_manifest = three_builds(tmp_path)
+    hand = live_manifest("g20261117T180000Z", "2026-11-17T18:00:00Z",
+                         retired=[{"generation": mq["generation"], "retired": "2026-11-10T00:00:00Z"}])
+    s3.objects["lanes/v1/manifest.json"] = (hand, NOW - datetime.timedelta(hours=2))   # put back by hand
+    capsys.readouterr()
+    lt.upload(str(n), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
+    said = capsys.readouterr().out
+    assert (f"would move {mq['generation']}'s retirement from 2026-11-10T00:00:00Z up to 2026-11-22T16:00:00Z"
+            in said)
