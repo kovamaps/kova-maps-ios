@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Enforcement cameras from official agency data, published into public.enforcement_cameras.
 
-Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--stale-ok]
+Usage: cameras_import.py SOURCE [--plan [--allow-removed=DIGEST] | --upload --allow-removed=DIGEST] [--stale-ok]
        cameras_import.py SOURCE --refresh-placements   (text-list sources; rewrites the file only)
        cameras_import.py --status   (each source's check and list age; REVIEW past 120 days)
        cameras_import.py --scram-verifier < password-file   (for camera_import_session.sql)
@@ -1592,7 +1592,7 @@ def main(argv):
         if a.startswith("--allow-removed="):
             if approved is not None or not re.fullmatch(r"--allow-removed=[0-9a-f]{20}", a):
                 raise SystemExit("--allow-removed=DIGEST, once: the approval digest --plan printed "
-                                 "for the cameras the run adds, removes, changes and renames")
+                                 "for every line of the run (added, removed, changed, renamed, nudged)")
             approved = a.split("=", 1)[1]
         elif a not in ("--upload", "--plan", "--stale-ok", "--refresh-placements"):
             raise SystemExit(f"unknown argument {a!r}\n" + __doc__)
