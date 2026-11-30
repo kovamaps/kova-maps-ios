@@ -584,9 +584,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // route sat half under the card. Not on the bottom sheet's height: that refit is made
         // once per detent change after the sheet settles (`MapScreen`). Not once the map has been moved off the framing, nor
         // after directions close.
-        .onChange(of: [leadingCoverage, geometry.size.width, geometry.size.height]) { _, _ in
-            // Not while a rotation's own refit is owed: that one comes once the sheet settles.
-            guard !layoutFitOwed,
+        .onChange(of: [leadingCoverage, geometry.size.width, geometry.size.height]) { old, new in
+            // Not while a fit is owed, nor for a width change (a rotation or fold): that one is
+            // made once the sheet settles (`MapScreen`), and its request lands an update after
+            // this, so `layoutFitOwed` can't be relied on here alone.
+            guard !layoutFitOwed, old[1] == new[1],
                   MapOrnamentLayout.layoutRefitApplies(refits: refitsFramedRoute, framed: position.rect != nil,
                                                        followsPuck: followsPuck, movedSinceFit: movedSinceFit) else { return }
             apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
@@ -2298,6 +2300,9 @@ struct PendingRouteFit: Equatable {
     private(set) var heightSettling = false
 
     mutating func heightStartedSettling() { heightSettling = true }
+
+    /// A settle under way was dropped without landing: the deadline makes the fit after all.
+    mutating func heightSettleAbandoned() { heightSettling = false }
 
     /// The fallback deadline passed: the fit to make, unless a height is still settling (then
     /// the settle makes it, so a slow sheet isn't framed at its old height).

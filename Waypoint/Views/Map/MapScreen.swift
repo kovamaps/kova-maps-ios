@@ -1082,6 +1082,7 @@ struct MapScreen: View {
                                            layoutEpoch: layoutEpoch,
                                            horizontalSafeInset: $horizontalSafeInset,
                                            onSettleStarted: { pendingRouteFit.heightStartedSettling() },
+                                           onSettleAbandoned: { pendingRouteFit.heightSettleAbandoned() },
                                            onSettled: makeOwedRouteFit(measuredAt:),
                                            sheetFrame: $searchSheetFrame,
                                            keyboardBottomInset: $keyboardBottomSafeArea,
@@ -1343,7 +1344,7 @@ struct MapScreen: View {
             position: viewModel.cameraPosition,
             fitRevision: viewModel.fitRevision,
             layoutRefitRevision: layoutRefitRevision,
-            layoutFitOwed: pendingRouteFit.pending == .layout,
+            layoutFitOwed: pendingRouteFit.pending != nil,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
                 ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
@@ -2916,9 +2917,12 @@ struct MapScreen: View {
         routeFitDeadline?.cancel()
         routeFitDeadline = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(800))
-            guard !Task.isCancelled else { return }
-            guard let kind = pendingRouteFit.deadline(at: .now) else { return }
-            makeRouteFit(kind)
+            // While a height is still settling, look again shortly rather than give up: its
+            // settle normally makes the fit, and this catches one that never lands.
+            while !Task.isCancelled, pendingRouteFit.pending != nil {
+                if let kind = pendingRouteFit.deadline(at: .now) { makeRouteFit(kind); return }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
         }
     }
 
@@ -4555,6 +4559,8 @@ private struct SheetAndKeyboardTracking: ViewModifier {
     let layoutEpoch: Int
     @Binding var horizontalSafeInset: CGFloat
     let onSettleStarted: () -> Void
+    /// A settle under way was dropped without landing (height 0, a keyboard came up).
+    let onSettleAbandoned: () -> Void
     /// Called each time a settled height lands, with when that height was reached.
     let onSettled: (Date) -> Void
     @Binding var sheetFrame: CGRect
@@ -4574,6 +4580,10 @@ private struct SheetAndKeyboardTracking: ViewModifier {
             // The settled height follows the live one once it has held still for 150ms.
             .onChange(of: sheetHeight) { _, height in settle(height) }
             .onChange(of: layoutEpoch) { _, _ in settle(sheetHeight) }
+            // Settled again once a keyboard has gone, as settles are skipped while it is up.
+            .onChange(of: keyboardBottomInset <= keyboardFreeBottomInset + 1) { _, clear in
+                if clear { settle(sheetHeight) }
+            }
             // The closed Duo's inline card and the sheet trading places: one's height means
             // nothing for the other.
             .onChange(of: usesInlineCard) { _, _ in sheetHeight = 0 }
@@ -4616,8 +4626,8 @@ private struct SheetAndKeyboardTracking: ViewModifier {
     /// sheet's content measures short of it, which isn't where the card rests.
     private func settle(_ height: CGFloat) {
         heightSettle?.cancel()
-        guard height > 0 else { settledSheetHeight = 0; return }
-        guard keyboardBottomInset <= keyboardFreeBottomInset + 1 else { return }
+        guard height > 0 else { settledSheetHeight = 0; onSettleAbandoned(); return }
+        guard keyboardBottomInset <= keyboardFreeBottomInset + 1 else { onSettleAbandoned(); return }
         let reachedAt = Date.now
         onSettleStarted()
         heightSettle = Task { @MainActor in

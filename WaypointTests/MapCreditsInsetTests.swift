@@ -300,4 +300,27 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertFalse(MapOrnamentLayout.layoutRefitApplies(refits: true, framed: true, followsPuck: false, movedSinceFit: true))
         XCTAssertFalse(MapOrnamentLayout.layoutRefitApplies(refits: false, framed: true, followsPuck: false, movedSinceFit: false))
     }
+
+    func testAnAbandonedSettleLeavesTheFitToTheDeadline() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        var fit = PendingRouteFit()
+        fit.request(.layout, at: t0)
+        fit.heightStartedSettling()
+        fit.heightSettleAbandoned()
+        XCTAssertEqual(fit.deadline(at: t0.addingTimeInterval(0.8)), .layout)
+        XCTAssertNil(fit.pending)
+    }
+
+    func testTheDeadlineKeepsWaitingWhileSettlingThenFits() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        var fit = PendingRouteFit()
+        fit.request(.explicit, at: t0)
+        fit.heightStartedSettling()
+        // Re-armed checks while settling make no fit and keep it owed.
+        XCTAssertNil(fit.deadline(at: t0.addingTimeInterval(0.8)))
+        XCTAssertNil(fit.deadline(at: t0.addingTimeInterval(1.1)))
+        XCTAssertEqual(fit.pending, .explicit)
+        fit.heightSettleAbandoned()
+        XCTAssertEqual(fit.deadline(at: t0.addingTimeInterval(1.4)), .explicit)
+    }
 }
