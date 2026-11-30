@@ -351,7 +351,7 @@ def server(live=(), publish=None, log=None):
             return json.dumps({"snapshot": SNAPSHOT, "cameras": [{"id": i, "line": f"-{i}"} for i in sorted(rows)]})
         if "preflight" in sql:
             lines = json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2))
-            return json.dumps({"isolation": "read committed", "timeouts_ok": True, "own_transaction": True,
+            return json.dumps({"isolation": "read committed", "timeouts_ok": True, "own_transaction": True, "owner_sees_rows": True,
                                "can_stage": True, "can_publish": True,
                                "digest": ci.approval_digest(lines)})
         if "stage" in sql:
@@ -420,7 +420,7 @@ class Publishing(unittest.TestCase):
         live = ["dc_ddot:1", "dc_ddot:2", "dc_ddot:3"]
         rows = [row(i, 38.9 + i * 0.01, -77.0) for i in (7, 8, 9)]
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            with self.assertRaisesRegex(ci.ImportFailed, "removes 3, changes 0, adds 3 and renames 0 of 3"):
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 3, changes 0, adds 3, renames 0 and nudges 0 of 3"):
                 ci.upload(rows, run=server(live))
 
     def test_retried_batch_and_publish(self):
@@ -459,7 +459,7 @@ class Publishing(unittest.TestCase):
         run = server([dict(r) for r in rows[:1000]], log=calls)
         digest = fake_digest(added=[r["id"] for r in rows[1000:]])     # 200 added to 1000: approval
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            with self.assertRaisesRegex(ci.ImportFailed, "adds 200 and renames 0 of 1000"):
+            with self.assertRaisesRegex(ci.ImportFailed, "adds 200, renames 0 and nudges 0 of 1000"):
                 ci.upload(rows, run=run)
             calls.clear()
             self.assertEqual(ci.upload(rows, approved=digest, run=run), ("dc_ddot", 1200))
@@ -539,16 +539,19 @@ class Publishing(unittest.TestCase):
                              ("dc_ddot", 19))
 
     def test_only_a_connection_lost_after_sending_may_have_committed(self):
-        self.assertTrue(ci.before_sending('connection to server at "db" (1.2.3.4), port 5432 failed: Connection refused'))
-        self.assertTrue(ci.before_sending('FATAL:  password authentication failed for user "kova_camera_importer"'))
+        self.assertTrue(ci.before_sending('psql: error: connection to server at "db" (1.2.3.4), port 5432 '
+                                          'failed: Connection refused'))
+        self.assertTrue(ci.before_sending('psql: error: connection to server at "db", port 5432 failed: FATAL:  '
+                                          'password authentication failed for user "kova_camera_importer"'))
         self.assertFalse(ci.before_sending("server closed the connection unexpectedly"))
+        self.assertFalse(ci.before_sending("ERROR: the session's password expired\nconnection to server was lost"))
         self.assertFalse(ci.before_sending("psql timed out"))
         answer, seen = server(), []
 
         def run(sql, token):
             seen.append(sql)
             if "publish" in sql:
-                raise ci.ConnectionLost('connection to server at "db" failed: Connection refused')
+                raise ci.ConnectionLost('psql: error: connection to server at "db" failed: Connection refused')
             return answer(sql, token)
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("time.sleep"):
             with self.assertRaises(ci.ImportFailed) as e:
@@ -564,6 +567,12 @@ class Publishing(unittest.TestCase):
     def test_dsn_options_refused(self):
         with self.assertRaisesRegex(ci.ImportFailed, "options"):
             ci.dsn_env("postgresql://u:p@127.0.0.1/db?options=-c%20statement_timeout%3D0")
+
+    def test_id_forms_without_a_value_refused(self):                     # Fable's probe P7
+        for bad in ("il:X|None", "de_deldot::all", "x: ", "x:nan", "x:None", " x:1", "x1"):
+            with self.assertRaisesRegex(ci.ImportFailed, "without id"):
+                ci.check_rows("s", [dict(row(0, 38.9, -77.0), id=bad)])
+        ci.check_rows("s", [dict(row(0, 38.9, -77.0), id="il:a & b|NB")])
 
     def test_dc_limit_and_ids_without_a_value(self):
         self.assertEqual([ci.dc_limit(v) for v in (25, "25", "25 MPH", "25.0", "", None, "n/a", 0)],
@@ -603,13 +612,25 @@ class Publishing(unittest.TestCase):
             ci.psql(sql, "t" * 20)
         self.assertTrue(captured["input"].endswith(sql))                 # psql() rewrites nothing
 
-    def test_the_transaction_pooler_is_refused(self):
+    def test_poolers_are_refused(self):
         for dsn in ("postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:6543/postgres",
+                    "postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:5432/postgres",
                     "postgresql://u:p@db.example.com:6543/postgres"):
-            with self.assertRaisesRegex(ci.ImportFailed, "transaction-mode pooler"):
+            with self.assertRaisesRegex(ci.ImportFailed, "direct connection"):
                 ci.dsn_env(dsn)
-        env = ci.dsn_env("postgresql://u:p@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslrootcert=ca.crt")
+        env = ci.dsn_env("postgresql://u:p@db.abcd.supabase.co:5432/postgres?sslrootcert=ca.crt")
         self.assertEqual(env["PGPORT"], "5432")
+
+    def test_an_empty_answer_is_a_lost_call(self):
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@127.0.0.1/db"}), \
+                mock.patch.object(ci, "psql_binary", return_value="psql"), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout="\n", stderr="")):
+            with self.assertRaises(ci.ConnectionLost):
+                ci.psql("select 1;", "t" * 20)
+
+    def test_plan_lines_escape_invisible_characters(self):
+        self.assertEqual(ci.shown('+x:1 speed 1,2 dir none limit 25 "A\u202eB\u200bC"'),
+                         '+x:1 speed 1,2 dir none limit 25 "A\\u202eB\\u200bC"')
 
     def test_speed_limits_out_of_range_are_unknown(self):
         feats = [{"attributes": {"OBJECTID": i, "L": v}, "geometry": {"x": -77.0, "y": 38.9 + i * 0.001}}
@@ -639,7 +660,7 @@ class Publishing(unittest.TestCase):
         moved[4]["kind"] = "red_light"
         log, err = [], io.StringIO()
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
-            with self.assertRaisesRegex(ci.ImportFailed, "removes 0, changes 2, adds 0 and renames 0 of 10"):
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 0, changes 2, adds 0, renames 0 and nudges 0 of 10"):
                 ci.upload(moved, run=server(live, log=log))
             self.assertIn("changed (moved) ~dc_ddot:3", err.getvalue())
             self.assertIn("changed (speed -> red_light) ~dc_ddot:4", err.getvalue())
@@ -867,7 +888,7 @@ class Secrets(unittest.TestCase):
         def fake(args, **kw):
             seen.update(args=args, env=kw["env"], input=kw["input"])
             return mock.Mock(returncode=0, stdout="7\n", stderr="")
-        dsn = ("postgresql://kova_camera_importer.ref:s3cr%40t@pooler.example:5432/postgres"
+        dsn = ("postgresql://kova_camera_importer.ref:s3cr%40t@db.example:5432/postgres"
                "?sslmode=verify-full&sslrootcert=/ca.pem")
         token = "tok_" + "a" * 40
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": dsn}), mock.patch("subprocess.run", side_effect=fake), \
@@ -879,7 +900,8 @@ class Secrets(unittest.TestCase):
         self.assertEqual(seen["env"]["PGPASSWORD"], "s3cr@t")
         self.assertEqual(seen["env"]["PGUSER"], "kova_camera_importer.ref")
         self.assertEqual((seen["env"]["PGSSLMODE"], seen["env"]["PGSSLROOTCERT"]), ("verify-full", "/ca.pem"))
-        self.assertTrue(seen["input"].startswith(f"\\set token '{token}'\n"))
+        self.assertEqual(seen["env"]["PGOPTIONS"], f"-c kova.token={token}")   # a startup option
+        self.assertNotIn(token, seen["input"])                                # never in a statement
 
     def test_bad_token_refused(self):
         for token in ("short", "x' ; drop table y; --" + "a" * 20):

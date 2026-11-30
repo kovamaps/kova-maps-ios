@@ -15,7 +15,9 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
   together exceed 10% of a source's live rows (any at all on a source's first import), or that
   removes a camera the publisher still lists without a point, is refused unless
   --allow-removed=DIGEST names exactly those cameras with exactly those values (the flag's name
-  is historical: it approves all four). Text-list sources are placed only from the
+  is historical: it approves all of them, nudged ones included). Pass the plan's digest on every
+  upload, also under 10%: it binds the cameras' values as the plan showed them, so a correction
+  made in the table after the plan stops the upload instead of being overwritten. Text-list sources are placed only from the
   committed camera_placements.json; --refresh-placements asks Overpass afresh for every entry
   and rewrites it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
@@ -93,7 +95,13 @@ def dc():
 def dc_limit(value):
     """DC's SPEED_LIMIT as an int, or None when it is empty or not a number ("25 MPH" gives 25)."""
     m = re.fullmatch(r"\s*(\d+)(?:\.0+)?\s*(?:mph)?\s*", str(value or ""), re.I)
-    return int(m.group(1)) if m and 0 < int(m.group(1)) <= 200 else None
+    return int(m.group(1)) if m and plausible_limit(int(m.group(1))) else None
+
+
+def plausible_limit(mph):
+    """A posted limit a camera could enforce: a whole number of mph from 5 to 85 (publish checks the
+    same, and allows one only on speed and average-speed cameras)."""
+    return isinstance(mph, int) and not isinstance(mph, bool) and 5 <= mph <= 85
 
 
 # DEVICE_MOBILITY is "Fixed" for 50 live speed cameras, "Portable" for 22 and blank for 131, and
@@ -241,8 +249,9 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
                                            "on it and add it to the source's notes")
                     notes_seen.add(text)
                 print(f"  {source}: {a.get(oid) if oid else ''} has no point, left out", file=sys.stderr)
-                if oid and a.get(oid) is not None:
-                    UNPLACED[source].add(f"{source}:{a.get(oid)}")
+                ident = a.get(oid) if oid else a.get("OBJECTID", a.get("FID", a.get("ObjectId")))
+                if ident is not None:          # the same id a row with a point would get
+                    UNPLACED[source].add(f"{source}:{ident}")
                 continue
             if held_back and held_key(a) in held:
                 held[held_key(a)] += 1
@@ -260,7 +269,8 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
             limit = mph(a) if mph else None
             try:
                 limit = float(limit) if limit not in (None, "") else None
-                limit = int(limit) if limit is not None and 0 < limit <= 200 else None   # "1e20": unknown
+                limit = int(limit) if limit is not None and limit == limit and abs(limit) < 1e6 else None
+                limit = limit if plausible_limit(limit) else None           # "1e20", "-5", "999": unknown
             except (ValueError, OverflowError):      # "abc", or "inf" 
                 limit = None
             yield {"id": f"{source}:{ident}", "source": source,
@@ -543,6 +553,7 @@ def listed(source, kind, bbox, entries, allowed_missing=(), mph=None, fixed=None
             slug = unique_slug(entry, seen)
             if spot is None:
                 missing.append(entry)
+                UNPLACED.setdefault(source, set()).add(f"{source}:{slug}")   # listed, not placed
                 continue
             rows.append({"id": f"{source}:{slug}", "source": source, "kind": kind, "lat": spot["lat"],
                          "lon": spot["lon"], "travel_bearing": spot["bearing"], "mph": mph,
@@ -644,6 +655,8 @@ def deldot():
     UNPLACED["de_deldot"] = set()
     for name, desc, lat, lon in kml_placemarks(url):
         place, bounds = deldot_approaches(desc)
+        if not bounds:                        # approaches unreadable: its live ones are not dropped unseen
+            UNPLACED["de_deldot"].add(f"de_deldot:{name.split('_')[0]}:*")
         for b in bounds or [None]:
             if lat is None:                   # every live approach of the site, whatever the text says
                 UNPLACED["de_deldot"].add(f"de_deldot:{name.split('_')[0]}:*")
@@ -1243,8 +1256,11 @@ def check_rows(source, rows):
         raise ImportFailed(f"{source}: no rows; nothing replaced")
     seen, dupes = set(), set()
     for r in rows:
-        if not isinstance(r.get("id"), str) or not r["id"].strip() or re.search(r":(None|nan)?$", r["id"]):
+        if not isinstance(r.get("id"), str) or r["id"] != r["id"].strip() or ":" not in r["id"] or any(
+                p.strip() in ("", "None", "nan") for p in re.split(r"[:|]", r["id"])):
             raise ImportFailed(f"{source}: a row without id ({r.get('id')!r}); nothing replaced")
+        if r.get("mph") is not None and not (plausible_limit(r["mph"]) and r.get("kind") in ("speed", "average_speed")):
+            raise ImportFailed(f"{source}: {r['id']} has limit {r['mph']!r} on a {r.get('kind')} camera; nothing replaced")
         if re.search(r"[\x00-\x1f\x7f]", r["id"]):     # one camera, one line in --plan and the digest
             raise ImportFailed(f"{source}: id {r['id']!r} has a control character; nothing replaced")
         b = r.get("travel_bearing")
@@ -1258,8 +1274,7 @@ def check_rows(source, rows):
 def before_sending(error):
     """Whether psql's connection error came before it sent anything (no server, refused, login
     failed), so the statement cannot have run; a connection lost later, or a timeout, may have."""
-    return bool(re.search(r"could not connect|connection to server .* failed|authentication failed|"
-                          r"password|too many connections|not permitted to log in|expired", error))
+    return bool(re.search(r"^psql: error: (connection to server .* failed|could not connect)", error, re.M))
 
 
 class ConnectionLost(ImportFailed):
@@ -1281,11 +1296,12 @@ def dsn_env(dsn):
         if k not in DSN_PARAMS:
             raise ImportFailed(f"KOVA_IMPORT_DSN: parameter {k!r} is not supported here")
         env[DSN_PARAMS[k]] = v
-    if env["PGPORT"] == "6543" or "pooler" in u.hostname and env["PGPORT"] != "5432":
-        # Transaction pooling may run each statement on another backend: the token, a session
-        # setting, would not reach the call, and publish must be its own transaction.
-        raise ImportFailed("KOVA_IMPORT_DSN: use a direct connection or the session-mode pooler (port "
-                           "5432), not the transaction-mode pooler (6543)")
+    if env["PGPORT"] == "6543" or "pooler" in u.hostname:
+        # A pooler may run a statement on another backend, hand a backend that carried the token to
+        # another client, or drop the startup option that carries it; publish must also be its own
+        # transaction. The importer connects directly (db.<ref>.supabase.co:5432).
+        raise ImportFailed("KOVA_IMPORT_DSN: use the direct connection (db.<ref>.supabase.co:5432), "
+                           "not a pooler (the transaction-mode pooler is port 6543)")
     if u.hostname not in ("localhost", "127.0.0.1", "::1"):
         # A remote server must prove who it is: verify-full with the provider's CA (Supabase:
         # Project Settings > Database > SSL certificate, saved and named by sslrootcert).
@@ -1322,21 +1338,20 @@ TOKEN = "current_setting('kova.token')"   # how every call names the token psql(
 
 def psql(sql, token):
     """Runs SQL as the temporary importer role (KOVA_IMPORT_DSN) and returns the last output line.
-    The connection goes in libpq's environment and the token in a psql variable set on stdin, so
-    neither shows in the process list. Exit status 2 (connection) raises ConnectionLost."""
+    The connection and the token go in libpq's environment, so neither shows in the process list.
+    The token reaches the server as a startup option (PGOPTIONS -c kova.token=...), read by every
+    call with current_setting: no statement ever carries it, so pg_stat_activity and statement
+    logs cannot show it. Exit status 2 (connection) raises ConnectionLost."""
     import subprocess
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", token or ""):
         raise ImportFailed("KOVA_IMPORT_TOKEN must be 16-128 letters, digits, - or _")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
     env.update(dsn_env(os.environ["KOVA_IMPORT_DSN"]))
-    # The token goes into a session setting by a statement of its own, and each call reads it from
-    # there (current_setting), so the long-running statements that pg_stat_activity shows to other
-    # sessions of the role, and that a refusal may log, never carry it.
-    script = (f"\\set token '{token}'\nselect set_config('kova.token', :'token', false) is null as unset \\gset kova_\n"
-              + sql)
+    env["PGOPTIONS"] = f"-c kova.token={token}"     # the token matched [A-Za-z0-9_-] above
+    script = sql
     try:
         out = subprocess.run([psql_binary(), "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"], input=script,
-                             capture_output=True, text=True, timeout=300, env=env)
+                             capture_output=True, text=True, encoding="utf-8", timeout=300, env=env)
     except subprocess.TimeoutExpired:
         raise ConnectionLost("psql timed out") from None
     err = out.stderr.replace(token, "<token>").strip()[-500:]   # an error's LINE 1 can quote it
@@ -1344,9 +1359,9 @@ def psql(sql, token):
         raise ConnectionLost(err)
     if out.returncode:
         raise ImportFailed(err)
+    if not out.stdout.strip():                 # it ran, but its answer is lost: may have committed
+        raise ConnectionLost("psql returned nothing")
     lines = out.stdout.strip().split("\n")    # not splitlines: a name may hold U+2028
-    if not lines:
-        raise ImportFailed("psql returned nothing")
     return lines[-1]
 
 
@@ -1356,6 +1371,14 @@ def _literal(rows):
     while f"${tag}$" in body:
         tag += "x"
     return f"${tag}${body}${tag}$::jsonb"
+
+
+def shown(line):
+    """A line as --plan prints it: format and control characters (bidi overrides, zero-width
+    spaces) escaped, so what the operator reads is what the digest binds."""
+    import unicodedata
+    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp") else c
+                   for c in line)
 
 
 def approval_digest(lines):
@@ -1445,16 +1468,18 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
           f"{len(changed)} changed, {len(renamed)} renamed, {len(nudged)} nudged (approval {digest})", file=sys.stderr)
     unplaced = [i for i in removed if is_unplaced(source, i)]
     for i in removed:
-        print(f"    removed {live[i]}" + (" (listed by the publisher without a point)" if i in unplaced else ""),
+        print(f"    removed {shown(live[i])}" + (" (listed by the publisher without a point)" if i in unplaced else ""),
               file=sys.stderr)
     for c in changed:
-        print(f"    changed ({c['why']}) {c['line']}", file=sys.stderr)
+        print(f"    changed ({c['why']}) {shown(c['line'])}", file=sys.stderr)
     for op, cs in (("added", added), ("renamed", renamed), ("nudged", nudged)):
         for c in cs:
-            print(f"    {op} {c['line']}", file=sys.stderr)
+            print(f"    {op} {shown(c['line'])}", file=sys.stderr)
     changed = [c["id"] for c in changed]
     # A camera the publisher still lists, only without a point today, is not silently removed.
-    big = removal_refused(len(live), len(lines) - len(nudged)) or bool(unplaced)   # nudged: bound, not counted
+    # Nudged lines are bound; they count only once they move more than 10% of the source themselves.
+    big = removal_refused(len(live), len(lines) - len(nudged)) or removal_refused(len(live), len(nudged)) \
+        or bool(unplaced)
     if approved is not None and approved != digest:
         raise ImportFailed(f"{source}: --allow-removed={approved}, but this run's cameras have approval {digest}")
     if plan:
@@ -1464,6 +1489,7 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
              check.get("isolation") != "read committed"),
             ("publish would run without the role's timeouts (a pooler or options?)", not check.get("timeouts_ok")),
             ("publish would run inside a transaction block (a pooler?)", not check.get("own_transaction")),
+            ("the functions' owner is subject to row security (it would see no rows)", not check.get("owner_sees_rows")),
             ("this login may not stage", not check.get("can_stage")),
             ("this login may not publish", not check.get("can_publish")),
             (f"the database's approval digest {check.get('digest')} is not {digest}", check.get("digest") != digest),
@@ -1477,8 +1503,9 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                   f"--allow-removed={digest}", file=sys.stderr)
         return source, 0
     if big and approved is None:
-        raise ImportFailed(f"{source}: removes {len(removed)}, changes {len(changed)}, adds {len(added)} and "
-                           f"renames {len(renamed)} of {len(live)} live rows; check the lists (--plan) and pass "
+        raise ImportFailed(f"{source}: removes {len(removed)}, changes {len(changed)}, adds {len(added)}, "
+                           f"renames {len(renamed)} and nudges {len(nudged)} of {len(live)} live rows; check the "
+                           f"lists (--plan) and pass "
                            f"--allow-removed={digest}")
     imp = uuid.uuid4()
     at = (fetched_at or server_clock(retried)).isoformat()

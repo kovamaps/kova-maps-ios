@@ -3,9 +3,12 @@
 \set ON_ERROR_STOP 1
 -- The role's oid, to find its connections after the drop (a dropped role's backend has no name).
 select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset
+-- Kept as a setting too, for the blocks below (psql does not substitute inside $$).
+select set_config('kova.importer_oid', :'importer_oid', false) is null as unset \gset kova_
 -- 1. No new login (committed on its own, so it holds while the open connections are ended).
 do $$ begin
-  if exists (select 1 from pg_roles where rolname = 'kova_camera_importer') then
+  if exists (select 1 from pg_roles where rolname = 'kova_camera_importer'
+             and oid = current_setting('kova.importer_oid')::oid) then
     alter role kova_camera_importer nologin;
   end if;
 end $$;
@@ -16,9 +19,10 @@ end $$;
 do $$ declare waited int := 0; quiet int := 0; begin
   loop
     perform pg_stat_clear_snapshot();     -- pg_stat_activity is otherwise read once per transaction
-    if exists (select 1 from pg_stat_activity where usename = 'kova_camera_importer') then
+    if exists (select 1 from pg_stat_activity where usesysid = current_setting('kova.importer_oid')::oid) then
       quiet := 0;
-      perform pg_terminate_backend(pid) from pg_stat_activity where usename = 'kova_camera_importer';
+      perform pg_terminate_backend(pid) from pg_stat_activity
+      where usesysid = current_setting('kova.importer_oid')::oid;
     else
       quiet := quiet + 1;
     end if;
@@ -30,15 +34,21 @@ do $$ declare waited int := 0; quiet int := 0; begin
     waited := waited + 1;
   end loop;
 end $$;
--- 3. Drop everything in one transaction: both go, or neither.
+-- 3. Drop everything in one transaction: both go, or neither; and only if the role is still the
+-- one this run found (a session started meanwhile by another operator is not ended here).
 begin;
+do $$ begin
+  if coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0)
+     <> current_setting('kova.importer_oid')::oid then
+    raise exception 'the importer role changed while this ran (a new session?); nothing dropped';
+  end if;
+end $$;
 drop schema if exists kova_import cascade;
 drop role if exists kova_camera_importer;
 commit;
 -- 4. A connection of the role that still appeared (it can do nothing: its functions and grants
 -- are gone) is found by the oid captured at the start, ended, and waited for; the script fails if
--- any is still there after 10 s. (psql does not substitute inside $$, so the oid goes by a setting.)
-select set_config('kova.importer_oid', :'importer_oid', false) is null as unset \gset kova_
+-- any is still there after 10 s.
 do $$ declare waited int := 0; importer oid := current_setting('kova.importer_oid')::oid; begin
   if importer = 0 then return; end if;
   loop

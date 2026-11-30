@@ -5,7 +5,7 @@
 -- import session and are dropped afterwards; they are not part of the schema (see the end).
 
 create table if not exists public.enforcement_cameras (
-  id text primary key,            -- source:its own id
+  id text primary key,            -- a source prefix and the publisher's own id (dc:<OBJECTID> for dc_ddot)
   source text not null,           -- e.g. dc_ddot
   kind text not null check (kind in ('speed','red_light','average_speed','stop_sign','bus_lane')),
   lat double precision not null,
@@ -93,13 +93,13 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 --      materially (another kind or limit, a direction gained, lost or turned over 10 degrees, a
 --      move over 10 m), renamed, or nudged (moved or turned below those thresholds), with its
 --      values (name included) before and after, and a 20-character digest of all of them.
---   2. Check every line. Then cameras_import.py SOURCE --upload, adding --allow-removed=DIGEST
---      when the added, removed, changed and renamed cameras (nudged ones are bound but not
---      counted) together exceed 10% of the live rows,
---      on a source's first import, or when it removes a camera the publisher lists without a
---      point. The upload refuses unless its own pull gives that same digest; publish refuses if
---      any camera of the source was edited since the importer read it, and checks the approval
---      again under its lock.
+--   2. Check every line. Then cameras_import.py SOURCE --upload --allow-removed=DIGEST. The
+--      digest is required when the added, removed, changed and renamed cameras together exceed
+--      10% of the live rows (or the nudged ones alone do), on a source's first import, or when it
+--      removes a camera the publisher lists without a point; pass it every time anyway: the upload
+--      refuses unless its own pull and the live rows give that same digest, so a correction made
+--      in the table after the plan stops it. Without it, only an edit made during the upload run
+--      itself (the snapshot) is caught. Publish checks the approval again under its lock.
 --
 -- Import sessions: camera_import_session.sql creates the temporary kova_import schema and
 -- kova_camera_importer login (with an expiry) that cameras_import.py --upload publishes through;

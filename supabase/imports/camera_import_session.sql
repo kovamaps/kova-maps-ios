@@ -12,11 +12,10 @@
 --                 stops then, and check_token refuses every call after it, also on a connection
 --                 opened before it.
 --
--- The token reaches the server once per importer connection, in a short set_config statement
--- (cameras_import.psql); every kova_import call reads it with current_setting, so the calls,
--- refused ones included, never carry it. That one statement can still show in pg_stat_activity
--- (to the role and to pg_read_all_stats members) while it runs, or in a log with
--- log_statement = all. The token is worthless without the login, and both end with the session;
+-- The token reaches the server as a startup option of each importer connection (PGOPTIONS, see
+-- cameras_import.psql) and every kova_import call reads it with current_setting, so no statement
+-- carries it: pg_stat_activity and statement logs never show it. It is worthless without the
+-- login, and both end with the session;
 -- KOVA_IMPORT_DSN must use sslmode=verify-full with Supabase's CA for a remote host.
 --   { printf "\\set token_sha256 '%s'\n\\set verifier '%s'\n\\set valid_until '%s'\n" \
 --       "$SHA" "$VERIFIER" "$UNTIL"
@@ -27,10 +26,14 @@
 -- works; on Supabase, postgres is not one, and it needs membership in pg_signal_backend
 -- (Supabase grants it by default; check with: select pg_has_role('pg_signal_backend', 'member')).
 --
--- KOVA_IMPORT_DSN must reach Postgres directly or through Supabase's session-mode pooler (port
--- 5432), not the transaction-mode pooler (6543): the token is a session setting, and publish
--- needs its statement to be its own transaction under the role's timeouts. --plan's preflight
--- checks both over the same path.
+-- KOVA_IMPORT_DSN must reach Postgres directly (db.<ref>.supabase.co:5432), not through the
+-- transaction-mode pooler (6543): the importer sends the token as a startup option
+-- (PGOPTIONS -c kova.token=...), never in a statement, and publish needs its statement to be its
+-- own transaction under the role's timeouts. A pooler that drops startup options makes every call
+-- refused, safely. --plan's preflight checks all of it over the same path.
+--
+-- p_unplaced (cameras the publisher lists without a usable point) is the importer's report: the
+-- server cannot know it, and a caller that leaves a camera out of it is only held to the 10% rule.
 --
 -- Nothing is reachable from PostgREST: the schema is not exposed, and every grant is revoked from
 -- public, anon and authenticated before the transaction ends. The tests in
@@ -208,8 +211,9 @@ end $$;
 -- How rows of an import meet the live cameras of p_source, one line each for the approval:
 -- added ("+id values"), changed materially ("~id values before -> values after", with why),
 -- renamed and otherwise not materially changed, and nudged (values changed below the material
--- thresholds, name kept), both "=id values before -> values after". Every line is bound by the
--- approval digest; nudged ones do not count toward the 10%. Rows the same as their live camera
+-- thresholds, name kept), both "=id values before -> values after". Every line is in the approval
+-- digest, which binds them whenever an approval is passed; nudged ones count toward approval only
+-- once they are more than 10% of the source by themselves. Rows the same as their live camera
 -- are left out.
 create function kova_import.row_changes(p_source text, p_rows jsonb)
 returns table (op text, id text, why text, line text) language sql stable
@@ -258,7 +262,7 @@ end $$;
 -- isolation level, timeouts and own-transaction condition publish will see,
 -- that this login may stage and publish, and the digest the database computes for p_lines (the
 -- approval lines the importer got from live_rows and changes; it compares it with its own).
--- Reads nothing but the catalog.
+-- Reads nothing but the catalog and the session's token row.
 -- Whether this session runs under the role's timeouts (statement 240 s, idle in transaction 60 s),
 -- neither turned off nor loosened; publish requires it.
 create function kova_import.timeouts_ok() returns boolean language sql stable
@@ -278,6 +282,7 @@ begin
     'isolation', current_setting('transaction_isolation'),
     'timeouts_ok', kova_import.timeouts_ok(),
     'own_transaction', transaction_timestamp() = statement_timestamp(),   -- as publish requires
+    'owner_sees_rows', not row_security_active('public.enforcement_cameras'),   -- check_owner
     'can_stage', has_function_privilege(session_user,
                    'kova_import.stage(text, uuid, text, timestamptz, jsonb)', 'execute'),
     'can_publish', has_function_privilege(session_user,
@@ -337,8 +342,9 @@ end $$;
 -- not a number in [0, 360); live rows it would remove that are not exactly p_removed, or kept
 -- rows it would change materially (change_reason) that are not exactly p_changed (both
 -- required: the sets the importer reported, so nothing published since is lost or moved unseen);
--- any live camera of the source edited since the importer read it (p_seen must equal
--- kova_import.snapshot, whatever the share, so not even a 1 m correction is reverted unseen); and
+-- any live camera of the source edited since this upload run read it (p_seen must equal
+-- kova_import.snapshot, whatever the share; an edit made before the run, after a --plan, is
+-- caught only by passing the plan's digest, which binds the values the plan showed); and
 -- removing, changing, adding and renaming more than 10% of the live rows together (any at all
 -- when none is live: a source's first import is approved whole), or removing a camera the importer
 -- says the publisher still lists without a point (p_unplaced), unless p_approved equals
@@ -363,13 +369,15 @@ end $$;
 -- "begin; select kova_import.publish(...)" as one message, then SET CONSTRAINTS ... IMMEDIATE and
 -- the timeouts off, and committing later. That publish passed every check before the deadline and
 -- could have committed then; the hard end is camera_import_session_end.sql, which ends every
--- importer connection (and with it any such transaction and its table lock).
+-- importer connection (and with it any such transaction and its table lock). That holds only
+-- while max_prepared_transactions is 0 (Supabase's default): a prepared transaction outlives its
+-- connection. Check with: show max_prepared_transactions.
 -- Calling it again for a published import returns its
 -- count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
   p_removed jsonb, p_approved text, p_changed jsonb, p_seen text, p_unplaced jsonb default '[]') returns int language plpgsql security definer
 set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
-declare n int; k int; live int; adding int; renaming int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
+declare n int; live int; adding int; renaming int; nudging int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
   if p_import is null or p_source is null or p_expected is null
@@ -414,10 +422,14 @@ begin
        row->>'source' is distinct from p_source
        or jsonb_typeof(row->'lat') is distinct from 'number' or jsonb_typeof(row->'lon') is distinct from 'number'
        or not ((row->>'lat')::float8 between -90 and 90 and (row->>'lon')::float8 between -180 and 180)
-       or jsonb_typeof(row->'travel_bearing') not in ('null', 'number')
+       or not (row ? 'travel_bearing') or jsonb_typeof(row->'travel_bearing') not in ('null', 'number')
        or (jsonb_typeof(row->'travel_bearing') = 'number'
-           and not ((row->>'travel_bearing')::float8 >= 0 and (row->>'travel_bearing')::float8 < 360)))) then
-    raise exception 'a staged row of another source, with a point out of range or a bad direction';
+           and not ((row->>'travel_bearing')::float8 >= 0 and (row->>'travel_bearing')::float8 < 360))
+       or not (row ? 'mph') or jsonb_typeof(row->'mph') not in ('null', 'number')
+       or (jsonb_typeof(row->'mph') = 'number'
+           and not (row->>'kind' in ('speed', 'average_speed') and (row->>'mph')::numeric between 5 and 85
+                    and (row->>'mph')::numeric = trunc((row->>'mph')::numeric))))) then
+    raise exception 'a staged row of another source, with a point out of range, a bad direction or a bad limit';
   end if;
   select count(*) into live from public.enforcement_cameras where source = p_source;
   -- collate "C": byte order, as the importer sorts; the database's own collation may not be
@@ -431,8 +443,8 @@ begin
   end if;
   select coalesce(array_agg(x.id order by x.id collate "C") filter (where x.op = 'changed'), '{}'),
          count(*) filter (where x.op = 'added'), count(*) filter (where x.op = 'renamed'),
-         coalesce(array_agg(x.line), '{}')
-  into changing, adding, renaming, lines
+         count(*) filter (where x.op = 'nudged'), coalesce(array_agg(x.line), '{}')
+  into changing, adding, renaming, nudging, lines
   from kova_import.row_changes(p_source, (select coalesce(jsonb_agg(row), '[]') from kova_import.camera_stage
                                           where import_id = p_import)) x;
   if changing is distinct from (select coalesce(array_agg(x order by x collate "C"), '{}')
@@ -448,27 +460,31 @@ begin
   if p_approved is not null and p_approved <> kova_import.digest(lines) then
     raise exception 'the approval % is not this publish''s digest', p_approved;
   end if;
+  -- Nudges count once they move more than 10% of the source by themselves: small steps repeated
+  -- over runs could otherwise shift a whole source without anyone looking.
   if (cardinality(removing) + cardinality(changing) + adding + renaming > live * 0.1
+      or nudging > live * 0.1
       or removing && array(select jsonb_array_elements_text(p_unplaced)))
      and p_approved is null then
-    raise exception 'removes %, changes %, adds % and renames % of % live rows (% listed without a point) without approval of those cameras',
-      cardinality(removing), cardinality(changing), adding, renaming, live,
+    raise exception 'removes %, changes %, adds %, renames % and nudges % of % live rows (% listed without a point) without approval of those cameras',
+      cardinality(removing), cardinality(changing), adding, renaming, nudging, live,
       cardinality(array(select unnest(removing) intersect select jsonb_array_elements_text(p_unplaced)));
   end if;
   -- Kept rows are updated in place, so updated_at moves only for a camera whose values changed.
+  if exists (select 1 from kova_import.camera_stage s join public.enforcement_cameras c on c.id = s.id
+             where s.import_id = p_import and c.source <> p_source) then
+    raise exception 'an id of this import is live under another source';
+  end if;
   delete from public.enforcement_cameras where source = p_source and id = any(removing);
   insert into public.enforcement_cameras as c (id, source, kind, lat, lon, travel_bearing, mph, name)
   select row->>'id', p_source, row->>'kind', (row->>'lat')::float8, (row->>'lon')::float8,
          (row->>'travel_bearing')::float8, (row->>'mph')::int, row->>'name'
   from kova_import.camera_stage where import_id = p_import
   on conflict (id) do update set kind = excluded.kind, lat = excluded.lat, lon = excluded.lon,
-    travel_bearing = excluded.travel_bearing, mph = excluded.mph, name = excluded.name,
-    updated_at = case when (c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name) is distinct from
-                           (excluded.kind, excluded.lat, excluded.lon, excluded.travel_bearing, excluded.mph, excluded.name)
-                      then now() else c.updated_at end
-  where c.source = p_source;
-  get diagnostics k = row_count;
-  if k <> n then raise exception 'an id of this import is live under another source'; end if;
+    travel_bearing = excluded.travel_bearing, mph = excluded.mph, name = excluded.name, updated_at = now()
+  where c.source = p_source         -- and only a camera whose values changed is written
+    and (c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name) is distinct from
+        (excluded.kind, excluded.lat, excluded.lon, excluded.travel_bearing, excluded.mph, excluded.name);
   delete from kova_import.camera_stage where import_id = p_import;
   insert into kova_import.camera_publish (import_id, source, n, fetched_at)
   values (p_import, p_source, n, owner.fetched_at);

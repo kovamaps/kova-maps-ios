@@ -5,7 +5,7 @@ machine without it must install it or set KOVA_SKIP_SQL_TESTS=1, which skips the
 
     python3 -m unittest supabase/imports/test_cameras_import_sql.py
 """
-import glob, hashlib, io, json, os, secrets, shutil, socket, subprocess, sys, tempfile, unittest
+import glob, hashlib, io, json, os, re, secrets, shutil, socket, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -188,7 +188,9 @@ class ImportSession(unittest.TestCase):
         self.assertEqual(self.live(), "dc_ddot:1")
 
     def importer(self, sql, token=None):
-        return ci.psql(sql.replace(":'token'", ci.TOKEN), token or self.token)   # the tests' shorthand
+        # The tests' shorthand :'token' names the token in the call, never inside a row literal.
+        sql = re.sub(r"(\$(rows\w*)\$.*?\$\2\$)|:'token'", lambda m: m.group(1) or ci.TOKEN, sql, flags=re.S)
+        return ci.psql(sql, token or self.token)
 
     def seed(self, rows):
         """A first import of rows, approved as a whole (as every first import must be)."""
@@ -393,8 +395,8 @@ class ImportSession(unittest.TestCase):
         self.seed([row(i) for i in range(10)])
         moved = [row(i) for i in range(10)]
         moved[3]["lon"] += 0.01                                     # 865 m east
-        moved[4]["kind"] = "red_light"
-        with self.assertRaisesRegex(ci.ImportFailed, "removes 0, changes 2, adds 0 and renames 0 of 10"):
+        moved[4].update(kind="red_light", mph=None)                # red-light cameras carry no limit
+        with self.assertRaisesRegex(ci.ImportFailed, "removes 0, changes 2, adds 0, renames 0 and nudges 0 of 10"):
             ci.upload(moved)
         imp = "00000000-0000-0000-0000-0000000000e1"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched()}', {ci._literal(moved)});")
@@ -453,10 +455,11 @@ class ImportSession(unittest.TestCase):
             self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([base, base])});")
         out = io.StringIO()
         with mock.patch("sys.stderr", out):                     # the plan reports the database's reason
-            with self.assertRaisesRegex(ci.ImportFailed, "changes 1, adds 0 and renames 0 of 1"):
+            with self.assertRaisesRegex(ci.ImportFailed, "changes 1, adds 0, renames 0 and nudges 0 of 1"):
                 ci.upload([dict(base, lat=38.9 + 10.1 / 111000)])
         self.assertIn("changed (moved 10 m) ~dc_ddot:0", out.getvalue())
-        self.assertEqual(ci.upload([dict(base, lat=38.9 + 9.9 / 111000)]), ("dc_ddot", 1))   # not material
+        nudge = [dict(base, lat=38.9 + 9.9 / 111000)]                 # not material: a nudge, but 1 of 1
+        self.assertEqual(ci.upload(nudge, approved=self.approval([], nudge)), ("dc_ddot", 1))
 
     def test_two_publishes_contending_for_one_source(self):
         import threading
@@ -579,12 +582,12 @@ class ImportSession(unittest.TestCase):
     def test_additions_need_approval_too(self):
         self.seed([row(i) for i in range(10)])
         more = [row(i) for i in range(12)]                          # 2 added to 10
-        with self.assertRaisesRegex(ci.ImportFailed, "adds 2 and renames 0 of 10"):
+        with self.assertRaisesRegex(ci.ImportFailed, "adds 2, renames 0 and nudges 0 of 10"):
             ci.upload(more)
         imp = "00000000-0000-0000-0000-0000000003a1"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal(more)});")
         digest, snap = self.approval([], more), self.snap()
-        with self.assertRaisesRegex(ci.ImportFailed, "adds 2 and renames 0 of 10 live rows .*without approval"):
+        with self.assertRaisesRegex(ci.ImportFailed, "adds 2, renames 0 and nudges 0 of 10 live rows .*without approval"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', null, '[]', '{snap}');")
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', '{digest}', "
                                        f"'[]', '{snap}');"), "12")
@@ -660,7 +663,7 @@ class ImportSession(unittest.TestCase):
                         or line.endswith('"a \\"b\\"\\nc"'), line)
 
     def test_a_first_import_needs_approval(self):
-        with self.assertRaisesRegex(ci.ImportFailed, "adds 3 and renames 0 of 0"):
+        with self.assertRaisesRegex(ci.ImportFailed, "adds 3, renames 0 and nudges 0 of 0"):
             ci.upload([row(i) for i in range(3)])
         self.assertEqual(self.live(), "")
         self.assertEqual(self.seed([row(i) for i in range(3)]), ("dc_ddot", 3))
@@ -695,14 +698,64 @@ class ImportSession(unittest.TestCase):
     def test_small_moves_are_bound_but_not_counted(self):
         self.seed([row(i) for i in range(10)])
         nudged = [row(i) for i in range(10)]
-        for r in nudged[:5]:
-            r["lat"] += 0.00002                                     # ~2 m each, half the source
+        nudged[0]["lat"] += 0.00002                                 # ~2 m: 1 of 10, not counted
         got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(nudged)});"))
-        self.assertEqual(len(got["nudged"]), 5)
+        self.assertEqual(len(got["nudged"]), 1)
         self.assertTrue(got["nudged"][0]["line"].startswith("=dc_ddot:0 speed 38.9,-77 "))
-        self.assertEqual(ci.upload(nudged), ("dc_ddot", 10))       # not counted: no approval needed
+        self.assertEqual(ci.upload(nudged), ("dc_ddot", 10))       # no approval needed
         with self.assertRaisesRegex(ci.ImportFailed, "this run's cameras have approval"):
             ci.upload([dict(r, lat=r["lat"] + 0.00002) for r in nudged], approved=self.approval([], nudged))
+
+    def test_a_whole_source_drifting_in_small_steps_needs_approval(self):    # Fable's probe P3
+        self.seed([row(i) for i in range(10)])
+        for step in (1, 2):
+            drift = [dict(row(i), lat=row(i)["lat"] + 8e-5 * step) for i in range(10)]   # ~9 m a step
+            with self.assertRaisesRegex(ci.ImportFailed, "nudges 10 of 10"):
+                ci.upload(drift)
+            self.assertEqual(ci.upload(drift, approved=self.approval([], drift)), ("dc_ddot", 10))
+
+    def test_limits_are_plausible_and_only_on_speed_cameras(self):          # Fable's probes P1, P5
+        imp = "00000000-0000-0000-0000-0000000006a1"
+        for k, bad in enumerate([dict(row(0), mph=999), dict(row(0), mph=-5), dict(row(0), mph="25"),
+                                 dict(row(0), kind="red_light", mph=40), dict(row(0), mph=25.5)]):
+            imp = f"00000000-0000-0000-0000-0000000006{k:02d}"
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([bad])});")
+            with self.assertRaisesRegex(ci.ImportFailed, "bad limit"):
+                self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', null, '[]', "
+                              f"'{NOTHING_SEEN}');")
+        no_bearing = row(0)
+        del no_bearing["travel_bearing"]
+        imp = "00000000-0000-0000-0000-0000000006b1"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([no_bearing])});")
+        with self.assertRaisesRegex(ci.ImportFailed, "bad direction"):
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', null, '[]', '{NOTHING_SEEN}');")
+        with self.assertRaisesRegex(ci.ImportFailed, "limit 999"):
+            ci.prepared([dict(row(0), mph=999)])
+        self.assertEqual(self.live(), "")
+
+    def test_a_name_that_looks_like_the_token_is_published_as_it_is(self):   # Fable's probe P2
+        self.seed([dict(row(0), name="A :'token' B")])
+        self.assertEqual(self.admin("select name from public.enforcement_cameras").stdout.strip(), "A :'token' B")
+
+    def test_non_ascii_names_under_a_c_locale(self):                        # Fable's probe P4
+        self.seed([dict(row(0), name="Café Rd"), row(1)])
+        code = ("import sys, json; sys.path.insert(0, %r); import cameras_import as ci; "
+                "print(json.loads(ci.psql(\"select kova_import.live_rows(%s, 'dc_ddot');\", %r))['cameras'][0]['line'])"
+                % (HERE, ci.TOKEN, self.token))
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8",
+                             env={**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0",
+                                  "PYTHONCOERCECLOCALE": "0", "PYTHONIOENCODING": "utf-8"})   # psql's output is what is tested
+        self.assertIn('"Café Rd"', out.stdout, out.stderr)
+
+    def test_a_new_session_is_not_ended_by_an_old_end_run(self):
+        # An end run works by the oid it found first: run as if it had found another session's role
+        # (one ended and replaced while it ran), it leaves the current session alone and fails.
+        capture = "select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset"
+        sql = text("camera_import_session_end.sql")
+        self.assertIn(capture, sql)
+        out = self.admin(sql.replace(capture, "select 1 as importer_oid \gset"), check=False)
+        self.assertIn("the importer role changed", out.stderr)
+        self.assertEqual(self.importer("select 1;"), "1")             # the session still works
 
     def test_preflight_sees_what_publish_would_refuse(self):
         call = "select kova_import.preflight(:'token', '[]');"
