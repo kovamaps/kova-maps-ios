@@ -5,6 +5,14 @@
 select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset
 -- Kept as a setting too, for the blocks below (psql does not substitute inside $$).
 select set_config('kova.importer_oid', :'importer_oid', false) is null as unset \gset kova_
+-- 0. The session ends now: check_token and the commit check refuse from here on, whatever happens
+-- to the steps below (an open connection cannot go on publishing if they fail).
+do $$ begin
+  if to_regclass('kova_import.session') is not null   -- the session this run found, not a newer one
+     and (select oid from pg_roles where rolname = 'kova_camera_importer') = current_setting('kova.importer_oid')::oid then
+    update kova_import.session set valid_until = least(valid_until, clock_timestamp());
+  end if;
+end $$;
 -- 1. No new login (committed on its own, so it holds while the open connections are ended).
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'kova_camera_importer'

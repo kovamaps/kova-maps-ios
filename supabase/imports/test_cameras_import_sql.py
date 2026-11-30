@@ -758,6 +758,18 @@ class ImportSession(unittest.TestCase):
         out = self.admin(sql.replace(capture, "select 1 as importer_oid \gset"), check=False)
         self.assertIn("the importer role changed", out.stderr)
         self.assertEqual(self.importer("select 1;"), "1")             # the session still works
+        self.assertEqual(self.importer("select kova_import.preflight(:'token', '[]') is not null;"), "t")   # not expired
+
+    def test_a_failed_session_end_still_ends_the_session(self):
+        # With connections that cannot be ended (no pg_signal_backend, say), step 2 fails; the
+        # session must already be over by then.
+        sql = text("camera_import_session_end.sql").replace(
+            "-- 1. No new login", "select 'cannot end connections'::int;\n-- 1. No new login", 1)
+        out = self.admin(sql, check=False)
+        self.assertNotEqual(out.returncode, 0)
+        with self.assertRaisesRegex(ci.ImportFailed, "session ended"):
+            self.importer("select kova_import.live_rows(:'token', 'dc_ddot');")
+        self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '1 hour'")   # for tearDown
 
     def test_preflight_sees_what_publish_would_refuse(self):
         call = "select kova_import.preflight(:'token', '[]');"

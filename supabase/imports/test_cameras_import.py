@@ -581,6 +581,17 @@ class Publishing(unittest.TestCase):
             self.assertEqual(list(ci.dc()), [])
         self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc:5"})
 
+    def test_upload_needs_the_plans_digest(self):
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@127.0.0.1/db", "KOVA_IMPORT_TOKEN": "t" * 20}):
+            with self.assertRaisesRegex(SystemExit, "--upload needs --allow-removed"):
+                ci.main(["cameras_import.py", "dc_ddot", "--upload"])
+
+    def test_a_reshaped_feed_is_a_refusal(self):
+        with mock.patch.dict(ci.SOURCES, {"dc_ddot": lambda: iter([{}["AddressNumber"]])}), \
+                mock.patch.object(ci, "review_due", return_value=False):
+            with self.assertRaisesRegex(ci.ImportFailed, "not in the shape this source expects"):
+                ci.main(["cameras_import.py", "dc_ddot"])
+
     def test_dc_limit_and_ids_without_a_value(self):
         self.assertEqual([ci.dc_limit(v) for v in (25, "25", "25 MPH", "25.0", "", None, "n/a", 0)],
                          [25, 25, 25, 25, None, None, None, None])

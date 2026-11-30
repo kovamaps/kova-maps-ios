@@ -11,13 +11,13 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
   add, remove, change materially (a kept id moved over 10 m, turned over 10 degrees, of another
   kind or limit), rename or nudge (move or turn below those thresholds), with its values, under a
   digest of all of them, and runs the database's preflight (read-only calls; nothing is staged
-  or published). A run whose added, removed, changed and renamed cameras
-  together exceed 10% of a source's live rows (any at all on a source's first import), or that
-  removes a camera the publisher still lists without a point, is refused unless
-  --allow-removed=DIGEST names exactly those cameras with exactly those values (the flag's name
-  is historical: it approves all of them, nudged ones included). Pass the plan's digest on every
-  upload, also under 10%: it binds the cameras' values as the plan showed them, so a correction
-  made in the table after the plan stops the upload instead of being overwritten. Text-list sources are placed only from the
+  or published). --upload needs --allow-removed=DIGEST, the digest the plan printed (the flag's
+  name is historical: it approves every line, nudged ones included): it binds the cameras' values
+  as the plan showed them, so a correction made in the table after the plan, or a camera drifting
+  a few metres a run, stops the upload instead of being overwritten unseen. The database itself
+  requires it when the added, removed, changed and renamed cameras together exceed 10% of a
+  source's live rows, when the nudged ones alone do, on a source's first import, or when the run
+  removes a camera the publisher still lists without a point. Text-list sources are placed only from the
   committed camera_placements.json; --refresh-placements asks Overpass afresh for every entry
   and rewrites it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
@@ -1384,7 +1384,7 @@ def shown(line):
 
 
 def approval_digest(lines):
-    """A short fingerprint of the cameras a run adds, removes, changes and renames, with their
+    """A short fingerprint of the cameras a run adds, removes, changes, renames and nudges, with their
     values: the approval lines the database built (kova_import.live_rows and kova_import.changes),
     printed by --plan and given back to --allow-removed, so an upload publishes only exactly what
     was reviewed. Lines are sorted by their UTF-8 bytes, as kova_import.digest sorts them
@@ -1417,10 +1417,11 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     asks the database which rows it adds, changes materially, renames or nudges (kova_import.changes,
     the one definition of a material change), and prints each with its values, name included,
     before and after, under approval_digest of those lines. A run whose added, removed, changed and
-    renamed cameras exceed 10% of the live rows (any, when none is live; nudged ones are bound but
-    not counted), or that removes a camera the publisher lists without a point (UNPLACED, which
-    publish is told too), is refused unless `approved` is that digest (from a --plan
-    run whose lists were checked). The rows are then staged in batches of 500, all under one import
+    renamed cameras exceed 10% of the live rows (any, when none is live), whose nudged cameras
+    alone do, or that removes a camera the publisher lists without a point (UNPLACED, which
+    publish is told too), is refused unless `approved` is that digest (from a --plan run whose
+    lists were checked); an `approved` that is not the digest is refused at any share. (main
+    requires it for every --upload.) The rows are then staged in batches of 500, all under one import
     id (a retried batch is a no-op), and publish swaps them in for the live source in one
     transaction. Under its locks it checks that no camera of the source was edited since it was
     read (the snapshot), that the cameras it removes and changes are those reported here, the
@@ -1593,6 +1594,9 @@ def main(argv):
             raise SystemExit(f"unknown argument {a!r}\n" + __doc__)
     if "--upload" in argv and "--plan" in argv:
         raise SystemExit("--plan or --upload, not both")
+    if "--upload" in argv and approved is None:
+        raise SystemExit("--upload needs --allow-removed=DIGEST: run --plan first, check its lines, and pass "
+                         "the digest it printed")
     if approved is not None and not sending:
         raise SystemExit("--allow-removed goes with --upload or --plan")
     if sending:
@@ -1611,7 +1615,12 @@ def main(argv):
     # The download time is the server's clock read before the download starts, so of two runs the
     # one that started later is always the later download, whatever the host clocks say.
     fetched_at = server_clock(lambda sql: psql(sql, os.environ["KOVA_IMPORT_TOKEN"])) if sending else None
-    source, rows = prepared(list(SOURCES[key]()))
+    try:
+        downloaded = list(SOURCES[key]())
+    except (KeyError, ValueError, TypeError, AttributeError) as e:   # a field renamed or reshaped
+        raise ImportFailed(f"{key}: the publisher's data is not in the shape this source expects "
+                           f"({type(e).__name__}: {e}); nothing sent") from None
+    source, rows = prepared(downloaded)
     print(f"{source}: {len(rows)} cameras, {sum(r['travel_bearing'] is not None for r in rows)} with direction"
           + (f", {len(SKIPPED[key])} listed entries not placed" if SKIPPED.get(key) else ""), file=sys.stderr)
     if sending:

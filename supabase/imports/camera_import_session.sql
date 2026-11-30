@@ -13,7 +13,7 @@
 --                 opened before it.
 --
 -- The token reaches the server as a startup option of each importer connection (PGOPTIONS, see
--- cameras_import.psql) and every kova_import call reads it with current_setting, so no statement
+-- the psql() function in cameras_import.py) and every kova_import call reads it with current_setting, so no statement
 -- carries it: pg_stat_activity and statement logs never show it. It is worthless without the
 -- login, and both end with the session;
 -- KOVA_IMPORT_DSN must use sslmode=verify-full with Supabase's CA for a remote host.
@@ -25,6 +25,9 @@
 -- camera_import_session_end.sql ends the importer's open connections. As a superuser that just
 -- works; on Supabase, postgres is not one, and it needs membership in pg_signal_backend
 -- (Supabase grants it by default; check with: select pg_has_role('pg_signal_backend', 'member')).
+--
+-- This script and camera_import_session_end.sql also run over a direct connection (PGHOST
+-- db.<ref>.supabase.co, port 5432): the end script keeps a session setting across statements.
 --
 -- KOVA_IMPORT_DSN must reach Postgres directly (db.<ref>.supabase.co:5432), not through the
 -- transaction-mode pooler (6543): the importer sends the token as a startup option
@@ -130,7 +133,7 @@ create function kova_import.change_reason(c public.enforcement_cameras, r jsonb)
 language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select case
     when c.kind is distinct from r->>'kind' then c.kind || ' -> ' || coalesce(r->>'kind', 'none')
-    when c.mph is distinct from (r->>'mph')::int
+    when c.mph is distinct from (r->>'mph')::numeric::int
       then 'limit ' || coalesce(c.mph::text, 'none') || ' -> ' || coalesce(r->>'mph', 'none') || ' mph'
     when (c.travel_bearing is null) <> (jsonb_typeof(r->'travel_bearing') is distinct from 'number')
       or (c.travel_bearing is not null and
@@ -162,7 +165,7 @@ $$;
 create function kova_import.row_text(r jsonb) returns text
 language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select kova_import.row_text(r->>'kind', (r->>'lat')::float8, (r->>'lon')::float8,
-                              (r->>'travel_bearing')::float8, (r->>'mph')::int, r->>'name')
+                              (r->>'travel_bearing')::float8, (r->>'mph')::numeric::int, r->>'name')
 $$;
 -- The line an approval binds for a removed camera ("-id values") and a changed one
 -- ("~id values before -> values after").
@@ -363,7 +366,8 @@ end $$;
 -- kova_import.snapshot, whatever the share; an edit made before the run, after a --plan, is
 -- caught only by passing the plan's digest, which binds the values the plan showed); and
 -- removing, changing, adding and renaming more than 10% of the live rows together (any at all
--- when none is live: a source's first import is approved whole), or removing a camera the importer
+-- when none is live: a source's first import is approved whole), nudging more than 10% by
+-- itself, or removing a camera the importer
 -- says the publisher still lists without a point (p_unplaced), unless p_approved equals
 -- kova_import.digest of their approval lines (removed_line and row_changes), which carry each
 -- camera's values, name included, before and after, recomputed here (a p_approved that is not
@@ -498,7 +502,7 @@ begin
   delete from public.enforcement_cameras where source = p_source and id = any(removing);
   insert into public.enforcement_cameras as c (id, source, kind, lat, lon, travel_bearing, mph, name)
   select row->>'id', p_source, row->>'kind', (row->>'lat')::float8, (row->>'lon')::float8,
-         (row->>'travel_bearing')::float8, (row->>'mph')::int, row->>'name'
+         (row->>'travel_bearing')::float8, (row->>'mph')::numeric::int, row->>'name'
   from kova_import.camera_stage s where s.import_id = p_import
     and not exists (select 1 from public.enforcement_cameras l   -- unchanged: not touched, not locked
                     where l.id = s.id and l.source = p_source
