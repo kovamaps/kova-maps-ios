@@ -91,6 +91,20 @@ do $$ declare tries int := 0; importer oid := current_setting('kova.importer_oid
       when sqlstate 'KV001' then
         raise notice 'the importer role was replaced since this run began; NOLOGIN not applied to it';
         exit;
+      when internal_error then
+        -- An ALTER ROLE (a password change) that committed while this waited: Postgres reports
+        -- "tuple concurrently updated". The row is free again; take it as a retry.
+        if sqlerrm not like '%concurrently updated%' then
+          raise;
+        end if;
+        tries := tries + 1;
+        raise notice 'NOLOGIN met a concurrent update of the role row (try %); trying again', tries;
+        if tries >= 10 then
+          raise exception 'could not set the importer role NOLOGIN: its row kept changing';
+        end if;
+        perform pg_stat_clear_snapshot();
+        perform pg_terminate_backend(pid) from pg_stat_activity where usesysid = importer;
+        perform pg_sleep(0.2);
       when lock_not_available then
         tries := tries + 1;
         raise notice 'NOLOGIN waited on the role row (try %); ending its holders', tries;
@@ -159,6 +173,7 @@ do $$ begin      -- anything else the login made (a large object, a table where 
     -- that role, so it grants itself membership first (gone with the role, in this transaction).
     if not pg_has_role(current_user, 'kova_camera_importer', 'usage') then
       begin
+        -- GRANT ... WITH INHERIT needs PostgreSQL 16 or later (production runs 17.6).
         execute format('grant kova_camera_importer to %I with inherit true', current_user);
       exception when insufficient_privilege or invalid_grant_operation then
         raise exception 'the admin % cannot grant itself kova_camera_importer (no ADMIN OPTION on it): '

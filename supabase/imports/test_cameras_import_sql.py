@@ -1031,9 +1031,11 @@ class ImportSession(unittest.TestCase):
                           f"'{fetched(1)}', {ci._literal([bad])});")
 
     def test_a_writer_committing_mid_plan_cannot_split_changes(self):
-        # A move committed after changes() starts (here while check_ids is slowed down) must not
-        # show up in lines measured against the older p_seen: the snapshot and the lines are read
-        # in one statement, so the call refuses instead.
+        # One case of the race: a move committed after changes() has checked p_seen (here while
+        # check_ids is slowed down) but before it reads the lines. Because the final snapshot check
+        # and the lines are one statement, the call refuses instead of returning lines that do not
+        # match p_seen. (It fails against the two-statement version; it does not cover a commit
+        # inside the combined statement, which one MVCC snapshot rules out.)
         import threading, time
         self.seed([row(i) for i in range(3)])
         seen = self.snap()
