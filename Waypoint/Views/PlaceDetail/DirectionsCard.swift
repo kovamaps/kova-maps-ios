@@ -19,6 +19,9 @@ struct DirectionsCard: View {
     @State private var isOpeningRide = false
     /// Counts ride attempts, so a failure only presents its alert while it's still the latest.
     @State private var rideAttempt = 0
+    /// A Try Again tapped while its row was waiting on the pickup's country: opened as soon as
+    /// the row is ready, for the same preview, or dropped with it.
+    @State private var retryWhenReady: FailedRide?
     #if DEBUG
     /// UI tests only (`-WaypointRideInstalled`): the scheme of every link a ride row handed to
     /// iOS, in order, exposed as the ride rows' accessibility value so a test can see what a tap
@@ -114,10 +117,13 @@ struct DirectionsCard: View {
             // A country lookup that failed offline is retried once the phone is back.
             viewModel.appDidBecomeActive()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            viewModel.appDidEnterBackground()
+        }
         // A Try Again is for the trip it failed on: a new destination or leaving Ride drops it.
         // The drop-off's country arriving from its lookup isn't a new trip.
-        .onChange(of: viewModel.rideRequest?.trip) { failedRide = nil }
-        .onChange(of: viewModel.mode) { failedRide = nil }
+        .onChange(of: viewModel.rideRequest?.trip) { failedRide = nil; retryWhenReady = nil }
+        .onChange(of: viewModel.mode) { failedRide = nil; retryWhenReady = nil }
         // So is a row that has changed under it: a failed Get whose app has since been installed
         // now reads Open, and its Try Again would do nothing (Get never sends the trip).
         .onChange(of: rideLinks) { _, rows in
@@ -126,13 +132,26 @@ struct DirectionsCard: View {
             if let failed = failedRide, !rows.contains(where: {
                 $0.provider == failed.link.provider && $0.url == failed.link.url && $0.opensApp == failed.link.opensApp
             }) { failedRide = nil }
+            if let waiting = retryWhenReady,
+               let row = rows.first(where: { $0.provider == waiting.link.provider && $0.url == waiting.link.url }),
+               !row.isPending {
+                retryWhenReady = nil
+                openRide(row, for: waiting.trip, preview: waiting.preview)
+            }
         }
         .alert(
             "Couldn't open \(failedRide?.link.provider.name ?? "the ride app")",
             isPresented: Binding(get: { showsFailedRide && failedRide != nil }, set: { showsFailedRide = $0 }),
             presenting: failedRide
         ) { failed in
-            Button("Try Again") { openRide(failed.link, for: failed.trip, preview: failed.preview, fromAlert: true) }
+            Button("Try Again") {
+                if rideLinks.contains(where: { $0.provider == failed.link.provider && $0.isPending }) {
+                    // Waiting on where the rider is: opens once that's confirmed.
+                    retryWhenReady = failed
+                } else {
+                    openRide(failed.link, for: failed.trip, preview: failed.preview, fromAlert: true)
+                }
+            }
             Button("Cancel", role: .cancel) { failedRide = nil }
         } message: { failed in
             let link = failed.link
@@ -628,7 +647,9 @@ struct DirectionsCard: View {
             isOpeningRide = false
             // Reported only while the card still shows this exact row: a Get that became Open
             // meanwhile would offer a Try Again that does nothing.
-            guard opened == nil, rideAttempt == attempt, isStillOffered(link, for: trip, preview: preview) else { return }
+            // A row that only went pending meanwhile is still this row: its failure is reported.
+            guard opened == nil, rideAttempt == attempt,
+                  isStillOffered(link, for: trip, preview: preview, ignoringPending: true) else { return }
             Haptics.warning()
             let failure = FailedRide(link: link, trip: trip, preview: preview)
             failedRide = failure
@@ -637,7 +658,8 @@ struct DirectionsCard: View {
             // has, SwiftUI can drop the presentation.
             if fromAlert { try? await Task.sleep(for: .milliseconds(350)) }
             // Still this attempt's failure, for a row still on screen as it was.
-            if rideAttempt == attempt, failedRide?.id == failure.id, isStillOffered(link, for: trip, preview: preview) {
+            if rideAttempt == attempt, failedRide?.id == failure.id,
+               isStillOffered(link, for: trip, preview: preview, ignoringPending: true) {
                 showsFailedRide = true
             }
         }

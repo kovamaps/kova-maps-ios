@@ -961,10 +961,27 @@ struct RideHailingTests {
         directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: here)
         directions.mode = .ride
         await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+        // A quick trip to another app (Uber, to compare) changes nothing.
+        directions.appDidEnterBackground()
+        directions.appDidBecomeActive()
+        #expect(directions.rideRequest?.pickupCountry == .known("US"))
+        // A real absence: the old answer waits for a fresh fix...
+        directions.staleAfterBackground = -1
+        directions.appDidEnterBackground()
         directions.appDidBecomeActive()
         #expect(directions.rideRequest?.pickupCountry == .lookingUp)
         directions.updateOrigin(here)
         #expect(directions.rideRequest?.pickupCountry == .known("US"))
+        directions.stop()
+    }
+
+    @Test func withNoFixForAWhileTheDropOffDecides() async throws {
+        let directions = makeDirections()
+        directions.locationIsAvailable = { true }
+        directions.noFixWait = .milliseconds(20)
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        #expect(directions.rideRequest?.pickupCountry == .lookingUp)
+        await waitUntil { directions.rideRequest?.pickupCountry == .noFix }
         directions.stop()
     }
 
