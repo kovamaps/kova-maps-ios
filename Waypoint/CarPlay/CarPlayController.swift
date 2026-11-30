@@ -539,7 +539,8 @@ final class CarPlayController: NSObject {
                                  metresRemaining: navigation.remainingDistance)
         }
         // Where the car is on the route, not the raw fix: limits are stored along the road's
-        // centreline.
+        // centreline. Only where a trusted fix measured it, though: an untrusted match (the
+        // first fix down a missed exit) would renew the old road's limit; the raw fix then.
         // The fix's accuracy, speed and time kept: the speed-limit expiry needs them.
         // Only when this fix itself matched the route (not a held puck or a grace for one
         // outlier): otherwise the fix as it is, and the table is not asked.
@@ -587,7 +588,7 @@ final class CarPlayController: NSObject {
                                  path: Self.pathAhead(navigation),
                                  followsCamera: !isShowingOverview,
                                  distanceToTurn: navigation.distanceToNextManeuver,
-                                 vehicle: navigation.vehicle)
+                                 vehicle: navigation.isActive ? navigation.vehicle : nil)
     }
 
     /// The next 64 points of the route, without copying the rest of it first.

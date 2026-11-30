@@ -4,8 +4,8 @@ import XCTest
 final class NavigationTrackingTests: XCTestCase {
     func testNavigationPanOverviewAndRecenter() {
         XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 40.7039, longitude: -73.9435))
-        let app = XCUIApplication()
-        app.launchArguments = ["-WaypointDebugNavigation", "YES"]
+        let app = XCUIApplication.underTest()
+        app.launchArguments += ["-WaypointDebugNavigation", "YES"]
         app.launch()
         let location = app.buttons["navigationLocationButton"]
         XCTAssertTrue(location.waitForExistence(timeout: 15))

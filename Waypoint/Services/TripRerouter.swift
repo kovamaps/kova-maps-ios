@@ -33,6 +33,9 @@ final class TripRerouter {
 
     /// Replaced in tests.
     @ObservationIgnored var fetch: Fetch = TripRerouter.liveFetch
+    /// Waits out the fetch timeout and the five-second retries. Replaced in tests, so nothing
+    /// waits in real time.
+    @ObservationIgnored var sleep: @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     /// Roads to keep off (reported incidents and roadworks), from the phone's screen when it
     /// is running.
     @ObservationIgnored var blocked: () -> [CLLocationCoordinate2D] = { [] }
@@ -63,19 +66,31 @@ final class TripRerouter {
     @ObservationIgnored private var staleChainTrip = -1
     /// The chain a scheduled stale retry belongs to; any newer request or settled answer ends it.
     @ObservationIgnored private var staleChainToken = UUID()
+    @ObservationIgnored private var noFixRetries = 0
     /// Longest a route request may take before it counts as failed: the car is moving on.
     nonisolated static let fetchTimeout: TimeInterval = 10
     @ObservationIgnored private weak var owner: NavigationViewModel?
+    /// The request under way, if any (a queued one runs from inside it when it is done).
+    @ObservationIgnored private var runTask: Task<Void, Never>?
+    /// The latest scheduled retry (stale answer, or no fix to judge one by), waiting to ask.
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
 
     init(navigation: NavigationViewModel) { owner = navigation }
 
     /// `keepIfUnchanged`: an off-route request from the trip itself. If the answer's first few
     /// hundred metres are the route already being driven, or it starts somewhere the car no
     /// longer is, the trip keeps its route without a word.
-    func request(_ reason: Reason, keepIfUnchanged: Bool = false, retrying: Bool = false) {
+    /// `offRoute`: carried by a scheduled retry, so a stop request that absorbed an off-route
+    /// one is still judged (and fails) as off the route.
+    func request(_ reason: Reason, keepIfUnchanged: Bool = false, retrying: Bool = false, offRoute: Bool? = nil) {
         guard let navigation = owner, navigation.isActive, !navigation.hasAnnouncedArrival else { return }
-        // A fresh request (not a scheduled retry) supersedes any retry still waiting.
-        if !retrying { staleChainToken = UUID() }
+        // A fresh request (not a scheduled retry) supersedes any retry still waiting, and
+        // starts its own count of no-fix retries.
+        if !retrying {
+            staleChainToken = UUID()
+            noFixRetries = 0
+        }
+        let asOffRoute = offRoute ?? (reason == .offRoute)
         // One at a time. This one runs when the one in flight is done, with whatever the
         // trip's stops are by then.
         if isRunning {
@@ -83,18 +98,18 @@ final class TripRerouter {
             // since been replaced must not reroute the trip that replaced it.
             if !isQueued || queuedTrip != navigation.tripGeneration {
                 queuedReason = reason
-                queuedOffRoute = reason == .offRoute
+                queuedOffRoute = asOffRoute
                 queuedKeep = keepIfUnchanged
             } else {
                 if reason == .stopAdded { queuedReason = .stopAdded }
-                if reason == .offRoute { queuedOffRoute = true }
+                if asOffRoute { queuedOffRoute = true }
                 queuedKeep = queuedKeep && keepIfUnchanged
             }
             isQueued = true
             queuedTrip = navigation.tripGeneration
             return
         }
-        run(reason, keepIfUnchanged: keepIfUnchanged)
+        run(reason, offRoute: asOffRoute, keepIfUnchanged: keepIfUnchanged)
     }
 
     /// Stops that could not be added without a route ever being tried or finished: no trip
@@ -116,7 +131,7 @@ final class TripRerouter {
 
     private func run(_ reason: Reason, offRoute wasOffRoute: Bool? = nil, keepIfUnchanged: Bool = false) {
         guard let navigation = owner else { return }
-        if staleChainTrip != navigation.tripGeneration { staleChain = 0; staleChainTrip = navigation.tripGeneration }
+        if staleChainTrip != navigation.tripGeneration { staleChain = 0; noFixRetries = 0; staleChainTrip = navigation.tripGeneration }
         let offRoute = wasOffRoute ?? (reason == .offRoute)
         // A stop to route through is never "unchanged".
         let mayKeep = keepIfUnchanged && reason == .offRoute && navigation.pendingStops.isEmpty
@@ -138,10 +153,10 @@ final class TripRerouter {
             avoidTolls: defaults.bool(forKey: Preferences.avoidTollsKey),
             avoidHighways: defaults.bool(forKey: Preferences.avoidHighwaysKey),
             avoidFerries: avoidsFerries(), blocked: blocked())
-        Task { [weak self] in
+        runTask = Task { [weak self] in
             guard let self else { return }
             let started = self.owner?.clock() ?? Date()
-            let route = await Self.withTimeout(Self.fetchTimeout) { await self.fetch(request) }
+            let route = await Self.withTimeout(Self.fetchTimeout, sleep: self.sleep) { await self.fetch(request) }
             self.isRunning = false
             SpeedLimitService.diag("reroute answer \(reason) \(route == nil ? "none" : "route") in \(String(format: "%.1f", (self.owner?.clock() ?? Date()).timeIntervalSince(started)))s")
             guard let navigation = self.owner else { return }
@@ -165,13 +180,33 @@ final class TripRerouter {
                     navigation.rerouteVerdict(for: $0, origin: request.origin, askedAt: started, allowSame: mayKeep,
                                               checkCourse: reason != .stopAdded, offRoute: offRoute)
                 } ?? .adopt
-                if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
+                if route != nil, verdict == .noFix, reason == .stopAdded || !mayKeep {
+                    // No good fix to judge the answer by: asked again in five seconds, not
+                    // counted, for up to a minute; the stop is not dropped for a canyon.
+                    self.noFixRetries += 1
+                    if self.noFixRetries > 12 {
+                        self.noFixRetries = 0
+                        self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
+                    } else {
+                        let token = UUID()
+                        self.staleChainToken = token
+                        let sleep = self.sleep
+                        self.retryTask = Task { @MainActor [weak self] in
+                            await sleep(5)
+                            guard let self, self.staleChainToken == token, let navigation = self.owner,
+                                  navigation.tripGeneration == generation else { return }
+                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true, offRoute: offRoute)
+                        }
+                    }
+                } else if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
                     // For a place the car has left: asked again from where it is now, with the
                     // same stops, on the same schedule as any stale answer (at once, then after
                     // five seconds); after the third, the stops come off and it is said.
                     SpeedLimitService.diag("reroute answer stale (\(reason)), asking again")
                     // Counted per chain of requests here (a trusted fix between answers must not
                     // reset it, or a stop behind the car loops for ever).
+                    // A stale answer had a good fix to judge it by: the no-fix series is over.
+                    self.noFixRetries = 0
                     self.staleChain += 1
                     let attempt = self.staleChain
                     if attempt >= 3 {
@@ -181,21 +216,24 @@ final class TripRerouter {
                         let delay: TimeInterval = attempt == 1 ? 0 : 5
                         let token = UUID()
                         self.staleChainToken = token
-                        Task { @MainActor [weak self] in
-                            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                        let sleep = self.sleep
+                        self.retryTask = Task { @MainActor [weak self] in
+                            if delay > 0 { await sleep(delay) }
                             guard let self, self.staleChainToken == token, let navigation = self.owner,
                                   navigation.tripGeneration == generation else { return }
-                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true)
+                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true, offRoute: offRoute)
                         }
                     }
                 } else if route != nil, verdict != .adopt {
                     self.staleChain = 0
+                    self.noFixRetries = 0
                     self.staleChainToken = UUID()
                     // The car was never really off it (the same route), or the answer is for
                     // where it was (stale; asked again at once).
                     SpeedLimitService.diag("reroute kept current route: \(verdict)")
                     navigation.keptCurrentRoute(verdict)
                 } else if let route {
+                    self.noFixRetries = 0
                     self.staleChain = 0
                     self.staleChainToken = UUID()
                     navigation.rerouteAdopted()
@@ -204,6 +242,7 @@ final class TripRerouter {
                     if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }
                 } else {
                     self.staleChain = 0
+                    self.noFixRetries = 0
                     self.staleChainToken = UUID()
                     self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                 }
@@ -225,7 +264,10 @@ final class TripRerouter {
 
     /// The fetch's answer, or nil once `seconds` pass without one. The fetch is cancelled then;
     /// a provider that ignores cancellation finishes in the background and is not waited for.
-    static func withTimeout(_ seconds: TimeInterval, _ work: @escaping @MainActor () async -> RouteOption?) async -> RouteOption? {
+    /// `sleep` waits out the timeout; tests pass their own, so nothing waits in real time.
+    static func withTimeout(_ seconds: TimeInterval,
+                            sleep: @escaping @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+                            _ work: @escaping @MainActor () async -> RouteOption?) async -> RouteOption? {
         let gate = TimeoutGate()
         let answer = await withCheckedContinuation { (continuation: CheckedContinuation<TimeoutGate.Answer, Never>) in
             MainActor.assumeIsolated {
@@ -235,7 +277,7 @@ final class TripRerouter {
                     gate.finish(TimeoutGate.Answer(route: route))
                 }
                 gate.timer = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(seconds))
+                    await sleep(seconds)
                     guard !Task.isCancelled else { return }
                     gate.work?.cancel()
                     gate.finish(TimeoutGate.Answer(route: nil))
@@ -284,3 +326,19 @@ final class TripRerouter {
         return options?.first
     }
 }
+
+#if DEBUG
+extension TripRerouter {
+    /// For tests only: until the request under way, any it queued and any retry it scheduled
+    /// (and what those started in turn) have finished. With `sleep` replaced, a retry chain
+    /// runs to its end at once.
+    func finished() async {
+        while true {
+            let run = runTask, retry = retryTask
+            if let run { await run.value }
+            if let retry { await retry.value }
+            if runTask == run, retryTask == retry { return }
+        }
+    }
+}
+#endif

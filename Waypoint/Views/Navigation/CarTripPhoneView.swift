@@ -55,7 +55,7 @@ struct CarTripPhoneView: View {
             Image(systemName: "car.fill")
             Text("On your car's screen")
             Spacer()
-            Text("\(navigation.formattedArrival) · \(navigation.formattedRemainingMinutes) min · \(navigation.formattedRemainingDistance)")
+            Text("\(navigation.formattedArrival) · \(TripDuration.text(minutes: navigation.remainingMinutes)) · \(navigation.formattedRemainingDistance)")
                 .monospacedDigit()
         }
         .font(.footnote.weight(.medium))

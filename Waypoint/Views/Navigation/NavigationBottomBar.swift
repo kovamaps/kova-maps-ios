@@ -9,7 +9,8 @@ import SwiftUI
 struct NavigationBottomBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let arrival: String
-    let minutes: String
+    /// Whole minutes left in the trip, shown through `TripDuration`.
+    let minutes: Int
     let distance: String
     let destinationName: String
     var destinationPhone: String?
@@ -149,7 +150,10 @@ struct NavigationBottomBar: View {
         // Three equal columns, centred, as Apple's trip bar has them.
         HStack(spacing: 0) {
             stat(value: Self.clockOnly(arrival), label: "arrival").frame(maxWidth: .infinity)
-            stat(value: minutes, label: "min").frame(maxWidth: .infinity)
+            stat(value: TripDuration.stat(minutes: minutes).value, label: TripDuration.stat(minutes: minutes).label)
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(TripDuration.spoken(minutes: minutes)) left")
             stat(value: distanceValue, label: distanceUnit).frame(maxWidth: .infinity)
         }
         .contentShape(Rectangle())
@@ -329,7 +333,7 @@ struct NavigationBottomBar: View {
     }
 
     private var shareText: String {
-        "On my way to \(destinationName). ETA \(arrival) (\(minutes) min)."
+        "On my way to \(destinationName). ETA \(arrival) (\(TripDuration.text(minutes: minutes)))."
     }
 
     private func actionRow(compact: Bool, icon: String, tint: Color, title: String, action: @escaping () -> Void) -> some View {

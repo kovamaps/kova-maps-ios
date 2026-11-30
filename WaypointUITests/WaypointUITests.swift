@@ -6,7 +6,7 @@ final class WaypointUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
+        app = XCUIApplication.underTest()
         app.launch()
         grantLocationPermissionIfAsked()
     }

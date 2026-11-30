@@ -470,6 +470,16 @@ struct RemoteMessage: Codable, Equatable, Identifiable, Sendable {
 
 /// What this build tells Tower about itself at check-in (`report_client`, contract section 3).
 enum ClientCheckIn {
+    /// UI tests launch the app with this argument (`XCUIApplication.underTest()`).
+    static let uiTestArgument = "-UITests"
+
+    /// A test run rather than a person at the screen: unit tests hosting the app (channel
+    /// `test`) or UI tests driving it (channel `dev`, marked by `uiTestArgument`). Paid work
+    /// nobody looks at, such as the Discover prefetch, is skipped.
+    static var isAutomatedRun: Bool {
+        channel == "test" || ProcessInfo.processInfo.arguments.contains(uiTestArgument)
+    }
+
     /// Every `app_config` key and feature switch this build honours, so Tower can show which
     /// builds a switch actually reaches before someone flips it. One entry per `Feature` case:
     /// a switch added to the app has to be named here or the test fails.

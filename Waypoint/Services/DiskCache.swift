@@ -104,6 +104,12 @@ actor DiskCache<Value: Codable> {
         schedulePersist()
     }
 
+    func remove(forKey key: String) {
+        loadIfNeeded()
+        guard memory.removeValue(forKey: key) != nil else { return }
+        schedulePersist()
+    }
+
     /// Writing on every `store` meant re-encoding *the whole cache* and rewriting the whole file
     /// once per entry. Loading the search page stores ~13 nearby results back to back, so that
     /// was 13 full re-encodes of a growing file in a burst. Debouncing collapses a burst into one
