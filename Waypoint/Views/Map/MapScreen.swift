@@ -2866,10 +2866,11 @@ struct MapScreen: View {
     /// side (about 660 of 951pt), so the first frame's credits and route fit aren't under it.
     private var dockedCardFallbackEdge: CGFloat { (screenWidth * 0.7).rounded() }
 
-    /// The sheet docks to the leading edge on a wide window (iOS 27's leading placement).
+    /// iOS can resolve leading placement to a bottom sheet, as on the open Duo in portrait.
     private var isSheetDockedLeading: Bool {
-        guard #available(iOS 27.0, *) else { return false }
-        return isWideLayout
+        guard #available(iOS 27.0, *), isWideLayout else { return false }
+        guard isSearchSheetPresented, let reach = searchSheetReach else { return true }
+        return reach > 0
     }
 
     private var mapControlsBottomPadding: CGFloat {
