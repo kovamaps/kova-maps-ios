@@ -274,7 +274,8 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
             limit = mph(a) if mph else None
             try:
                 limit = float(limit) if limit not in (None, "") else None
-                limit = int(limit) if limit is not None and limit == limit and abs(limit) < 1e6 else None
+                limit = int(limit) if limit is not None and limit == limit and abs(limit) < 1e6 \
+                    and limit == int(limit) else None                        # 25.9: unknown, not 25
                 limit = limit if plausible_limit(limit) else None           # "1e20", "-5", "999": unknown
             except (ValueError, OverflowError):      # "abc", or "inf" 
                 limit = None
@@ -654,6 +655,17 @@ def deldot_approaches(desc):
     return place.strip(), bounds
 
 
+def deldot_fully_read(desc):
+    """Whether a DelDOT description's approach list is read in full: after "Monitored:", only
+    approach codes, commas and spaces up to the end of the text (markup around an entry, or an
+    unknown code, means an approach may have been missed)."""
+    import html
+    desc = re.sub(r"<br\s*/?>", "<br>", html.unescape(desc), flags=re.I)
+    _, _, rest = desc.partition("<br>")
+    m = re.search(r"Monitored:(.*)$", rest, re.S)
+    return bool(m) and re.fullmatch(r"(\s*(NB|SB|EB|WB)[TLR]?\s*,?)+\s*", m.group(1)) is not None
+
+
 def deldot():
     """DelDOT Electronic Red Light Safety Program: its KMZ of monitored intersections and approaches
     (deldot.gov/Programs/red_light). One row per monitored direction at DelDOT's point for the
@@ -662,7 +674,7 @@ def deldot():
     UNPLACED["de_deldot"] = set()
     for name, desc, lat, lon in kml_placemarks(url):
         place, bounds = deldot_approaches(desc)
-        if not bounds:                        # approaches unreadable: its live ones are not dropped unseen
+        if not bounds or not deldot_fully_read(desc):   # approaches not all read: none dropped unseen
             UNPLACED["de_deldot"].add(f"de_deldot:{name.split('_')[0]}:*")
         for b in bounds or [None]:
             if lat is None:                   # every live approach of the site, whatever the text says
@@ -1467,7 +1479,8 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     removed = sorted(live.keys() - new, key=str.encode)
     seen = {"added": [], "changed": [], "renamed": [], "nudged": []}
     for i in range(0, len(rows), 500):
-        got = json.loads(retried(f"select kova_import.changes({TOKEN}, '{source}', {_literal(rows[i:i + 500])});"))
+        got = json.loads(retried(f"select kova_import.changes({TOKEN}, '{source}', {_literal(rows[i:i + 500])}, "
+                                 f"'{snapshot}');"))
         for op in seen:
             seen[op] += got[op]
     added, changed, renamed, nudged = (sorted(seen[op], key=lambda c: c["id"].encode())

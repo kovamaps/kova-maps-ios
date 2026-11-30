@@ -228,6 +228,21 @@ class Kml(unittest.TestCase):
         self.assertEqual(rows[0]["name"], "Route 13 & Route 72")
         self.assertEqual(ci.UNPLACED["de_deldot"], {"de_deldot:line:*"})
 
+    def test_a_deldot_list_read_in_part_marks_the_site(self):
+        self.assertTrue(ci.deldot_fully_read("Route 13 &amp; Route 72<br>Monitored: NBT, NBL, SBR"))
+        self.assertFalse(ci.deldot_fully_read("Route 13<br>Monitored: NBT, <b>SBT</b>"))
+        self.assertFalse(ci.deldot_fully_read("Route 13<br>Monitored: NBT, SXT"))
+        kml = KML.replace(b"Monitored: NBT, NBL, SBR", b"Monitored: NBT, <i>SBR</i>")
+        with mock.patch.object(ci, "kml_placemarks", return_value=list(ci.kml_points(kml))):
+            self.assertEqual([r["id"] for r in ci.deldot()], ["de_deldot:12:NB"])
+        self.assertIn("de_deldot:12:*", ci.UNPLACED["de_deldot"])
+
+    def test_fractional_limits_are_unknown(self):
+        feats = [{"attributes": {"OBJECTID": 1, "L": "25.9"}, "geometry": {"x": -77.0, "y": 38.9}}]
+        src = ci.layer("dc_ddot", "u", "speed", lambda a: "x", mph=lambda a: a["L"])
+        with mock.patch.object(ci, "arcgis", return_value=ci.Features(feats, "OBJECTID")):
+            self.assertEqual([r["mph"] for r in src()], [None])
+
     def test_deldot_approaches(self):
         desc = list(ci.kml_points(KML))[0][1]
         self.assertEqual(ci.deldot_approaches(desc), ("Route 13 & Route 72", ["NB", "SB"]))

@@ -139,7 +139,8 @@ class ImportSession(unittest.TestCase):
     def header(token, verifier, valid_until):
         """The three variables, as the recipe in camera_import_session.sql sends them."""
         return (f"\\set token_sha256 '{hashlib.sha256(token.encode()).hexdigest()}'\n"
-                f"\\set verifier '{verifier}'\n\\set valid_until '{valid_until}'\n")
+                f"\\set verifier '{verifier}'\n\\set valid_until '{valid_until}'\n"
+                f"\\set sources 'dc_ddot,va_arlington'\n")
 
     def end_sql(self, token=None):
         """camera_import_session_end.sql as the recipe sends it, naming this test's session."""
@@ -213,7 +214,7 @@ class ImportSession(unittest.TestCase):
             f"select kova_import.live_rows(:'token', '{source}');"))["cameras"]}
         lines = [("!" + live[i][1:]) if i in unplaced else live[i] for i in removed]
         if rows:
-            got = json.loads(self.importer(f"select kova_import.changes(:'token', '{source}', {ci._literal(list(rows))});"))
+            got = json.loads(self.importer(f"select kova_import.changes(:'token', '{source}', {ci._literal(list(rows))}, '{self.snap(source)}');"))
             lines += [c["line"] for op in ("added", "changed", "renamed", "nudged") for c in got[op]]
         return ci.approval_digest(lines)
 
@@ -310,7 +311,7 @@ class ImportSession(unittest.TestCase):
             head = "\n".join(l for i, l in enumerate(full) if i != missing) + "\n"
             out = self.admin(head + text("camera_import_session.sql"), check=False)
             self.assertNotEqual(out.returncode, 0)
-            self.assertIn("set token_sha256, verifier and valid_until first", out.stdout + out.stderr)
+            self.assertIn("set token_sha256, verifier, valid_until and sources first", out.stdout + out.stderr)
         # a clear password in place of the verifier is refused before anything is created
         head = self.header(self.token, self.password, soon())
         out = self.admin(head + text("camera_import_session.sql"), check=False)
@@ -412,7 +413,7 @@ class ImportSession(unittest.TestCase):
         with self.assertRaisesRegex(ci.ImportFailed, "without approval"):  # the server enforces it too
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 10, '[]', null, {changed}, '{self.snap()}');")
         lines = [c["line"] for c in json.loads(self.importer(
-            f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(moved[3:5])});"))["changed"]]
+            f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(moved[3:5])}, '{self.snap("dc_ddot")}');"))["changed"]]
         self.assertEqual(lines[0], '~dc_ddot:3 speed 38.903,-77 dir none limit 25 "Camera 3" -> '
                                    'speed 38.903,-76.99 dir none limit 25 "Camera 3"')   # exact values
         got = json.loads(self.importer(f"select kova_import.preflight(:'token', {ci._literal(lines)});"))
@@ -451,13 +452,13 @@ class ImportSession(unittest.TestCase):
             (dict(base, name="Somewhere Else"), None),                          # a rename alone
         ]
         for new, why in cases:
-            got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([new])});"))
+            got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([new])}, '{self.snap("dc_ddot")}');"))
             self.assertEqual([(c["id"], c["why"]) for c in got["changed"]], [("dc_ddot:0", why)] if why else [], new)
             self.assertEqual(got["renamed"], [{"id": "dc_ddot:0", "line": '=dc_ddot:0 speed 38.9,-77 dir 350 limit 25 "Camera 0" -> '
                                                      'speed 38.9,-77 dir 350 limit 25 "Somewhere Else"'}]
                              if new.get("name") == "Somewhere Else" else [])
         with self.assertRaisesRegex(ci.ImportFailed, "repeated"):
-            self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([base, base])});")
+            self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([base, base])}, '{self.snap("dc_ddot")}');")
         out = io.StringIO()
         with mock.patch("sys.stderr", out):                     # the plan reports the database's reason
             with self.assertRaisesRegex(ci.ImportFailed, "changes 1, adds 0, renames 0 and nudges 0 of 1"):
@@ -662,7 +663,7 @@ class ImportSession(unittest.TestCase):
         with self.assertRaisesRegex(ci.ImportFailed, "this run's cameras have approval"):
             ci.upload(renamed, approved=digest)
         line = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', "
-                                        f"{ci._literal([dict(row(1), name='a \"b\"\nc')])});"))["renamed"][0]["line"]
+                                        f"{ci._literal([dict(row(1), name='a \"b\"\nc')])}, '{self.snap()}');"))["renamed"][0]["line"]
         self.assertNotIn("\n", line)                               # one line: the name is quoted as JSON
         self.assertTrue(line.endswith(' "Camera 1" -> speed 38.901,-77 dir none limit 25 "a \\"b\\"\\nc"')
                         or line.endswith('"a \\"b\\"\\nc"'), line)
@@ -706,7 +707,7 @@ class ImportSession(unittest.TestCase):
         self.seed([row(i) for i in range(10)])
         nudged = [row(i) for i in range(10)]
         nudged[0]["lat"] += 0.00002                                 # ~2 m: 1 of 10, not counted
-        got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(nudged)});"))
+        got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(nudged)}, '{self.snap("dc_ddot")}');"))
         self.assertEqual(len(got["nudged"]), 1)
         self.assertTrue(got["nudged"][0]["line"].startswith("=dc_ddot:0 speed 38.9,-77 "))
         self.assertEqual(ci.upload(nudged), ("dc_ddot", 10))       # no approval needed
@@ -794,7 +795,7 @@ class ImportSession(unittest.TestCase):
             with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
                 self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([bad])});")
             with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
-                self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])});")
+                self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])}, '{self.snap("dc_ddot")}');")
 
     def test_a_no_change_publish_does_not_wait_on_a_locked_unchanged_row(self):
         import time
@@ -869,7 +870,7 @@ class ImportSession(unittest.TestCase):
         self.assertIn("with its offset", out.stdout + out.stderr)
         for bad in ({"id": None, "kind": "speed"}, dict(row(0), id="dc_ddot:1\u00a0"), dict(row(0), id="\u3000dc_ddot:1")):
             with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
-                self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])});")
+                self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])}, '{self.snap("dc_ddot")}');")
 
     def test_the_end_script_ends_only_the_session_it_names(self):
         out = self.admin(text("camera_import_session_end.sql"), check=False)
@@ -880,6 +881,54 @@ class ImportSession(unittest.TestCase):
 
     def test_preflight_and_publish_check_prepared_transactions(self):
         self.assertTrue(json.loads(self.importer("select kova_import.preflight(:'token', '[]');"))["no_prepared_transactions"])
+
+    def test_only_the_sessions_sources_are_published(self):
+        imp = "00000000-0000-0000-0000-0000000009a1"
+        with self.assertRaisesRegex(ci.ImportFailed, "not one this session may publish"):
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'xx_invented', '{fetched(1)}', "
+                          f"{ci._literal([dict(row(0), id='xx_invented:1', source='xx_invented')])});")
+
+    def test_a_plan_reads_one_snapshot(self):
+        self.seed([row(i) for i in range(3)])
+        snap = self.snap()
+        self.admin("update public.enforcement_cameras set name = 'Edited' where id = 'dc_ddot:1'")
+        with self.assertRaisesRegex(ci.ImportFailed, "changed while the plan read them"):
+            self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([row(0)])}, '{snap}');")
+
+    def test_teardown_is_not_held_off_by_a_waiting_publish(self):
+        import threading
+        import time
+        self.seed([row(i) for i in range(3)])
+        imp = "00000000-0000-0000-0000-0000000009b1"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([row(0)])});")
+        digest, snap = self.approval(['dc_ddot:1', 'dc_ddot:2']), self.snap()
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "postgres", "postgres"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        holder.stdin.write("begin; select 1 from public.enforcement_cameras where id = 'dc_ddot:1' for update; "
+                           "select pg_sleep(8); commit;\n")
+        holder.stdin.close()
+        time.sleep(0.5)
+        result = {}
+        t = threading.Thread(target=lambda: result.update(r=self.run_quiet(lambda: self.importer(
+            f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {ci._literal(['dc_ddot:1', 'dc_ddot:2'])}, "
+            f"'{digest}', '[]', '{snap}');"))))
+        t.start()
+        time.sleep(1)                                               # publish now holds the table, waiting on the row
+        started = time.monotonic()
+        out = self.admin(self.end_sql())
+        self.assertEqual(out.stdout.split(), ["0", "0"])
+        self.assertLess(time.monotonic() - started, 6)              # not held off by the waiting publish
+        t.join(20)
+        holder.wait(20)
+        self.assertNotEqual(result["r"][0], "ok")
+        self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
+        self.start_session(self.token, self.password, soon())       # for tearDown
+
+    def run_quiet(self, f):
+        try:
+            return ("ok", f())
+        except Exception as e:
+            return (type(e).__name__, str(e))
 
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):

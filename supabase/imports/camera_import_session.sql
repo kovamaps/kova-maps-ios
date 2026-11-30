@@ -17,8 +17,8 @@
 -- carries it: pg_stat_activity and statement logs never show it. It is worthless without the
 -- login, and both end with the session;
 -- KOVA_IMPORT_DSN must use sslmode=verify-full with Supabase's CA for a remote host.
---   { printf "\\set token_sha256 '%s'\n\\set verifier '%s'\n\\set valid_until '%s'\n" \
---       "$SHA" "$VERIFIER" "$UNTIL"
+--   { printf "\\set token_sha256 '%s'\n\\set verifier '%s'\n\\set valid_until '%s'\n\\set sources '%s'\n" \
+--       "$SHA" "$VERIFIER" "$UNTIL" "$SOURCES"        # SOURCES: e.g. dc_ddot (comma-separated)
 --     cat camera_import_session.sql; } | psql -X -v ON_ERROR_STOP=1
 -- (the admin connection comes from libpq's environment, e.g. PGHOST and PGPASSWORD.)
 --
@@ -46,14 +46,22 @@
 \if :{?token_sha256}
   \if :{?verifier}
     \if :{?valid_until}
-      \set ok 1
+      \if :{?sources}
+        \set ok 1
+      \endif
     \endif
   \endif
 \endif
 \if :{?ok}
 \else
-  \echo 'set token_sha256, verifier and valid_until first'
-  select 'set token_sha256, verifier and valid_until first'::int;   -- fails, so psql exits 3
+  \echo 'set token_sha256, verifier, valid_until and sources first'
+  select 'set token_sha256, verifier, valid_until and sources first'::int;   -- fails, so psql exits 3
+\endif
+-- sources: the sources this session may publish, comma-separated SOURCES keys (dc_ddot,va_arlington).
+select :'sources' ~ '^[a-z][a-z0-9_]*(,[a-z][a-z0-9_]*)*$' as sources_ok \gset
+\if :sources_ok
+\else
+  select 'sources must be comma-separated source names'::int;
 \endif
 
 -- Only a SCRAM verifier is accepted (Postgres stores it as given); a clear password would be
@@ -94,6 +102,9 @@ grant usage on schema kova_import to kova_camera_importer;
 create table kova_import.session (token_sha256 text not null check (token_sha256 ~ '^[0-9a-f]{64}$'),
   valid_until timestamptz not null);
 insert into kova_import.session values (:'token_sha256', :'valid_until');
+-- The sources this session may stage and publish; any other is refused, whatever its digest.
+create table kova_import.allowed_source (source text primary key);
+insert into kova_import.allowed_source select regexp_split_to_table(:'sources', ',');
 -- Each import id belongs to the one source it was first staged for, and carries when its rows
 -- were downloaded.
 create table kova_import.camera_import (import_id uuid primary key, source text not null,
@@ -253,12 +264,16 @@ $$;
 -- p_rows (a batch of a planned import) as kova_import.row_changes sees them: {added, changed,
 -- renamed, nudged: [{id, why, line}]}. Refuses a batch repeating an id, or an id live under another
 -- source (the key is global; publish would fail on it). Reads; writes nothing.
-create function kova_import.changes(p_token text, p_source text, p_rows jsonb) returns json language plpgsql
+create function kova_import.changes(p_token text, p_source text, p_rows jsonb, p_seen text) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 declare clash text;
 begin
   perform kova_import.check_token(p_token);
   perform kova_import.check_owner();
+  -- One read for the whole plan: every batch is measured against the snapshot live_rows returned.
+  if p_seen is distinct from kova_import.snapshot(p_source) then
+    raise exception 'the live rows changed while the plan read them; plan again';
+  end if;
   if jsonb_typeof(p_rows) is distinct from 'array' then raise exception 'bad arguments'; end if;
   perform kova_import.check_ids(p_rows);
   if (select count(distinct r->>'id') <> count(*) from jsonb_array_elements(p_rows) r) then
@@ -351,6 +366,9 @@ begin
   insert into kova_import.camera_import values (p_import, p_source, p_fetched_at)
   on conflict (import_id) do nothing;
   select * into owner from kova_import.camera_import where import_id = p_import;
+  if not exists (select 1 from kova_import.allowed_source where source = p_source) then
+    raise exception 'source % is not one this session may publish', p_source;
+  end if;
   if owner.source <> p_source or owner.fetched_at <> p_fetched_at then
     raise exception 'import % is for % fetched %, not % fetched %', p_import, owner.source,
       owner.fetched_at, p_source, p_fetched_at;
@@ -556,7 +574,7 @@ create constraint trigger deadline_at_commit after insert on kova_import.camera_
   deferrable initially deferred for each row execute function kova_import.check_deadline();
 
 revoke all on all functions in schema kova_import from public, anon, authenticated, service_role;
-grant execute on function kova_import.live_rows(text, text), kova_import.changes(text, text, jsonb),
+grant execute on function kova_import.live_rows(text, text), kova_import.changes(text, text, jsonb, text),
   kova_import.preflight(text, jsonb),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
   kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text, jsonb) to kova_camera_importer;
