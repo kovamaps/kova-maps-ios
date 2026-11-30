@@ -99,9 +99,10 @@ private struct ClearsReservedRegions: ViewModifier {
                         // Query UIKit's reserved regions outside SwiftUI's layout pass. During a
                         // rail transition the query can ask SwiftUI for the frame being laid out,
                         // and doing that in an onChange value re-enters layout.
-                        // Started afresh on a size change (a fold or rotation), so a new
-                        // layout is read at the fast rate straight away.
-                        .task(id: [isEnabled ? 1 : 0, proxy.size.width, proxy.size.height]) {
+                        // Started afresh when the width changes (a fold or rotation), so a new
+                        // layout is read at the fast rate straight away. Not on the height: a
+                        // card growing as it loads restarted the loop and its debounce each time.
+                        .task(id: [isEnabled ? 1 : 0, proxy.size.width]) {
                             guard isEnabled else {
                                 trailingInset = 0
                                 return
@@ -111,11 +112,12 @@ private struct ClearsReservedRegions: ViewModifier {
                             await Task.yield()
                             while !Task.isCancelled {
                                 // Every iPhone but the Duo has no reserved regions over this
-                                // view: after a few readings in a row find none, ask every few
+                                // view: after a few readings in a row find none, ask every two
                                 // seconds instead of every second. Not never: the Duo's rail can
                                 // come back over the view without the window changing size.
-                                if Self.hasRegions(proxy) { emptyReadings = 0 } else { emptyReadings += 1 }
+                                // (Any region over the view gives an inset of at least 8.)
                                 let inset = Self.inset(in: proxy, applied: trailingInset)
+                                if inset > 0 { emptyReadings = 0 } else { emptyReadings += 1 }
                                 if inset > trailingInset + 0.5 {
                                     smallerReadings = 0
                                     trailingInset = inset
@@ -125,17 +127,12 @@ private struct ClearsReservedRegions: ViewModifier {
                                 } else {
                                     smallerReadings = 0
                                 }
-                                try? await Task.sleep(for: .seconds(emptyReadings >= 3 && trailingInset == 0 ? 4 : 1))
+                                try? await Task.sleep(for: .seconds(emptyReadings >= 3 && trailingInset == 0 ? 2 : 1))
                             }
                         }
                 }
             }
             .padding(.trailing, isEnabled ? trailingInset : 0)
-    }
-
-    private static func hasRegions(_ proxy: GeometryProxy) -> Bool {
-        guard #available(iOS 27.1, *) else { return false }
-        return !proxy.reservedRegions(kind: .occlusion).isEmpty
     }
 
     /// How far the content would overlap the reserved region if it had no padding. Adding the

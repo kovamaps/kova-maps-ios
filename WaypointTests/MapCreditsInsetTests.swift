@@ -110,4 +110,42 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 300, height: 600),
                                                          windowWidth: 0), 0)
     }
+
+    // MARK: Transit credits beside the trip buttons
+
+    func testTransitCreditsStepPastTheTripButtonColumn() {
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: true, buttonsBeside: true), 64)
+    }
+
+    func testCreditsStayInTheCornerWithoutButtonsBesideThem() {
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: true, buttonsBeside: false), 0)
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: false, buttonsBeside: true), 0)
+    }
+
+    // MARK: Route fit padding
+
+    func testFitPaddingKeepsTheDockedCardOnItsSide() {
+        let size = CGSize(width: 951, height: 669)
+        let ltr = MapOrnamentLayout.fitPadding(top: 80, bottom: 30, side: 40, leading: 652, rightToLeft: false, size: size)
+        XCTAssertEqual(ltr.left, 692)
+        XCTAssertEqual(ltr.right, 40)
+        let rtl = MapOrnamentLayout.fitPadding(top: 80, bottom: 30, side: 40, leading: 652, rightToLeft: true, size: size)
+        XCTAssertEqual(rtl.left, 40)
+        XCTAssertEqual(rtl.right, 692)
+    }
+
+    func testFitPaddingLeavesABandUnderAFullHeightSheet() {
+        // A sheet at .large covers 90% of an 874pt iPhone: 787 + 30 would leave nothing.
+        let padding = MapOrnamentLayout.fitPadding(top: 80, bottom: 817, side: 40, leading: 0, rightToLeft: false,
+                                                   size: CGSize(width: 402, height: 874))
+        XCTAssertEqual(padding.bottom, 674)
+        XCTAssertGreaterThanOrEqual(874 - padding.top - padding.bottom, 120)
+    }
+
+    func testFitPaddingNeverCoversTheWholeWidth() {
+        let padding = MapOrnamentLayout.fitPadding(top: 80, bottom: 30, side: 40, leading: 900, rightToLeft: false,
+                                                   size: CGSize(width: 951, height: 669))
+        XCTAssertEqual(padding.left, 791)
+        XCTAssertGreaterThanOrEqual(951 - padding.left - padding.right, 120)
+    }
 }

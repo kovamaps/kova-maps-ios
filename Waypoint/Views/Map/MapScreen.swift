@@ -79,7 +79,7 @@ struct MapScreen: View {
     /// Measured height of the presented search/place/directions sheet; 0 when none is up.
     @State private var searchSheetHeight: CGFloat = 0
     /// How far from the leading edge the card docked on a wide window ends (see `isSheetDockedLeading`).
-    @State private var searchSheetTrailingEdge: CGFloat = 0
+    @State private var searchSheetFrame: CGRect = .zero
     /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
     /// whether this window has ever shown it (see `usesInlineCard`).
     @State private var railWidth: CGFloat = 0
@@ -845,9 +845,11 @@ struct MapScreen: View {
             // in from the edge, and its content width alone left the route and credits a margin
             // short. Taken from whichever side the card is on, so it holds whether right-to-left
             // frames come back mirrored or physical; never more than most of the window.
+            // The frame is kept and the reach worked out against the current window width
+            // (`searchSheetReach`): the sheet's own update can land before the window's on a
+            // rotation, and a reach taken then was never corrected.
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                guard isSearchSheetPresented else { return }
-                searchSheetTrailingEdge = MapOrnamentLayout.dockedCardReach(frame: frame, windowWidth: screenWidth)
+                if isSearchSheetPresented { searchSheetFrame = frame }
             }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
@@ -1033,7 +1035,7 @@ struct MapScreen: View {
         .onChange(of: screenWidth) { _, _ in DuoStatusBar.reassert() }
         .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
         .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented,
-                                           sheetHeight: $searchSheetHeight, sheetTrailingEdge: $searchSheetTrailingEdge,
+                                           sheetHeight: $searchSheetHeight, sheetFrame: $searchSheetFrame,
                                            keyboardBottomInset: $keyboardBottomSafeArea,
                                            keyboardFreeBottomInset: $keyboardFreeBottomSafeArea))
         .background {
@@ -1317,7 +1319,8 @@ struct MapScreen: View {
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + bannerTopGap + 8,
             // Unfolded Duo: the card docked down the leading edge covered half the route it framed.
             leadingCoverage: isSheetDockedLeading && isSearchSheetPresented
-                ? (searchSheetTrailingEdge > 0 ? searchSheetTrailingEdge : dockedCardFallbackEdge) : 0,
+                ? (searchSheetReach > 0 ? searchSheetReach : dockedCardFallbackEdge) : 0,
+            refitsFramedRoute: directionsViewModel.isActive && !navigationViewModel.isActive,
             ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
                 : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8)),
@@ -1328,6 +1331,9 @@ struct MapScreen: View {
             navigationOrnamentBottom: MapOrnamentLayout.tripCreditsBottom(
                 isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
                 transitCardTop: isTransitTrip ? transitCardHeight : nil),
+            navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
+                onTransitCard: isTransitTrip, buttonsBeside: !usesRailColumn && navigationControlsFit,
+                buttonColumnWidth: Self.navSideButtonSize),
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in
@@ -2837,7 +2843,12 @@ struct MapScreen: View {
         MapOrnamentLayout.leadingInset(isWide: isWideLayout, isNavigating: navigationViewModel.isActive,
                                        searchPanelWidth: isShowingSearchScreen ? wideSearchPanelWidth : nil,
                                        hasDockedCard: isSheetDockedLeading && isSearchSheetPresented,
-                                       measuredCardEdge: searchSheetTrailingEdge, fallbackCardEdge: dockedCardFallbackEdge)
+                                       measuredCardEdge: searchSheetReach, fallbackCardEdge: dockedCardFallbackEdge)
+    }
+
+    /// How far the docked card reaches into the window, from its last measured frame.
+    private var searchSheetReach: CGFloat {
+        MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth)
     }
 
     /// The docked card's trailing edge before it has been measured: its share of the open Duo on its
@@ -4444,11 +4455,10 @@ private extension View {
 private struct SheetAndKeyboardTracking: ViewModifier {
     let isSheetPresented: Bool
     @Binding var sheetHeight: CGFloat
-    @Binding var sheetTrailingEdge: CGFloat
+    @Binding var sheetFrame: CGRect
     @Binding var keyboardBottomInset: CGFloat
     @Binding var keyboardFreeBottomInset: CGFloat
 
-    @State private var keyboardDuration: Double = 0.25
     /// Until when a keyboard is sliding away; only then is a falling inset held back.
     @State private var keyboardHidesUntil: Date = .distantPast
     @State private var settle: Task<Void, Never>?
@@ -4461,7 +4471,7 @@ private struct SheetAndKeyboardTracking: ViewModifier {
             .onChange(of: isSheetPresented) { _, presented in
                 guard !presented else { return }
                 sheetHeight = 0
-                sheetTrailingEdge = 0
+                sheetFrame = .zero
             }
             // The keyboard's reach comes from this screen's own geometry: the bottom inset with
             // it against the same inset ignoring it. That is this view's window and coordinate
@@ -4480,9 +4490,6 @@ private struct SheetAndKeyboardTracking: ViewModifier {
                         .onChange(of: proxy.safeAreaInsets.bottom, initial: true) { _, bottom in keyboardFreeBottomInset = bottom }
                 }
                 .ignoresSafeArea(.keyboard)
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
-                keyboardDuration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
                 let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
