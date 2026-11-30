@@ -246,9 +246,12 @@ def read_poly(path, name=None):
             elif line == "END":
                 rings.append(ring); ring = None
             else:
-                lon, lat = map(float, line.split()[:2]); ring.append((lon, lat))
+                lon, lat = map(float, line.split()[:2])
+                if not (math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90):
+                    raise ValueError("out of range")
+                ring.append((lon, lat))
     except ValueError:
-        sys.exit(f"{name or path} has a line that is not a coordinate pair")
+        sys.exit(f"{name or path} has a line that is not a coordinate pair (or one out of range)")
     # A file cut short would drop a hole (or the tail of a ring) and so call tiles covered that are
     # not: it has to end as Geofabrik's do, with END after the last ring.
     if not ended or ring is not None: sys.exit(f"{name or path} is cut short (no final END)")
@@ -374,6 +377,7 @@ def build(out, sources, now=None):
     if os.path.basename(target) in ("", ".", "..") or os.path.normpath(out) in (".", ".."):
         sys.exit(f"build into a named new directory, not {out!r}")
     refuse_used(out)                     # before any lock file is made; again under the lock
+    check_inputs(out, sources)           # likewise: a refusal leaves nothing behind
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(os.path.join(os.path.dirname(target), f".{os.path.basename(target)}.build-lock"), "a") as lock:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -419,8 +423,9 @@ def refuse_used(out):
         sys.exit(f"{out} is not empty: build into a new directory, so nothing from an old build survives")
 
 
-def locked_build(out, sources, now):
-    refuse_used(out)
+def check_inputs(out, sources):
+    """(names, boundaries) of the extracts, refused before anything is written: two with one name,
+    a missing boundary, or an input inside the build directory (cleanup must never reach one)."""
     root = os.path.realpath(out)
     names = [extract_name(s) for s in sources]
     if len(set(names)) != len(names):
@@ -434,6 +439,12 @@ def locked_build(out, sources, now):
     for f in sources + polys:        # cleanup must never reach an input
         if os.path.commonpath([root, os.path.realpath(f)]) == root:
             sys.exit(f"{f} is inside the build directory {out}: keep extracts and boundaries outside it")
+    return names, polys
+
+
+def locked_build(out, sources, now):
+    refuse_used(out)
+    names, polys = check_inputs(out, sources)
     made = not os.path.exists(out)
     os.makedirs(out, exist_ok=True)
     stage = None
@@ -1102,6 +1113,7 @@ def write_once(s3, method, before=None, **kw):
             print(f"note: the bucket asked to slow down; sending {kw.get('Key') or 'this batch of deletes'} again "
                   f"in {wait:g}s", flush=True)
             pause(wait)
+            if current().signal is not None: raise SystemExit(current().signal)   # one that came during the wait
 
 
 def honour_signal():
@@ -1152,15 +1164,18 @@ def is_free(info):
 HOST_ID_FILE = os.path.expanduser("~/.kova-import/lanes-host-id")
 
 
-def host_id():
+def host_id(create=True):
     """This machine, as the lock names it: a random id made once and kept in HOST_ID_FILE. Not
     the host name, which macOS can change mid-run (a clash gives "-2.local") and which the public
-    bucket would show anyone. `unlock` only compares it with its own."""
+    bucket would show anyone. `unlock` only compares it with its own, read without creating it
+    (create=False gives None when there is none). A damaged file stops the run rather than being
+    replaced, which would make this machine's own lock look like another's."""
     try:
         with open(HOST_ID_FILE) as f: got = f.read().strip()
         if re.fullmatch(r"[0-9a-f]{12}", got): return got
+        sys.exit(f"{HOST_ID_FILE} is damaged ({got[:20]!r}): check no upload is running, then delete it")
     except FileNotFoundError:
-        pass
+        if not create: return None
     import uuid
     os.makedirs(os.path.dirname(HOST_ID_FILE), exist_ok=True)
     tmp = f"{HOST_ID_FILE}.{os.getpid()}.{uuid.uuid4().hex}"
@@ -1174,7 +1189,7 @@ def host_id():
 def holder(info, modified, now):
     age = f", {(now - modified).total_seconds() / 3600:.1f} hours ago" if modified else ""
     host = info.get("host", "?")
-    where = "this machine" if host == host_id() else f"machine {host}"
+    where = "this machine" if host == host_id(create=False) else f"machine {host}"
     return (f"{where}, pid {info.get('pid', '?')}, token {str(info.get('token', '?'))[:8]}, "
             f"since {info.get('since', 'an unknown time')}{age}")
 
@@ -1267,7 +1282,8 @@ def unlock(s3=None, bucket=None, confirm=input, now=None, force=False):
         return
     now = now or datetime.datetime.now(datetime.timezone.utc)
     print(f"{LOCK} is held by {holder(info, modified, now)}", flush=True)
-    if info.get("host") == host_id() and isinstance(info.get("pid"), int) and alive(info["pid"]):
+    pid = info.get("pid")
+    if info.get("host") == host_id(create=False) and type(pid) is int and pid > 0 and alive(pid):
         import subprocess
         try: what = subprocess.run(["ps", "-o", "command=", "-p", str(info["pid"])], capture_output=True,
                                    text=True, timeout=5).stdout.strip()
@@ -1405,6 +1421,7 @@ def put_tiles(out, gen, tiles, s3, bucket, digests):
     run within its window. Each is put only if its bytes are still the ones checked and
     fingerprinted, so what goes up is what the claim names."""
     import time
+    import concurrent.futures
     from concurrent.futures import ThreadPoolExecutor
     t0 = time.time()
     def put(xy):
@@ -1417,13 +1434,26 @@ def put_tiles(out, gen, tiles, s3, bucket, digests):
                       CacheControl="public, max-age=31536000, immutable")
     keys = sorted(tiles)
     pool = ThreadPoolExecutor(32)
+    pending = []
     try:
         for start in range(0, len(keys), WINDOW):
-            list(pool.map(put, keys[start:start + WINDOW]))
+            # A signal waits while a window is handed to the pool: one landing inside submit could
+            # lose track of a worker already started, and the lock would go with its put in flight.
+            run = current()
+            run.depth += 1
+            try: pending = [pool.submit(put, k) for k in keys[start:start + WINDOW]]
+            finally: run.depth -= 1
+            honour_signal()
+            for f in pending: f.result()
             done = min(start + WINDOW, len(keys))
             if done // 5000 > start // 5000: print(f"uploaded {done} of {len(keys)}, {time.time() - t0:.0f}s", flush=True)
     finally:
-        pool.shutdown(wait=True, cancel_futures=True)
+        # Every put already running finishes before the run goes on to let the lock go, and a
+        # second signal cannot cut that short.
+        with signals_ignored():
+            for f in pending: f.cancel()
+            concurrent.futures.wait(pending)
+            pool.shutdown(wait=True, cancel_futures=True)
 
 
 CLOCK_SKEW = 300     # seconds the local clock may be off the bucket's before prune refuses
@@ -1514,6 +1544,10 @@ def prune_generations(live, s3, bucket, expect=None, dry_run=False):
         r = write_once(s3, "delete_objects", before=(lambda: still_live(s3, bucket, expect)) if expect is not None else None,
                        Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
         failed += r.get("Errors", [])
+        unsure = [e for e in r.get("Errors", []) if e.get("Code") in ("InternalError", "ServiceUnavailable")]
+        if unsure and current().unknown is None:
+            # A key the bucket failed on its side may still be deleted later: keep the lock.
+            current().unknown = f"{len(unsure)} deletes the bucket failed on its side, first {unsure[0].get('Key')}"
     print(f"pruned {len(stale) - len(failed)} tiles of old generations", flush=True)
     if failed:
         sys.exit(f"{len(failed)} deletes failed, first: {failed[0].get('Key')} {failed[0].get('Code')}")
@@ -1602,10 +1636,14 @@ def main(argv):
     sub.add_parser("check-r2", help="check that the R2 bucket honours the conditional puts uploads rely on (run once per bucket)")
     a = p.parse_args(argv[1:])
     if a.cmd == "upload" and a.dry_run and not a.prune: p.error("--dry-run needs --prune")
-    if a.cmd == "build": build(a.out, a.extracts)
-    elif a.cmd == "check-r2": check_r2()
-    elif a.cmd == "unlock": unlock(force=a.force)
-    else: upload(a.out, a.prune, rollback=a.rollback, dry_run=a.dry_run)
+    try:
+        if a.cmd == "build": build(a.out, a.extracts)
+        elif a.cmd == "check-r2": check_r2()
+        elif a.cmd == "unlock": unlock(force=a.force)
+        else: upload(a.out, a.prune, rollback=a.rollback, dry_run=a.dry_run)
+    except Exception as e:
+        if not type(e).__module__.startswith("botocore"): raise
+        sys.exit(f"the bucket call failed: {e}")      # access denied, a network error: one line, not a traceback
 
 
 if __name__ == "__main__":

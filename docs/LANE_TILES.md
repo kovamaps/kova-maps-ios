@@ -107,9 +107,14 @@ This holds as long as:
     to slow down is sent again after the `Retry-After` it asks for (1 to
     60 s, 5 s if none), up to six attempts in all, and for deletes the live manifest is checked
     again before each. Any other 5xx keeps the lock held: free it with `unlock` once you have
-    checked what is live.
+    checked what is live. So does a batch whose reply lists some keys as failed on the bucket's
+    side (`InternalError`, `ServiceUnavailable`), since those deletes may still happen.
+  - **Tile puts wind down before the lock goes.** A signal stops new tile puts; the ones already
+    running finish (a second signal is ignored meanwhile) before the run releases the lock.
   - **A run killed outright** (power, `kill -9`) leaves the lock held. Once you are sure no
-    upload is running, run `lanes_tile.py unlock`. It shows the holder and age, refuses while
+    upload is running, run `lanes_tile.py unlock`. It shows the holder and age (reading this
+    machine's id without making one; a damaged id file stops it rather than being replaced, and a
+    pid that is not a positive number counts as no process), refuses while
     the holder's pid is still running on this machine, and frees the lock only after you type
     `unlock`, and only if it is still the lock it showed (`If-Match` on its ETag). Run it only
     once the holder has stopped, and a few minutes after, so none of its requests can still
@@ -161,11 +166,13 @@ This holds as long as:
 | `published` | When `upload` put this manifest, UTC. Also absent from the build directory's copy |
 
 `upload` refuses a live manifest that lacks any of `format` (2), `generation`, `built`,
-`tiles`, `covered`, `populated` or `sources`. It also refuses:
+`tiles`, `covered`, `populated`, `tile_count` or `sources`. A later `format` was written by a
+newer version of this tool and is left alone, with a note to update. It also refuses:
 - a `tiles` pattern that is not its own generation's;
 - `covered` or `populated` that are not rows of `[x0, x1]` integer runs (`x0 <= x1`, canonical
   row numbers, inside the zoom-14 grid);
 - a source without a `name` and a hex `sha256`;
+- a `tile_count` that is not the number of tiles in `populated`;
 - a malformed `published` or `retired`, and a `retired` list that names the manifest's own
   generation.
 
@@ -387,7 +394,8 @@ or uploads an older build left in the directory.
   - has anything after its final `END` (a ring there would be left out, and its tiles called
     covered);
   - is empty;
-  - has a ring under three points or a line that is not a coordinate pair;
+  - has a ring under three points, a line that is not a coordinate pair, or a point that is not
+    a place (not a finite number, or outside -180..180 and -90..90);
   - crosses the antimeridian.
 - **Extracts of different moments are refused.** With more than one extract, every one must
   carry a replication timestamp (Geofabrik's `.osm.pbf` files do) and all must be the same, so

@@ -1091,6 +1091,12 @@ class EagerPool:
             except BaseException as e: first = first or e
         if first: raise first
         return iter(results)
+    def submit(self, fn, item):
+        import concurrent.futures
+        f = concurrent.futures.Future()
+        try: f.set_result(fn(item))
+        except BaseException as e: f.set_exception(e)
+        return f
     def shutdown(self, wait=True, cancel_futures=False): pass
 
 
@@ -3788,3 +3794,111 @@ def test_two_first_runs_agree_on_the_machine_id():
     with unittest.mock.patch.object(lt.os, "link", racing):    # scoped: the fixture's patch stays
         assert lt.host_id() == "aaaaaaaaaaaa"
     assert lt.host_id() == "aaaaaaaaaaaa"
+
+
+# Round 7 (Opus, Fable)
+
+def test_a_signal_during_the_throttle_wait_of_the_switch_stops_before_the_resend(tmp_path, monkeypatch):
+    import signal
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3()
+    real = s3.put_object
+    sent = []
+    def slow(Bucket, Key, Body, ContentType, CacheControl, **kw):
+        if Key == "lanes/v1/manifest.json":
+            sent.append(1)
+            raise Throttled("30")
+        return real(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3.put_object = slow
+    monkeypatch.setattr(lt, "pause", lambda s: os.kill(os.getpid(), signal.SIGINT))   # Ctrl-C mid-wait
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "stopped by signal" in str(e.value) and sent == [1] and free(s3)
+
+
+def test_a_per_key_5xx_on_a_prune_delete_keeps_the_lock(tmp_path, capsys):
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    real = s3.delete_objects
+    def partly(Bucket, Delete):
+        return {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Code": "InternalError"}]}
+    s3.delete_objects = partly
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "deletes failed" in str(e.value) and not free(s3)
+    assert "failed on its side" in capsys.readouterr().err
+
+
+def test_showing_the_lock_creates_no_machine_id_and_a_damaged_one_stops(capsys):
+    s3 = FakeS3({lt.LOCK: (held_lock(), NOW)})
+    with pytest.raises(SystemExit):
+        lt.unlock(s3, "b", confirm=lambda q: "no", now=NOW)
+    assert not os.path.exists(lt.HOST_ID_FILE)
+    with open(lt.HOST_ID_FILE, "w") as f: f.write("not an id\n")
+    with pytest.raises(SystemExit) as e:
+        lt.host_id()
+    assert "is damaged" in str(e.value) and open(lt.HOST_ID_FILE).read() == "not an id\n"
+
+
+@pytest.mark.parametrize("pid", [True, 0, -1, "123"])
+def test_unlock_ignores_a_pid_that_is_not_a_process(pid):
+    s3 = FakeS3({lt.LOCK: (held_lock(host=lt.host_id(), pid=pid), NOW)})
+    lt.unlock(s3, "b", confirm=lambda q: "unlock", now=NOW)
+    assert free(s3)
+
+
+def test_a_build_refused_for_its_inputs_leaves_nothing_behind(tmp_path):
+    src = tmp_path / "solo-latest.osm"; src.write_text(OSM)          # no solo.poly beside it
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(tmp_path / "new" / "out"), [str(src)], now=NOW)
+    assert "no boundary file" in str(e.value) and not (tmp_path / "new").exists()
+
+
+@pytest.mark.parametrize("point", ["nan nan", "inf 28.5", "-81.4 95", "200 28.5"])
+def test_a_boundary_point_that_is_not_a_place_is_refused(tmp_path, point):
+    (tmp_path / "x.poly").write_text(f"x\n1\n  -81.5 28.4\n  {point}\n  -81.3 28.6\nEND\nEND\n")
+    with pytest.raises(SystemExit) as e:
+        lt.read_poly(str(tmp_path / "x.poly"))
+    assert "not a coordinate pair" in str(e.value)
+
+
+def test_a_bucket_error_reaches_the_operator_as_one_line(monkeypatch):
+    E = type("ClientError", (Exception,), {"__module__": "botocore.exceptions"})
+    def denied(*a, **kw): raise E("An error occurred (AccessDenied) when calling the GetObject operation")
+    monkeypatch.setattr(lt, "unlock", denied)
+    with pytest.raises(SystemExit) as e:
+        lt.main(["lanes_tile.py", "unlock"])
+    assert str(e.value).startswith("the bucket call failed: An error occurred (AccessDenied)")
+    monkeypatch.setattr(lt, "unlock", lambda force: (_ for _ in ()).throw(KeyError("ours")))
+    with pytest.raises(KeyError):                                 # anything else is a bug: shown in full
+        lt.main(["lanes_tile.py", "unlock"])
+
+
+def test_a_second_signal_while_tile_puts_wind_down_is_ignored(tmp_path, monkeypatch):
+    """The first signal stops the tile puts; a second one while the pool waits for the puts in
+    flight is ignored, so the lock is released only once they are all done."""
+    import signal, threading, time
+    out, m = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3()
+    real = s3.put_object
+    events, first = [], threading.Event()
+    def slow_tiles(Bucket, Key, Body, ContentType, CacheControl, **kw):
+        if "/14/" in Key:
+            if not first.is_set():
+                first.set(); os.kill(os.getpid(), signal.SIGTERM)    # the first signal
+            time.sleep(0.3)
+            r = real(Bucket, Key, Body, ContentType, CacheControl, **kw)
+            events.append("tile done"); return r
+        if Key == lt.LOCK and b'"free"' in Body: events.append("lock freed")
+        return real(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3.put_object = slow_tiles
+    import concurrent.futures
+    orig = concurrent.futures.wait
+    def wait(fs, *a, **kw):
+        os.kill(os.getpid(), signal.SIGTERM)                       # a second one, while it waits for them
+        return orig(fs, *a, **kw)
+    monkeypatch.setattr(concurrent.futures, "wait", wait)
+    with pytest.raises(SystemExit):
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    time.sleep(1.0)                                                # any put still in flight finishes now
+    assert "lock freed" in events and events[-1] == "lock freed"   # none finished after the release
