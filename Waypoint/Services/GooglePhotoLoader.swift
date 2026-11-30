@@ -178,7 +178,7 @@ actor GooglePhotoFetcher {
         // stored: the clear would otherwise be undone by requests already on the way.
         let generation = await deps.generation()
         // A reconnect after this is one this load didn't see: a rest it leaves ends at it.
-        let reconnects = deps.reconnects()
+        var reconnects = deps.reconnects()
         let imageURL: URL
         if let known = photoURIs[url] {
             // Only the free download is left: it waits out its rest, or a reconnect.
@@ -206,6 +206,9 @@ actor GooglePhotoFetcher {
                 if probe == url { break }
                 await withCheckedContinuation { probeWaiters.append($0) }
             }
+            // Counted from here: a reconnect while it waited on the probe is one it has seen, so
+            // a pause it leaves is this network's, not ended at once by that reconnect.
+            reconnects = deps.reconnects()
             switch await askPlaces(url) {
             case .success(let uri): imageURL = uri
             case .failure(let stop):

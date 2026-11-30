@@ -17,7 +17,7 @@ import UIKit
 ///   while the venue's floor plan is actually on screen: its units take the taps then. A plan
 ///   still loading, or one that never draws, leaves the target up.
 ///
-/// Costs nothing: a tap opens the venue's card like any map place. Airports are left to their
+/// A tap opens the venue's card like any map place (its Google lookup as any card's). Airports are left to their
 /// terminals (Mapbox's plans and "Look Inside" spots).
 @MainActor
 @Observable
@@ -65,10 +65,17 @@ final class VenueTapTargets {
 
     /// Stored outlines found, by venue (`key(of:)`; nil: looked for, none stored).
     @ObservationIgnored private var found: [String: Ring?] = [:]
-    /// When a venue was found to have no stored outline: looked for again after `missRetry`,
-    /// since its indoor cell may have come down since.
-    @ObservationIgnored private var missedAt: [String: Date] = [:]
+    /// When a venue was found to have no stored outline, and how many times in a row: looked for
+    /// again after `missRetry(after:)`, since its indoor cell may have come down since. Each look
+    /// reads its cells' features, so a venue that keeps missing is looked at less and less.
+    @ObservationIgnored private var missedAt: [String: (at: Date, count: Int)] = [:]
     nonisolated static let missRetry: TimeInterval = 60
+    nonisolated static let maxMissRetry: TimeInterval = 900
+
+    /// The wait before looking again after `misses` misses in a row: 1, 2, 4… minutes, to 15.
+    nonisolated static func missRetry(after misses: Int) -> TimeInterval {
+        min(missRetry * pow(2, Double(max(misses - 1, 0))), maxMissRetry)
+    }
     /// The clock (tests).
     @ObservationIgnored var now: () -> Date = Date.init
     /// Outlines being looked for.
@@ -122,7 +129,7 @@ final class VenueTapTargets {
             if let known = found[key] {
                 // Found, or missed a moment ago: nothing to do. (Stored outlines are local reads.)
                 if known != nil { continue }
-                if let at = missedAt[key], now().timeIntervalSince(at) < Self.missRetry { continue }
+                if let miss = missedAt[key], now().timeIntervalSince(miss.at) < Self.missRetry(after: miss.count) { continue }
             }
             looking.insert(key)
             Task { @MainActor [weak self] in
@@ -131,7 +138,11 @@ final class VenueTapTargets {
                 self.looking.remove(key)
                 // A miss doesn't replace an outline the plan's own may have filled meanwhile.
                 if ring != nil || self.found[key] == nil { self.found[key] = .some(ring) }
-                if ring == nil { self.missedAt[key] = self.now() } else { self.missedAt[key] = nil }
+                if ring == nil {
+                    self.missedAt[key] = (self.now(), (self.missedAt[key]?.count ?? 0) + 1)
+                } else {
+                    self.missedAt[key] = nil
+                }
                 self.rebuild()
             }
         }
@@ -177,7 +188,8 @@ final class VenueTapTargets {
             let outline = planRing ?? (found[id] ?? nil)
             let far = Self.farTarget(for: venue, outline: outline)
             let farIsOutline = outline.map { Self.widthInPoints($0, atZoom: Self.minZoom) >= Self.minimumWidth } ?? false
-            features.append(Self.feature(venue: venue, ring: far, reach: "far", isOutline: farIsOutline))
+            features.append(Self.feature(venue: venue, ring: far, reach: "far", isOutline: farIsOutline,
+                                         isPlan: planRing != nil && farIsOutline))
             key.append("\(id)|f\(far.count)|\(far.first?.latitude ?? 0)")
             // Up close, the plan on screen takes the taps.
             guard planRing == nil else { continue }
@@ -189,7 +201,7 @@ final class VenueTapTargets {
         if let plan, plan.venue == nil, let name = plan.name?.trimmingCharacters(in: .whitespaces), !name.isEmpty,
            let middle = MapboxTapSelection.interiorPoint(of: [plan.ring]) {
             let venue = KnownVenue(name: name, shortName: name, center: middle, radius: 0)
-            features.append(Self.feature(venue: venue, ring: plan.ring, reach: "far", isOutline: true))
+            features.append(Self.feature(venue: venue, ring: plan.ring, reach: "far", isOutline: true, isPlan: true))
             key.append("plan|\(name)|\(plan.ring.count)|\(plan.ring.first?.latitude ?? 0)")
         }
         let joined = key.joined(separator: ";")
@@ -216,7 +228,8 @@ final class VenueTapTargets {
 
     /// A target's feature: the venue's name and listed centre (where its card opens), and which
     /// layer draws it (`reach`: "far" or "near").
-    nonisolated static func feature(venue: KnownVenue, ring: Ring, reach: String, isOutline: Bool = false) -> Feature {
+    nonisolated static func feature(venue: KnownVenue, ring: Ring, reach: String, isOutline: Bool = false,
+                                    isPlan: Bool = false) -> Feature {
         var ring = ring
         if let first = ring.first, let last = ring.last, first.latitude != last.latitude || first.longitude != last.longitude {
             ring.append(first)
@@ -229,16 +242,25 @@ final class VenueTapTargets {
             "longitude": .number(venue.center.longitude),
             "reach": .string(reach),
             "outline": .boolean(isOutline),
+            "plan": .boolean(isPlan),
         ]
         return feature
     }
 
     /// The venue whose real outline (not a stand-in disc) holds `point`, for a building tap
-    /// there: the mall's own building opens the mall, while the buildings a disc spills over keep
-    /// their own taps (the targets lie under buildings and places, `slot`).
-    func venue(at point: CLLocationCoordinate2D) -> MKMapItem? {
+    /// there at `zoom`: the mall's own building opens the mall, while the buildings a disc spills
+    /// over keep their own taps (the targets lie under buildings and places, `slot`). Once the
+    /// venue's floor plan takes taps (`IndoorPlanLayers.takesTapsFrom`), a tap between its
+    /// units isn't the venue's.
+    func venue(at point: CLLocationCoordinate2D, zoom: Double) -> MKMapItem? {
+        // Only the targets taking taps at this zoom, as their layers do (`VenueTargetLayers`).
+        guard zoom >= Self.minZoom, zoom < Self.nearMaxZoom else { return nil }
+        let reach = zoom < Self.handOverZoom ? "far" : "near"
+        let planVisible = zoom >= IndoorPlanLayers.takesTapsFrom
         for feature in content.features {
-            guard feature.properties?["outline"] == .boolean(true),
+            guard feature.properties?["reach"] == .string(reach),
+                  feature.properties?["outline"] == .boolean(true),
+                  !(planVisible && feature.properties?["plan"] == .boolean(true)),
                   case .polygon(let polygon) = feature.geometry,
                   let ring = polygon.coordinates.first,
                   IndoorViewModel.contains(ring, point) else { continue }
@@ -285,8 +307,9 @@ final class VenueTapTargets {
 }
 
 /// The targets' layers: all but invisible (a fully transparent layer can drop out of
-/// hit-testing), in the top slot so they are hit before Standard's buildings, and added before
-/// the floor plan and places so those are hit before them.
+/// hit-testing), in the middle slot (`VenueTapTargets.slot`) so Standard's buildings, landmark
+/// icons and place labels are hit before them, and added before the floor plan and places so
+/// those are hit before them too.
 struct VenueTargetLayers: MapboxMaps.MapContent {
     let content: VenueTapTargets.Content
 

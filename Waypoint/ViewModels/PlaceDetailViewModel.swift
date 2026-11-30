@@ -111,6 +111,9 @@ final class PlaceDetailViewModel {
         } catch GooglePlacesError.disabled {
             // The spend gate said no; asking again 600ms later would only delay the fallback.
             throw GooglePlacesError.disabled
+        } catch GooglePlacesError.requestFailed(let status) where GoogleCallGate.isKeyError(status: status) {
+            // A key refusal asked again is a second strike from one card (`GoogleCallGate.keyStrikes`).
+            throw GooglePlacesError.requestFailed(status)
         } catch {
             try? await Task.sleep(for: .milliseconds(600))
             return try await work()

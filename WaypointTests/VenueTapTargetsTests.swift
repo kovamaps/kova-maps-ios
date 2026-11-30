@@ -225,10 +225,14 @@ final class VenueTapTargetsTests: XCTestCase {
         outlined.cameraChanged(region: visible, venues: [brookfield], enabled: true) { [self] _ in
             square(around: brookfield.center, half: 150)
         }
-        await settle(outlined) { outlined.venue(at: self.brookfield.center) != nil }
-        XCTAssertEqual(outlined.venue(at: brookfield.center)?.name, "Brookfield Place")
+        await settle(outlined) { outlined.venue(at: self.brookfield.center, zoom: 15) != nil }
+        XCTAssertEqual(outlined.venue(at: brookfield.center, zoom: 15)?.name, "Brookfield Place")
+        // As the target layers: the near outline up close, nothing past them or before them.
+        XCTAssertNotNil(outlined.venue(at: brookfield.center, zoom: 16.5))
+        XCTAssertNil(outlined.venue(at: brookfield.center, zoom: VenueTapTargets.minZoom - 0.5))
+        XCTAssertNil(outlined.venue(at: brookfield.center, zoom: VenueTapTargets.nearMaxZoom))
         let outside = CLLocationCoordinate2D(latitude: brookfield.center.latitude + 200 / 111_320, longitude: brookfield.center.longitude)
-        XCTAssertNil(outlined.venue(at: outside))
+        XCTAssertNil(outlined.venue(at: outside, zoom: 15))
 
         let discOnly = VenueTapTargets()
         let looked = expectation(description: "looked up")
@@ -238,7 +242,7 @@ final class VenueTapTargetsTests: XCTestCase {
         }
         await fulfillment(of: [looked], timeout: 5)
         XCTAssertFalse(discOnly.content.features.isEmpty)
-        XCTAssertNil(discOnly.venue(at: brookfield.center), "a disc never takes a building's tap")
+        XCTAssertNil(discOnly.venue(at: brookfield.center, zoom: 15), "a disc never takes a building's tap")
     }
 
     /// The targets lie under places, landmark icons and buildings, which win the tap; and a venue
@@ -272,8 +276,34 @@ final class VenueTapTargetsTests: XCTestCase {
         XCTAssertEqual(asks, 1, "not again at once")
         clock = clock.addingTimeInterval(VenueTapTargets.missRetry + 1)
         targets.cameraChanged(region: visible, venues: [brookfield], enabled: true, lookUp: lookUp)
-        await settle(targets) { targets.venue(at: self.brookfield.center) != nil }
+        await settle(targets) { targets.venue(at: self.brookfield.center, zoom: 15) != nil }
         XCTAssertEqual(asks, 2)
-        XCTAssertNotNil(targets.venue(at: brookfield.center))
+        XCTAssertNotNil(targets.venue(at: brookfield.center, zoom: 15))
+    }
+
+    func testAVenueThatKeepsMissingIsLookedForLessOften() {
+        XCTAssertEqual(VenueTapTargets.missRetry(after: 1), 60)
+        XCTAssertEqual(VenueTapTargets.missRetry(after: 2), 120)
+        XCTAssertEqual(VenueTapTargets.missRetry(after: 3), 240)
+        XCTAssertEqual(VenueTapTargets.missRetry(after: 20), VenueTapTargets.maxMissRetry)
+    }
+
+    /// Once the venue's plan takes taps, a building tap between its units isn't the venue's;
+    /// before then, the plan's outline opens the venue as any outline does.
+    @MainActor
+    func testABuildingTapInsideAShownPlanIsThePlans() async {
+        let targets = VenueTapTargets()
+        let visible = region(at: brookfield.center, zoom: 14.5, width: 402, height: 874)
+        let looked = expectation(description: "looked up")
+        targets.cameraChanged(region: visible, venues: [brookfield], enabled: true) { _ in
+            looked.fulfill()
+            return nil
+        }
+        await fulfillment(of: [looked], timeout: 5)
+        targets.planShown(square(around: brookfield.center, half: 150), name: "Brookfield Place", venues: [brookfield])
+        XCTAssertEqual(targets.venue(at: brookfield.center, zoom: 15)?.name, "Brookfield Place")
+        XCTAssertNotNil(targets.venue(at: brookfield.center, zoom: IndoorPlanLayers.fadeIn.start), "still fading in")
+        XCTAssertNil(targets.venue(at: brookfield.center, zoom: IndoorPlanLayers.takesTapsFrom))
+        XCTAssertNil(targets.venue(at: brookfield.center, zoom: 17))
     }
 }

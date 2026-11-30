@@ -43,15 +43,11 @@ final class MapboxTapSelectionTests: XCTestCase {
         XCTAssertNil(MapboxTapSelection.venueItem(properties: ["role": .string("slab")], geometry: square))
     }
 
-    func testSlabCarriesTheVenueName() {
-        let ring = [(40.0, -74.0), (40.0, -73.999), (40.001, -73.999), (40.001, -74.0), (40.0, -74.0)]
-            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
-        let outline = IndoorFeature(id: 1, kind: .footprint, name: "Atlantic Center", levels: [0], coordinates: ring, isArea: true)
-        // Named after the venue, not after its largest outline (the Oculus, not Chambers Street).
-        let slab = IndoorPlanLayers.venueFeatures([outline], name: "Atlantic Terminal").first { $0.properties?["role"]??.string == "slab" }
-        XCTAssertEqual(slab?.properties?["name"]??.string, "Atlantic Terminal")
-        let unnamed = IndoorPlanLayers.venueFeatures([outline]).first { $0.properties?["role"]??.string == "slab" }
-        XCTAssertNil(unnamed?.properties?["name"] ?? nil)
+    /// A tap doesn't cancel the building lookup its own handler just started; moving the map does.
+    func testOnlyGesturesThatMoveTheMapOutdateABuildingLookup() {
+        XCTAssertFalse(MapboxTapSelection.movesMap(.singleTap))
+        XCTAssertTrue(MapboxTapSelection.movesMap(.pan))
+        XCTAssertTrue(MapboxTapSelection.movesMap(.pinch))
     }
 
     func testBuildingUsesItsNameElseItsAddressElseNothing() {

@@ -89,16 +89,24 @@ struct GooglePlacesService {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
 
         let key = DetailsCache.lookupKey(name: name, coordinate: coordinate)
-        // A match cached by an older, looser rule is checked again, not trusted.
-        if let cached = await DetailsCache.place(forKey: key), Self.resolved(cached, matches: name, near: coordinate) {
-            return cached
+        // A match cached by an older, looser rule is checked again, not trusted, and dropped:
+        // kept, it would send every later open (once a miss expires) back to Google.
+        if let cached = await DetailsCache.place(forKey: key) {
+            if Self.resolved(cached, matches: name, near: coordinate) { return cached }
+            await DetailsCache.remove(forKey: key)
         }
         // Already paid to learn Google has nothing that matches here: reopening asks nothing.
         if await Self.knownNoMatch(key) { throw GooglePlacesError.noMatch }
         // The same card asked for twice at once (a tap and a prefetch, a card reopened while its
         // lookup is out): one billed Text Search and Details between them.
         return try await Self.lookups.run(key) { [self] in
-            try await lookUp(name: name, coordinate: coordinate, key: key)
+            // Checked again inside the shared work: a lookup of the same place may have finished
+            // (and stored its answer) between this caller's check above and its joining.
+            if let cached = await DetailsCache.place(forKey: key), Self.resolved(cached, matches: name, near: coordinate) {
+                return cached
+            }
+            if await Self.knownNoMatch(key) { throw GooglePlacesError.noMatch }
+            return try await lookUp(name: name, coordinate: coordinate, key: key)
         }
     }
 
@@ -476,6 +484,10 @@ private enum DetailsCache {
     static func store(_ place: DetailedPlace, forKey key: String?) async {
         await byIDStore.store(place, forKey: place.id)
         if let key { await store.store(place, forKey: key) }
+    }
+
+    static func remove(forKey key: String) async {
+        await store.removeValue(forKey: key)
     }
 
     /// Name + coordinate rounded to ~11m, matching the Text Search bias radius, so two lookups of

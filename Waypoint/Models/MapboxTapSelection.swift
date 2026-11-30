@@ -14,6 +14,10 @@ enum MapboxTapSelection {
         !hasOpenCard && allowsBuildingTaps
     }
 
+    /// Whether a gesture moves the map (and so outdates a building lookup). A single tap is
+    /// reported after its tap handlers ran, so it would cancel the lookup it just started.
+    static func movesMap(_ gesture: GestureType) -> Bool { gesture != .singleTap }
+
     /// Whether a tap on a venue's target opens the venue: only with no card up, so a near-miss
     /// on a store beside a mall doesn't swap its card for the mall's.
     static func venueOpens(hasOpenCard: Bool) -> Bool { !hasOpenCard }

@@ -1313,8 +1313,6 @@ struct MapScreen: View {
                 }
             },
             onGesture: {
-                // Moving the map outdates a building's address still being looked up.
-                searchViewModel.cancelBuildingLookup()
                 commandedPitchUntil = .distantPast
                 trackingMode = .off
                 isCameraUserControlled = true
@@ -1325,9 +1323,14 @@ struct MapScreen: View {
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
             onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
+            // Moving the map outdates a building's address still being looked up. A tap doesn't:
+            // Mapbox reports it after the tap's own handler has started the lookup.
+            onMapMoveGesture: { searchViewModel.cancelBuildingLookup() },
             onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
-            venueAt: { venueTargets.venue(at: $0) },
-            hasOpenCard: searchViewModel.selectedResult != nil,
+            venueAt: { venueTargets.venue(at: $0, zoom: $1) },
+            // Search results pinned count too: a near-miss on a pin would otherwise open the
+            // building under it and replace the search with its address.
+            hasOpenCard: searchViewModel.selectedResult != nil || !searchViewModel.categoryResults.isEmpty,
             allowsBuildingTaps: !navigationViewModel.isActive && !directionsViewModel.isActive,
             onTeardown: { searchViewModel.cancelBuildingLookup() },
             onBaseMapPlaces: baseMapPlacesReader,
@@ -1388,7 +1391,9 @@ struct MapScreen: View {
         }
         // The plan on screen (or none): its venue's target takes its outline and, up close,
         // hands taps to it.
-        .onChange(of: indoor.shownPlanOutline.map(PlanOutlineKey.init)) { _, _ in
+        .onChange(of: PlanOutlineKey(indoor.shownPlanOutline, name: indoor.knownVenue?.name ?? indoor.venueName,
+                                     venues: VenueDirectory.shared.venues.count),
+                  initial: true) { _, _ in
             venueTargets.planShown(indoor.shownPlanOutline, name: indoor.knownVenue?.name ?? indoor.venueName, venues: VenueDirectory.shared.venues)
         }
         .onChange(of: airportIndoor.visibleFloorIDs, initial: true) { _, floorIDs in
@@ -3098,9 +3103,17 @@ struct MapScreen: View {
     }
 
     /// The plan outline on screen, compared by shape (`VenueTapTargets.planShown`).
+    /// With the venue's name and the directory's size, which pick the venue the plan is of and
+    /// can arrive after it.
     private struct PlanOutlineKey: Equatable {
-        let values: [Double]
-        init(_ ring: [CLLocationCoordinate2D]) { values = ring.flatMap { [$0.latitude, $0.longitude] } }
+        let values: [Double]?
+        let name: String?
+        let venues: Int
+        init(_ ring: [CLLocationCoordinate2D]?, name: String?, venues: Int) {
+            values = ring.map { points in points.flatMap { [$0.latitude, $0.longitude] } }
+            self.name = name
+            self.venues = venues
+        }
     }
 
     /// What the "Look Inside" labels are built from (`lookInsideSpots`).

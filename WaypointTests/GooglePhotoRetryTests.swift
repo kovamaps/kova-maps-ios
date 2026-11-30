@@ -549,6 +549,34 @@ final class GooglePhotoRetryTests: XCTestCase {
         XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 1 + others.count)
     }
 
+    /// A photo that waited on the probe across a reconnect counts from after it: the pause its
+    /// failed download leaves is this network's, so the next waiter doesn't buy another address.
+    func testAWaiterAcrossAReconnectLeavesAPauseThatHolds() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.fail(URLError(.cannotConnectToHost)))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for index in 0..<GooglePhotoFetcher.hostFailureLimit { _ = await fetcher.load(photo("p\(index)")) }
+        backend.reconnect()
+        let hold = TestSignal()
+        backend.placesHold = hold
+        backend.placesEntered = TestSignal()
+        let probeURL = photo("probe")
+        let probe = Task { await fetcher.load(probeURL) }
+        await backend.placesEntered.wait()
+        backend.placesHold = nil
+        let waiterURLs = (0..<2).map { photo("waiter\($0)") }
+        let waiting = waiterURLs.map { waiter in Task { await fetcher.load(waiter) } }
+        while await fetcher.probeWaitCount < 2 { await Task.yield() }
+        // The network changes while they wait.
+        backend.reconnect()
+        hold.fire()
+        _ = await probe.value
+        for task in waiting { _ = await task.value }
+        // The probe's pause predates the reconnect and ends; the first waiter probes the new
+        // network, fails, and its pause stops the last one.
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 2)
+    }
+
     /// At launch nothing says the host answers: a card's photos opened together on a network that
     /// blocks it buy `hostFailureLimit` addresses between them, not one each.
     func testAColdBatchOnABlockedHostSpendsOnlyTheLimit() async {

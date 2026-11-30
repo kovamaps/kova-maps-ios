@@ -177,10 +177,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// A building was tapped, at a point inside it. Its address is looked up by whoever owns
     /// selection (`SearchViewModel.selectBuilding`), so a newer tap or a dismiss outdates it.
     var onSelectBuilding: (CLLocationCoordinate2D) -> Void = { _ in }
+    /// A gesture that moves the map began (not a tap: `MapboxTapSelection.movesMap`).
+    var onMapMoveGesture: () -> Void = {}
     /// The venue's outline was tapped: its card, with the camera left where it is.
     var onSelectVenue: (MKMapItem) -> Void = { _ in }
     /// The venue whose outline holds a tapped building (`VenueTapTargets.venue(at:)`).
-    var venueAt: (CLLocationCoordinate2D) -> MKMapItem? = { _ in nil }
+    var venueAt: (CLLocationCoordinate2D, Double) -> MKMapItem? = { _, _ in nil }
     /// A place card is up: a building tap doesn't swap it for an address.
     var hasOpenCard = false
     /// Building taps open cards; off on a trip and a route preview.
@@ -260,7 +262,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// About 10pt of slack around a place's icon.
     static var placeTapRadius: CGFloat { 10 }
 
-    /// The venue's own card, from its target (`VenueTapTargets`), whatever card is up. Inside
+    /// The venue's own card, from its target (`VenueTapTargets`), with no card up. Inside
     /// a plan, a tap is the floor's (`IndoorPlanLayers`' unit taps).
     private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard MapboxTapSelection.venueOpens(hasOpenCard: hasOpenCard) else { return false }
@@ -368,7 +370,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 guard MapboxTapSelection.buildingOpens(hasOpenCard: hasOpenCard, allowsBuildingTaps: allowsBuildingTaps)
                 else { return false }
                 // The venue's own building (inside its real outline) is the venue.
-                if let venue = venueAt(context.coordinate) {
+                if let venue = venueAt(context.coordinate, Double(proxy.map?.cameraState.zoom ?? 0)) {
                     onSelectVenue(venue)
                     return true
                 }
@@ -398,7 +400,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             else { return }
             DispatchQueue.main.async { onImageryUnavailable() }
         }
-        .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
+        .gestureHandlers(MapGestureHandlers(onBegin: { type in
+            onGesture()
+            if MapboxTapSelection.movesMap(type) { onMapMoveGesture() }
+        }))
         .onStyleLoaded { _ in
             releaseStartingViewport()
             // A style reload (mode or light change) drops every layer added by hand,
