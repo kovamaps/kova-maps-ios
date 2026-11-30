@@ -172,6 +172,7 @@ final class DirectionsViewModel {
                 // every retry, the last answer counts if there is one, else the drop-off decides
                 // (retries go on). Not while waiting on a fresh fix after returning to the app.
                 : ridePickupFailures >= Self.pickupFailuresBeforeGivingWay && !ridePickupAwaitsFreshFix
+                    && ridePickupFailedNearHere
                     ? (ridePickupCountryAnswered ? .known(ridePickupCountryCode) : .noFix)
                     : .lookingUp
         )
@@ -215,7 +216,8 @@ final class DirectionsViewModel {
     private static let authorizationProbe = CLLocationManager()
     /// Back from the background: the last fix may be far behind the rider, so the pickup's
     /// answer doesn't count until a fix arrives after returning.
-    @ObservationIgnored private var ridePickupAwaitsFreshFix = false {
+    // Observed: `rideRequest` reads it, and its clearing must redraw the rows.
+    private var ridePickupAwaitsFreshFix = false {
         didSet { updateRidePickupStaleness() }
     }
 
@@ -252,6 +254,12 @@ final class DirectionsViewModel {
     private var noFixWaitIsOver = false
     /// Failed pickup lookups this trip (see `rideRequest`).
     private var ridePickupFailures = 0
+    /// Where the last failed pickup lookup was for: giving way only counts near there.
+    @ObservationIgnored private var ridePickupFailedAt: CLLocation?
+    private var ridePickupFailedNearHere: Bool {
+        guard let fix = ridePickupLocation, let failedAt = ridePickupFailedAt else { return false }
+        return fix.distance(from: failedAt) <= Self.ridePickupRefreshDistance
+    }
     private static let pickupFailuresBeforeGivingWay = 1
     @ObservationIgnored private var noFixWaitTask: Task<Void, Never>?
     var noFixWait: Duration = .seconds(8)
@@ -382,7 +390,8 @@ final class DirectionsViewModel {
             }
             if let pickup {
                 do {
-                    let code = try await lookUp(pickup)
+                    // A lookup that hangs counts as a failure after 8 s, so Open never waits on it.
+                    let code = try await Self.withTimeout(.seconds(8)) { try await lookUp(pickup) }
                     guard !Task.isCancelled else { return }
                     // An answer for a fix the rider has since moved well away from is for
                     // somewhere they no longer are: dropped, and the newer fix asked about
@@ -397,6 +406,7 @@ final class DirectionsViewModel {
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.ridePickupFailures += 1
+                    self?.ridePickupFailedAt = pickup
                     failed = true
                 }
             }
@@ -451,7 +461,23 @@ final class DirectionsViewModel {
     #endif
 
     /// Stops what's queued or waiting to retry, keeping what has been answered.
+    /// Runs `operation`, throwing if it takes longer than `limit` (the operation is cancelled).
+    private static func withTimeout<T: Sendable>(_ limit: Duration,
+                                                 _ operation: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: limit)
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            return try await group.next()!
+        }
+    }
+
     private func cancelRideCountryLookups() {
+        ridePickupFailures = 0
+        ridePickupFailedAt = nil
         intervalRetryTask?.cancel()
         intervalRetryTask = nil
         rideCountryTask?.cancel()
@@ -465,6 +491,7 @@ final class DirectionsViewModel {
 
     private func resetRideCountry() {
         ridePickupFailures = 0
+        ridePickupFailedAt = nil
         freshFixTask?.cancel()
         // Its timer was what would have cleared this on a still phone.
         ridePickupAwaitsFreshFix = false

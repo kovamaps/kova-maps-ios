@@ -973,7 +973,7 @@ struct RideHailingTests {
         directions.mode = .ride
         await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
 
-        // A kilometre on, and the refresh fails: the old answer no longer counts.
+        // A kilometre on, and the refresh fails: a refresh is asked for.
         offline = true
         directions.updateOrigin(CLLocation(latitude: 40.709, longitude: -74.00))
         await settle(directions)
