@@ -1409,7 +1409,7 @@ def approval_digest(lines):
     sorted by their UTF-8 bytes and joined by newlines, as kova_import.digest does (collate "C")."""
     import hashlib
     framed = (i.replace("\\", "\\\\").replace("\n", "\\n") for i in lines)   # as kova_import.digest
-    return hashlib.sha256("\n".join(sorted(framed, key=lambda i: i.encode())).encode()).hexdigest()[:20]
+    return hashlib.sha256("\n".join(sorted(framed, key=lambda i: i.encode())).encode()).hexdigest()[:32]
 
 
 def removal_refused(live, affected):
@@ -1608,7 +1608,7 @@ def main(argv):
     approved = None
     for a in argv[2:]:
         if a.startswith("--allow-removed="):
-            if approved is not None or not re.fullmatch(r"--allow-removed=[0-9a-f]{20}", a):
+            if approved is not None or not re.fullmatch(r"--allow-removed=[0-9a-f]{32}", a):
                 raise SystemExit("--allow-removed=DIGEST, once: the approval digest --plan printed "
                                  "for every line of the run (added, removed, changed, renamed, nudged)")
             approved = a.split("=", 1)[1]

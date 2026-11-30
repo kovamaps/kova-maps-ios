@@ -1053,7 +1053,7 @@ class Round3(unittest.TestCase):
         with NO_NETWORK, self.assertRaisesRegex(SystemExit, "unknown argument '--uplaod'"):
             ci.main(["cameras_import.py", "dc_ddot", "--uplaod"])
         with NO_NETWORK, self.assertRaisesRegex(SystemExit, "goes with --upload or --plan"):
-            ci.main(["cameras_import.py", "dc_ddot", "--allow-removed=0123456789abcdef0123"])
+            ci.main(["cameras_import.py", "dc_ddot", "--allow-removed=0123456789abcdef0123456789abcdef"])
         env = {k: v for k, v in os.environ.items() if not k.startswith("KOVA_")}
         with mock.patch.dict(os.environ, env, clear=True), NO_NETWORK:   # checked before downloading
             with self.assertRaisesRegex(SystemExit, "KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN"):

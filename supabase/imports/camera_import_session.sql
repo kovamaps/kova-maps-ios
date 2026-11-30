@@ -75,7 +75,7 @@ select :'verifier' ~ '^SCRAM-SHA-256\$[1-9][0-9]{3,6}:([A-Za-z0-9+/]{4})+(|[A-Za
   select 'verifier is not a SCRAM-SHA-256 verifier'::int;   -- fails, so psql exits 3
 \endif
 -- With its offset spelled out (a bare time would be read in this session's TimeZone).
-select :'valid_until' ~ '(Z|[+-][0-9]{2}(:?[0-9]{2})?)$'
+select :'valid_until' ~ '[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?(Z|[+-][0-9]{2}(:?[0-9]{2})?)$'
    and :'valid_until'::timestamptz between now() and now() + interval '24 hours' as soon_enough \gset
 \if :soon_enough
 \else
@@ -205,12 +205,12 @@ $$;
 -- The digest an approval names: its lines (added, removed, changed, renamed and nudged cameras with their
 -- values), each with backslashes doubled and newlines written as \n (so the joined text splits
 -- back into exactly those lines, whatever an id holds), sorted
--- by bytes (collate "C", as the importer sorts), joined by newlines; the first 20 hex (80 bits) of their
+-- by bytes (collate "C", as the importer sorts), joined by newlines; the first 32 hex (128 bits) of their
 -- sha256 (cameras_import.approval_digest).
 create function kova_import.digest(p_lines text[]) returns text
 language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select left(encode(sha256(convert_to(coalesce(string_agg(x, E'\n' order by x collate "C"), ''), 'UTF8')),
-              'hex'), 20)
+              'hex'), 32)
   from (select replace(replace(l, E'\\', E'\\\\'), E'\n', E'\\n') x   -- escaped: a newline in an
         from unnest(p_lines) l) e                                     -- id cannot fake a second line
 $$;
@@ -319,8 +319,9 @@ begin
                 -- whitespace at an end, as Python's str.strip sees it (control characters are above)
                 or r->>'id' ~ '^[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$'
                 or r->>'kind' is null
+                or jsonb_typeof(r->'lat') is distinct from 'number' or jsonb_typeof(r->'lon') is distinct from 'number'
                 or r->>'kind' not in ('speed', 'red_light', 'average_speed', 'stop_sign', 'bus_lane')) then
-    raise exception 'a row with an id holding a control character or space at an end, or an unknown kind';
+    raise exception 'a row with an id holding a control character or space at an end, an unknown kind, or no numeric point';
   end if;
 end $$;
 

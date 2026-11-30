@@ -868,7 +868,11 @@ class ImportSession(unittest.TestCase):
         out = self.admin(self.header(self.token, ci.scram_verifier(self.password), bare)
                          + text("camera_import_session.sql"), check=False)
         self.assertIn("with its offset", out.stdout + out.stderr)
-        for bad in ({"id": None, "kind": "speed"}, dict(row(0), id="dc_ddot:1\u00a0"), dict(row(0), id="\u3000dc_ddot:1")):
+        day = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%d")
+        out = self.admin(self.header(self.token, ci.scram_verifier(self.password), day)
+                         + text("camera_import_session.sql"), check=False)
+        self.assertIn("with its offset", out.stdout + out.stderr)   # a bare date is not "-dd" offset
+        for bad in ({"id": None, "kind": "speed"}, dict(row(0), lat=None), dict(row(0), id="dc_ddot:1\u00a0"), dict(row(0), id="\u3000dc_ddot:1")):
             with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
                 self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])}, '{self.snap("dc_ddot")}');")
 
@@ -921,6 +925,34 @@ class ImportSession(unittest.TestCase):
         t.join(20)
         holder.wait(20)
         self.assertNotEqual(result["r"][0], "ok")
+        self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
+        self.start_session(self.token, self.password, soon())       # for tearDown
+
+    def test_teardown_is_not_held_off_by_a_publish_held_open(self):
+        # The case the publish comment admits: begin and publish in one message, then the
+        # transaction held open with the table lock. The end script still ends it, and it commits nothing.
+        import time
+        self.seed([row(i) for i in range(3)])
+        imp = "00000000-0000-0000-0000-0000000009c1"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([row(0)])});")
+        digest, snap = self.approval(['dc_ddot:1', 'dc_ddot:2']), self.snap()
+        call = (f"begin; select kova_import.publish({ci.TOKEN}, '{imp}', 'dc_ddot', 1, "
+                f"'[\"dc_ddot:1\", \"dc_ddot:2\"]', '{digest}', '[]', '{snap}'); select pg_sleep(30); commit;")
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", "127.0.0.1", "-p", str(self.port), "-U", "kova_camera_importer",
+                                   "postgres", "-c", call],
+                                  env={**os.environ, "PGPASSWORD": self.password, "PGOPTIONS": f"-c kova.token={self.token}"},
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(2)
+            self.assertEqual(self.admin("select count(*) from pg_locks l join pg_class c on c.oid = l.relation "
+                                        "where c.relname = 'enforcement_cameras' and l.mode = 'ShareRowExclusiveLock' "
+                                        "and l.granted").stdout.strip(), "1")      # publish holds the table
+            started = time.monotonic()
+            self.assertEqual(self.admin(self.end_sql()).stdout.split(), ["0", "0"])
+            self.assertLess(time.monotonic() - started, 15)
+            self.assertNotEqual(holder.wait(10), 0)                 # ended, not committed
+        finally:
+            holder.kill()
         self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
         self.start_session(self.token, self.password, soon())       # for tearDown
 

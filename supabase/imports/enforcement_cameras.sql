@@ -92,7 +92,7 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 --   1. cameras_import.py SOURCE --plan   prints live vs new: each camera added, removed, changed
 --      materially (another kind or limit, a direction gained, lost or turned over 10 degrees, a
 --      move over 10 m), renamed, or nudged (moved or turned below those thresholds), with its
---      values (name included) before and after, and a 20-character digest of all of them.
+--      values (name included) before and after, and a 32-character digest of all of them.
 --   2. Check every line. Then cameras_import.py SOURCE --upload --allow-removed=DIGEST: the CLI
 --      requires the plan's digest on every upload, and refuses unless its own pull and the live
 --      rows give that same digest, so a correction made in the table after the plan stops it.
