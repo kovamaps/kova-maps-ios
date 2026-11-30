@@ -438,6 +438,8 @@ struct RideHailingTests {
         // Nor routing requests: a test with a fix and a destination would otherwise ask for one.
         directions.calculatesRoutes = false
         directions.ridePickupMinInterval = 0
+        // Location off unless a test says otherwise: no fix then means the drop-off decides.
+        directions.locationIsAvailable = { false }
         return directions
     }
 
@@ -938,6 +940,31 @@ struct RideHailingTests {
         }
         #expect(!directions.isLookingUpRideCountry)
         #expect(asked == 1)
+        directions.stop()
+    }
+
+    @Test func withLocationOnLyftWaitsForAFirstFix() throws {
+        let directions = makeDirections()
+        directions.locationIsAvailable = { true }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        var ride = try #require(directions.rideRequest)
+        ride.dropoff.countryCode = "US"
+        #expect(ride.pickupCountry == .lookingUp)
+        #expect(RideLinkBuilder.links(for: ride) { _ in true }.map(\.isPending) == [false, true])
+        directions.stop()
+    }
+
+    @Test func backFromTheBackgroundTheOldAnswerWaitsForAFreshFix() async throws {
+        let directions = makeDirections()
+        directions.lookUpCountry = { _ in "US" }
+        let here = CLLocation(latitude: 40.70, longitude: -74.00)
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: here)
+        directions.mode = .ride
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+        directions.appDidBecomeActive()
+        #expect(directions.rideRequest?.pickupCountry == .lookingUp)
+        directions.updateOrigin(here)
+        #expect(directions.rideRequest?.pickupCountry == .known("US"))
         directions.stop()
     }
 

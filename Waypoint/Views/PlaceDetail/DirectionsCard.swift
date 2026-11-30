@@ -112,7 +112,7 @@ struct DirectionsCard: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             refreshInstalledRideApps()
             // A country lookup that failed offline is retried once the phone is back.
-            viewModel.resolveRideCountryIfNeeded(networkIsBack: true)
+            viewModel.appDidBecomeActive()
         }
         // A Try Again is for the trip it failed on: a new destination or leaving Ride drops it.
         // The drop-off's country arriving from its lookup isn't a new trip.
@@ -121,7 +121,11 @@ struct DirectionsCard: View {
         // So is a row that has changed under it: a failed Get whose app has since been installed
         // now reads Open, and its Try Again would do nothing (Get never sends the trip).
         .onChange(of: rideLinks) { _, rows in
-            if let failed = failedRide, !rows.contains(failed.link) { failedRide = nil }
+            // A row that only went pending (the rider moved, GPS jumped) is the same row: the
+            // alert stays, and its Try Again opens once the country is confirmed.
+            if let failed = failedRide, !rows.contains(where: {
+                $0.provider == failed.link.provider && $0.url == failed.link.url && $0.opensApp == failed.link.opensApp
+            }) { failedRide = nil }
         }
         .alert(
             "Couldn't open \(failedRide?.link.provider.name ?? "the ride app")",
