@@ -1258,7 +1258,11 @@ struct MapScreen: View {
     }
 
     private var mapSurface: some View {
-        MapboxMapSurface(
+        // Read the fill-ins during SwiftUI's view update: Mapbox evaluates its content later,
+        // outside observation, so fill-ins that changed alone never reached the map.
+        let streetLayer: StreetPlaceLayers.Content? = allowsStreetPlaces
+            ? streetPlaces.layerContent(dark: mapLook.drawsDark(in: colorScheme)) : nil
+        return MapboxMapSurface(
             position: viewModel.cameraPosition,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
@@ -1349,7 +1353,7 @@ struct MapScreen: View {
             indoorProbe: indoor.mapboxProbe(floorIDs: airportIndoor.visibleFloorIDs),
             onIndoorProbe: { probe, drawn in indoor.mapboxProbeAnswered(probe, drawn: drawn) }
         ) {
-            mapOverlays
+            mapOverlays(streetLayer: streetLayer)
         }
         #if DEBUG
         // UI audits on iPhone Duo: the map's accessibility tree is big enough that XCTest's
@@ -1407,7 +1411,7 @@ struct MapScreen: View {
     }
 
     @MapboxMaps.MapContentBuilder
-    private var mapOverlays: some MapboxMaps.MapContent {
+    private func mapOverlays(streetLayer: StreetPlaceLayers.Content?) -> some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
         // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
@@ -1454,12 +1458,12 @@ struct MapScreen: View {
         IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
                                                      : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
                          phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
-        if allowsStreetPlaces {
+        if let streetLayer {
             // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
             // Apple's place search, drawn among them in the same style. Kept on the map while
             // allowed, empty or not: adding and removing a layer re-lays every label.
             // Coloured for the map's light (Profile → Map Light), not the phone's appearance.
-            StreetPlaceLayers(content: streetPlaces.layerContent(dark: mapLook.drawsDark(in: colorScheme)),
+            StreetPlaceLayers(content: streetLayer,
                               zoomBand: streetPlaces.zoomBand) { item in
                 searchViewModel.selectMapItem(item)
             }
