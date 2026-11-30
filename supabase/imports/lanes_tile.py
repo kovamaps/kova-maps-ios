@@ -352,7 +352,7 @@ def visible(path):
 
 def extract_name(src):
     """"new-york" for new-york-latest.osm.pbf, and for new-york.osm.pbf too."""
-    return os.path.basename(src).removesuffix(".osm.pbf").removesuffix(".osm").removesuffix("-latest")
+    return os.path.basename(src).removesuffix(".pbf").removesuffix(".osm").removesuffix("-latest")
 
 
 STAGE_MARGIN = 2 * 10**9   # room left for the tiles and coverage files, beyond the staged copies
@@ -365,9 +365,10 @@ def build(out, sources, now=None):
     # The lock file sits beside the directory, not in it, and is never removed, so every build of
     # that path locks the same file even when a failed one removes the directory.
     import fcntl
-    target = os.path.abspath(out)
+    target = os.path.realpath(out)       # one lock however the directory is reached
     if os.path.basename(target) in ("", ".", "..") or os.path.normpath(out) in (".", ".."):
         sys.exit(f"build into a named new directory, not {out!r}")
+    refuse_used(out)                     # before any lock file is made; again under the lock
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(os.path.join(os.path.dirname(target), f".{os.path.basename(target)}.build-lock"), "a") as lock:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -391,11 +392,15 @@ class ended_by_signals:
         for n, h in self.before.items(): signal.signal(n, h)
 
 
-def locked_build(out, sources, now):
+def refuse_used(out):
     if os.path.exists(out) and not os.path.isdir(out):
         sys.exit(f"{out} is a file, not a directory: build into a new directory")
     if os.path.exists(out) and visible(out):
         sys.exit(f"{out} is not empty: build into a new directory, so nothing from an old build survives")
+
+
+def locked_build(out, sources, now):
+    refuse_used(out)
     names = [extract_name(s) for s in sources]
     if len(set(names)) != len(names):
         sys.exit(f"two extracts share a name ({names}): each needs its own coverage file and boundary")
@@ -803,9 +808,12 @@ def connect():
     if need: sys.exit(f"set {', '.join(need)} (see ~/.kova-import/r2.env) before uploading")
     import boto3
     from botocore.config import Config
-    if tuple(int(p) for p in re.findall(r"\d+", boto3.__version__)[:2]) < (1, 36):
-        sys.exit(f"boto3 {boto3.__version__} is too old: upload needs 1.36 or later (conditional puts, checksum "
-                 f"settings). pip install -U boto3")
+    import botocore
+    old = [f"{m.__name__} {m.__version__}" for m in (boto3, botocore)
+           if tuple(int(p) for p in re.findall(r"\d+", m.__version__)[:2]) < (1, 36)]
+    if old:
+        sys.exit(f"{', '.join(old)} too old: upload needs boto3 and botocore 1.36 or later (conditional puts, "
+                 f"checksum settings). pip install -U boto3")
     # Checksums only where S3 requires them: boto3 1.36 began sending new default integrity
     # headers, which R2 did not accept at first.
     client = lambda attempts: boto3.client(
@@ -886,6 +894,14 @@ def resolve_claim(s3, bucket, gen, fp, claim_unused=True):
         reserve(s3, bucket, gen, fp)
 
 
+def name_for_purge(gen, wrong):
+    """Tiles are cached for a year as immutable: one that was in the bucket with other bytes may
+    have been served, so its key must be purged from Cloudflare's cache."""
+    if wrong:
+        print(f"{len(wrong)} tiles were there with other bytes; purge these from the Cloudflare cache:", flush=True)
+        for x, y in wrong: print(f"  lanes/v1/{gen}/14/{x}/{y}.json", flush=True)
+
+
 def repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clock, state):
     """This build holds the id (the claim says so) and is live. Puts back any tile that is not
     there under its exact key with this build's bytes (a single-part put's ETag is its MD5), and
@@ -897,11 +913,7 @@ def repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clo
     if missing:
         put_tiles(out, gen, missing, s3, bucket, digests)
         print(f"{gen} is live; put back {len(missing)} missing tiles", flush=True)
-        wrong = sorted(t for t in missing if t in remote)
-        if wrong:
-            # Tiles are cached for a year as immutable: the bytes served before are still out there.
-            print(f"{len(wrong)} of them were there with other bytes; purge these from the Cloudflare cache:", flush=True)
-            for x, y in wrong: print(f"  lanes/v1/{gen}/14/{x}/{y}.json", flush=True)
+        name_for_purge(gen, sorted(t for t in missing if t in remote))
     differs = identity(live) != identity(manifest)
     if not missing and not differs:
         print(f"{gen} is already live with every tile; nothing to upload", flush=True)
@@ -921,7 +933,12 @@ def publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock, sta
     t0 = time.time()
     dropped = {x["name"] for x in (live or {}).get("sources", [])} - {x["name"] for x in manifest["sources"]}
     if dropped: print(f"note: this build drops {sorted(dropped)}; the app will ask Overpass there", flush=True)
-    put_tiles(out, gen, digests, s3, bucket, digests)
+    # A resumed upload, or a rollback to a build that was live before, finds tiles already there.
+    remote = remote_tiles(s3, bucket, gen)
+    todo = {t for t in digests if remote.get(t) != digests[t][1]}
+    if len(todo) < len(digests): print(f"{len(digests) - len(todo)} tiles already there", flush=True)
+    put_tiles(out, gen, todo, s3, bucket, digests)
+    name_for_purge(gen, sorted(t for t in todo if t in remote))
     _, body = with_history(manifest, live["retired"] if live else [], s3, bucket, clock,
                            also=[live["generation"]] if live else [], floor=floor)
     live = as_landed(published_as(body), put_manifest(s3, bucket, body, state))
@@ -966,7 +983,7 @@ def inflight(call, **kw):
         r = call(**kw)
     except BaseException as e:      # an interrupt that got through is no answer either
         if not (isinstance(e, Exception) and answered(e)) and INFLIGHT.unknown is None:
-            INFLIGHT.unknown = f"{kw.get('Key') or 'a batch of prune deletes'} ({e!r})"
+            INFLIGHT.unknown = f"{kw.get('Key') or ('the lock put' if 'fields' in kw else 'a batch of prune deletes')} ({e!r})"
         raise
     finally:
         INFLIGHT.depth -= 1
@@ -1023,8 +1040,10 @@ def take_lock(s3, bucket, clock, token):
     for attempt in range(2):        # a second try if another run took and freed it in between
         if not is_free(info): break
         try:
-            put_lock(s3, bucket, {"token": token, "since": stamp_of(clock()), "host": socket.gethostname(),
-                                  "pid": os.getpid()}, etag)
+            # Like the manifest put: a signal waits for it, and an unknown outcome keeps (may
+            # have taken) the lock, which upload then reports rather than leaving it silently.
+            inflight(put_lock, s3=s3, bucket=bucket, etag=etag, fields={
+                "token": token, "since": stamp_of(clock()), "host": socket.gethostname(), "pid": os.getpid()})
             return
         except Exception as e:
             if error_code(e) not in REFUSED: raise
@@ -1132,7 +1151,8 @@ def prune_dry_run(gen, fp, s3, bucket, clock, rollback=False):
     gens = generations(s3, bucket)
     if live is None: print("no live manifest: this build would go live and nothing be deleted", flush=True)
     known = {r["generation"] for r in (live or {}).get("retired", [])}
-    retired = history(gen, live["retired"] if live else [], gens, t, floor=floor)   # unknown ones, and the live build, get now
+    retired = history(gen, live["retired"] if live else [], gens, t, floor=floor,
+                      also=[live["generation"]] if live and live["generation"] != gen else [])   # unknown ones, and the live build, get now
     for r in retired:
         if r["generation"] not in known:
             print(f"would record {r['generation']} as retired now ({r['retired']}): kept {KEEP_DAYS} days, then pruned", flush=True)
@@ -1172,12 +1192,13 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
         # A second signal must not cut the release short.
         for n in before: signal.signal(n, signal.SIG_IGN)
         if INFLIGHT.unknown:
-            print(f"warning: {LOCK} is kept: the outcome of {INFLIGHT.unknown} is unknown, and the request may "
-                  f"still land. Check what is live; once this run is gone and a few minutes have passed, run "
+            print(f"warning: {LOCK} is kept (or may have been taken): the outcome of {INFLIGHT.unknown} is unknown, "
+                  f"and the request may still land. Check what is live; once this run is gone and a few minutes have passed, run "
                   f"`lanes_tile.py unlock`, then upload again.", file=sys.stderr, flush=True)
         else:
             release_lock(s3, bucket, token, clock)
         for n, h in before.items(): signal.signal(n, h)
+        INFLIGHT = Inflight()           # nothing of this run's carries over to the next
 
 
 def refuse_newer(live, gen, rollback):
@@ -1225,12 +1246,32 @@ def put_tiles(out, gen, tiles, s3, bucket, digests):
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+CLOCK_SKEW = 300     # seconds the local clock may be off the bucket's before prune refuses
+
+
+def check_clock(s3, bucket, now):
+    """Prune counts two days back from the local clock; a clock days fast would prune what readers
+    may still hold. Compares it with the Date the bucket sends (when it sends one)."""
+    try: h = s3.head_object(Bucket=bucket, Key="lanes/v1/manifest.json")
+    except Exception as e:
+        if error_code(e) not in ("NoSuchKey", "404", "NotFound"): raise
+        return
+    date = ((h.get("ResponseMetadata") or {}).get("HTTPHeaders") or {}).get("date")
+    if not date: return
+    import email.utils
+    off = (now - email.utils.parsedate_to_datetime(date)).total_seconds()
+    if abs(off) > CLOCK_SKEW:
+        sys.exit(f"this machine's clock is {off / 3600:+.1f} hours off the bucket's; prune refused. Set the clock "
+                 f"right and run again.")
+
+
 def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
     """Deletes the tiles of generations retired more than KEEP_DAYS ago: only keys inside a
     generation's folder (lanes/v1/<generation>/...), never a key that merely starts with its name.
     `live` has just been completed from the bucket and its times corrected to when it landed (see
     landed), so a generation missing from its `retired` appeared since (an upload under way or
     interrupted): it is left for the next prune to record and age."""
+    if not dry_run: check_clock(s3, bucket, now)
     stamp = stamp_of(now - datetime.timedelta(days=KEEP_DAYS))
     retired = {r["generation"]: r["retired"] for r in live.get("retired", [])}
     stale, token = [], None
@@ -1271,7 +1312,9 @@ def check_r2(s3=None, bucket=None):
     with If-Match on a wrong ETag is refused and one on the right ETag lands (the manifest
     switch, and the lock going from held to free and back); and that put, head_object and
     get_object give one ETag, and head and get one LastModified (the record of upload's own
-    manifest put). Any of these failing fails the check. The key is deleted whatever happens; a failure to delete it is reported."""
+    manifest put); that a single put's ETag is its body's MD5; and that delete_objects deletes
+    the key (how prune deletes), which it does whatever else happened. Any of these failing
+    fails the check."""
     import uuid
     if s3 is None: s3, bucket = connect()
     key = f"lanes/v1/.probe-{uuid.uuid4().hex}"
@@ -1299,17 +1342,23 @@ def check_r2(s3=None, bucket=None):
         else:
             # What read_live and put_manifest rely on: one ETag and LastModified, however asked.
             h, g = s3.head_object(Bucket=bucket, Key=key), read_object(s3, bucket, key)[1]
+            if landed.get("ETag") != f'"{hashlib.md5(b"third").hexdigest()}"':
+                failures.append(f"the ETag of a single put is its body's MD5 ({landed.get('ETag')}: how upload "
+                                f"tells a tile already there, and its own manifest put)")
             if not (landed.get("ETag") == h["ETag"] == g.get("ETag")):
                 failures.append(f"one ETag from put, head and get ({landed.get('ETag')}, {h['ETag']}, {g.get('ETag')}: "
                                 f"the record of upload's own manifest put)")
             if stamp_of(h["LastModified"]) != stamp_of(g.get("LastModified")):
                 failures.append("one LastModified from head and get (the record of upload's own manifest put)")
     finally:
+        # delete_objects is how prune deletes: a failure here is a failed check, not just a leftover.
         try:
             r = s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key}]})
             if r.get("Errors"): raise RuntimeError(r["Errors"][0].get("Code"))
+            if read_object(s3, bucket, key)[0] is not None: raise RuntimeError("the key is still there")
         except Exception as e:
-            print(f"warning: could not delete the probe {key} ({e}); delete it by hand", file=sys.stderr, flush=True)
+            failures.append(f"delete_objects ({e}: how prune deletes)")
+            print(f"warning: could not delete the probe {key}; delete it by hand", file=sys.stderr, flush=True)
     if failures:
         sys.exit("the bucket does NOT honour: " + "; ".join(failures) + ". Uploads would not be kept apart: "
                  "do not upload to this bucket from more than one machine, and never hand-edit it mid-run.")

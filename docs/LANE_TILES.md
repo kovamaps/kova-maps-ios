@@ -100,7 +100,10 @@ This holds as long as:
   - **Never taken over for being old.** An old lock can belong to a run still going (a prune
     paused mid-batch, a laptop asleep). A run that took it over and rolled back would have its
     live build deleted by that prune when it resumed.
-
+  - **A signal during the lock put** waits for the put to return, as for the manifest put.
+    If the put's outcome is unknown (it timed out, but may still land), the run keeps the lock
+    rather than leave one that a late put could take silently, and says to run `unlock` once
+    it is gone.
   - **A writer that skips the lock** (a manifest put back by hand mid-run): the run follows
     the manifest's ETag. It switches the manifest only if it is still the one the run read
     (`If-Match` on that ETag, or `If-None-Match: *` when there was none). It stops if a
@@ -326,8 +329,10 @@ python supabase/imports/lanes_tile.py upload out --prune
 
 **`build`**
 - Writes only into a new directory, or one holding nothing but dotfiles (a path that is a file
-  is refused by name, and so are `.` and `..`). One build at a time per directory: a build holds an exclusive `flock` on a
-  file beside the directory, `.<dir>.build-lock`, from before it checks the directory until it
+  is refused by name, and so are `.` and `..`). A file or a used directory is refused before
+  anything is created. One build at a time per directory: a build holds an exclusive `flock`
+  on a file beside the directory, `.<dir>.build-lock`, named from the directory's real path (so
+  a symlink to it locks the same file), from before it checks the directory again until it
   ends, and a second build started on the same directory stops at once, touching nothing. The
   lock file is never removed, so it stays one file even when a failed build removes the
   directory. A refresh is a fresh
@@ -344,8 +349,8 @@ python supabase/imports/lanes_tile.py upload out --prune
   that fails, or is stopped (Ctrl-C, `kill`, a closed terminal), removes the build directory if it made it, or else everything it wrote there (the
   directory held nothing visible when the build locked it), so a rerun into it is not refused;
   a cleanup that fails is reported, not hidden. A missing extract is named.
-- An extract is named by its file name less `-latest` and `.osm.pbf` (`new-york-latest.osm.pbf`
-  and `new-york.osm.pbf` are both `new-york`). That name is the source's `name` in the
+- An extract is named by its file name less `.pbf`, `.osm` and `-latest`, in that order
+  (`new-york-latest.osm.pbf`, `new-york.osm.pbf` and `new-york.pbf` are all `new-york`). That name is the source's `name` in the
   manifest, its `coverage-<name>.json`, and its boundary `<name>.poly`.
 - Each extract needs its Geofabrik boundary (`<state>.poly`) beside it. Every boundary is read
   before any extract is scanned. A boundary is refused if it:
@@ -400,7 +405,8 @@ ones, only where S3 requires them (`request_checksum_calculation` and
 `response_checksum_validation` set to `when_required`). boto3 1.36 began sending new default
 integrity headers on every put, which R2 did not accept at first. **boto3 1.36 is the
 minimum:** the two checksum settings came in with it (an older boto3 fails when connecting,
-before anything is read), and it has `put_object`'s `IfNoneMatch` and `IfMatch` (conditional
+before anything is read; `upload` checks both boto3 and botocore, where the features
+live), and it has `put_object`'s `IfNoneMatch` and `IfMatch` (conditional
 writes), which the claim, the lock and the manifest switch rely on.
 
 **Before the first real upload**, against a scratch R2 bucket (`R2_BUCKET` names the bucket):
@@ -408,9 +414,11 @@ writes), which the claim, the lock and the manifest switch rely on.
    with `If-None-Match: *` is refused with a precondition error and the first bytes are still
    there (the claim and the lock); a put with `If-Match` on a wrong ETag is refused and the
    bytes kept, and one on the right ETag lands (the manifest switch, and the lock going from
-   held to free and back); and that put, head and get give one ETag, and head and get one
-   `LastModified`. Then it deletes the key, pass or fail, and says so if it could not. No
-   conditional delete is needed anywhere. A bucket that fails any check, including by refusing
+   held to free and back); that put, head and get give one ETag, and head and get one
+   `LastModified`; and that a single put's ETag is the MD5 of its body (how upload tells a tile
+   already there, and recognises its own manifest put). Then it deletes the key with
+   `delete_objects`, pass or fail. That is how prune deletes, so a delete that fails, or leaves
+   the key there, fails the check too. No conditional delete is needed anywhere. A bucket that fails any check, including by refusing
    a put after writing it, fails as a whole and names each failed check: uploads would not be
    kept apart, so upload from one machine at a time. Any other error (access denied, a network
    error) is shown as is and proves nothing either way. Run it again on the real bucket before
@@ -443,7 +451,7 @@ ends.
    - if the live build is this one (and the claim says the build directory is that build), it
      lists that generation's tiles in the bucket and puts back any that are missing. A tile
      counts as there only under its exact key (`<x>/<y>.json`, no leading zeros) and with this
-     build's bytes, by its ETag (the MD5 of a single-part put; checked against the stub only).
+     build's bytes, by its ETag (the MD5 of a single-part put, which `check-r2` checks).
      **A tile that was there with other bytes has been served under a key that is cached for a
      year** (`immutable`), so putting it right in the bucket is not enough: `upload` names each
      such key, and they must be purged from Cloudflare's cache (Caching > Configuration > Custom
@@ -460,7 +468,10 @@ ends.
      uploading is still the cleaner way to recover;
    - if the live build is newer (by generation id, which is its build time), it refuses unless
      `--rollback` is given. This is checked before the id is claimed.
-3. Sends every tile under the build's generation.
+3. Sends every tile under the build's generation that is not already there with this build's
+   bytes (a resumed upload, or a rollback to a build that was live before, finds most of them
+   there). A tile that was there with other bytes is put right and named for a cache purge,
+   as in a repair.
 4. Sends the manifest last, with `retired` and `published` filled in as it goes up, through
    the three record steps above. The put is conditional on the manifest the run read (see
    above). If the bucket refuses it, the run stops without making the build live, its tiles
@@ -479,7 +490,10 @@ again under the same keys. Whether Cloudflare's edge cached the 404s those keys 
 meantime has not been checked. Rebuilding is the safer way back.
 
 **`--prune`** then deletes the tiles of generations that are not live and whose `retired` time
-is more than two days old. A generation missing from `retired` is never deleted. It can only be
+is more than two days old. "Two days" is counted on this machine's clock, so prune first
+compares it with the `Date` the bucket sends, and refuses if the two differ by more than five
+minutes: a clock days fast would otherwise prune what readers may still hold. A generation
+missing from `retired` is never deleted. It can only be
 missing if it appeared between the history being written and the listing, for example from
 another upload under way. The next upload or prune records it and ages it from then. So an
 interrupted upload is cleaned up two days after it is first recorded.

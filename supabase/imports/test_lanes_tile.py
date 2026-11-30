@@ -112,7 +112,17 @@ least one test:
 - Ctrl-C not deferred like SIGTERM, an interrupt mid-request not keeping the lock, or prune
   deletes sent through a client that retries;
 - a build lock inside the directory a failed build removes;
-- a failed build into a directory it did not make leaving its files, so the rerun is refused.
+- a failed build into a directory it did not make leaving its files, so the rerun is refused;
+- the lock put not deferring signals, or its unknown outcome not keeping the lock;
+- `check-r2` not checking that a put's ETag is its body's MD5, or passing when the probe's
+  `delete_objects` fails;
+- a resumed or rolled-back publish re-putting tiles already there, or not naming for a purge
+  the ones it put right over other bytes;
+- prune trusting a local clock that is off the bucket's;
+- the dry run not counting the live build as retired now;
+- a refused build leaving a lock file, or the build lock named from the path as given rather
+  than the real path;
+- per-run in-flight state carried into the next upload in the same process.
 The tests cover:
 - the 30 m promise (fuzzed, and pinned at 25° and 45° on both axes);
 - exact coordinates;
@@ -719,12 +729,6 @@ class FakeS3:
             if o["Key"] != lt.LOCK: self.deleted.append(o["Key"])
             self.objects.pop(o["Key"], None)      # S3 takes a delete of a missing key
         return {"Errors": errors} if errors else {}
-    def delete_object(self, Bucket, Key, IfMatch=None):
-        if Key in self.fail_delete: raise Denied()
-        if IfMatch is not None and (Key not in self.objects or etag(self.objects[Key][0]) != IfMatch): raise Taken()
-        if Key != lt.LOCK: self.deleted.append(Key)
-        self.objects.pop(Key, None)
-        return {}
     def generations(self):
         return sorted({k.split("/")[2] for k in self.objects if k.startswith("lanes/v1/g")})
 
@@ -1692,7 +1696,7 @@ def test_a_live_tile_with_other_bytes_is_put_right(tmp_path, capsys):
     lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
     said = capsys.readouterr().out
     assert "put back 2 missing tiles" in said
-    assert f"1 of them were there with other bytes; purge these from the Cloudflare cache:\n  {key}\n" in said
+    assert f"1 tiles were there with other bytes; purge these from the Cloudflare cache:\n  {key}\n" in said
     assert s3.objects[key][0] == (out / key).read_bytes()
 
 
@@ -2346,7 +2350,7 @@ def test_a_kill_or_closed_terminal_mid_run_releases_the_lock(tmp_path, signum):
     assert free(s3) and signal.getsignal(sig) == before
 
 
-def test_unlock_shows_the_holder_and_deletes_only_once_confirmed(capsys):
+def test_unlock_shows_the_holder_and_frees_only_once_confirmed(capsys):
     s3 = FakeS3({lt.LOCK: (held_lock(), NOW - datetime.timedelta(hours=5))})
     asked = []
     with pytest.raises(SystemExit) as e:
@@ -2398,7 +2402,7 @@ class RefusesEveryIfMatch(FakeS3):
     (IgnoresIfMatch, "If-Match on put, with a wrong ETag"),
     (RefusesEveryIfMatch, "If-Match on put, with the right ETag"),
 ])
-def test_check_r2_proves_if_match_on_put_and_delete(bucket, named):
+def test_check_r2_proves_if_match_on_put(bucket, named):
     s3 = bucket()
     with pytest.raises(SystemExit) as e:
         lt.check_r2(s3, "b")
@@ -2618,12 +2622,13 @@ def test_only_a_4xx_answer_is_a_known_outcome(error, known):
 
 
 
-def test_a_probe_that_cannot_be_deleted_is_reported_and_the_result_still_given(capsys):
+def test_a_probe_that_cannot_be_deleted_fails_the_check_since_prune_deletes_that_way(capsys):
     s3 = FakeS3()
     s3.delete_objects = lambda Bucket, Delete: {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Code": "AccessDenied"}]}
-    lt.check_r2(s3, "b")
-    got = capsys.readouterr()
-    assert "could not delete the probe" in got.err and "AccessDenied" in got.err and "atomic" in got.out
+    with pytest.raises(SystemExit) as e:
+        lt.check_r2(s3, "b")
+    assert "delete_objects (AccessDenied: how prune deletes)" in str(e.value)
+    assert "could not delete the probe" in capsys.readouterr().err
 
 
 def test_a_second_signal_during_the_release_does_not_cut_it_short(tmp_path):
@@ -2944,3 +2949,141 @@ def test_a_lock_taken_and_freed_between_the_read_and_the_put_is_taken_on_a_secon
     s3 = S3()
     lt.take_lock(s3, "b", lambda: NOW, "mine")
     assert json.loads(s3.objects[lt.LOCK][0])["token"] == "mine"
+
+
+
+# Round 3 (Fable)
+
+def test_a_signal_during_the_lock_put_waits_for_it_and_frees_the_lock(tmp_path):
+    import signal
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == lt.LOCK and b'"free"' not in Body: os.kill(os.getpid(), signal.SIGTERM)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = S3()
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "stopped by signal" in str(e.value) and free(s3) and s3.order == []
+
+
+def test_a_lock_put_of_unknown_outcome_is_reported(tmp_path, capsys):
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == lt.LOCK and b'"free"' not in Body:
+                super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)   # lands, but no reply
+                raise OSError("read timeout")
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = S3()
+    with pytest.raises(OSError):
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    err = capsys.readouterr().err
+    assert "the lock put" in err and "unlock" in err and not free(s3)
+
+
+def test_check_r2_needs_a_single_puts_etag_to_be_its_md5():
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+            return {"ETag": '"sha-' + Body.hex() + '"'}
+        def head_object(self, Bucket, Key):
+            h = super().head_object(Bucket, Key); h["ETag"] = '"sha-' + self.objects[Key][0].hex() + '"'; return h
+        def get_object(self, Bucket, Key):
+            g = super().get_object(Bucket, Key); g["ETag"] = '"sha-' + self.objects[Key][0].hex() + '"'; return g
+    real = FakeS3.put_object
+    s3 = S3()
+    def by_own_etag(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, IfMatch=None):
+        if IfMatch is not None:
+            if Key not in s3.objects or '"sha-' + s3.objects[Key][0].hex() + '"' != IfMatch: raise Taken()
+            return S3.put_object(s3, Bucket, Key, Body, ContentType, CacheControl)
+        return S3.put_object(s3, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=IfNoneMatch)
+    s3.put_object = by_own_etag
+    with pytest.raises(SystemExit) as e:
+        lt.check_r2(s3, "b")
+    assert "the ETag of a single put is its body's MD5" in str(e.value) and s3.objects == {}
+
+
+def test_a_rollback_names_a_tile_that_was_there_with_other_bytes(tmp_path, capsys):
+    old, mo = build(tmp_path, [fixture(tmp_path)], "old", now=NOW - datetime.timedelta(hours=1))
+    new, _ = build(tmp_path, [fixture(tmp_path)], "new", now=NOW)
+    s3 = FakeS3()
+    lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW)
+    lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW)
+    X, Y = tile_of(JUNCTION)
+    key = f"lanes/v1/{mo['generation']}/14/{X}/{Y}.json"
+    s3.objects[key] = (b'{"altered": true}', NOW)
+    capsys.readouterr()
+    lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW, rollback=True)
+    said = capsys.readouterr().out
+    assert "tiles already there" in said and f"purge these from the Cloudflare cache:\n  {key}" in said
+    assert json.loads(s3.objects[key][0]) != {"altered": True}
+
+
+def test_prune_refuses_a_clock_far_from_the_buckets(tmp_path):
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    real = s3.head_object
+    def dated(Bucket, Key):
+        h = real(Bucket, Key)
+        h["ResponseMetadata"] = {"HTTPHeaders": {"date": "Fri, 20 Nov 2026 18:00:00 GMT"}}   # two days behind NOW
+        return h
+    s3.head_object = dated
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "+48.0 hours off the bucket's; prune refused" in str(e.value) and s3.deleted == []
+    def close(Bucket, Key):
+        h = real(Bucket, Key)
+        h["ResponseMetadata"] = {"HTTPHeaders": {"date": "Sun, 22 Nov 2026 18:01:00 GMT"}}
+        return h
+    s3.head_object = close
+    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert s3.deleted == ["lanes/v1/g20261001T000000Z/14/1/1.json"]
+
+
+def test_a_dry_run_lists_a_live_build_with_no_tiles_as_retired_now(tmp_path, capsys):
+    empty, me = build(tmp_path, [fixture(tmp_path, "empty", '<?xml version="1.0"?><osm version="0.6"></osm>')], "e",
+                      now=NOW - datetime.timedelta(hours=1))
+    full, _ = build(tmp_path, [fixture(tmp_path)], "f", now=NOW)
+    s3 = FakeS3()
+    lt.upload(str(empty), prune=False, s3=s3, bucket="b", now=NOW)
+    capsys.readouterr()
+    lt.upload(str(full), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
+    assert f"would record {me['generation']} as retired now" in capsys.readouterr().out
+
+
+def test_a_refused_build_leaves_no_lock_file(tmp_path):
+    out = tmp_path / "out"; out.mkdir(); (out / "x").write_text("used")
+    with pytest.raises(SystemExit):
+        lt.build(str(out), [fixture(tmp_path)], now=NOW)
+    assert not (tmp_path / ".out.build-lock").exists()
+
+
+def test_one_build_lock_however_the_directory_is_reached(tmp_path, monkeypatch):
+    src = fixture(tmp_path)
+    real = tmp_path / "real"; real.mkdir()
+    link = tmp_path / "link"; link.symlink_to(real)
+    seen = {}
+    orig = lt._build
+    def second_by_the_link(out_, stage, *a):
+        with pytest.raises(SystemExit) as e:
+            lt.build(str(link), [src], now=NOW)
+        seen["refusal"] = str(e.value)
+        return orig(out_, stage, *a)
+    monkeypatch.setattr(lt, "_build", second_by_the_link)
+    lt.build(str(real), [src], now=NOW)
+    assert "another build is writing into" in seen["refusal"]
+
+
+def test_a_pbf_named_without_osm_is_named_plainly():
+    assert lt.extract_name("d/florida.pbf") == "florida" and lt.extract_name("d/florida-latest.osm.pbf") == "florida"
+
+
+def test_connect_refuses_an_old_botocore_too(monkeypatch):
+    pytest.importorskip("boto3")
+    import botocore
+    for k in ("R2_ACCOUNT", "R2_KEY_ID", "R2_SECRET", "R2_BUCKET"): monkeypatch.setenv(k, "x")
+    monkeypatch.setattr(botocore, "__version__", "1.35.0")
+    with pytest.raises(SystemExit) as e:
+        lt.connect()
+    assert "botocore 1.35.0" in str(e.value)
