@@ -14,6 +14,9 @@ struct WaypointApp: App {
 
     init() {
         Preferences.migrate()
+        // Quitting while running in the background ends in UIKit's exit(), whose destructors
+        // race Mapbox's worker threads (the crash seen after ending a drive; see `ProcessExit`).
+        ProcessExit.install()
         // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about
         // one borough at street zoom, so panning back to a neighbourhood from yesterday
         // re-downloaded it and drew blank tiles first. 500 MB keeps a city's worth warm across
