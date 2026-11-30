@@ -303,6 +303,11 @@ final class VenueTapTargetsTests: XCTestCase {
         targets.planShown(square(around: brookfield.center, half: 150), name: "Brookfield Place", venues: [brookfield])
         XCTAssertEqual(targets.venue(at: brookfield.center, zoom: 15)?.name, "Brookfield Place")
         XCTAssertNotNil(targets.venue(at: brookfield.center, zoom: IndoorPlanLayers.fadeIn.start), "still fading in")
+        // The plan's floor takes taps exactly where the venue's target stops: no zoom between
+        // them with nothing to tap (16.0 was one).
+        XCTAssertEqual(IndoorPlanLayers.takesTapsFrom, VenueTapTargets.handOverZoom)
+        XCTAssertLessThan(IndoorPlanLayers.takesTapsFrom, IndoorPlanLayers.fadeIn.end)
+        XCTAssertNil(targets.venue(at: brookfield.center, zoom: 16.0), "the plan's floor takes it")
         XCTAssertNil(targets.venue(at: brookfield.center, zoom: IndoorPlanLayers.takesTapsFrom))
         XCTAssertNil(targets.venue(at: brookfield.center, zoom: 17))
     }

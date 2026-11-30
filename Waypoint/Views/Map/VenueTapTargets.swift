@@ -249,18 +249,16 @@ final class VenueTapTargets {
 
     /// The venue whose real outline (not a stand-in disc) holds `point`, for a building tap
     /// there at `zoom`: the mall's own building opens the mall, while the buildings a disc spills
-    /// over keep their own taps (the targets lie under buildings and places, `slot`). Once the
-    /// venue's floor plan takes taps (`IndoorPlanLayers.takesTapsFrom`), a tap between its
-    /// units isn't the venue's.
+    /// over keep their own taps (the targets lie under buildings and places, `slot`). Up close a
+    /// shown plan has no target of its own: its floor takes the taps from the hand-over
+    /// (`IndoorPlanLayers.takesTapsFrom`), so a tap there isn't the venue's.
     func venue(at point: CLLocationCoordinate2D, zoom: Double) -> MKMapItem? {
         // Only the targets taking taps at this zoom, as their layers do (`VenueTargetLayers`).
         guard zoom >= Self.minZoom, zoom < Self.nearMaxZoom else { return nil }
         let reach = zoom < Self.handOverZoom ? "far" : "near"
-        let planVisible = zoom >= IndoorPlanLayers.takesTapsFrom
         for feature in content.features {
             guard feature.properties?["reach"] == .string(reach),
                   feature.properties?["outline"] == .boolean(true),
-                  !(planVisible && feature.properties?["plan"] == .boolean(true)),
                   case .polygon(let polygon) = feature.geometry,
                   let ring = polygon.coordinates.first,
                   IndoorViewModel.contains(ring, point) else { continue }

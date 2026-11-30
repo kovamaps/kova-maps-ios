@@ -134,8 +134,10 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// The plan comes in while you zoom, as Apple's does, rather than switching on: it's mounted
     /// from about zoom 15.6 (`IndoorViewModel.maxCameraDistance`) and fully drawn by 16.4.
     static let fadeIn: (start: Double, end: Double) = (15.6, 16.4)
-    /// From here the plan's floor takes the taps on it: it is fully drawn.
-    static let takesTapsFrom = fadeIn.end
+    /// From here the plan's floor takes the taps on it: where the venue's own target hands over
+    /// (`VenueTapTargets.handOverZoom`), so no zoom leaves a shown plan with nothing to tap.
+    /// The floor is still fading in there, but already reads as the plan.
+    static let takesTapsFrom = VenueTapTargets.handOverZoom
 
     /// The layer a floor set's taps land on (`planLayers`).
     static func hitLayerID(prefix: String, set: String) -> String { "\(prefix)-hit-\(set)" }
@@ -226,9 +228,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .fillEmissiveStrength(1)
             .slot(.top)
         // What a tap on the floor hits (`hitLayerID`): the same rooms, all but invisible (a fully
-        // transparent layer can drop out of hit-testing), and only once the floor is fully drawn
-        // (`takesTapsFrom`). While it fades in, the place labels, buildings and venue showing
-        // through it keep their taps, and the floor itself still fades in from 15.6.
+        // transparent layer can drop out of hit-testing), from where the venue's target hands
+        // over (`takesTapsFrom`). Below that the venue's target, place labels and buildings keep
+        // their taps; the floor itself still fades in from 15.6.
         FillLayer(id: Self.hitLayerID(prefix: prefix, set: set), source: "\(prefix)-shapes")
             .filter(Exp(.all) { Self.onFloor(level); Exp(.eq) { Exp(.geometryType); "Polygon" } })
             // Stacked as the floor is, so the room on top is the one a tap opens.
