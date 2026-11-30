@@ -5,8 +5,8 @@
 --   { printf "\\set token_sha256 '%s'\n" "$SHA"; cat camera_import_session_end.sql; } | psql -X
 --
 -- Setup and the drop below take public.enforcement_cameras in SHARE UPDATE EXCLUSIVE mode, so they
--- never interleave; the importer login has no privilege to take it. The session is expired and
--- its login disabled before any lock is waited for.
+-- never interleave; the importer login has no privilege to take it. The session is expired, its
+-- connections ended and its login disabled before that lock is waited for.
 \set ON_ERROR_STOP 1
 -- Which session to end: its token_sha256, as given to camera_import_session.sql. A run for another
 -- session (one an operator opened since) refuses instead of ending it.
@@ -23,10 +23,10 @@ set lock_timeout = '30s';
 select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset
 select set_config('kova.importer_oid', :'importer_oid', false) is null as unset \gset kova_
 
--- 1. The session ends now, and no new login, before any lock is waited for (a publish holding the
--- table while it waits on a row cannot hold this off): check_token and the commit check refuse
--- from here on, whatever happens below. Only the session named by token_sha256, under the role
--- found above, is ended. Committed on its own.
+-- 1. The session ends now, before anything is waited for: check_token and the commit check refuse
+-- from here on, whatever happens below (an update of kova_import.session, which the importer
+-- cannot write or lock). Only the session named by token_sha256, under the role found above, is
+-- ended. Committed on its own.
 do $$ begin
   if coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0)
      <> current_setting('kova.importer_oid')::oid then
@@ -38,15 +38,42 @@ do $$ begin
     end if;
     update kova_import.session set valid_until = least(valid_until, clock_timestamp());
   end if;
-  if current_setting('kova.importer_oid')::oid <> 0 then
-    alter role kova_camera_importer nologin;
-  end if;
 end $$;
 
--- 2. End the open connections (a publish among them gives up its locks; it cannot commit now).
+-- 2. End the open connections (a publish among them gives up its locks). A publish whose commit
+-- check passed just before step 1 may still have committed then: it passed every check while the
+-- session was open; from step 1 on, none can.
 -- Needs pg_signal_backend on Supabase; see camera_import_session.sql. Termination is
 -- asynchronous: end whatever is there, again each 0.1 s, until none has been seen for a whole
 -- second, for up to 10 s.
+do $$ declare waited int := 0; quiet int := 0; importer oid := current_setting('kova.importer_oid')::oid; begin
+  loop
+    perform pg_stat_clear_snapshot();     -- pg_stat_activity is otherwise read once per transaction
+    if exists (select 1 from pg_stat_activity where usesysid = importer) then
+      quiet := 0;
+      perform pg_terminate_backend(pid) from pg_stat_activity where usesysid = importer;
+    else
+      quiet := quiet + 1;
+    end if;
+    exit when quiet >= 10;
+    if waited >= 100 then
+      raise exception 'importer connections still open 10 s after they were ended';
+    end if;
+    perform pg_sleep(0.1);
+    waited := waited + 1;
+  end loop;
+end $$;
+
+-- 2b. No new login. After step 2, since the importer could hold its own role row (an open
+-- ALTER ROLE ... PASSWORD) and make this wait; its connections are gone now. Then end anything
+-- that logged in meanwhile.
+do $$ begin
+  if current_setting('kova.importer_oid')::oid <> 0
+     and exists (select 1 from pg_roles where rolname = 'kova_camera_importer'
+                 and oid = current_setting('kova.importer_oid')::oid) then
+    alter role kova_camera_importer nologin;
+  end if;
+end $$;
 do $$ declare waited int := 0; quiet int := 0; importer oid := current_setting('kova.importer_oid')::oid; begin
   loop
     perform pg_stat_clear_snapshot();     -- pg_stat_activity is otherwise read once per transaction
@@ -76,6 +103,11 @@ do $$ begin
   end if;
 end $$;
 drop schema if exists kova_import cascade;
+do $$ begin      -- anything else the login made (a large object, a table where PUBLIC may create)
+  if exists (select 1 from pg_roles where rolname = 'kova_camera_importer') then
+    execute 'drop owned by kova_camera_importer';
+  end if;
+end $$;
 drop role if exists kova_camera_importer;
 commit;
 

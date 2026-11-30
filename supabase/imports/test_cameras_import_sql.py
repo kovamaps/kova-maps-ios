@@ -137,7 +137,7 @@ class ImportSession(unittest.TestCase):
 
     @staticmethod
     def header(token, verifier, valid_until):
-        """The three variables, as the recipe in camera_import_session.sql sends them."""
+        """The four variables, as the recipe in camera_import_session.sql sends them."""
         return (f"\\set token_sha256 '{hashlib.sha256(token.encode()).hexdigest()}'\n"
                 f"\\set verifier '{verifier}'\n\\set valid_until '{valid_until}'\n"
                 f"\\set sources 'dc_ddot,va_arlington'\n")
@@ -505,16 +505,20 @@ class ImportSession(unittest.TestCase):
         self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2," + ("dc_ddot:6" if won == [b] else "dc_ddot:5"))
 
     def test_session_end_is_atomic_and_fails_loudly(self):
-        # The importer owns something outside kova_import, so its role cannot be dropped.
+        # Objects the login owns in this database go with it (drop owned); a database it owns
+        # does not, so the role cannot be dropped and the whole drop rolls back.
         self.admin("create table public.leftover (x int); alter table public.leftover owner to kova_camera_importer")
+        self.admin("create database kova_leftover owner kova_camera_importer")
         out = self.admin(self.end_sql(), check=False)
         self.assertNotEqual(out.returncode, 0)
         self.assertEqual(self.admin("select count(*) from pg_namespace where nspname = 'kova_import'")
                          .stdout.strip(), "1")                          # rolled back: the schema stays
         self.assertEqual(self.admin("select rolcanlogin from pg_roles where rolname = 'kova_camera_importer'")
                          .stdout.strip(), "f")                          # but no one can log in
-        self.admin("drop table public.leftover")
+        self.assertEqual(self.admin("select to_regclass('public.leftover') is not null").stdout.strip(), "t")
+        self.admin("drop database kova_leftover")
         out = self.admin(self.end_sql())
+        self.assertEqual(self.admin("select to_regclass('public.leftover') is null").stdout.strip(), "t")   # dropped with it
         self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
         self.assertEqual(self.admin(self.end_sql()).stdout.split()[-2:], ["0", "0"])
         self.start_session(self.token, self.password, soon())    # for tearDown
@@ -955,6 +959,27 @@ class ImportSession(unittest.TestCase):
             holder.kill()
         self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
         self.start_session(self.token, self.password, soon())       # for tearDown
+
+    def test_teardown_is_not_held_off_by_the_importer_holding_its_role_row(self):
+        import time
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", "127.0.0.1", "-p", str(self.port), "-U", "kova_camera_importer",
+                                   "postgres"], env={**os.environ, "PGPASSWORD": self.password},
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        holder.stdin.write("set idle_in_transaction_session_timeout = 0; begin; "
+                           "alter role kova_camera_importer password 'Another-password-1234'; select pg_sleep(30);\n")
+        holder.stdin.flush()
+        try:
+            time.sleep(2)
+            started = time.monotonic()
+            self.assertEqual(self.admin(self.end_sql()).stdout.split(), ["0", "0"])
+            self.assertLess(time.monotonic() - started, 20)
+        finally:
+            holder.kill()
+        self.start_session(self.token, self.password, soon())       # for tearDown
+
+    def test_reads_are_limited_to_the_sessions_sources(self):
+        with self.assertRaisesRegex(ci.ImportFailed, "not one this session may publish"):
+            self.importer("select kova_import.live_rows(:'token', 'il_chicago_speed');")
 
     def run_quiet(self, f):
         try:

@@ -2,12 +2,13 @@
 -- cameras_import.py --upload publishes rows into public.enforcement_cameras (enforcement_cameras.sql).
 -- Nothing here is part of the schema; camera_import_session_end.sql drops it all afterwards.
 --
--- Run as postgres with three psql variables, sent on stdin so no secret reaches a process list:
+-- Run as postgres with four psql variables, sent on stdin so no secret reaches a process list:
 --   token_sha256  hex sha256 of the session's KOVA_IMPORT_TOKEN
 --   verifier      the SCRAM-SHA-256 verifier of a fresh random password for kova_camera_importer
 --                 (cameras_import.py --scram-verifier < password-file); the server stores and
 --                 logs only that, and KOVA_IMPORT_DSN carries the password. (A clear password sent
 --                 here by mistake is refused below, but has then reached the server.)
+--   sources       the sources the session may read and publish, comma-separated (dc_ddot)
 --   valid_until   when the session ends, e.g. 2026-11-29T18:00Z: at most 24 hours ahead. The login
 --                 stops then, and check_token refuses every call after it, also on a connection
 --                 opened before it.
@@ -228,11 +229,21 @@ $$;
 
 -- The source's live cameras, read once: {snapshot, cameras: [{id, line}]}, line being the
 -- approval line if the camera were removed.
+-- Refuses a source this session was not set up for (reads included).
+create function kova_import.check_source(p_source text) returns void language plpgsql
+set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
+begin
+  if not exists (select 1 from kova_import.allowed_source where source = p_source) then
+    raise exception 'source % is not one this session may publish', p_source;
+  end if;
+end $$;
+
 create function kova_import.live_rows(p_token text, p_source text) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 begin
   perform kova_import.check_token(p_token);
   perform kova_import.check_owner();
+  perform kova_import.check_source(p_source);
   return json_build_object('snapshot', kova_import.snapshot(p_source),
     'cameras', (select coalesce(json_agg(json_build_object('id', c.id, 'line', kova_import.removed_line(c))
                                          order by c.id collate "C"), '[]')
@@ -270,6 +281,7 @@ declare clash text;
 begin
   perform kova_import.check_token(p_token);
   perform kova_import.check_owner();
+  perform kova_import.check_source(p_source);
   -- One read for the whole plan: every batch is measured against the snapshot live_rows returned.
   if p_seen is distinct from kova_import.snapshot(p_source) then
     raise exception 'the live rows changed while the plan read them; plan again';
