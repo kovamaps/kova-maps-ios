@@ -1295,7 +1295,8 @@ def dsn_env(dsn):
     u = urllib.parse.urlsplit(dsn)
     if u.scheme not in ("postgres", "postgresql") or not u.hostname:
         raise ImportFailed("KOVA_IMPORT_DSN must be a postgresql:// URL")
-    env = {"PGHOST": u.hostname, "PGPORT": str(u.port or 5432),
+    env = {"PGHOST": u.hostname, "PGPORT": str(u.port or 5432), "PGCONNECT_TIMEOUT": "15",   # psql's own
+           # connect failure, not our 300 s timeout, so a call that never connected is not "maybe sent"
            "PGUSER": urllib.parse.unquote(u.username or ""),
            "PGPASSWORD": urllib.parse.unquote(u.password or ""),
            "PGDATABASE": urllib.parse.unquote(u.path.lstrip("/")) or "postgres"}
@@ -1508,6 +1509,8 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
             ("publish would run without the role's timeouts (a pooler or options?)", not check.get("timeouts_ok")),
             ("publish would run inside a transaction block (a pooler?)", not check.get("own_transaction")),
             ("the functions' owner is subject to row security (it would see no rows)", not check.get("owner_sees_rows")),
+            ("max_prepared_transactions is not 0 (a prepared publish would outlive the session)",
+             not check.get("no_prepared_transactions")),
             ("this login may not stage", not check.get("can_stage")),
             ("this login may not publish", not check.get("can_publish")),
             (f"the database's approval digest {check.get('digest')} is not {digest}", check.get("digest") != digest),

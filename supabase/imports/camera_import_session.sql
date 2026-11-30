@@ -76,7 +76,9 @@ select :'valid_until' ~ '(Z|[+-][0-9]{2}(:?[0-9]{2})?)$'
 
 begin;
 -- Setup and teardown (camera_import_session_end.sql) take this lock, so one cannot run inside the
--- other; the importer login has no privilege on the table, so it can never hold it.
+-- other; the importer login has no privilege on the table, so it can never hold it. A wait for
+-- it fails after 30 s instead of hanging.
+set local lock_timeout = '30s';
 lock table public.enforcement_cameras in share update exclusive mode;
 create role kova_camera_importer login password :'verifier' valid until :'valid_until'
   noinherit connection limit 3;
@@ -317,6 +319,7 @@ begin
     'timeouts_ok', kova_import.timeouts_ok(),
     'own_transaction', transaction_timestamp() = statement_timestamp(),   -- as publish requires
     'owner_sees_rows', not row_security_active('public.enforcement_cameras'),   -- check_owner
+    'no_prepared_transactions', current_setting('max_prepared_transactions') = '0',   -- as publish requires
     'can_stage', has_function_privilege(session_user,
                    'kova_import.stage(text, uuid, text, timestamptz, jsonb)', 'execute'),
     'can_publish', has_function_privilege(session_user,
@@ -433,6 +436,10 @@ begin
   end if;
   if not kova_import.timeouts_ok() then
     raise exception 'publish runs only under the role''s timeouts (statement 240 s, idle in transaction 60 s)';
+  end if;
+  -- A prepared transaction outlives its connection, so the session end could not stop one.
+  if current_setting('max_prepared_transactions') <> '0' then
+    raise exception 'publish runs only where max_prepared_transactions is 0';
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
   perform pg_advisory_xact_lock(hashtext('enforcement_cameras:' || p_source));

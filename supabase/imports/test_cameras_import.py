@@ -351,7 +351,7 @@ def server(live=(), publish=None, log=None):
             return json.dumps({"snapshot": SNAPSHOT, "cameras": [{"id": i, "line": f"-{i}"} for i in sorted(rows)]})
         if "preflight" in sql:
             lines = json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2))
-            return json.dumps({"isolation": "read committed", "timeouts_ok": True, "own_transaction": True, "owner_sees_rows": True,
+            return json.dumps({"isolation": "read committed", "timeouts_ok": True, "own_transaction": True, "owner_sees_rows": True, "no_prepared_transactions": True,
                                "can_stage": True, "can_publish": True,
                                "digest": ci.approval_digest(lines)})
         if "stage" in sql:

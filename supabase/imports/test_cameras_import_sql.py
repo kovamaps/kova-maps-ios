@@ -132,7 +132,7 @@ class ImportSession(unittest.TestCase):
 
     def tearDown(self):
         self.env.stop()
-        out = self.admin(text("camera_import_session_end.sql"))
+        out = self.admin(self.end_sql())
         self.assertEqual(out.stdout.split(), ["0", "0"])
 
     @staticmethod
@@ -140,6 +140,11 @@ class ImportSession(unittest.TestCase):
         """The three variables, as the recipe in camera_import_session.sql sends them."""
         return (f"\\set token_sha256 '{hashlib.sha256(token.encode()).hexdigest()}'\n"
                 f"\\set verifier '{verifier}'\n\\set valid_until '{valid_until}'\n")
+
+    def end_sql(self, token=None):
+        """camera_import_session_end.sql as the recipe sends it, naming this test's session."""
+        return (f"\\set token_sha256 '{hashlib.sha256((token or self.token).encode()).hexdigest()}'\n"
+                + text("camera_import_session_end.sql"))
 
     def start_session(self, token, password, valid_until):
         self.admin(self.header(token, ci.scram_verifier(password), valid_until) + text("camera_import_session.sql"))
@@ -299,7 +304,7 @@ class ImportSession(unittest.TestCase):
             self.importer("select 1;")
 
     def test_session_needs_its_variables(self):
-        self.admin(text("camera_import_session_end.sql"))
+        self.admin(self.end_sql())
         full = self.header(self.token, ci.scram_verifier(self.password), soon()).splitlines()
         for missing in range(3):
             head = "\n".join(l for i, l in enumerate(full) if i != missing) + "\n"
@@ -316,10 +321,10 @@ class ImportSession(unittest.TestCase):
 
     def test_recipe_date_form(self):
         # The recipe's example expiry, quoted as the recipe sends it.
-        self.admin(text("camera_import_session_end.sql"))
+        self.admin(self.end_sql())
         self.start_session(self.token, self.password, soon(23))
         self.assertEqual(self.importer("select 1;"), "1")
-        self.admin(text("camera_import_session_end.sql"))
+        self.admin(self.end_sql())
         out = self.admin(self.header(self.token, ci.scram_verifier(self.password), soon(30))
                          + text("camera_import_session.sql"), check=False)
         self.assertIn("within the next 24 hours", out.stdout + out.stderr)
@@ -501,16 +506,16 @@ class ImportSession(unittest.TestCase):
     def test_session_end_is_atomic_and_fails_loudly(self):
         # The importer owns something outside kova_import, so its role cannot be dropped.
         self.admin("create table public.leftover (x int); alter table public.leftover owner to kova_camera_importer")
-        out = self.admin(text("camera_import_session_end.sql"), check=False)
+        out = self.admin(self.end_sql(), check=False)
         self.assertNotEqual(out.returncode, 0)
         self.assertEqual(self.admin("select count(*) from pg_namespace where nspname = 'kova_import'")
                          .stdout.strip(), "1")                          # rolled back: the schema stays
         self.assertEqual(self.admin("select rolcanlogin from pg_roles where rolname = 'kova_camera_importer'")
                          .stdout.strip(), "f")                          # but no one can log in
         self.admin("drop table public.leftover")
-        out = self.admin(text("camera_import_session_end.sql"))
+        out = self.admin(self.end_sql())
         self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
-        self.assertEqual(self.admin(text("camera_import_session_end.sql")).stdout.split()[-2:], ["0", "0"])
+        self.assertEqual(self.admin(self.end_sql()).stdout.split()[-2:], ["0", "0"])
         self.start_session(self.token, self.password, soon())    # for tearDown
 
     def test_an_edit_since_the_plan_is_not_overwritten(self):
@@ -571,7 +576,7 @@ class ImportSession(unittest.TestCase):
         self.admin("create function public.kova_open() returns int language sql security definer as 'select 1';"
                    "grant usage on schema public to public; grant execute on function public.kova_open() to public;")
         try:
-            self.admin(text("camera_import_session_end.sql"))
+            self.admin(self.end_sql())
             out = self.admin(self.header(self.token, ci.scram_verifier(self.password), soon())
                              + text("camera_import_session.sql"))
             self.assertIn("the importer login can reach function kova_open() (security definer), through PUBLIC",
@@ -753,7 +758,7 @@ class ImportSession(unittest.TestCase):
         # An end run works by the oid it found first: run as if it had found another session's role
         # (one ended and replaced while it ran), it leaves the current session alone and fails.
         capture = "select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset"
-        sql = text("camera_import_session_end.sql")
+        sql = self.end_sql()
         self.assertIn(capture, sql)
         out = self.admin(sql.replace(capture, "select 1 as importer_oid \gset"), check=False)
         self.assertIn("the importer role changed", out.stderr)
@@ -763,7 +768,7 @@ class ImportSession(unittest.TestCase):
     def test_a_failed_session_end_still_ends_the_session(self):
         # With connections that cannot be ended (no pg_signal_backend, say), step 2 fails; the
         # session must already be over by then.
-        sql = text("camera_import_session_end.sql").replace(
+        sql = self.end_sql().replace(
             "-- 2. End the open connections", "select 'cannot end connections'::int;\n-- 2. End the open connections", 1)
         out = self.admin(sql, check=False)
         self.assertNotEqual(out.returncode, 0)
@@ -844,7 +849,7 @@ class ImportSession(unittest.TestCase):
             import time
             time.sleep(1)
             started = time.monotonic()
-            out = self.admin(text("camera_import_session_end.sql"))
+            out = self.admin(self.end_sql())
             self.assertEqual(out.stdout.split(), ["0", "0"])
             self.assertLess(time.monotonic() - started, 15)           # not held off by the importer
         finally:
@@ -865,6 +870,16 @@ class ImportSession(unittest.TestCase):
         for bad in ({"id": None, "kind": "speed"}, dict(row(0), id="dc_ddot:1\u00a0"), dict(row(0), id="\u3000dc_ddot:1")):
             with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
                 self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])});")
+
+    def test_the_end_script_ends_only_the_session_it_names(self):
+        out = self.admin(text("camera_import_session_end.sql"), check=False)
+        self.assertIn("set token_sha256", out.stdout + out.stderr)
+        out = self.admin(self.end_sql(token="another" * 4), check=False)
+        self.assertIn("not the one named by token_sha256", out.stderr)
+        self.assertEqual(self.importer("select 1;"), "1")             # the open session goes on
+
+    def test_preflight_and_publish_check_prepared_transactions(self):
+        self.assertTrue(json.loads(self.importer("select kova_import.preflight(:'token', '[]');"))["no_prepared_transactions"])
 
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):
@@ -922,7 +937,7 @@ class ImportSession(unittest.TestCase):
             if self.admin("select count(*) from pg_stat_activity where usename = 'kova_camera_importer'").stdout.strip() == "1":
                 break
             import time; time.sleep(0.1)
-        out = self.admin(text("camera_import_session_end.sql"))
+        out = self.admin(self.end_sql())
         self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
         self.assertNotEqual(held.wait(10), 0)
         held.stdout.close(); held.stderr.close()

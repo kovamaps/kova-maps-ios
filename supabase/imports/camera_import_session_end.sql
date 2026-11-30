@@ -1,11 +1,23 @@
 -- Ends a camera import session (camera_import_session.sql): run as postgres afterwards, also
 -- after a failed import or a second time. It ends with two counts, both 0, and fails otherwise.
--- Run it over a direct connection (it keeps a session setting across statements).
+-- Run it over a direct connection (it keeps a session setting across statements), with the
+-- session's token_sha256 set:
+--   { printf "\\set token_sha256 '%s'\n" "$SHA"; cat camera_import_session_end.sql; } | psql -X
 --
 -- Setup and both steps below take public.enforcement_cameras in SHARE UPDATE EXCLUSIVE mode, so
 -- they never interleave. The importer login cannot take that lock (it has no privilege on the
 -- table), so it cannot hold teardown off; normal reads and writes of the table are not blocked.
 \set ON_ERROR_STOP 1
+-- Which session to end: its token_sha256, as given to camera_import_session.sql. A run for another
+-- session (one an operator opened since) refuses instead of ending it.
+\if :{?token_sha256}
+\else
+  \echo 'set token_sha256 to the sha256 of the session to end'
+  select 'set token_sha256 first'::int;   -- fails, so psql exits 3
+\endif
+select set_config('kova.end_token_sha256', :'token_sha256', false) is null as unset \gset kova_
+-- A wait for the lock below fails after 30 s instead of hanging (behind a pooler, say).
+set lock_timeout = '30s';
 -- The role this run ends, found before anything else: a session created after this point (by
 -- another operator) is refused below, not ended.
 select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset
@@ -20,6 +32,11 @@ do $$ begin
   if coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0)
      <> current_setting('kova.importer_oid')::oid then
     raise exception 'the importer role changed while this ran (a new session?); nothing ended';
+  end if;
+  if to_regclass('kova_import.session') is not null then     -- nested: planned only if it exists
+    if not exists (select 1 from kova_import.session where token_sha256 = current_setting('kova.end_token_sha256')) then
+      raise exception 'the open session is not the one named by token_sha256; nothing ended';
+    end if;
   end if;
   if to_regclass('kova_import.session') is not null then
     update kova_import.session set valid_until = least(valid_until, clock_timestamp());
