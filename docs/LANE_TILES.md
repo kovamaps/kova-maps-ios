@@ -73,11 +73,12 @@ This holds as long as:
     own held one, again with `If-Match`. A held body names the machine
     by a random id made once and kept in `~/.kova-import/lanes-host-id` (not the host name,
     which macOS can change mid-run and the public bucket would show), and the pid, token and
-    time. Every body carries a token
-    and a time, so every change is a new ETag. The lock therefore changes only through
-    conditional puts, which `check-r2` proves, and never through a delete: a delete's SDK retry
-    could remove the next run's lock. If a put is refused and the lock turns out to hold this
-    run's own body (an SDK retry of a put that had landed), the put is taken as done.
+    time. Every body carries a token and a time, so every change is a new ETag. The lock
+    therefore changes only through conditional puts, which `check-r2` proves, and never through
+    a delete: a delete's SDK retry could remove the next run's lock. If a put is refused and the
+    lock turns out to hold this run's own body, the put is taken as done: for the release, which
+    may be retried, that is a retry of a put that had landed; for taking the lock, which is not
+    retried, it is belt and braces. A free body someone else put is never taken for this run's.
   - **A second upload** that finds the lock held stops before reading or writing anything, and
     says who holds it and how long ago it was taken.
   - **Stopping.** `SIGTERM`, `SIGHUP` and `SIGINT` (a `kill`, a closed terminal, Ctrl-C) end
@@ -101,7 +102,9 @@ This holds as long as:
   - **One attempt each.** The lock put, the manifest switch and each batch of prune deletes
     go through a client with no SDK retries: a retry that ended in an answer (a 403, a 412)
     would hide a first attempt still on its way, and the run would let the lock go while it
-    lands. One turned away to slow down is sent again after the `Retry-After` it asks for (1 to
+    lands. A fresh such client is made just before the switch and before the first batch of
+    deletes, since the first may have sat idle through the whole tile upload. One turned away
+    to slow down is sent again after the `Retry-After` it asks for (1 to
     60 s, 5 s if none), up to six attempts in all, and for deletes the live manifest is checked
     again before each. Any other 5xx keeps the lock held: free it with `unlock` once you have
     checked what is live.
@@ -478,6 +481,8 @@ every correct build for as long as the gap lasts.
    - if it can't be read (access denied, a network error), it stops before writing anything
      and shows the error. The manifest may be fine: fix the credentials or the network and run
      again. **Never delete the manifest for a read error;**
+   - if it is a later `format` than 2, it was written by a newer version of this tool: it stops
+     and says to update, and the manifest must be left as it is;
    - if it was read but is not a well-formed manifest, it stops before writing anything, and
      says so. Only then, delete `lanes/v1/manifest.json` and upload the last good build
      directory. The history is rebuilt from the bucket, so even `--prune` is safe on that run;

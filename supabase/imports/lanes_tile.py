@@ -614,6 +614,11 @@ def manifest_problem(m):
     return None
 
 
+def live_or_none(raw):
+    try: return json.loads(raw)
+    except ValueError: return None
+
+
 def check_live(raw):
     """The live manifest, parsed and checked for the fields upload and prune rely on; None when
     there is none. Anything else stops the run before it writes anything."""
@@ -631,6 +636,10 @@ def check_live(raw):
             raise ValueError("bad retired list")
         return live
     except ValueError as e:
+        if isinstance(live_or_none(raw), dict) and type(live_or_none(raw).get("format")) is int \
+                and live_or_none(raw)["format"] > 2:
+            sys.exit(f"the live lanes/v1/manifest.json is format {live_or_none(raw)['format']}, written by a newer "
+                     f"version of this tool: update it before uploading. Leave the manifest as it is.")
         sys.exit(f"the live lanes/v1/manifest.json is not a manifest ({e}). Delete that key, then upload the last "
                  f"good build directory: upload rebuilds the history from the bucket, so a later --prune stays safe.")
 
@@ -715,6 +724,7 @@ def put_manifest(s3, bucket, body, state):
     manifest's head must then show the ETag the put returned, or the run stops before recording
     it. state["etag"] follows the manifest this run last read or put."""
     s3.put_object(Bucket=bucket, Key=RECORD, Body=b"{}", ContentType="application/json", CacheControl="no-store")
+    refresh_single_attempt(s3)
     # A signal waits for the put, its head and the record: stopping between them would leave a
     # manifest this run put but did not record, which the next run must then treat as a hand restore.
     run = current()
@@ -879,6 +889,9 @@ def connect():
     # see write_once): a failed attempt keeps the lock rather than being retried. A batch of 1000
     # deletes can take a while, and with no retry a timeout keeps the lock, hence 120 s.
     s3.lanes_single_attempt = client(1, read_timeout=120)
+    # A fresh one before the switch and before prune: the first may have sat idle through the
+    # whole tile upload on a connection gone half-open, and with no retry that would cost a rerun.
+    s3.lanes_new_single_attempt = lambda: client(1, read_timeout=120)
     return s3, os.environ["R2_BUCKET"]
 
 
@@ -1054,6 +1067,11 @@ def pause(seconds):
     time.sleep(seconds)
 
 
+def refresh_single_attempt(s3):
+    make = getattr(s3, "lanes_new_single_attempt", None)
+    if make: s3.lanes_single_attempt = make()
+
+
 def write_once(s3, method, before=None, **kw):
     """A write whose late landing could harm another run (the lock put, the manifest switch, a
     batch of prune deletes), sent through the client with no SDK retries: a retry that ends in an
@@ -1166,8 +1184,8 @@ def take_lock(s3, bucket, clock, token):
     publish could otherwise leave the other run's prune judging by a history that no longer says
     which build is live, and delete the live build's tiles. The lock goes from free (or absent)
     to held by a conditional put, and names its holder (host, pid, token, time). A refusal that
-    turns out to be this run's own put (an SDK retry after the first try landed) is taken as
-    held. A lock is never taken over by age: its holder may still be running (a prune paused
+    turns out to be this run's own put is taken as held (belt and braces: the put has no SDK
+    retry, but a bucket could still answer a landed put with a refusal). A lock is never taken over by age: its holder may still be running (a prune paused
     mid-batch), so only `unlock`, run by someone who has made sure that run is gone, frees it."""
     info, etag, modified = read_lock(s3, bucket)
     for attempt in range(2):        # a second try if another run took and freed it in between
@@ -1192,7 +1210,8 @@ def take_lock(s3, bucket, clock, token):
 
 def free_lock(s3, bucket, etag, by, clock):
     """Puts a free body over the lock read with this ETag; False if it changed since. A refusal
-    that turns out to be this same release (an SDK retry after the first try landed) is True."""
+    that turns out to be this same release (an SDK retry after the first try landed: the release
+    goes through the retrying client) is True; a free body anyone else put is not."""
     try:
         put_lock(s3, bucket, {"free": True, "by": by, "at": stamp_of(clock()), "nonce": new_token()}, etag)
         return True
@@ -1296,7 +1315,7 @@ def prune_dry_run(gen, fp, s3, bucket, clock, rollback=False):
         elif r["retired"] != carried[r["generation"]]:
             print(f"would move {r['generation']}'s retirement from {carried[r['generation']]} up to {r['retired']}: "
                   f"the live manifest is not the one upload last put, so no time in it is trusted before then", flush=True)
-    prune_generations({"generation": gen, "retired": retired}, s3, bucket, t, dry_run=True)
+    prune_generations({"generation": gen, "retired": retired}, s3, bucket, dry_run=True)
 
 
 def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=None, dry_run=False):
@@ -1331,7 +1350,9 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
         take_lock(s3, bucket, clock, token)
         locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp)
     finally:
-        # A second signal must not cut the release short.
+        # A second signal must not cut the release short: one landing before the handlers are
+        # set to ignore only marks the run as stopping (depth > 0), it cannot raise here.
+        run.depth += 1
         for n in before: signal.signal(n, signal.SIG_IGN)
         if not run.lock_tried:
             pass                        # never got as far as the lock put: nothing of this run's to release
@@ -1363,7 +1384,7 @@ def locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digest
     else:
         live = publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock, state)
     if prune:
-        prune_generations(live, s3, bucket, clock(), expect=state["etag"])
+        prune_generations(live, s3, bucket, expect=state["etag"])
 
 
 def put_tiles(out, gen, tiles, s3, bucket, digests):
@@ -1435,7 +1456,7 @@ def check_clock(s3, bucket, clock):
                  f"right and run again.")
 
 
-def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
+def prune_generations(live, s3, bucket, expect=None, dry_run=False):
     """Deletes the tiles of generations retired more than KEEP_DAYS ago: only keys inside a
     generation's folder (lanes/v1/<generation>/...), never a key that merely starts with its name.
     `live` has just been completed from the bucket and its times corrected to when it landed (see
@@ -1471,6 +1492,7 @@ def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
         print(f"dry run: {len(stale)} files of {len(by_gen)} generations would be pruned; nothing deleted", flush=True)
         return
     failed = []
+    if stale: refresh_single_attempt(s3)
     for i in range(0, len(stale), 1000):
         # One attempt: a retry that succeeds would hide a first attempt still on its way.
         # Turned away to slow down (SlowDown, 429) is a definite answer: nothing was deleted, so the
@@ -1515,7 +1537,9 @@ def check_r2(s3=None, bucket=None):
             failures.append("If-Match on put, with a wrong ETag (the manifest switch and the lock)")
         right = s3.head_object(Bucket=bucket, Key=key)["ETag"]
         landed = {}
-        if refused(lambda: landed.update(put(b"third", IfMatch=right))) or body() != b"third":
+        once = getattr(s3, "lanes_single_attempt", s3)        # the client the lock put and the switch use
+        if refused(lambda: landed.update(once.put_object(Bucket=bucket, Key=key, Body=b"third", ContentType="text/plain",
+                                                         CacheControl="no-store", IfMatch=right))) or body() != b"third":
             failures.append("If-Match on put, with the right ETag: refused or not written (the manifest switch and the lock)")
         else:
             # What read_live and put_manifest rely on: one ETag and LastModified, however asked.

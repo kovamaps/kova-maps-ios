@@ -1013,7 +1013,7 @@ def test_a_malformed_live_manifest_stops_before_writing(tmp_path, body):
     s3 = bucket_with(body, ("g20261001T000000Z", 52))
     with pytest.raises(SystemExit) as e:
         lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
-    assert "not a manifest" in str(e.value)
+    assert "not a manifest" in str(e.value) or "newer version of this tool" in str(e.value)   # format 3
     assert s3.order == [] and s3.deleted == []
 
 
@@ -1057,7 +1057,7 @@ def test_prune_on_its_own_never_takes_the_live_build_or_an_unrecorded_one():
     live = {"generation": "g20261101T000000Z",
             "retired": [{"generation": "g20261101T000000Z", "retired": "2026-11-02T00:00:00Z"},
                         {"generation": "g20261102T000000Z", "retired": "2026-11-03T00:00:00Z"}]}
-    lt.prune_generations(live, s3, "b", NOW)
+    lt.prune_generations(live, s3, "b")
     assert s3.generations() == ["g20261001T000000Z", "g20261101T000000Z"]
 
 
@@ -1499,7 +1499,7 @@ def test_prune_never_takes_a_build_record():
     s3 = bucket_with(None, ("g20261001T000000Z", 52), ("g20261101T000000Z", 30))
     s3.objects["lanes/v1/builds/g20261001T000000Z.json"] = (b'{"fingerprint": "x"}', days_ago(52))
     live = {"generation": "g20261101T000000Z", "retired": [{"generation": "g20261001T000000Z", "retired": "2026-11-02T00:00:00Z"}]}
-    lt.prune_generations(live, s3, "b", NOW)
+    lt.prune_generations(live, s3, "b")
     assert s3.generations() == ["g20261101T000000Z"]
     assert "lanes/v1/builds/g20261001T000000Z.json" in s3.objects
 
@@ -1801,7 +1801,7 @@ def test_prune_takes_only_keys_inside_a_generation_folder():
     s3 = bucket_with(None, ("g20261001T000000Z", 52), ("g20261101T000000Z", 30),
                      extra=["lanes/v1/g20261001T000000Z", "lanes/v1/g20261001T000000Z/"])
     live = {"generation": "g20261101T000000Z", "retired": [{"generation": "g20261001T000000Z", "retired": "2026-11-02T00:00:00Z"}]}
-    lt.prune_generations(live, s3, "b", NOW)
+    lt.prune_generations(live, s3, "b")
     assert "lanes/v1/g20261001T000000Z/14/1/1.json" not in s3.objects
     assert "lanes/v1/g20261001T000000Z" in s3.objects and "lanes/v1/g20261001T000000Z/" in s3.objects
 
@@ -3454,7 +3454,7 @@ def test_prune_deletes_nothing_when_the_bucket_sends_no_date(capsys):
             h = super().head_object(Bucket, Key); h.pop("ResponseMetadata"); return h
     s3 = NoDate({"lanes/v1/manifest.json": (b"{}", NOW), "lanes/v1/g20261001T000000Z/14/1/1.json": (b"x", days_ago(52))})
     live = {"generation": "g20261101T000000Z", "retired": [{"generation": "g20261001T000000Z", "retired": "2026-10-02T00:00:00Z"}]}
-    lt.prune_generations(live, s3, "b", NOW)
+    lt.prune_generations(live, s3, "b")
     assert s3.deleted == [] and "prune skipped: the bucket sent no Date" in capsys.readouterr().out
 
 
@@ -3625,3 +3625,106 @@ def test_a_stray_file_where_a_column_belongs_is_not_listed(tmp_path):
     with pytest.raises(SystemExit) as e:
         lt.upload(str(out), prune=False, s3=FakeS3(), bucket="b", now=NOW)
     assert "1 files on disk it does not list" in str(e.value)
+
+
+
+# Round 6 (Fable)
+
+def test_a_manifest_from_a_newer_version_is_left_alone_not_called_broken(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    newer = json.dumps({**json.loads(live_manifest("g20261001T000000Z", "2026-10-01T00:00:00Z")), "format": 3}).encode()
+    s3 = FakeS3({"lanes/v1/manifest.json": (newer, days_ago(1))})
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "newer version of this tool" in str(e.value) and "Delete" not in str(e.value)
+    assert s3.objects["lanes/v1/manifest.json"][0] == newer
+
+
+def test_a_fresh_single_attempt_client_is_made_before_the_switch_and_before_prune(tmp_path):
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    made = []
+    def make():
+        made.append(1)
+        return s3
+    s3.lanes_new_single_attempt = make
+    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert len(made) == 1                      # already live: no switch; one batch of deletes
+    old, _ = build(tmp_path, [fixture(tmp_path)], "older", now=days_ago(10))
+    made.clear()
+    lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW, rollback=True)
+    assert len(made) == 1                      # the switch
+
+
+def test_a_5xx_with_any_code_is_an_unknown_outcome():
+    bad_gateway = type("E", (Exception,), {"response": {"Error": {"Code": "BadGateway"},
+                                                        "ResponseMetadata": {"HTTPStatusCode": 502}}})()
+    assert not lt.answered(bad_gateway)
+
+
+def test_a_hand_restored_manifest_is_put_again_without_prune(tmp_path, capsys):
+    """Repair without --prune still re-puts a manifest put back by hand (its floor), so the
+    record matches and the next run trusts it."""
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3()
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    s3.objects["lanes/v1/manifest.json"] = (s3.objects["lanes/v1/manifest.json"][0], NOW + datetime.timedelta(minutes=5))
+    s3.clock = NOW + datetime.timedelta(minutes=10)
+    s3.order = []
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=s3.clock)
+    assert s3.order == ["lanes/v1/manifest.json"]
+    capsys.readouterr()
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=s3.clock)
+    assert "not the one upload last put" not in capsys.readouterr().out
+
+
+def test_a_clock_behind_the_bucket_is_refused_too():
+    s3 = FakeS3({"lanes/v1/manifest.json": (b"{}", NOW)})
+    with pytest.raises(SystemExit) as e:
+        lt.check_clock(s3, "b", NOW - datetime.timedelta(hours=3))
+    assert "-3.0 hours off" in str(e.value)
+
+
+def test_a_refused_release_does_not_take_someone_elses_free_body_for_its_own(capsys):
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == lt.LOCK and b'"free"' in Body and b'"mine"' in Body:
+                self.objects[Key] = (json.dumps({"free": True, "by": "unlock-other", "at": "x", "nonce": "n"}).encode(), NOW)
+                raise Taken()
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3 = S3({lt.LOCK: (held_lock("mine"), NOW)})
+    _, etag, _ = lt.read_lock(s3, "b")
+    assert lt.free_lock(s3, "b", etag, "mine", lambda: NOW) is False
+
+
+def test_check_r2_puts_once_through_the_single_attempt_client():
+    s3 = FakeS3()
+    used = []
+    class Once:
+        def put_object(self, **kw):
+            used.append(kw.get("IfMatch")); return s3.put_object(**kw)
+        def __getattr__(self, name): return getattr(s3, name)
+    s3.lanes_single_attempt = Once()
+    lt.check_r2(s3, "b")
+    assert len(used) == 1 and used[0]
+
+
+def test_a_signal_as_the_run_ends_cannot_skip_the_release(tmp_path, monkeypatch):
+    """A signal landing at the very start of the cleanup, before the handlers are set to ignore:
+    it only marks the run as stopping, and the lock is still released."""
+    import signal
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3()
+    real = signal.signal
+    fired = []
+    def ignoring(n, h):
+        if h is signal.SIG_IGN and not fired:
+            fired.append(1)
+            current = signal.getsignal(n)
+            if callable(current): current(n, None)         # the signal arrives right now
+        return real(n, h)
+    monkeypatch.setattr(signal, "signal", ignoring)
+    try: lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    except SystemExit: pass
+    monkeypatch.undo()
+    assert fired and free(s3)
