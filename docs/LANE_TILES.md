@@ -84,8 +84,8 @@ This holds as long as:
     the run through its cleanup, which releases the lock. A signal that has to wait for a
     request says so. Requests time out after 10 s to connect and 30 s to read (120 s for the
     lock put, the manifest switch and a batch of prune deletes, which have no retry). Signals
-    are ignored while the lock is released, so a second one cannot cut the release short. If the release fails, the run
-    says so (the lock stays held) without hiding its own error. A run that stopped before its
+    are ignored while the lock is released, so a second one cannot cut the release short. If
+    the release fails, the run says so (the lock stays held) without hiding its own error. A run that stopped before its
     lock put (the bucket unreachable, say) says nothing about the lock: it never had it.
   - **No request may land after the lock is let go.** A signal that comes while the lock put,
     the manifest switch or a batch of prune deletes is under way takes effect when that request
@@ -367,8 +367,8 @@ python supabase/imports/lanes_tile.py upload out --prune
   if it made it, or else just what it writes there (its `coverage-*.json` and `lanes/`, never a
   file anything else put there meanwhile), so a rerun into it is not refused. An extract or
   boundary inside the build directory is refused before anything is cleared. Signals are
-  ignored during that cleanup, and a cleanup that fails is reported, not hidden. A missing extract is named, and a
-  build directory that is a symlink to nothing is refused.
+  ignored during that cleanup, and a cleanup that fails is reported, not hidden. A missing
+  extract is named, and a build directory that is a symlink to nothing is refused.
 - An extract is named by its file name less `.pbf`, `.osm` and `-latest`, in that order
   (`new-york-latest.osm.pbf`, `new-york.osm.pbf` and `new-york.pbf` are all `new-york`). That
   name is the source's `name` in the manifest, its `coverage-<name>.json`, and its boundary
