@@ -48,11 +48,12 @@ enum GooglePhotoLoader {
         }
     }
 
-    /// Starts loading the photos of the next few rows, so they are ready when scrolled to.
-    /// Only rows about to come on screen: never a whole list.
+    /// Gets the next few rows ready without buying their photos: an Apple row's Google id is
+    /// found (a free lookup), so its photo comes faster once it is actually on screen. Photos
+    /// themselves are never prefetched (Google's photo policies: not for places not yet seen).
     static func prefetch<Item>(_ items: [Item], after index: Int, url: (Item) -> URL?) {
-        for target in prefetchTargets(items, after: index, url: url) {
-            Task(priority: .utility) { _ = await image(at: target) }
+        for target in prefetchTargets(items, after: index, url: url) where target.scheme == PlacePhoto.scheme {
+            Task(priority: .utility) { await PlacePhotoLoader.shared.warm(target) }
         }
     }
 

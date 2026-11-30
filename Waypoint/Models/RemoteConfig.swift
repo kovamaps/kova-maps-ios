@@ -356,7 +356,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case "google":
                 if let v = value as? [String: Any] {
                     var spend = GoogleSpend()
-                    spend.enabled = v["enabled"] as? Bool ?? true
+                    spend.enabled = Self.flag(v["enabled"]) ?? true
                     // A missing, zero-or-less or non-number budget keeps the default: a typo
                     // in Tower must not switch Google off for everyone.
                     if let budget = Self.number(v["daily_budget"]), budget > 0 { spend.dailyBudget = budget }

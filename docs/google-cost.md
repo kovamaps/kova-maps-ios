@@ -103,7 +103,7 @@ Loading, first answer wins:
    terms allow no shared photo cache today. Switch it on only once permission exists and the
    route is live. As the client reads the contract:
    - 200: image bytes. `Cache-Control: max-age` caps how long the phone keeps it.
-   - **404 (or 204): the place has no photos.** Kept a week, no fallback.
+   - **404 (or 204): the place has no photos.** Kept for its `max-age`, at most a day (a bad deploy can't blank places for long), no fallback. TLS handshake failures count as never sent.
    - **429 / 503: the server's cap or kill switch.** The endpoint rests for its `Retry-After`
      (10 minutes if none, at most an hour), and nothing is bought from Google meanwhile.
    - 400/422: the endpoint refused the id. That place rests 5 minutes with no fallback.

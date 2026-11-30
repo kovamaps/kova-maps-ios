@@ -227,7 +227,7 @@ final class PlacePhotoTests: XCTestCase {
         let direct = try XCTUnwrap(network.requests.last)
         XCTAssertEqual(direct.url?.absoluteString, "https://places.googleapis.com/v1/places/\(placeID)/photos/p1/media?maxWidthPx=400")
         XCTAssertEqual(direct.value(forHTTPHeaderField: "X-Goog-Api-Key"), "google-key")
-        XCTAssertEqual(gate.used(.photo), 2, "a 5xx may come after the server paid Google, so it stays counted")
+        XCTAssertEqual(gate.used(.photo), 1, "the 5xx's kept spend pays for the fallback: one photo, counted once")
         XCTAssertEqual(gate.used(.photoFallback), 1, "and the fallback draws on its small cap")
     }
 
@@ -247,6 +247,72 @@ final class PlacePhotoTests: XCTestCase {
         XCTAssertEqual(network.count("/media"), 1)
         XCTAssertEqual(gate.used(.photo), 1)
         XCTAssertEqual(gate.used(.photoFallback), 0, "the fallback cap only limits fallback after an endpoint failure")
+    }
+
+    func testPrefetchOnlyWarmsTheFreeLookup() async throws {
+        network.reply("places:searchText", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
+        network.reply(endpoint, .init(status: 200, body: Self.png))
+        network.reply("/media", .init(status: 200, body: Self.png))
+        let loader = makeLoader()
+        await loader.warm(try XCTUnwrap(PlacePhoto.url(matching: "Joe's", at: .init(latitude: 40.7, longitude: -74), maxWidthPx: 200)))
+        await loader.warm(placeURL)
+        XCTAssertEqual(network.count("places:searchText"), 1)
+        XCTAssertEqual(network.count(endpoint) + network.count("/media"), 0, "no photo is bought for a row not yet seen")
+    }
+
+    func testAGoogleRefusalHandsTheFallbackSlotBack() async {
+        let gate = Gate()
+        network.reply(endpoint, .init(status: 502, body: Data()))
+        network.reply("/media", .init(status: 403, body: Data()))
+        _ = await makeLoader(gate: gate).load(placeURL)
+        XCTAssertEqual(gate.used(.photoFallback), 0, "a misconfigured key can't use up the fallback cap")
+    }
+
+    func testANoPhotoAnswerLastsAsLongAsTheServerSays() async {
+        let ids = PlaceIDStore(fileName: nil)
+        network.reply(endpoint, .init(status: 404, body: Data(), headers: ["Cache-Control": "max-age=60"]))
+        _ = await makeLoader(ids: ids).load(placeURL)
+        let soon = await ids.hasNoPhoto(placeID, now: Date().addingTimeInterval(30))
+        let later = await ids.hasNoPhoto(placeID, now: Date().addingTimeInterval(120))
+        XCTAssertTrue(soon)
+        XCTAssertFalse(later)
+    }
+
+    func testAnEndpointNoPhotoLastsADayAtMost() async {
+        let ids = PlaceIDStore(fileName: nil)
+        network.reply(endpoint, .init(status: 404, body: Data(), headers: ["Cache-Control": "max-age=604800"]))
+        _ = await makeLoader(ids: ids).load(placeURL)
+        let nextDay = await ids.hasNoPhoto(placeID, now: Date().addingTimeInterval(86_400 + 60))
+        XCTAssertFalse(nextDay, "a 404 can't blank a place for more than a day")
+    }
+
+    func testATLSHandshakeFailureWasNeverSent() {
+        XCTAssertTrue(PlacePhotoLoader.neverSent(URLError(.secureConnectionFailed)))
+        XCTAssertFalse(PlacePhotoLoader.neverSent(URLError(.timedOut)))
+    }
+
+    func testShortIDsAreNotPlaceIDs() {
+        XCTAssertNil(PlacePhoto.url(placeID: "abc", photoName: nil, maxWidthPx: 400))
+        XCTAssertNil(PlacePhoto.source(of: URL(string: "kova-photo://place/abc?w=400")!))
+    }
+
+    func testTheKillSwitchAcceptsAString() throws {
+        let spend = try XCTUnwrap(RemoteConfig.parse(Data(#"[{"key":"google","value":{"enabled":"false"}}]"#.utf8))).googleSpendOrDefault
+        XCTAssertFalse(spend.enabled)
+    }
+
+    func testPhotoNamesAreNeverWrittenToDisk() async throws {
+        let name = "kova-test-ids-\(UUID().uuidString).json"
+        let file = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first).appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = PlaceIDStore(fileName: name)
+        await store.remember("ChIJabcdefghij", photoName: "places/ChIJabcdefghij/photos/secret", name: "A", latitude: 1, longitude: 2)
+        await store.flush()
+        let raw = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(raw.contains("ChIJabcdefghij"), "the place id is kept (allowed)")
+        XCTAssertFalse(raw.contains("photos/secret"), "the photo name isn't")
+        let relaunched = await PlaceIDStore(fileName: name).lookup(name: "A", latitude: 1, longitude: 2)
+        XCTAssertEqual(relaunched, .found("ChIJabcdefghij", photoName: nil))
     }
 
     func testTheEndpointIsOffByDefault() throws {
@@ -421,8 +487,8 @@ final class PlacePhotoTests: XCTestCase {
         network.reply(endpoint, .init(status: 502, body: Data()))
         // No scripted reply for the media URL: the stub throws, as an offline phone would.
         _ = await makeLoader(gate: gate).load(placeURL)
-        XCTAssertEqual(gate.used(.photo), 1, "the endpoint's 5xx stays counted; the unsent direct request is given back")
-        XCTAssertEqual(gate.used(.photoFallback), 1, "the fallback slot stays spent, so a flaky network can't loop through the cap")
+        XCTAssertEqual(gate.used(.photo), 1, "the endpoint's 5xx stays counted")
+        XCTAssertEqual(gate.used(.photoFallback), 0, "nothing left the phone for the fallback, so its slot is handed back")
     }
 
     func testEndpointTimeoutKeepsTheSpendAndBuysNothingElse() async {

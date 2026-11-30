@@ -9,12 +9,12 @@ import UIKit
 /// In order, stopping at the first that answers:
 /// 1. The phone's photo cache (`PhotoCache`), at this width or a larger one, including a copy the
 ///    place card already downloaded straight from Google. Free; never asks the gate.
-/// 2. The shared cached endpoint, `GET <supabase>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>`
-///    (contract: kova-web docs/photo-cache.md). One fetch there serves every phone, so most
-///    answers come from its cache. It draws one photo from the day's budget, which is handed
-///    back when the server says the answer was a cache hit.
-/// 3. Only when the endpoint fails and Tower's `google.photo_direct_fallback` allows it: Google
-///    directly, as `GooglePhotoLoader` always did.
+/// 2. By default, Google directly, on the day's photo budget.
+/// 3. Only with Tower's `google.photo_endpoint` on (off by default: not deployed, and Google's
+///    terms allow no shared photo cache today): the shared endpoint
+///    `GET <supabase>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>` first
+///    (contract: kova-web docs/photo-cache.md), each answer counted against the budget, with
+///    Google directly as the fallback when it fails (`photo_direct_fallback`, 60 a day).
 ///
 /// A row Apple answered has no Google id, so one is found first with the free id-only Text
 /// Search and kept for good (`PlaceIDStore`); the place card's own match is reused when the
@@ -85,12 +85,19 @@ actor PlacePhotoLoader {
         guard let error = error as? URLError else { return false }
         switch error.code {
         case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
-             .internationalRoamingOff, .dataNotAllowed, .callIsActive, .appTransportSecurityRequiresSecureConnection:
+             .internationalRoamingOff, .dataNotAllowed, .callIsActive, .appTransportSecurityRequiresSecureConnection,
+             // TLS refused at the handshake: the request itself never went out.
+             .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
+             .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot, .clientCertificateRejected,
+             .clientCertificateRequired:
             return true
         default:
             return false
         }
     }
+
+    /// The longest the endpoint's "no photo" is believed.
+    static let endpointNoPhotoLifetime: TimeInterval = 86_400
 
     /// Endpoint failures in a row before it is left alone for `endpointRest`.
     static let endpointFailureLimit = 3
@@ -113,8 +120,6 @@ actor PlacePhotoLoader {
     /// The rest is the server's own cap (429), not an outage: nothing is bought from Google
     /// until it ends either.
     private var endpointThrottled = false
-    /// The status of the last Google answer `sendToGoogle` got (nil: none). Read right after it.
-    private var lastGoogleStatus: Int?
 
     init(_ deps: Dependencies) { self.deps = deps }
 
@@ -129,6 +134,16 @@ actor PlacePhotoLoader {
         #endif
         guard let (id, photoName) = await knownPlace(for: source) else { return nil }
         return await cachedImage(placeID: id, photoName: photoName, width: source.width)
+    }
+
+    /// Finds an Apple row's Google id ahead of time (the free lookup), buying no photo: what the
+    /// rows just below the one on screen get, so their photos come faster once they're seen.
+    /// Google's photo policies say not to prefetch photos for places the user hasn't seen.
+    func warm(_ url: URL) async {
+        guard let source = PlacePhoto.source(of: url), case .match = source,
+              await knownPlace(for: source) == nil else { return }
+        if let until = failedUntil[url], deps.now() < until { return }
+        if case .failed = await sharedLookUp(source) { rest(url) }
     }
 
     /// The photo, from the phone, the shared cache or (when allowed) Google. Concurrent callers
@@ -216,18 +231,22 @@ actor PlacePhotoLoader {
         // directly is the way photos come, on the day's photo budget. With it on, Google directly
         // is only the fallback when it fails, and then also under the small fallback cap.
         var fallback: GoogleCallGate.Reservation?
+        // A photo spend the endpoint's failed request kept (a 5xx the server may have paid for):
+        // the fallback uses it instead of counting the same photo twice.
+        var prepaid: GoogleCallGate.Reservation?
         if config.photoEndpoint {
             let endpointUp = endpointIsUp()
             if !endpointUp, endpointThrottled { return .gated }
             if endpointUp {
                 switch await viaEndpoint(placeID: id, width: width) {
                 case .image(let image): return .value(image)
-                case .noPhoto:
-                    await deps.ids.markNoPhoto(id, now: deps.now())
+                case .noPhoto(let keepFor):
+                    // At most a day: a misconfigured deploy answering 404 can't blank places for a week.
+                    await deps.ids.markNoPhoto(id, for: min(keepFor ?? Self.endpointNoPhotoLifetime, Self.endpointNoPhotoLifetime), now: deps.now())
                     return .value(nil)
                 case .gated: return .gated
                 case .uncertain: return .failed
-                case .failed: break
+                case .failed(let kept): prepaid = kept
                 }
             }
             guard config.photoDirectFallback, !endpointIsThrottled() else { return .failed }
@@ -255,14 +274,18 @@ actor PlacePhotoLoader {
             guard let name = photoName else { refundFallback(); return .failed }
             // Another row may have met the server's cap while this one was finding its photo.
             if endpointIsThrottled() { refundFallback(); return .gated }
-            switch await direct(photoName: name, placeID: id, width: width) {
+            switch await direct(photoName: name, placeID: id, width: width, prepaid: prepaid) {
             case .bought(let image): return .value(image)
             case .gated: refundFallback(); return .gated
-            case .failed: return .failed
-            case .staleName where !askedDetails:
-                // Photo names expire; a stored one did. One fresh name from the free Details call.
+            case .unanswered: return .failed
+            case .refused(let status) where (status == 400 || status == 404) && !askedDetails:
+                // Photo names expire; this one did. One fresh name from the free Details call.
                 photoName = nil
-            case .staleName: return .failed
+                prepaid = nil
+            case .refused:
+                // Google doesn't bill a refused request, so neither cap keeps it.
+                refundFallback()
+                return .failed
             }
         }
     }
@@ -325,8 +348,12 @@ actor PlacePhotoLoader {
                 "high": ["latitude": latitude + latSpan, "longitude": longitude + lngSpan],
             ]],
         ] as [String: Any])
-        guard let data = await sendToGoogle(request, kind: .photoLookup) else { return .failed }
-        guard let data = data else { return .gated }
+        let data: Data
+        switch await sendToGoogle(request, kind: .photoLookup) {
+        case .data(let answer): data = answer
+        case .gated: return .gated
+        case .refused, .unanswered: return .failed
+        }
         struct Body: Decodable { struct Place: Decodable { let id: String }; let places: [Place]? }
         guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return .failed }
         return .value(body.places?.first.map(\.id).flatMap { PlacePhoto.isSafeID($0) ? $0 : nil })
@@ -340,44 +367,58 @@ actor PlacePhotoLoader {
         var request = Self.request(url)
         GoogleAPIRequest.authorize(&request, key: key)
         request.setValue("photos", forHTTPHeaderField: "X-Goog-FieldMask")
-        guard let data = await sendToGoogle(request, kind: .photoLookup) else { return .failed }
-        guard let data = data else { return .gated }
+        let data: Data
+        switch await sendToGoogle(request, kind: .photoLookup) {
+        case .data(let answer): data = answer
+        case .gated: return .gated
+        case .refused, .unanswered: return .failed
+        }
         struct Body: Decodable { struct Photo: Decodable { let name: String }; let photos: [Photo]? }
         guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return .failed }
         return .value(body.photos?.first?.name)
     }
 
-    /// Spends one `kind`, sends, and hands the spend back when Google didn't answer with a 2xx
-    /// (an unanswered or refused request isn't billed). `nil`: failed; `.some(nil)`: the gate
-    /// said no; `.some(data)`: the answer. A 429 pauses Places for everyone (`GoogleCallGate`).
-    private func sendToGoogle(_ request: URLRequest, kind: GoogleCallGate.Kind) async -> Data?? {
-        if kind == .photoLookup, let until = lookupsPausedUntil, deps.now() < until { return .some(nil) }
-        guard let reservation = try? deps.spend(kind) else { return .some(nil) }
-        lastGoogleStatus = nil
+    /// What one Google request came back with. Returned per call, never kept on the actor: a
+    /// concurrent request's answer can't be mistaken for this one's.
+    enum GoogleReply: Sendable { case data(Data), gated, refused(status: Int), unanswered }
+
+    /// Spends one `kind` (or uses `prepaid`), sends, and hands the spend back when Google
+    /// refused the request (it doesn't bill a refusal) or it never left the phone. A timeout or
+    /// dropped connection keeps it: it may have been billed. A 429 pauses Places for everyone
+    /// (`GoogleCallGate`), or only the lookups when it was a lookup.
+    private func sendToGoogle(_ request: URLRequest, kind: GoogleCallGate.Kind,
+                              prepaid: GoogleCallGate.Reservation? = nil) async -> GoogleReply {
+        if kind == .photoLookup, let until = lookupsPausedUntil, deps.now() < until { return .gated }
+        let reservation: GoogleCallGate.Reservation
+        if let prepaid { reservation = prepaid } else {
+            guard let spent = try? deps.spend(kind) else { return .gated }
+            reservation = spent
+        }
         let data: Data, response: URLResponse
         do {
             (data, response) = try await deps.send(request)
         } catch {
-            if Self.neverSent(error) { deps.refund(reservation) }
-            return nil
+            if Self.neverSent(error) {
+                if prepaid == nil { deps.refund(reservation) }
+                return .gated
+            }
+            return .unanswered
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-        lastGoogleStatus = status
         guard (200..<300).contains(status) else {
-            // Google doesn't bill a refused request.
-            deps.refund(reservation)
-            lastGoogleStatus = status
+            // A prepaid spend stands for the endpoint's request, which may have been billed.
+            if prepaid == nil { deps.refund(reservation) }
             if GoogleCallGate.isQuotaError(status: status) {
                 if kind == .photoLookup {
                     lookupsPausedUntil = deps.now().addingTimeInterval(Self.lookupPause)
                 } else {
                     deps.reportQuotaExceeded()
                 }
-                return .some(nil)
+                return .gated
             }
-            return nil
+            return .refused(status: status)
         }
-        return .some(data)
+        return .data(data)
     }
 
     /// Every request here: a short timeout, and never `URLCache`, so the only copy on the phone
@@ -416,7 +457,9 @@ actor PlacePhotoLoader {
     /// `.uncertain`: rest this place a while and buy nothing else for it: the request may have
     /// bought the photo upstream (a timeout, an answer that isn't an image), the endpoint refused
     /// this id, or (past the budget) the server had no cached copy.
-    enum EndpointResult { case image(UIImage), noPhoto, gated, uncertain, failed }
+    /// `.noPhoto`: how long the server said to keep that answer, if it did. `.failed`: the photo
+    /// spend it kept (a 5xx the server may have paid for), for the fallback to use.
+    enum EndpointResult { case image(UIImage), noPhoto(TimeInterval?), gated, uncertain, failed(GoogleCallGate.Reservation?) }
 
     private func endpointIsThrottled() -> Bool {
         guard endpointThrottled, let until = endpointRestingUntil else { return false }
@@ -437,15 +480,15 @@ actor PlacePhotoLoader {
         if throttled { endpointThrottled = true }
         if throttled || endpointFailures >= Self.endpointFailureLimit {
             endpointRestingUntil = deps.now().addingTimeInterval(retryAfter ?? Self.endpointRest)
-            Logger.googleGate.notice("Photo endpoint unavailable; resting it for \(Int(Self.endpointRest), privacy: .public)s")
+            Logger.googleGate.notice("Photo endpoint unavailable; resting it for \(Int(retryAfter ?? Self.endpointRest), privacy: .public)s")
         }
     }
 
     private func viaEndpoint(placeID: String, width: Int) async -> EndpointResult {
-        guard let (base, anonKey) = deps.endpoint() else { return .failed }
+        guard let (base, anonKey) = deps.endpoint() else { return .failed(nil) }
         var components = URLComponents(string: Self.endpointPath(base: base))
         components?.queryItems = [URLQueryItem(name: "place", value: placeID), URLQueryItem(name: "w", value: String(width))]
-        guard let url = components?.url else { return .failed }
+        guard let url = components?.url else { return .failed(nil) }
         var request = Self.request(url)
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
@@ -476,10 +519,11 @@ actor PlacePhotoLoader {
         }
         let image = (200..<300).contains(status) && status != 204 ? UIImage(data: data) : nil
         if Self.saysNoPhoto(status: status) {
-            // The endpoint's "this place has no photos": kept a week, no fallback.
+            // The endpoint's "this place has no photos": kept as long as it says, at most a day,
+            // no fallback.
             deps.refund(reservation)
             endpointFailures = 0
-            return .noPhoto
+            return .noPhoto(Self.maxAge(http))
         }
         if Self.rejectsThisPlace(status: status) {
             // The endpoint refused this id. Not an outage and not a week-long "no photo" (a bad
@@ -496,10 +540,15 @@ actor PlacePhotoLoader {
             endpointFailed()
             // A 5xx may come after the server already paid Google, so it stays counted; an auth
             // error never got that far.
-            if status < 500 { deps.refund(reservation) }
-            return .failed
+            if status < 500 {
+                deps.refund(reservation)
+                return .failed(nil)
+            }
+            return .failed(reservation)
         }
         endpointFailures = 0
+        // The contract has no hit signal yet; if the server adds `X-Kova-Cache: hit`, a cached
+        // answer stops counting against the phone's budget.
         if Self.isServerCacheHit(http) { deps.refund(reservation) }
         // The server says how long this copy may be kept (`Cache-Control: max-age`); the phone
         // keeps it no longer than that, nor than its own lifetime.
@@ -545,24 +594,25 @@ actor PlacePhotoLoader {
         response?.value(forHTTPHeaderField: "X-Kova-Cache")?.lowercased().hasPrefix("hit") == true
     }
 
-    enum DirectResult { case bought(UIImage), gated, failed, staleName }
+    enum DirectResult { case bought(UIImage), gated, refused(status: Int), unanswered }
 
-    /// Google directly, on the photo budget. The caller holds the fallback slot.
-    private func direct(photoName: String, placeID: String, width: Int) async -> DirectResult {
+    /// Google directly, on the photo budget (or the endpoint's kept spend, `prepaid`). The caller
+    /// holds the fallback slot.
+    private func direct(photoName: String, placeID: String, width: Int,
+                        prepaid: GoogleCallGate.Reservation?) async -> DirectResult {
         let key = deps.googleKey()
         guard !key.isEmpty, let url = Self.directURL(photoName: photoName, width: width) else { return .gated }
         var request = Self.request(url)
         GoogleAPIRequest.authorize(&request, key: key)
         let generation = await deps.generation()
-        guard let answer = await sendToGoogle(request, kind: .photo) else {
-            // 400/404 on a known name: the name expired. Otherwise unanswered: `sendToGoogle`
-            // kept or gave back the photo spend as appropriate.
-            if let status = lastGoogleStatus, status == 400 || status == 404 { return .staleName }
-            return .failed
+        switch await sendToGoogle(request, kind: .photo, prepaid: prepaid) {
+        case .gated: return .gated
+        case .refused(let status): return .refused(status: status)
+        case .unanswered: return .unanswered
+        case .data(let data):
+            guard let image = UIImage(data: data) else { return .unanswered }
+            return .bought(await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation, nil))
         }
-        guard let data = answer else { return .gated }
-        guard let image = UIImage(data: data) else { return .failed }
-        return .bought(await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation, nil))
     }
 }
 
@@ -586,14 +636,18 @@ actor PlaceIDStore {
 
     private struct Entry: Codable {
         var id: String?
+        /// The place's first photo name, this session only: Google's terms let apps keep place
+        /// ids, not photo names, so it is never written to disk (and names expire anyway).
         var photo: String?
         var at: Date
         var verified: Bool? = nil
+
+        enum CodingKeys: String, CodingKey { case id, at, verified }
     }
 
     private struct Stored: Codable {
         var rows: [String: Entry] = [:]
-        /// Place id → when Google (or the endpoint) said it has no photo.
+        /// Place id → until when it is known to have no photo.
         var noPhoto: [String: Date] = [:]
     }
 
@@ -663,13 +717,14 @@ actor PlaceIDStore {
     }
 
     func hasNoPhoto(_ placeID: String, now: Date = Date()) -> Bool {
-        guard let at = load().noPhoto[placeID] else { return false }
-        return now.timeIntervalSince(at) < Self.negativeLifetime
+        guard let until = load().noPhoto[placeID] else { return false }
+        return now < until
     }
 
-    func markNoPhoto(_ placeID: String, now: Date = Date()) {
+    /// `duration`: how long the answer may be kept (the endpoint's `max-age`), a week by default.
+    func markNoPhoto(_ placeID: String, for duration: TimeInterval = negativeLifetime, now: Date = Date()) {
         _ = load()
-        stored?.noPhoto[placeID] = now
+        stored?.noPhoto[placeID] = now.addingTimeInterval(min(duration, Self.negativeLifetime))
         if let count = stored?.noPhoto.count, count > Self.capacity {
             let drop = count - Self.capacity * 9 / 10
             for (key, _) in (stored?.noPhoto ?? [:]).sorted(by: { $0.value < $1.value }).prefix(drop) { stored?.noPhoto[key] = nil }

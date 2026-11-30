@@ -55,8 +55,11 @@ enum PlacePhoto {
                    maxWidthPx: maxWidthPx)
     }
 
+    /// Google place ids are at least this long (the endpoint contract's `{10,300}`).
+    static let minimumIDLength = 10
+
     static func url(placeID: String, photoName: String?, maxWidthPx: Int) -> URL? {
-        guard isSafeID(placeID) else { return nil }
+        guard isSafeID(placeID), placeID.count >= minimumIDLength else { return nil }
         var c = URLComponents()
         c.scheme = scheme
         c.host = "place"
@@ -102,7 +105,7 @@ enum PlacePhoto {
         switch c.host {
         case "place":
             let id = String(c.path.dropFirst())
-            guard isSafeID(id) else { return nil }
+            guard isSafeID(id), id.count >= minimumIDLength else { return nil }
             return .place(id: id, photoName: value("photo"), width: width)
         case "match":
             guard let name = value("name"), !name.isEmpty,

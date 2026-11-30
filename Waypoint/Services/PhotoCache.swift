@@ -23,25 +23,26 @@ actor PhotoCache {
     private let lifetime: @Sendable () -> TimeInterval
     /// Expired files are swept once per launch, the first time the cache is read.
     private var swept = false
-    /// When each decoded image entered memory, so a long session can't show a photo past its
-    /// lifetime. With a lifetime of 0 (no disk cache), memory still holds photos for an hour.
-    private var memoryStoredAt: [String: Date] = [:]
+    /// When each decoded image in memory must go, so a long session can't show a photo past its
+    /// lifetime or its source's `max-age`. With a lifetime of 0 (no disk cache), memory still
+    /// holds photos for up to an hour.
+    private var memoryExpires: [String: Date] = [:]
     static let minimumMemoryLifetime: TimeInterval = 3600
 
     private func memoryHit(_ key: String) -> UIImage? {
         guard let hit = memory.object(forKey: key as NSString) else { return nil }
-        let age = memoryStoredAt[key].map { Date().timeIntervalSince($0) } ?? 0
-        guard age < max(lifetime(), Self.minimumMemoryLifetime) else {
+        guard Date() < (memoryExpires[key] ?? .distantFuture) else {
             memory.removeObject(forKey: key as NSString)
-            memoryStoredAt[key] = nil
+            memoryExpires[key] = nil
             return nil
         }
         return hit
     }
 
-    private func remember(_ image: UIImage, key: String, storedAt: Date = Date()) {
+    private func remember(_ image: UIImage, key: String, keepFor: TimeInterval? = nil) {
         memory.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
-        memoryStoredAt[key] = storedAt
+        let limit = max(lifetime(), Self.minimumMemoryLifetime)
+        memoryExpires[key] = Date().addingTimeInterval(min(keepFor ?? limit, limit))
     }
 
     init(folderName: String = "waypoint-photos",
@@ -107,7 +108,7 @@ actor PhotoCache {
     func removeAll() -> Bool {
         generation += 1
         memory.removeAllObjects()
-        memoryStoredAt = [:]
+        memoryExpires = [:]
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return true }
         return CacheMaintenance.remove(base.appendingPathComponent(folderName, isDirectory: true))
     }
@@ -166,7 +167,8 @@ actor PhotoCache {
         let started = generation
         let ready = await Self.decoded(image)
         guard generation == started else { return ready }
-        remember(ready, key: key)
+        // A copy read back from disk keeps what's left of its file's lifetime.
+        remember(ready, key: key, keepFor: max(lifetime() - Date().timeIntervalSince(modified), 0))
         return ready
     }
 
@@ -184,7 +186,7 @@ actor PhotoCache {
         guard generation == started else { return ready }
         let ttl = lifetime()
         let backdate = maxAge.map { max(ttl - $0, 0) } ?? 0
-        remember(ready, key: key, storedAt: Date().addingTimeInterval(-backdate))
+        remember(ready, key: key, keepFor: maxAge)
         guard let directory else { return ready }
         // Tower's `photo_cache_days: 0`, or a source allowing no time at all: nothing on disk
         // (the sweep clears what's there).
