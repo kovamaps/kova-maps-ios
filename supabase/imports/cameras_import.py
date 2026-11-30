@@ -72,15 +72,18 @@ def dc():
     url = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Public_Safety_WebMercator/MapServer/47"
     kinds = {"Speed": "speed", "Red Light": "red_light", "Stop Sign": "stop_sign"}
     UNPLACED["dc_ddot"] = set()
-    for f in arcgis(url, "ACTIVE_STATUS='Active'"):
+    blank = lambda v: not str(v or "").strip()
+    for f in arcgis(url, "1=1"):                  # every row: one blanked to nothing is still seen
         a = f["attributes"]
-        kind = kinds.get(a.get("ENFORCEMENT_TYPE"))
-        if kind and (not a.get("CAMERA_LATITUDE") or not a.get("CAMERA_LONGITUDE")):
-            # Listed with no point today, whatever its status says (a blanked row can lose both):
-            # if it is live, it is not removed unseen.
+        if any(blank(a.get(k)) for k in ("ACTIVE_STATUS", "ENFORCEMENT_TYPE", "CAMERA_STATUS",
+                                          "CAMERA_LATITUDE", "CAMERA_LONGITUDE")):
+            # DDOT still lists it, with fields blanked: if it is live here, it is not removed unseen.
+            # (A field set to another value, such as Warning or Portable, is a deliberate removal.)
             UNPLACED["dc_ddot"].add(f"dc:{a['OBJECTID']}")
             continue
-        if not kind or a.get("CAMERA_STATUS") != "Live" or not dc_fixed(a, kind):
+        kind = kinds.get(a.get("ENFORCEMENT_TYPE"))
+        if a.get("ACTIVE_STATUS") != "Active" or not kind or a.get("CAMERA_STATUS") != "Live" \
+                or not dc_fixed(a, kind):
             continue
         desc = (a.get("LOCATION_DESCRIPTION") or "").strip()
         mph = a.get("SPEED_LIMIT")
@@ -1387,10 +1390,11 @@ def approval_digest(lines):
     """A short fingerprint of the cameras a run adds, removes, changes, renames and nudges, with their
     values: the approval lines the database built (kova_import.live_rows and kova_import.changes),
     printed by --plan and given back to --allow-removed, so an upload publishes only exactly what
-    was reviewed. Lines are sorted by their UTF-8 bytes, as kova_import.digest sorts them
-    (collate "C")."""
+    was reviewed. Each line has its backslashes doubled and newlines written as \\n, then they are
+    sorted by their UTF-8 bytes and joined by newlines, as kova_import.digest does (collate "C")."""
     import hashlib
-    return hashlib.sha256("\n".join(sorted(lines, key=lambda i: i.encode())).encode()).hexdigest()[:20]
+    framed = (i.replace("\\", "\\\\").replace("\n", "\\n") for i in lines)   # as kova_import.digest
+    return hashlib.sha256("\n".join(sorted(framed, key=lambda i: i.encode())).encode()).hexdigest()[:20]
 
 
 def removal_refused(live, affected):

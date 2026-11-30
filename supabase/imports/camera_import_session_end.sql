@@ -1,6 +1,9 @@
 -- Ends a camera import session (camera_import_session.sql): run as postgres afterwards, also
 -- after a failed import or a second time. It ends with two counts, both 0, and fails otherwise.
 \set ON_ERROR_STOP 1
+-- The setup's lock, held by this connection to the end (session level), so another end run or a
+-- new setup cannot interleave with any step below.
+do $$ begin perform pg_advisory_lock(hashtext('kova_import_session')); end $$;
 -- The role's oid, to find its connections after the drop (a dropped role's backend has no name).
 select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset
 -- Kept as a setting too, for the blocks below (psql does not substitute inside $$).

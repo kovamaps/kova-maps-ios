@@ -803,6 +803,33 @@ class ImportSession(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 3)            # it did not wait for the row lock
         holder.wait(10)
 
+    def test_the_digest_frames_lines_as_the_importer_does(self):
+        lines = ["-dc_ddot:1 x\n-dc_ddot:2 y", "a\\b", "+z", "-dc_ddot:1 x", "-dc_ddot:2 y"]
+        got = self.admin(f"select kova_import.digest(array(select jsonb_array_elements_text({ci._literal(lines)})))").stdout.strip()
+        self.assertEqual(got, ci.approval_digest(lines))
+        one = self.admin(f"select kova_import.digest(array(select jsonb_array_elements_text({ci._literal(lines[:1])})))").stdout.strip()
+        two = self.admin(f"select kova_import.digest(array(select jsonb_array_elements_text({ci._literal(lines[3:])})))").stdout.strip()
+        self.assertNotEqual(one, two)                               # a newline cannot fake two lines
+
+    def test_a_truncated_verifier_is_refused(self):
+        good = ci.scram_verifier(self.password)
+        bad = good[:-6] + "AAAA="                                   # same shape, a key 3 bytes short
+        out = self.admin(self.header(self.token, bad, soon()) + text("camera_import_session.sql"), check=False)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(self.importer("select 1;"), "1")             # the session in place is untouched
+
+    def test_a_whole_number_limit_written_with_a_fraction_publishes(self):
+        self.seed([row(i) for i in range(3)])
+        imp = "00000000-0000-0000-0000-0000000008a1"
+        rows = [row(i) for i in range(3)]
+        rows[0]["mph"] = 25.0                                       # the same limit, written 25.0
+        rows[1]["mph"] = 30.0
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal(rows)});")
+        snap, digest = self.snap(), self.approval([], rows)
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, '[]', "
+                                       f"'{digest}', '[\"dc_ddot:1\"]', '{snap}');"), "3")
+        self.assertEqual(self.admin("select mph from public.enforcement_cameras where id = 'dc_ddot:1'").stdout.strip(), "30")
+
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):
             imp = f"00000000-0000-0000-0000-0000000001{k:02d}"

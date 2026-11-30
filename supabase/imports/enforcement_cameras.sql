@@ -93,13 +93,13 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 --      materially (another kind or limit, a direction gained, lost or turned over 10 degrees, a
 --      move over 10 m), renamed, or nudged (moved or turned below those thresholds), with its
 --      values (name included) before and after, and a 20-character digest of all of them.
---   2. Check every line. Then cameras_import.py SOURCE --upload --allow-removed=DIGEST. The
---      digest is required when the added, removed, changed and renamed cameras together exceed
---      10% of the live rows (or the nudged ones alone do), on a source's first import, or when it
---      removes a camera the publisher lists without a point; pass it every time anyway: the upload
---      refuses unless its own pull and the live rows give that same digest, so a correction made
---      in the table after the plan stops it. Without it, only an edit made during the upload run
---      itself (the snapshot) is caught. Publish checks the approval again under its lock.
+--   2. Check every line. Then cameras_import.py SOURCE --upload --allow-removed=DIGEST: the CLI
+--      requires the plan's digest on every upload, and refuses unless its own pull and the live
+--      rows give that same digest, so a correction made in the table after the plan stops it.
+--      Publish checks the approval again under its lock, and the database requires it on its own
+--      when the added, removed, changed and renamed cameras together exceed 10% of the live rows
+--      (or the nudged ones alone do), on a source's first import, or when the run removes a camera
+--      the publisher lists without a point.
 --
 -- Import sessions: camera_import_session.sql creates the temporary kova_import schema and
 -- kova_camera_importer login (with an expiry) that cameras_import.py --upload publishes through;

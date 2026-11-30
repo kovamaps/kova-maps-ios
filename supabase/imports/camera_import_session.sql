@@ -58,7 +58,10 @@
 
 -- Only a SCRAM verifier is accepted (Postgres stores it as given); a clear password would be
 -- stored by the server and could reach its log.
-select :'verifier' ~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$' as is_verifier \gset
+-- Its two keys must decode to 32 bytes each: a malformed one would be taken as a clear password.
+select :'verifier' ~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=$'
+   and length(decode(split_part(split_part(:'verifier', '$', 3), ':', 1), 'base64')) = 32
+   and length(decode(split_part(split_part(:'verifier', '$', 3), ':', 2), 'base64')) = 32 as is_verifier \gset
 \if :is_verifier
 \else
   select 'verifier is not a SCRAM-SHA-256 verifier'::int;   -- fails, so psql exits 3
@@ -179,14 +182,16 @@ language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits
 $$;
 
 -- The digest an approval names: its lines (added, removed, changed, renamed and nudged cameras with their
--- values) sorted
+-- values), each with backslashes doubled and newlines written as \n (so the joined text splits
+-- back into exactly those lines, whatever an id holds), sorted
 -- by bytes (collate "C", as the importer sorts), joined by newlines; the first 20 hex (80 bits) of their
 -- sha256 (cameras_import.approval_digest).
 create function kova_import.digest(p_lines text[]) returns text
 language sql stable set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
   select left(encode(sha256(convert_to(coalesce(string_agg(x, E'\n' order by x collate "C"), ''), 'UTF8')),
               'hex'), 20)
-  from unnest(p_lines) x
+  from (select replace(replace(l, E'\\', E'\\\\'), E'\n', E'\\n') x   -- escaped: a newline in an
+        from unnest(p_lines) l) e                                     -- id cannot fake a second line
 $$;
 
 -- A fingerprint of every live camera of p_source with all its values at full precision: publish
@@ -508,7 +513,7 @@ begin
                     where l.id = s.id and l.source = p_source
                       and (l.kind, l.lat, l.lon, l.travel_bearing, l.mph, l.name) is not distinct from
                           (s.row->>'kind', (s.row->>'lat')::float8, (s.row->>'lon')::float8,
-                           (s.row->>'travel_bearing')::float8, (s.row->>'mph')::int, s.row->>'name'))
+                           (s.row->>'travel_bearing')::float8, (s.row->>'mph')::numeric::int, s.row->>'name'))
   on conflict (id) do update set kind = excluded.kind, lat = excluded.lat, lon = excluded.lon,
     travel_bearing = excluded.travel_bearing, mph = excluded.mph, name = excluded.name, updated_at = now()
   where c.source = p_source         -- and only a camera whose values changed is written

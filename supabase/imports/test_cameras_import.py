@@ -592,6 +592,21 @@ class Publishing(unittest.TestCase):
             with self.assertRaisesRegex(ci.ImportFailed, "not in the shape this source expects"):
                 ci.main(["cameras_import.py", "dc_ddot"])
 
+    def test_dc_rows_with_blanked_fields_are_unplaced_and_deliberate_ones_are_not(self):
+        def f(i, **kw):
+            a = {"OBJECTID": i, "ACTIVE_STATUS": "Active", "ENFORCEMENT_TYPE": "Red Light", "CAMERA_STATUS": "Live",
+                 "CAMERA_LATITUDE": 38.9, "CAMERA_LONGITUDE": -77.0, "LOCATION_DESCRIPTION": "X St"}
+            return {"attributes": {**a, **kw}}
+        feats = [f(1), f(2, ACTIVE_STATUS=None), f(3, ENFORCEMENT_TYPE=" "), f(4, CAMERA_STATUS=""),
+                 f(5, ACTIVE_STATUS="Inactive"), f(6, CAMERA_STATUS="Warning"), f(7, ENFORCEMENT_TYPE="Clear Lane")]
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            self.assertEqual([r["id"] for r in ci.dc()], ["dc:1"])
+        self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc:2", "dc:3", "dc:4"})
+
+    def test_digest_lines_are_framed(self):
+        self.assertNotEqual(ci.approval_digest(["-a:1 x\n-a:2 y"]), ci.approval_digest(["-a:1 x", "-a:2 y"]))
+        self.assertNotEqual(ci.approval_digest(["a\\nb"]), ci.approval_digest(["a\nb"]))
+
     def test_dc_limit_and_ids_without_a_value(self):
         self.assertEqual([ci.dc_limit(v) for v in (25, "25", "25 MPH", "25.0", "", None, "n/a", 0)],
                          [25, 25, 25, 25, None, None, None, None])
@@ -749,7 +764,7 @@ class Layer(unittest.TestCase):
 
     def test_dc_bearing_only_for_one_direction(self):
         def feat(oid, desc):
-            return {"attributes": {"OBJECTID": oid, "ENFORCEMENT_TYPE": "Speed", "CAMERA_STATUS": "Live",
+            return {"attributes": {"OBJECTID": oid, "ACTIVE_STATUS": "Active", "ENFORCEMENT_TYPE": "Speed", "CAMERA_STATUS": "Live",
                                    "DEVICE_MOBILITY": "Fixed", "CAMERA_LATITUDE": 38.9 + oid * 0.01,
                                    "CAMERA_LONGITUDE": -77.0, "LOCATION_DESCRIPTION": desc, "SPEED_LIMIT": 25}}
         feats = [feat(1, "1400 BLK 14TH ST NW N/B AND S/B"), feat(2, "BENNING RD NE E/B"),
@@ -1066,7 +1081,7 @@ class Round3(unittest.TestCase):
 class SourceRules(unittest.TestCase):
     def test_dc_leaves_out_portable_and_warning(self):
         def f(i, status="Live", mobility=None, kind="Speed"):
-            return {"attributes": {"OBJECTID": i, "ENFORCEMENT_TYPE": kind, "CAMERA_STATUS": status,
+            return {"attributes": {"OBJECTID": i, "ACTIVE_STATUS": "Active", "ENFORCEMENT_TYPE": kind, "CAMERA_STATUS": status,
                                    "DEVICE_MOBILITY": mobility, "CAMERA_LATITUDE": 38.9, "CAMERA_LONGITUDE": -77.0,
                                    "LOCATION_DESCRIPTION": "100 BLK X ST NW E/B", "SPEED_LIMIT": 25}}
         feats = [f(1), f(2, mobility="Fixed"), f(3, mobility="Portable"), f(4, mobility=" portable\xa0"),
@@ -1078,7 +1093,7 @@ class SourceRules(unittest.TestCase):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:1", "dc:2", "dc:8", "dc:10"])
 
     def test_listed_without_a_point_is_recorded(self):
-        feats = [{"attributes": {"OBJECTID": i, "ENFORCEMENT_TYPE": "Red Light", "CAMERA_STATUS": "Live",
+        feats = [{"attributes": {"OBJECTID": i, "ACTIVE_STATUS": "Active", "ENFORCEMENT_TYPE": "Red Light", "CAMERA_STATUS": "Live",
                                  "CAMERA_LATITUDE": lat, "CAMERA_LONGITUDE": -77.0, "LOCATION_DESCRIPTION": "X St"}}
                  for i, lat in ((1, 38.9), (2, None))]
         with mock.patch.object(ci, "arcgis", return_value=feats):
