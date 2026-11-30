@@ -85,8 +85,9 @@ This holds as long as:
     request says so. Requests time out after 10 s to connect and 30 s to read (120 s for the
     lock put, the manifest switch and a batch of prune deletes, which have no retry). Signals
     are ignored while the lock is released, so a second one cannot cut the release short. If
-    the release fails, the run says so (the lock stays held) without hiding its own error. A run that stopped before its
-    lock put (the bucket unreachable, say) says nothing about the lock: it never had it.
+    the release fails, the run says so (the lock stays held) without hiding its own error. A
+    run that stopped before its lock put (the bucket unreachable, say) says nothing about the
+    lock: it never had it.
   - **No request may land after the lock is let go.** A signal that comes while the lock put,
     the manifest switch or a batch of prune deletes is under way takes effect when that request
     returns. For the switch, that means once the manifest is put, checked by `head_object` and
