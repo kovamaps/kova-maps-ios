@@ -114,7 +114,12 @@ def acquire_lock(s3, bucket, now=None):
         return token
     except Exception as error:
         if not is_conflict(error): raise
-    head = s3.head_object(Bucket=bucket, Key=LOCK)
+    # A retried PUT whose first try landed (its response lost) conflicts with this run's own lock.
+    if lock_token(s3, bucket) == token: return token
+    try:
+        head = s3.head_object(Bucket=bucket, Key=LOCK)
+    except s3.exceptions.ClientError:
+        raise SystemExit("the publish lock changed hands just now; run this again")
     now = now or datetime.datetime.now(datetime.timezone.utc)
     age = (now - head["LastModified"]).total_seconds()
     if age < LOCK_STALE:
@@ -127,13 +132,27 @@ def acquire_lock(s3, bucket, now=None):
     print(f"took over a stale publish lock ({int(age)} s old)", flush=True)
     return token
 
+def lock_token(s3, bucket):
+    """The token in the lock object, or None when there is none (or it can't be read)."""
+    try:
+        return json.loads(s3.get_object(Bucket=bucket, Key=LOCK)["Body"].read()).get("token")
+    except Exception:
+        return None
+
 def release_lock(s3, bucket, token):
     """Deletes the lock if it is still this run's (a run that outlived LOCK_STALE may have lost it)."""
-    try:
-        held = json.loads(s3.get_object(Bucket=bucket, Key=LOCK)["Body"].read()).get("token")
-    except Exception:
+    for _ in range(2):
+        try:
+            held = json.loads(s3.get_object(Bucket=bucket, Key=LOCK)["Body"].read()).get("token")
+        except s3.exceptions.ClientError as error:
+            if error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"): return
+            continue
+        except Exception:
+            continue
+        if held == token: s3.delete_object(Bucket=bucket, Key=LOCK)
         return
-    if held == token: s3.delete_object(Bucket=bucket, Key=LOCK)
+    print(f"warning: couldn't release the publish lock; if no publish is running, delete {LOCK} "
+          f"(it is taken over after {LOCK_STALE // 60} minutes anyway)", flush=True)
 
 def write_index(s3, bucket, known):
     """Writes index.json from R2 as it is now; retries when another run wrote it meanwhile.
@@ -218,6 +237,10 @@ def publish(s3, bucket, upload_all=False):
         with ThreadPoolExecutor(32) as pool: results = list(pool.map(put, cells))
         sent = [size for _, _, size in results if size]
         print(f"{len(cells)} cells, {len(sent)} uploaded ({sum(sent) / 1e6:.1f} MB)", flush=True)
+        # A run that outlived LOCK_STALE may have lost the lock to another, now uploading: its list
+        # would be stale, so it isn't written.
+        if lock_token(s3, bucket) != token:
+            raise SystemExit("lost the publish lock to another run (this one took over an hour); its index is left to that run")
         # After the cells, so the list never names one that isn't there yet.
         count = write_index(s3, bucket, {etag: info for etag, info, _ in results})
         print(f"index.json uploaded ({count} cells)", flush=True)

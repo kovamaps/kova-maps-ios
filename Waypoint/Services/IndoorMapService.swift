@@ -354,8 +354,9 @@ actor IndoorMapService {
     @discardableResult
     private func restoreDisplaced(_ cell: Cell) -> Bool {
         guard let displaced = displacedStandIns[cell] else { return false }
-        commit(displaced.data, features: displaced.features, answersLandside: displaced.answersLandside, for: cell,
-               expires: displaced.expires, provisional: displaced.provisional, fetched: displaced.fetched)
+        guard commit(displaced.data, features: displaced.features, answersLandside: displaced.answersLandside, for: cell,
+                     expires: displaced.expires, provisional: displaced.provisional, fetched: displaced.fetched)
+        else { return false }
         retryAfter[cell] = nil
         displacedStandIns[cell] = nil
         return true
@@ -400,7 +401,8 @@ actor IndoorMapService {
         // A final copy is saved as it came, fresh for 14 days. The stand-in's surroundings (fetched
         // with the stand-in, perhaps days ago) are only kept on screen: the cell still owes its
         // own upgrade, so they aren't saved, and re-dated, as part of a fresh copy.
-        let replacesStandIn = provisionalCells.contains(cell) || pagesSourced.contains(cell)
+        // A final built with the airport query owes no upgrade: what's drawn is what's saved.
+        let replacesStandIn = !stored.answersLandside && (provisionalCells.contains(cell) || pagesSourced.contains(cell))
         let shown = replacesStandIn ? keepingSurroundings(stored, for: cell) : stored
         guard commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell,
                      fromPages: stored.fromPages) else { return false }
@@ -664,7 +666,8 @@ actor IndoorMapService {
         switch await fetchPublished(cell, limited: true, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
         case .hit(let stored):
             // A list that arrived meanwhile says empty: that, not the older copy, is recorded.
-            if manifestSavedAt != listBefore, manifestEntry(cell) == .empty {
+            // (Over a Pages copy only: R2's own copy may be newer than the edge's list.)
+            if stored.fromPages || stored.provisional, manifestSavedAt != listBefore, manifestEntry(cell) == .empty {
                 dropProvisional(cell)
                 let empty = manifestEmptyData(cell)
                 commit(empty.data, features: [], answersLandside: empty.landside, for: cell)
@@ -679,6 +682,11 @@ actor IndoorMapService {
                 return
             }
             dropProvisional(cell)
+            // A saved Pages stand-in over a kept Overpass copy: that copy is drawn again (as the
+            // camera's own load does), then made final below like any Overpass stand-in.
+            if manifestEntry(cell) != .listed, !provisionalCells.contains(cell), pagesSourced.contains(cell) {
+                restoreDisplaced(cell)
+            }
             // Overpass's stand-in for a cell neither CDN has (and R2's list doesn't name): final.
             if manifestEntry(cell) != .listed, drawsRawStandIn(cell), !planIsOld(cell), promoteRawStandIn(cell) { return }
             noteUnpublished(cell)
@@ -801,6 +809,8 @@ actor IndoorMapService {
         // one stays stale), its pending retry and its Pages origin; only a bundled or index base
         // starts a fresh 14 days.
         let expires = expiresAt[cell], retryAt = retryAfter[cell], provisional = pagesSourced.contains(cell)
+        // The upgraded stand-in is newer than the copy it displaced: that copy isn't restored over it.
+        displacedStandIns[cell] = nil
         // A built base keeps its plan (only surroundings are added), so its fetch time stays; an
         // unbuilt one takes Overpass's elements over its own, a fresh plan.
         let fromPages = pagesFinal.contains(cell)
@@ -867,8 +877,9 @@ actor IndoorMapService {
             let listBefore = manifestSavedAt
             switch await fetchPublished(cell, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
             case .hit(let published):
-                // A list that arrived while the CDN was asked says empty: it is newer than this copy.
-                if manifestSavedAt != listBefore, manifestEntry(cell) == .empty {
+                // A list that arrived while the CDN was asked says empty: it beats a Pages copy. Not
+                // R2's own copy: the list can be an hour behind R2 at the edge (a just-published cell).
+                if published.fromPages || published.provisional, manifestSavedAt != listBefore, manifestEntry(cell) == .empty {
                     dropProvisional(cell)
                     let empty = manifestEmptyData(cell)
                     return .answer(Fetched(features: [], hasLandside: empty.landside, data: empty.data))

@@ -194,6 +194,30 @@ class WriteIndexTests(unittest.TestCase):
         p.release_lock(r2, "b", token)
         self.assertNotIn(p.LOCK, r2.objects)
 
+    def test_a_lock_put_whose_response_was_lost_is_still_this_runs(self):
+        r2 = FakeR2()
+        real = r2.put_object
+        def lossy(**kw):
+            if kw["Key"] == p.LOCK and kw.get("IfNoneMatch") == "*" and p.LOCK not in r2.objects:
+                real(**kw); raise Conflict()   # landed, but the response was lost and the retry 412'd
+            return real(**kw)
+        r2.put_object = lambda **kw: lossy(**kw)
+        token = p.acquire_lock(r2, "b")
+        self.assertIn(token.encode(), r2.objects[p.LOCK])
+
+    def test_a_run_that_lost_its_lock_does_not_write_the_index(self):
+        r2 = FakeR2()
+        self.cells_dir({"indoor_1_1.json": cell([])})
+        real = r2.put_object
+        def put(**kw):
+            real(**kw)
+            if kw["Key"].endswith("indoor_1_1.json"): r2.objects[p.LOCK] = b'{"token":"other"}'
+        r2.put_object = lambda **kw: put(**kw)
+        with self.assertRaises(SystemExit) as stop: p.publish(r2, "b")
+        self.assertIn("lost the publish lock", str(stop.exception))
+        self.assertNotIn(p.INDEX, r2.objects)
+        self.assertEqual(r2.objects[p.LOCK], b'{"token":"other"}', "the other run's lock is left")
+
     def test_each_file_is_read_once(self):
         r2 = FakeR2()
         self.cells_dir({"indoor_1_1.json": cell([{"id": 1}])})

@@ -1938,7 +1938,7 @@ final class IndoorCellBundleTests: XCTestCase {
 
     /// A list saying "empty" that arrives while the camera's cell is being fetched wins over
     /// the copy that then arrives.
-    func testListSayingEmptyMidFetchWinsOverAHit() async throws {
+    func testR2HitBeatsAListSayingEmptyMidFetch() async throws {
         IndoorMapService.usesManifest = true
         try writeManifest(#"{"version":1,"cells":{"362_362":true}}"#)
         let cell = Cell(row: 362, column: 362)
@@ -1958,8 +1958,30 @@ final class IndoorCellBundleTests: XCTestCase {
         CDNStub.open("r2")
         _ = await load.value
         let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [1], "R2's own copy: the edge's list can lag a fresh publish by an hour")
+    }
+
+    /// A Pages copy, though, gives way to a list saying "empty" that arrives while it is fetched.
+    func testListSayingEmptyMidFetchWinsOverAPagesHit() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"cells":{}}"#)
+        let cell = Cell(row: 363, column: 363)
+        CDNStub.respond = { request in
+            if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"cells":{"363_363":false}}"#) }
+            return request.url?.host == "kovamaps.com" ? .init(body: Self.body(id: 1, landside: true), gate: "pages") : .init(status: 404)
+        }
+        let start = Date()
+        IndoorMapService.now = { start }
+        let service = makeService()
+        let load = Task { await service.load(cell) }
+        let asked = await Self.poll(timeout: 20) { CDNStub.hosts.contains("kovamaps.com") }
+        XCTAssertTrue(asked)
+        IndoorMapService.now = { start.addingTimeInterval(IndoorMapService.manifestLifetime + 1) }
+        await service.manifestSettled()
+        CDNStub.open("pages")
+        _ = await load.value
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
         XCTAssertTrue(ids.isEmpty, "the newer list's empty answer")
-        XCTAssertEqual(IndoorMapService.stored(cell)?.features.isEmpty, true)
     }
 
     // MARK: Helpers
