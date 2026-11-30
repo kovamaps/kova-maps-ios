@@ -121,7 +121,10 @@ final class PlaceDetailViewModel {
             // A key refusal asked again is a second strike from one card (`GoogleCallGate.keyStrikes`).
             throw GooglePlacesError.requestFailed(status)
         } catch {
+            // The card moved on: asking again would buy another Text Search for nobody.
+            if Task.isCancelled || error is CancellationError { throw error }
             try? await Task.sleep(for: .milliseconds(600))
+            if Task.isCancelled { throw CancellationError() }
             return try await work()
         }
     }

@@ -20,7 +20,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "83"
+    CURRENT_PROJECT_VERSION: "84"
     SWIFT_STRICT_CONCURRENCY: complete
 
 targets:
@@ -83,6 +83,7 @@ targets:
       # duplicated on disk, just compiled into both targets.
       - path: Waypoint/Models/NavigationActivityAttributes.swift
       - path: Waypoint/Services/NavigationWidgetDataStore.swift
+      - path: Waypoint/Models/TripDuration.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.mapbox.widgets

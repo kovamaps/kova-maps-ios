@@ -150,7 +150,8 @@ final class SearchAlongRouteViewModel {
     }
 
     func photoURL(for place: DetailedPlace, maxWidthPx: Int = 400) -> URL? {
-        guard let photo = place.photos?.first else { return nil }
-        return service.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
+        // The cover photo through the shared cached endpoint (`PlacePhoto`); an Apple result is
+        // matched to its Google place first, so it gets a photo before it's tapped too.
+        PlacePhoto.url(for: place, maxWidthPx: maxWidthPx)
     }
 }

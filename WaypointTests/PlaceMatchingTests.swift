@@ -157,6 +157,29 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertFalse(after)
     }
 
+    /// Details asks in the phone's language, so Google's name is in the map's language.
+    func testDetailsAsksInThePhonesLanguage() {
+        let url = GooglePlacesService.detailsURL(placeID: "abc", language: "es-MX")
+        XCTAssertEqual(url?.absoluteString, "https://places.googleapis.com/v1/places/abc?languageCode=es-MX")
+        XCTAssertEqual(GooglePlacesService.detailsURL(placeID: "abc", language: nil)?.absoluteString,
+                       "https://places.googleapis.com/v1/places/abc")
+    }
+
+    /// A caller that stops waiting no longer counts, so the lookup can skip its paid Details call.
+    func testACancelledCallerLeavesTheSharedLookup() async throws {
+        let lookups = InFlight<Int>()
+        let gate = AsyncGate()
+        let started = AsyncGate()
+        let caller = Task { try await lookups.run("k") { await started.open(); await gate.wait(); return 1 } }
+        await started.wait()
+        let joined = await lookups.callers("k")
+        XCTAssertEqual(joined, 1)
+        caller.cancel()
+        while await lookups.callers("k") > 0 { await Task.yield() }
+        await gate.open()
+        _ = try? await caller.value
+    }
+
     func testAnApostropheSplitsNoWord() {
         XCTAssertTrue(GooglePlacesService.shareAWord("Joe's Diner", "Joes Pizza"), "joes is joes either way")
         XCTAssertFalse(GooglePlacesService.shareAWord("Joe's Diner", "Joe Allen"))

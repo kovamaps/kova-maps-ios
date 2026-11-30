@@ -49,7 +49,7 @@ struct NextDestinationWidgetView: View {
                 Spacer(minLength: 4)
                 Text(snapshot.arrivalDate, style: .time)
                     .font(.title2.weight(.semibold))
-                Text("\(snapshot.remainingMinutes) min")
+                Text(TripDuration.text(minutes: snapshot.remainingMinutes))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

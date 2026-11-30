@@ -290,7 +290,9 @@ final class IndoorPlanLayersTests: XCTestCase {
         let wing = IndoorFeature(id: 2, kind: .footprint, name: nil, levels: [1], coordinates: ring(40.0015, -73, 0.001), isArea: true)
         let apart = IndoorFeature(id: 3, kind: .footprint, name: nil, levels: [0], coordinates: ring(40.01, -73, 0.001), isArea: true)
         let copy = IndoorFeature(id: 4, kind: .footprint, name: nil, levels: [0], coordinates: ring(39.999, -73.001, 0.004), isArea: true)
-        let plan = IndoorViewModel.planFootprints(of: venue, among: [venue, wing, apart, copy])
+        // A neighbour sharing the venue's east wall.
+        let neighbour = IndoorFeature(id: 5, kind: .footprint, name: nil, levels: [0], coordinates: ring(40, -72.998, 0.001), isArea: true)
+        let plan = IndoorViewModel.planFootprints(of: venue, among: [venue, wing, apart, copy, neighbour])
         XCTAssertEqual(plan.map(\.id), [1, 2])
         // On the wing's floor, a tap in the wing is the plan's.
         let inWing = CLLocationCoordinate2D(latitude: 40.0022, longitude: -72.9995)

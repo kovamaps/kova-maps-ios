@@ -104,7 +104,7 @@ actor DiskCache<Value: Codable> {
         schedulePersist()
     }
 
-    func removeValue(forKey key: String) {
+    func remove(forKey key: String) {
         loadIfNeeded()
         guard memory.removeValue(forKey: key) != nil else { return }
         schedulePersist()

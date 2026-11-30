@@ -10,6 +10,8 @@ struct NotificationSettingsView: View {
     /// iOS hadn't answered after a few seconds. It normally answers at once; shown rather than
     /// "…" for good, and cleared if the answer does come.
     @State private var isUnavailable = false
+    /// Bumped by each lookup, so only the newest one sets the row.
+    @State private var lookup = 0
 
     var body: some View {
         Form {
@@ -43,14 +45,23 @@ struct NotificationSettingsView: View {
             }
 
             Section {
-                Toggle("Next Turn in Background", isOn: $turnNotifications)
+                Toggle("Turns and Alerts in Background", isOn: $turnNotifications)
                     .disabled(status == .denied)
+                    // Off mid-trip: what is already on the Lock Screen goes too. Switched on
+                    // before iOS was ever asked: ask now. A trip started from CarPlay never
+                    // asks, so a car-only driver would otherwise never be.
                     .onChange(of: turnNotifications) { _, on in
-                        // Off mid-trip: the turn already on the Lock Screen goes too.
-                        if !on { NavigationNotificationService.shared.clear() }
+                        if !on { NavigationNotificationService.shared.clear(); return }
+                        // Also when the lookup went unanswered: iOS only shows the prompt if it
+                        // was never asked, and answers at once otherwise.
+                        guard status == .notDetermined || status == nil else { return }
+                        Task {
+                            await NavigationNotificationService.shared.requestAuthorization()
+                            await refresh()
+                        }
                     }
             } footer: {
-                Text("While you navigate with another app open or the phone locked, the next turn appears as a notification. Trips started from CarPlay use the permission given here. The Live Activity on the Lock Screen shows the trip either way.")
+                Text("While you navigate with another app open or the phone locked, the next instruction appears as a notification, and so do camera, toll and road alerts. The Live Activity on the Lock Screen shows the trip either way.")
             }
         }
         .navigationTitle("Notifications")
@@ -70,7 +81,7 @@ struct NotificationSettingsView: View {
         case .denied:
             "Notifications are off for Kova Maps in iOS Settings, so the switch below can't take effect until they're allowed there."
         case .notDetermined:
-            "Allow notifications above for Next Turn in Background to work. Kova Maps only notifies on a trip; nothing is sent from a server."
+            "Allow notifications above for Turns and Alerts in Background to work. Kova Maps only notifies on a trip; nothing is sent from a server."
         case nil where isUnavailable:
             "iOS hasn't said whether Kova Maps may notify. You can check in iOS Settings."
         default:
@@ -79,13 +90,22 @@ struct NotificationSettingsView: View {
     }
 
     private func refresh() async {
-        // Gives up waiting after 3 seconds, but keeps the answer if it comes later.
-        let timeout = Task {
-            try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled, status == nil { isUnavailable = true }
+        lookup += 1
+        let asked = lookup
+        // One lookup per refresh. After 3 seconds without an answer the row says
+        // "Unavailable" (on the first lookup or a later one, back from iOS Settings); the same
+        // lookup's answer still replaces that if it comes within 30 seconds. The wait is
+        // bounded, so a lookup iOS never answers doesn't leave this page's task suspended.
+        let unavailableAfter = Task {
+            try? await Task.sleep(for: NavigationNotificationService.permissionTimeout)
+            guard !Task.isCancelled, lookup == asked else { return }
+            status = nil
+            isUnavailable = true
         }
-        let answer = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        timeout.cancel()
+        let answer = await NavigationNotificationService.authorizationStatus(
+            within: NavigationNotificationService.permissionTimeout + .seconds(30))
+        unavailableAfter.cancel()
+        guard let answer, lookup == asked else { return }
         status = answer
         isUnavailable = false
     }

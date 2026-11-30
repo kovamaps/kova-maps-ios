@@ -58,11 +58,11 @@ final class SpeedCameraService {
         retention: 60 * 24 * 3600
     )
 
-    /// The agency lists (our own table), per area. They change on the scale of weeks; a day-old
-    /// copy is fresh and a month-old one beats none.
+    /// The agency lists (our own table), per area. Fresh for an hour, so a source switched off
+    /// in Tower leaves the map within the hour; a month-old copy still beats none offline.
     private static let officialCache = DiskCache<[StoredCamera]>(
         name: "official-cameras-v1",
-        ttl: 24 * 3600,
+        ttl: 3600,
         retention: 30 * 24 * 3600
     )
     /// Areas shown with one source missing, and when: asked again after `partialRetry`, not
@@ -161,12 +161,15 @@ final class SpeedCameraService {
             }
         }
         if inFlightKey == key { return }
+        // A partial area is asked again, with its cameras left up until the answer replaces them.
+        var retrying = false
         if let partial = partialAreas[key], now().timeIntervalSince(partial) >= Self.partialRetry {
             partialAreas[key] = nil
-            areas.removeAll { $0.key == key }
+            retrying = true
         }
-        if areas.first?.key == key { return }
-        if let index = areas.firstIndex(where: { $0.key == key }) {
+        partialAreas = partialAreas.filter { entry in areas.contains { $0.key == entry.key } }
+        if !retrying, areas.first?.key == key { return }
+        if !retrying, let index = areas.firstIndex(where: { $0.key == key }) {
             areas.insert(areas.remove(at: index), at: 0)
             publish()
             return
@@ -376,6 +379,9 @@ final class SpeedCameraService {
             } else if !camera.isOmnidirectional, matches.allSatisfy(\.isOmnidirectional) {
                 keptMapped.append(camera)
                 matches.forEach { droppedOfficial.insert($0.id) }
+            } else if !camera.isOmnidirectional {
+                // A directional agency row covers this camera: the all-round ones beside it go.
+                matches.filter(\.isOmnidirectional).forEach { droppedOfficial.insert($0.id) }
             }
         }
         return keptMapped + official.filter { !droppedOfficial.contains($0.id) }

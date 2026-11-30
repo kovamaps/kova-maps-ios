@@ -79,6 +79,8 @@ final class BlockGoogleURLProtocol: URLProtocol, @unchecked Sendable {
 
     static func isGoogle(_ url: URL?) -> Bool {
         guard let host = url?.host?.lowercased() else { return false }
+        // The Supabase `google` edge function: a miss there is a Google call on the server.
+        if url?.path.contains("/functions/v1/google/") == true { return true }
         return host.hasSuffix("googleapis.com") || host == "maps.google.com" || host == "maps.googleapis.com"
     }
 

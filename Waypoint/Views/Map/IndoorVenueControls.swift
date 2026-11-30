@@ -305,6 +305,40 @@ struct IndoorBrowseButton: View {
     }
 }
 
+/// A directory row's icon, with the place's photo over it once one is found. Only businesses
+/// (food, shops, lounges, attractions) look for a photo: a gate or a restroom has none worth a
+/// lookup. `List` builds rows as they scroll in, so only rows on screen ever ask.
+struct IndoorDirectoryThumbnail: View {
+    let poi: IndoorPOI
+
+    static let photoCategories: Set<IndoorPOI.Category> = [.food, .shop, .lounge, .attraction]
+
+    static func photoURL(for poi: IndoorPOI) -> URL? {
+        guard photoCategories.contains(poi.category) else { return nil }
+        return PlacePhoto.url(matching: poi.name, at: poi.coordinate, maxWidthPx: 200, spanMetres: PlacePhoto.venueMatchSpan)
+    }
+
+    var body: some View {
+        let icon = Image(systemName: IndoorPOIStyle.symbol(for: poi))
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 30, height: 30)
+            .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+        if let url = Self.photoURL(for: poi) {
+            GooglePhotoImage(url: url) { image in
+                image.resizable().scaledToFill()
+                    .frame(width: 30, height: 30)
+                    .clipShape(Circle())
+            } placeholder: {
+                icon
+            }
+            .frame(width: 30, height: 30)
+        } else {
+            icon
+        }
+    }
+}
+
 /// The venue's directory: places grouped like Apple's (Food & Drink, Shops, …), searchable, each
 /// with its floor. Picking one switches to that floor and flies the map there.
 struct IndoorDirectoryView: View {
@@ -345,11 +379,7 @@ struct IndoorDirectoryView: View {
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
-                                    Image(systemName: IndoorPOIStyle.symbol(for: poi))
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .frame(width: 30, height: 30)
-                                        .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+                                    IndoorDirectoryThumbnail(poi: poi)
                                     Text(poi.name).foregroundStyle(.primary)
                                     Spacer()
                                     // A floor only guessed isn't stated: a wrong "Level 2" sends people upstairs.

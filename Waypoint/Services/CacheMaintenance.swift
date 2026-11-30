@@ -46,14 +46,17 @@ enum CacheMaintenance {
         _ = await PhotoCache.shared.removeAll()
         URLCache.shared.removeAllCachedResponses()
         BuildingFootprintService.tileSession.configuration.urlCache?.removeAllCachedResponses()
-        let mapboxError = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
-            MapboxMap.clearData { error in done.resume(returning: error?.localizedDescription) }
-        }
-        // Checked on disk, not taken from each delete: anything left over with something in it is
-        // a delete that failed. The photo folder is made again, empty, on the next look-up.
+        // Checked on disk straight after the app's own deletes, not after Mapbox's clear below:
+        // a photo look-up finishing in that longer wait could write a fresh entry that would
+        // count as a delete that failed. Anything left with something in it is one that did.
+        // An emptied cache can write back "{}", and the photo folder is made again empty on
+        // the next look-up; neither holds anything.
         let leftover = await Task.detached(priority: .utility) {
             deletedLocations().filter { !isEmptyRemnant($0) }.count
         }.value
+        let mapboxError = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+            MapboxMap.clearData { error in done.resume(returning: error?.localizedDescription) }
+        }
         var problems: [String] = []
         if !clearedIndoorMaps { problems.append("Downloaded indoor floor plans couldn't be cleared") }
         if leftover > 0 { problems.append("\(leftover) cached file\(leftover == 1 ? "" : "s") couldn't be removed") }

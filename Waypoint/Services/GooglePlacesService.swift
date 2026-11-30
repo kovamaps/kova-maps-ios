@@ -138,16 +138,33 @@ struct GooglePlacesService {
         try Self.validate(response)
         guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
             Self.rememberNoMatch(key)
+            // Checked: Google has nothing here. The list row's photo lookup won't guess one.
+            await PlaceIDStore.shared.remember(nil, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
             throw GooglePlacesError.noMatch
         }
 
+        // Every card that asked has closed: the Text Search is paid, but the Details call needn't be.
+        guard await Self.lookups.callers(key) > 0 else { throw CancellationError() }
         let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
             Self.rememberNoMatch(key)
+            await PlaceIDStore.shared.remember(nil, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
             throw GooglePlacesError.noMatch
         }
         await DetailsCache.store(place, forKey: key)
+        // Lets this row's list photo find its place without another lookup (place ids may be
+        // kept indefinitely).
+        await PlaceIDStore.shared.remember(place.id, photoName: place.photos?.first?.name, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
         return place
+    }
+
+    /// The Details URL for `placeID`, asking for names in `language` (the phone's). Pure, for tests.
+    static func detailsURL(placeID: String, language: String? = Locale.preferredLanguages.first) -> URL? {
+        guard var components = URLComponents(string: "https://places.googleapis.com/v1/places/\(placeID)") else { return nil }
+        if let language, !language.isEmpty {
+            components.queryItems = [URLQueryItem(name: "languageCode", value: language)]
+        }
+        return components.url
     }
 
     /// Lookups that found no matching place: each cost a Text Search (and maybe a Details call),
@@ -179,6 +196,11 @@ struct GooglePlacesService {
     static func rememberNoMatch(_ key: String, now: Date = Date()) {
         noMatches.withLock { $0[key] = now }
         Task { await noMatchStore.store(now, forKey: key) }
+    }
+
+    /// The card's cached match for a MapKit result, if one was opened. No network.
+    static func cachedCardPlace(name: String, coordinate: CLLocationCoordinate2D) async -> DetailedPlace? {
+        await DetailsCache.place(forKey: DetailsCache.lookupKey(name: name, coordinate: coordinate))
     }
 
     /// Text Search matches on a name string, so "Starbucks" or "Duane Reade" can resolve to the
@@ -307,7 +329,10 @@ struct GooglePlacesService {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
         if let cached = await DetailsCache.place(forID: placeID) { return cached }
 
-        guard let url = URL(string: "https://places.googleapis.com/v1/places/\(placeID)") else {
+        // In the phone's language, as the map's names are: Google's default can be another
+        // language's name ("Mexico City Metropolitan Cathedral" for "Catedral Metropolitana"),
+        // which the name check would then turn down after the call was paid for.
+        guard let url = Self.detailsURL(placeID: placeID) else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url)
@@ -453,12 +478,28 @@ actor InFlight<Value: Sendable> {
     func run(_ key: String, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
         if let entry = running[key] {
             running[key]?.callers += 1
-            return try await entry.task.value
+            return try await wait(entry.task, key: key)
         }
         let task = Task { try await work() }
         running[key] = (task, 1)
         defer { if running[key]?.task == task { running[key] = nil } }
-        return try await task.value
+        return try await wait(task, key: key)
+    }
+
+    /// The work's answer. A caller cancelled meanwhile (its card closed) stops counting as one,
+    /// so the work can tell nobody wants its answer any more (`callers`); it still waits, as the
+    /// work isn't its alone to stop.
+    private func wait(_ task: Task<Value, Error>, key: String) async throws -> Value {
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task { await self.leave(key, task) }
+        }
+    }
+
+    private func leave(_ key: String, _ task: Task<Value, Error>) {
+        guard running[key]?.task == task else { return }
+        running[key]?.callers -= 1
     }
 }
 
@@ -487,7 +528,7 @@ private enum DetailsCache {
     }
 
     static func remove(forKey key: String) async {
-        await store.removeValue(forKey: key)
+        await store.remove(forKey: key)
     }
 
     /// Name + coordinate rounded to ~11m, matching the Text Search bias radius, so two lookups of

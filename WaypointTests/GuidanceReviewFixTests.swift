@@ -271,6 +271,60 @@ final class LaneVerificationTests: XCTestCase {
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace), "mapbox:straight|right*")
     }
 
+    /// A 3-degree split: the arms are within the match radius of each other up to 170 m on,
+    /// and only the trace's later points show Mapbox followed the sibling arm. Not its lanes.
+    func testShallowForkDivergingLateIsAnArmMismatch() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let angle = 3.0 * .pi / 180
+        let exit = (1...15).map { at(Double($0) * 20 * sin(angle), 300 + Double($0) * 20 * cos(angle)) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let slightLanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
+        func body(lateShift: Double, from: Double = 175) -> Data {
+            let snapped = trace.path.map { point -> String in
+                let north = (point.latitude - junction.latitude) * 111_320
+                let shift = north > from ? lateShift / (111_320 * cos(point.latitude * .pi / 180)) : 0
+                return #"{"location":[\#(point.longitude - shift),\#(point.latitude)]}"#
+            }.joined(separator: ",")
+            return Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(junction, bearings: [3, 180, 355], into: 1, out: 0, lanes: slightLanes))]}]}]}]}"#.utf8)
+        }
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 14), at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch)
+        }
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 0), at: junction, trace: trace), "on its own arm all along")
+        // Off the arm from 140 m: one run across the 170 m cutoff, not two short ones.
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 14, from: 140), at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch)
+        }
+    }
+
+    /// A gentle maneuver whose own node is missing from Mapbox's list: a signal 15 m on along
+    /// the same road passes every bearing check, but is not this junction. Inconclusive.
+    func testGentleManeuverNodeDisplacedAlongTheRoadIsNotTaken() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let angle = 3.0 * .pi / 180
+        let exit = (1...15).map { at(Double($0) * 20 * sin(angle), 300 + Double($0) * 20 * cos(angle)) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let lanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
+        let displaced = at(15 * sin(angle), 300 + 15 * cos(angle))
+        let data = response(trace: trace, [node(displaced, bearings: [3, 183, 270], into: 1, out: 0, lanes: lanes)])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
+        }
+        // A split node (two shallow ways out) 15 m on: the fork's own gore, placed differently
+        // by the two maps. Taken.
+        let split = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes)])
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: split, at: junction, trace: trace))
+        // Two shallow legs, but the second is a one-way feeder coming in: no split. Refused.
+        let feeder = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes, entry: [true, false, false])])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: feeder, at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
+        }
+        let atJunction = response(trace: trace, [node(junction, bearings: [3, 180, 270], into: 1, out: 0, lanes: lanes)])
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: atJunction, at: junction, trace: trace))
+    }
+
     /// One-way streets 25 m apart in opposite directions look like a divided road; a row whose
     /// lit lane is shared with going straight is the earlier street's own, not borrowed.
     func testSharedThroughLeftRowIsNotBorrowed() throws {

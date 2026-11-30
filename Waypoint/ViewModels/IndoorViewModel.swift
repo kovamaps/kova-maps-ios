@@ -107,7 +107,9 @@ final class IndoorViewModel {
             other.kind == .footprint && other.id != venue.id && other.coordinates.count >= 3
                 // Never one bigger than the venue (a mall's copy of itself): the slab stays the venue's.
                 && area(of: other.coordinates) < area(of: ring)
-                && (other.coordinates.contains { contains(ring, $0) } || ring.contains { contains(other.coordinates, $0) })
+                // A point surely inside it lies in the venue: a neighbour sharing a wall has
+                // corners on the venue's edge, where a corner test could go either way.
+                && MapboxTapSelection.interiorPoint(of: [other.coordinates]).map { contains(ring, $0) } == true
         }
         return [venue] + wings
     }
