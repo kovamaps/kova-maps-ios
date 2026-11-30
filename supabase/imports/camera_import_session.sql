@@ -66,10 +66,12 @@ select :'verifier' ~ '^SCRAM-SHA-256\$[1-9][0-9]{3,6}:([A-Za-z0-9+/]{4})+(|[A-Za
 \else
   select 'verifier is not a SCRAM-SHA-256 verifier'::int;   -- fails, so psql exits 3
 \endif
-select :'valid_until'::timestamptz between now() and now() + interval '24 hours' as soon_enough \gset
+-- With its offset spelled out (a bare time would be read in this session's TimeZone).
+select :'valid_until' ~ '(Z|[+-][0-9]{2}(:?[0-9]{2})?)$'
+   and :'valid_until'::timestamptz between now() and now() + interval '24 hours' as soon_enough \gset
 \if :soon_enough
 \else
-  select 'valid_until must be within the next 24 hours'::int;
+  select 'valid_until must be within the next 24 hours, with its offset (Z or +hh:mm)'::int;
 \endif
 
 begin;
@@ -296,7 +298,9 @@ create function kova_import.check_ids(p_rows jsonb) returns void language plpgsq
 set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 begin
   if exists (select 1 from jsonb_array_elements(p_rows) r
-             where r->>'id' ~ '[[:cntrl:]]' or r->>'id' <> btrim(r->>'id') or r->>'id' = ''
+             where r->>'id' is null or r->>'id' ~ '[[:cntrl:]]' or r->>'id' = ''
+                -- whitespace at an end, as Python's str.strip sees it (control characters are above)
+                or r->>'id' ~ '^[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]|[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]$'
                 or r->>'kind' is null
                 or r->>'kind' not in ('speed', 'red_light', 'average_speed', 'stop_sign', 'bus_lane')) then
     raise exception 'a row with an id holding a control character or space at an end, or an unknown kind';

@@ -856,6 +856,16 @@ class ImportSession(unittest.TestCase):
             self.importer("begin isolation level repeatable read;\n"
                           "select kova_import.live_rows(:'token', 'dc_ddot');\ncommit;")
 
+    def test_a_deadline_without_an_offset_and_odd_ids_refused(self):
+        import datetime
+        bare = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+        out = self.admin(self.header(self.token, ci.scram_verifier(self.password), bare)
+                         + text("camera_import_session.sql"), check=False)
+        self.assertIn("with its offset", out.stdout + out.stderr)
+        for bad in ({"id": None, "kind": "speed"}, dict(row(0), id="dc_ddot:1\u00a0"), dict(row(0), id="\u3000dc_ddot:1")):
+            with self.assertRaisesRegex(ci.ImportFailed, "control character|unknown kind"):
+                self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([bad])});")
+
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):
             imp = f"00000000-0000-0000-0000-0000000001{k:02d}"
