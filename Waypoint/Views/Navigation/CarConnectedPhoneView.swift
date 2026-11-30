@@ -4,15 +4,16 @@ import SwiftUI
 /// The phone draws no map of its own, so the car's map has the phone to itself.
 struct CarConnectedPhoneView: View {
     let onShowMap: () -> Void
-    /// An iPhone on its side: the search pill and chips take the top ~130pt of a 440pt window,
-    /// and the car icon, centred, ran up under the chip row.
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// A short window (an iPhone or the closed Duo on its side): the search pill and chips take
+    /// the top ~130pt, and the car icon, centred, ran up under the chip row.
+    @State private var height: CGFloat = 1_000
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             VStack(spacing: 14) {
-                if verticalSizeClass != .compact {
+                if height >= 520 {
                     Image(systemName: "car.fill")
                         .font(.system(size: 44, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))

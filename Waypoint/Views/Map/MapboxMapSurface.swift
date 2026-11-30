@@ -2160,10 +2160,12 @@ enum MapOrnamentLayout {
     /// space: its trailing edge when it sits on the left, the window's width less its leading
     /// edge when on the right. That holds whichever way right-to-left frames come back, and
     /// it is capped at three quarters of the window so a bad reading can't cover the map.
-    /// A card spanning nearly the whole width isn't docked down a side at all (a bottom sheet,
-    /// as the open Duo may present it upright): it reaches nowhere sideways.
-    static func dockedCardReach(frame: CGRect, windowWidth: CGFloat) -> CGFloat {
-        guard windowWidth > 0, frame.width > 0, frame.width < windowWidth * 0.9 else { return 0 }
+    /// A card that isn't docked down a side reaches nowhere sideways: on an upright window iOS
+    /// gives a bottom sheet (the open Duo held upright measured nearly full width), and on any
+    /// window a card spanning nearly the whole width is one.
+    static func dockedCardReach(frame: CGRect, windowWidth: CGFloat, windowHeight: CGFloat) -> CGFloat {
+        guard windowWidth > 0, frame.width > 0, windowWidth > windowHeight,
+              frame.width < windowWidth * 0.9 else { return 0 }
         let reach = frame.midX <= windowWidth / 2 ? frame.maxX : windowWidth - frame.minX
         return (min(max(0, reach), windowWidth * 0.75) / 4).rounded() * 4
     }

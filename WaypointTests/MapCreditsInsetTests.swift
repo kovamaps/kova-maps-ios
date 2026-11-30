@@ -98,24 +98,30 @@ final class MapCreditsInsetTests: XCTestCase {
     func testCardOnTheLeftReachesToItsTrailingEdge() {
         // Open Duo on its side: a 640pt card 12pt in from the left edge.
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 12, y: 0, width: 640, height: 600),
-                                                         windowWidth: 951), 652)
+                                                         windowWidth: 951, windowHeight: 669), 652)
     }
 
     func testCardOnTheRightReachesFromItsLeadingEdge() {
         // Right to left, if frames come back in physical space: the same card on the right.
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 299, y: 0, width: 640, height: 600),
-                                                         windowWidth: 951), 652)
+                                                         windowWidth: 951, windowHeight: 669), 652)
     }
 
     func testABadReadingNeverCoversMostOfTheMap() {
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 800, height: 600),
-                                                         windowWidth: 951), 712)
+                                                         windowWidth: 951, windowHeight: 669), 712)
         // A full-width bottom sheet isn't docked down a side.
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 669, height: 400),
-                                                         windowWidth: 669), 0)
-        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: .zero, windowWidth: 951), 0)
+                                                         windowWidth: 669, windowHeight: 951), 0)
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: .zero, windowWidth: 951, windowHeight: 669), 0)
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 300, height: 600),
-                                                         windowWidth: 0), 0)
+                                                         windowWidth: 0, windowHeight: 0), 0)
+    }
+
+    func testAnUprightWindowNeverDocks() {
+        // The open Duo held upright: even a narrower card is a bottom sheet there.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 8, y: 0, width: 560, height: 500),
+                                                         windowWidth: 669, windowHeight: 951), 0)
     }
 
     // MARK: Transit credits beside the trip buttons

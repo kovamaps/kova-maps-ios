@@ -985,6 +985,7 @@ struct MapScreen: View {
                 searchDetent = .directionsRest
             } else if oldValue == true {
                 searchDetent = .home
+                viewModel.releaseRouteFraming(at: currentCamera)
                 viewModel.resetTo2D(from: currentCamera)
             }
         }
@@ -1040,7 +1041,11 @@ struct MapScreen: View {
         // the 466pt outer one and kept the wide layout. This fires on every size change.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
-        .onChange(of: screenWidth) { _, _ in DuoStatusBar.reassert() }
+        .onChange(of: screenWidth) { _, _ in
+            DuoStatusBar.reassert()
+            // A rotation or fold changes how the card is presented; measure it afresh.
+            searchSheetFrame = .zero
+        }
         .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
         .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented,
                                            sheetHeight: $searchSheetHeight, sheetFrame: $searchSheetFrame,
@@ -2859,7 +2864,8 @@ struct MapScreen: View {
     /// Nil before the card has been measured; 0 when it turned out not to be docked.
     private var searchSheetReach: CGFloat? {
         searchSheetFrame == .zero ? nil
-            : MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth)
+            : MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth,
+                                                windowHeight: screenHeight)
     }
 
     /// The docked card's trailing edge before it has been measured: its share of the open Duo on its
@@ -2869,7 +2875,9 @@ struct MapScreen: View {
     /// iOS can resolve leading placement to a bottom sheet, as on the open Duo in portrait.
     private var isSheetDockedLeading: Bool {
         guard #available(iOS 27.0, *), isWideLayout else { return false }
-        guard isSearchSheetPresented, let reach = searchSheetReach else { return true }
+        // Before the card is measured, judge by the window: iOS docks it down a side only on a
+        // window wider than tall, and gives an upright one a bottom sheet.
+        guard isSearchSheetPresented, let reach = searchSheetReach else { return screenWidth > screenHeight }
         return reach > 0
     }
 

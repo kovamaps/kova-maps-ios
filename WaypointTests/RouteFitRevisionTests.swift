@@ -24,6 +24,26 @@ final class RouteFitRevisionTests: XCTestCase {
         XCTAssertEqual(model.fitRevision, 1)
     }
 
+    func testClosingDirectionsReleasesTheFraming() {
+        let model = MapViewModel()
+        model.fitCamera(toRoute: route)
+        let camera = MapCamera(centerCoordinate: .init(latitude: 40.75, longitude: -73.98),
+                               distance: 2_000, heading: 0, pitch: 0)
+        model.releaseRouteFraming(at: camera)
+        XCTAssertNil(model.cameraPosition.rect)
+    }
+
+    func testFlatteningKeepsARouteFramingInUse() {
+        // Directions still open, map already flat (Prefer 3D toggled, or a late trip fix):
+        // the route stays framed so a fold or rotation can refit it.
+        let model = MapViewModel()
+        model.fitCamera(toRoute: route)
+        let flat = MapCamera(centerCoordinate: .init(latitude: 40.75, longitude: -73.98),
+                             distance: 2_000, heading: 0, pitch: MapViewModel.restingPitch())
+        model.resetTo2D(from: flat)
+        XCTAssertEqual(model.cameraPosition, .rect(route))
+    }
+
     func testADifferentRouteAfterwardsIsANewFraming() {
         let model = MapViewModel()
         model.fitCamera(toRoute: route)
