@@ -341,11 +341,14 @@ What the numbers show:
 pip install osmium 'boto3>=1.36'   # see "The R2 client" below
 G=https://download.geofabrik.de/north-america/us
 for s in new-york florida; do curl -LO $G/$s/$s-latest.osm.pbf -LO $G/$s/$s.poly; done
-python supabase/imports/lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf &&
-  rm new-york-latest.osm.pbf florida-latest.osm.pbf new-york.poly florida.poly   # only once built; upload reads only out/
-set -a; . ~/.kova-import/r2.env; set +a
-python supabase/imports/lanes_tile.py upload out --prune
+out=lanes-$(date -u +%Y%m%dT%H%M%SZ)       # a new directory for every refresh
+python supabase/imports/lanes_tile.py build $out new-york-latest.osm.pbf florida-latest.osm.pbf &&
+  rm new-york-latest.osm.pbf florida-latest.osm.pbf new-york.poly florida.poly &&
+  (set -a; . ~/.kova-import/r2.env; set +a; python supabase/imports/lanes_tile.py upload $out --prune)
 ```
+
+Each step runs only if the one before succeeded, so a failed build never removes the downloads
+or uploads an older build left in the directory.
 
 **`build`**
 - Writes only into a new directory, or one holding nothing but dotfiles (a path that is a file
@@ -358,18 +361,19 @@ python supabase/imports/lanes_tile.py upload out --prune
   directory. A refresh is a fresh
   build, so a way deleted or untagged since last time is not carried over.
 - **Reads only read-only copies.** Every extract and boundary is first copied into a hidden
-  `.staging-*` directory inside the build directory, and everything after (the boundary
+  `.lanes-staging` folder inside the build directory, and everything after (the boundary
   checks, the hashes and timestamps in the manifest, the scan) reads only those copies. So a
   new download written over an extract or boundary mid-build cannot make the manifest describe
   one snapshot while the tiles come from another. The copies are deleted when the build ends,
-  failed or not, as are the copies a killed build left: the build directory's own children
-  whose names start with `.staging-` (by name, never a pattern built from the path). Before
+  failed or not, as are the copies a killed build left in that folder (by its exact name: no
+  other dotfolder is touched, and a `.lanes-staging` that is a link or a file is refused). Before
   copying, the build checks for room for the copies plus 2 GB for the tiles, and stops with the
   sizes if there is not (about 1 GB of copies for New York and Florida). A source whose size,
   mtime or inode changes while it is copied (a download still writing it) is refused. A build
-  that fails, or is stopped (Ctrl-C, `kill`, a closed terminal), removes the build directory
-  if it made it, or else just what it writes there (its `coverage-*.json` and `lanes/`, never a
-  file anything else put there meanwhile), so a rerun into it is not refused. An extract or
+  that fails, or is stopped (Ctrl-C, `kill`, a closed terminal), removes just what it writes
+  (its `coverage-*.json`, `lanes/` and staging folder, never a file anything else put there
+  meanwhile), then the build directory itself if it made it and nothing else is in it, so a
+  rerun into it is not refused. An extract or
   boundary inside the build directory is refused before anything is cleared. Signals are
   ignored during that cleanup, and a cleanup that fails is reported, not hidden. A missing
   extract is named, and a build directory that is a symlink to nothing is refused.
@@ -380,6 +384,8 @@ python supabase/imports/lanes_tile.py upload out --prune
 - Each extract needs its Geofabrik boundary (`<state>.poly`) beside it. Every boundary is read
   before any extract is scanned. A boundary is refused if it:
   - is cut short (no final `END`, or a hole without its `END`);
+  - has anything after its final `END` (a ring there would be left out, and its tiles called
+    covered);
   - is empty;
   - has a ring under three points or a line that is not a coordinate pair;
   - crosses the antimeridian.
@@ -469,9 +475,9 @@ ends. It then refuses a build stamped more than five minutes after the bucket's 
 `Date` of a reply): one built on a machine with a fast clock would have an id that sorts after
 every correct build for as long as the gap lasts.
 1. Checks the build directory before sending anything, and stops on any difference:
-   - the manifest is whole: `format` 2, its `tiles` pattern names its own generation,
-     `covered` and `populated` are well-formed runs, there is at least one source and each has
-     a `name` and `sha256`, and `tile_count` matches `populated`;
+   - the manifest is whole: `format` 2, its generation is its `built` time, its `tiles` pattern
+     names its own generation, `covered` and `populated` are well-formed runs, there is at
+     least one source and each has a `name` and `sha256`, and `tile_count` matches `populated`;
    - the tile files are exactly `populated`, under the names it will upload (`<x>/<y>.json`, no
      leading zeros, dotfiles such as `.DS_Store` ignored);
    - each file parses, names its own tile, and holds well-formed ways: an integer `id` (not a

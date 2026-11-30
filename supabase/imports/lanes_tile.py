@@ -37,7 +37,7 @@ bucket for good (a different build under the same id is refused), sends the tile
 
 Coverage, written to out/coverage-<extract>.json: drivable roads and how much carries lanes,
 by class; and traffic signal and motorway exit nodes near a tagged way's end (see the doc)."""
-import argparse, bisect, datetime, hashlib, json, math, os, re, shutil, sys, tempfile
+import argparse, bisect, datetime, hashlib, json, math, os, re, shutil, sys
 
 Z = 14
 N = 1 << Z
@@ -235,9 +235,13 @@ def read_poly(path, name=None):
         lines = [l.strip() for l in f if l.strip()]
     ended = False
     try:
-        for line in lines[1:]:
+        for i, line in enumerate(lines[1:], 1):
             if ring is None:
-                if line == "END": ended = True; break
+                if line == "END":
+                    ended = True
+                    if lines[i + 1:]:   # a ring after it (a hole) would be dropped, and its tiles called covered
+                        sys.exit(f"{name or path} has text after its final END: a ring there would be left out")
+                    break
                 ring = []
             elif line == "END":
                 rings.append(ring); ring = None
@@ -355,6 +359,7 @@ def extract_name(src):
     return os.path.basename(src).removesuffix(".pbf").removesuffix(".osm").removesuffix("-latest")
 
 
+STAGE_DIR = ".lanes-staging"   # the build's own folder for staged copies, inside the build directory
 STAGE_MARGIN = 2 * 10**9   # room left for the tiles and coverage files, beyond the staged copies
 
 
@@ -434,18 +439,19 @@ def locked_build(out, sources, now):
     stage = None
     ok = False
     try:
-        # A killed build's copies: only children of this very directory, matched by name (a glob
-        # built from the path would read `*` or `[` in it as patterns and reach other directories).
-        for name in os.listdir(out):
-            left = os.path.join(out, name)
-            if name.startswith(".staging-") and os.path.isdir(left) and not os.path.islink(left):
-                shutil.rmtree(left)
+        # A killed build's copies: only the tool's own staging folder, by its exact name (never a
+        # pattern, never another dotfolder someone keeps here).
+        staging = os.path.join(out, STAGE_DIR)
+        if os.path.islink(staging) or (os.path.lexists(staging) and not os.path.isdir(staging)):
+            sys.exit(f"{staging} is not the build's own staging folder (a link or a file): move it away")
+        if os.path.isdir(staging): shutil.rmtree(staging)
         need = sum(os.path.getsize(f) for f in sources + polys)
         free = shutil.disk_usage(out).free
         if free < need + STAGE_MARGIN:
             sys.exit(f"not enough free space in {out} to stage the extracts: {need / 1e9:.1f} GB to copy, plus "
                      f"{STAGE_MARGIN / 1e9:.0f} GB for the tiles, but {free / 1e9:.1f} GB free. Free space or build elsewhere.")
-        stage = tempfile.mkdtemp(prefix=".staging-", dir=out)   # a dotfile: ignored by upload and by a rerun's check
+        os.makedirs(staging, exist_ok=True)
+        stage = staging                     # a dotfolder: ignored by upload and by a rerun's check
         _build(out, stage, sources, names, polys, now)
         ok = True
     finally:
@@ -458,12 +464,13 @@ def locked_build(out, sources, now):
                     print(f"warning: could not clean up {e.filename or out} ({e.strerror or e}); delete it by hand",
                           file=sys.stderr, flush=True)
             if stage: tidy(lambda: shutil.rmtree(stage))     # each on its own: one failing never skips the other
-            if made and not ok: tidy(lambda: shutil.rmtree(out))   # this run made it: nothing in it is worth keeping
-            elif not ok:                             # only what this build writes, never anything else put there meanwhile
+            if not ok:                               # only what this build writes, never anything else put there meanwhile
                 for f in [f"coverage-{n}.json" for n in names] + ["lanes"]:
                     path = os.path.join(out, f)
                     if os.path.isdir(path) and not os.path.islink(path): tidy(lambda: shutil.rmtree(path))
                     elif os.path.lexists(path): tidy(lambda: os.remove(path))
+                if made and os.path.isdir(out) and not os.listdir(out):
+                    tidy(lambda: os.rmdir(out))      # this run made it, and nothing else is in it
 
 
 def fingerprint_file(path):
@@ -805,6 +812,8 @@ def read_tiles(out, gen, on_disk):
 def check_local(out, manifest):
     """The build directory's manifest agrees with itself; returns its generation."""
     problem = manifest_problem(manifest)
+    if not problem and manifest.get("generation") != "g" + str(manifest.get("built", "")).replace("-", "").replace(":", ""):
+        problem = f"generation {manifest.get('generation')} is not its built time {manifest.get('built')}"
     if problem:
         sys.exit(f"{out}/lanes/v1/manifest.json is not a whole build manifest ({problem}). Rebuild rather than upload this.")
     return manifest["generation"]
@@ -1153,10 +1162,13 @@ def host_id():
     except FileNotFoundError:
         pass
     import uuid
-    got = uuid.uuid4().hex[:12]
     os.makedirs(os.path.dirname(HOST_ID_FILE), exist_ok=True)
-    with open(HOST_ID_FILE, "w") as f: f.write(got + "\n")
-    return got
+    tmp = f"{HOST_ID_FILE}.{os.getpid()}.{uuid.uuid4().hex}"
+    with open(tmp, "w") as f: f.write(uuid.uuid4().hex[:12] + "\n")
+    try: os.link(tmp, HOST_ID_FILE)       # never over one already there: two first runs agree on the winner
+    except FileExistsError: pass
+    finally: os.remove(tmp)
+    with open(HOST_ID_FILE) as f: return f.read().strip()
 
 
 def holder(info, modified, now):
@@ -1292,13 +1304,14 @@ def still_live(s3, bucket, etag):
                  "Check what is live, then run upload again on that build.")
 
 
-def prune_dry_run(gen, fp, s3, bucket, clock, rollback=False):
+def prune_dry_run(gen, fp, s3, bucket, clock, rollback=False, manifest=None):
     """What `upload --prune` of this build would delete, were it run now: the live manifest's
     history completed from the bucket in memory, with the live build retired now unless it is
     this one. Refuses what the real run would refuse before writing (a newer live build without
     --rollback, an id held by another build). Reads only: no lock, tile, manifest or record is
     written."""
     check_clock(s3, bucket, clock)               # what a real prune on this clock would take
+    refuse_future_build(s3, bucket, manifest)    # as the real run would
     live, floor, _ = read_live(s3, bucket)
     refuse_newer(live, gen, rollback)
     resolve_claim(s3, bucket, gen, fp, claim_unused=False)
@@ -1327,7 +1340,7 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
     if s3 is None: s3, bucket = connect()
     if dry_run:
         if not prune: sys.exit("--dry-run lists what --prune would delete: pass both")
-        return prune_dry_run(gen, fp, s3, bucket, clock, rollback)
+        return prune_dry_run(gen, fp, s3, bucket, clock, rollback, manifest)
     import signal, threading
     run = Inflight()          # this invocation's own: a nested or refused upload has its own too
     def stop(signum, frame):

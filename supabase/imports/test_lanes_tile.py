@@ -161,9 +161,13 @@ import lanes_tile as lt  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def own_host_id(tmp_path_factory, monkeypatch):
-    """Each test gets its own machine id file, never the real one under ~/.kova-import."""
-    monkeypatch.setattr(lt, "HOST_ID_FILE", str(tmp_path_factory.mktemp("host") / "lanes-host-id"))
+def own_host_id(tmp_path_factory):
+    """Each test gets its own machine id file, never the real one under ~/.kova-import. Set and put
+    back by hand, not with monkeypatch, so a test's monkeypatch.undo() cannot point it home."""
+    real = lt.HOST_ID_FILE
+    lt.HOST_ID_FILE = str(tmp_path_factory.mktemp("host") / "lanes-host-id")
+    yield
+    lt.HOST_ID_FILE = real
 
 # A signalised junction in Orlando at (-81.3790, 28.5400), node 2.
 #  way 1  comes in from the south, one-way, and ends at it: the approach
@@ -2487,10 +2491,12 @@ def test_a_source_replaced_by_a_rename_during_the_copy_is_refused(tmp_path, monk
 def test_a_killed_builds_staging_copies_are_removed(tmp_path):
     src = fixture(tmp_path)
     out = tmp_path / "out"
-    (out / ".staging-old1234").mkdir(parents=True)
-    (out / ".staging-old1234" / "orlando-latest.osm").write_text("left by a killed build")
+    (out / ".lanes-staging").mkdir(parents=True)
+    (out / ".lanes-staging" / "orlando-latest.osm").write_text("left by a killed build")
+    (out / ".staging-photos").mkdir()                                  # someone else's dotfolder
+    (out / ".staging-photos" / "a.jpg").write_text("theirs")
     lt.build(str(out), [src], now=NOW)
-    assert not any(n.startswith(".staging-") for n in os.listdir(out))
+    assert not (out / ".lanes-staging").exists() and (out / ".staging-photos" / "a.jpg").read_text() == "theirs"
 
 
 def test_too_little_free_space_stops_before_copying(tmp_path, monkeypatch):
@@ -2511,7 +2517,7 @@ def test_a_failed_cleanup_is_reported_without_hiding_the_builds_error(tmp_path, 
         lt.build(str(tmp_path / "out"), [src], now=NOW)
     assert "not enough" not in str(e.value) and "changed while" not in str(e.value)
     err = capsys.readouterr().err
-    assert "could not clean up" in err and ".staging-" in err and "Permission denied" in err
+    assert "could not clean up" in err and ".lanes-staging" in err and "Permission denied" in err
 
 
 
@@ -3123,7 +3129,7 @@ def test_staging_cleanup_touches_only_the_build_directory_itself(tmp_path):
     for name, other in (("build*", "build-other"), ("b[u]ild", "build")):
         root = tmp_path / name.strip("*[]")
         root.mkdir()
-        active = root / other / ".staging-active"
+        active = root / other / ".lanes-staging"
         active.mkdir(parents=True)
         (active / "copy.osm").write_text("theirs")
         target = root / "elsewhere"
@@ -3131,12 +3137,16 @@ def test_staging_cleanup_touches_only_the_build_directory_itself(tmp_path):
         (target / "keep").write_text("x")
         out = root / name
         out.mkdir()
-        (out / ".staging-old").mkdir()
-        (out / ".staging-link").symlink_to(target)
+        (out / ".lanes-staging").mkdir()
         lt.build(str(out), [fixture(root)], now=NOW)
         assert (active / "copy.osm").read_text() == "theirs"
-        assert (target / "keep").exists()
-        assert not (out / ".staging-old").exists()
+        assert not (out / ".lanes-staging").exists()
+        linked = root / (name.strip("*[]") + "-linked")
+        linked.mkdir()
+        (linked / ".lanes-staging").symlink_to(target)               # never followed: refused
+        with pytest.raises(SystemExit) as e:
+            lt.build(str(linked), [fixture(root)], now=NOW)
+        assert "not the build's own staging folder" in str(e.value) and (target / "keep").exists()
 
 
 class FailsAfterTheFirstTile(FakeS3):
@@ -3385,12 +3395,12 @@ def test_staging_and_directory_cleanup_are_tried_each_on_its_own(tmp_path, monke
     monkeypatch.setattr(lt, "build_tiles", fails)
     real = shutil.rmtree
     def stuck_stage(path, *a, **kw):
-        if ".staging-" in str(path): raise PermissionError(13, "Permission denied", str(path))
+        if ".lanes-staging" in str(path): raise PermissionError(13, "Permission denied", str(path))
         return real(path, *a, **kw)
     monkeypatch.setattr(lt.shutil, "rmtree", stuck_stage)
     with pytest.raises(RuntimeError):
         lt.build(str(out), [src], now=NOW)
-    assert ".staging-" in capsys.readouterr().err
+    assert ".lanes-staging" in capsys.readouterr().err
     assert not (out / "coverage-orlando.json").exists()         # the rest was still cleaned up
 
 
@@ -3728,3 +3738,53 @@ def test_a_signal_as_the_run_ends_cannot_skip_the_release(tmp_path, monkeypatch)
     except SystemExit: pass
     monkeypatch.undo()
     assert fired and free(s3)
+
+
+
+# Round 7 (Sol)
+
+def test_a_failed_build_in_a_directory_it_made_leaves_files_put_there_meanwhile(tmp_path, monkeypatch):
+    src = fixture(tmp_path)
+    out = tmp_path / "out"                                  # does not exist: the build makes it
+    def fails(*a):
+        (out / "notes.txt").write_text("someone else's")
+        raise RuntimeError("scan failed")
+    monkeypatch.setattr(lt, "build_tiles", fails)
+    with pytest.raises(RuntimeError):
+        lt.build(str(out), [src], now=NOW)
+    assert sorted(os.listdir(out)) == ["notes.txt"]
+
+
+def test_a_build_whose_generation_is_not_its_built_time_is_refused(tmp_path):
+    out, m = build(tmp_path, [fixture(tmp_path)])
+    (out / "lanes/v1/manifest.json").write_text(json.dumps({**m, "built": "2026-11-01T00:00:00Z"}))
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=FakeS3(), bucket="b", now=NOW)
+    assert "is not its built time" in str(e.value)
+
+
+def test_a_dry_run_refuses_a_future_build_as_the_real_run_does(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)], now=NOW + datetime.timedelta(days=5))
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=FakeS3(), bucket="b", now=NOW, dry_run=True)
+    assert "fast clock" in str(e.value)
+
+
+def test_a_boundary_with_a_ring_after_its_final_end_is_refused(tmp_path):
+    poly = POLY.rstrip() + "\n2\n  -81.40 28.50\n  -81.39 28.50\n  -81.39 28.51\nEND\nEND\n"
+    (tmp_path / "x.poly").write_text(POLY.rstrip() + "\n!hole\n  -81.40 28.50\n  -81.39 28.50\n  -81.39 28.51\nEND\n")
+    with pytest.raises(SystemExit) as e:
+        lt.read_poly(str(tmp_path / "x.poly"))
+    assert "text after its final END" in str(e.value)
+
+
+def test_two_first_runs_agree_on_the_machine_id():
+    import unittest.mock
+    assert lt.HOST_ID_FILE != os.path.expanduser("~/.kova-import/lanes-host-id")   # the fixture's own file
+    real_link = os.link
+    def racing(src, dst):
+        with open(dst, "w") as f: f.write("aaaaaaaaaaaa\n")      # the other first run won
+        return real_link(src, dst)
+    with unittest.mock.patch.object(lt.os, "link", racing):    # scoped: the fixture's patch stays
+        assert lt.host_id() == "aaaaaaaaaaaa"
+    assert lt.host_id() == "aaaaaaaaaaaa"
