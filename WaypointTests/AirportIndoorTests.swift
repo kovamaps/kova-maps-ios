@@ -221,7 +221,7 @@ final class AirportGroundPlaceTests: XCTestCase {
         var features: [IndoorFeature] = []
         for row in 6773...6774 {
             for column in -12299 ... -12297 {
-                let url = try XCTUnwrap(Bundle.main.url(forResource: "indoor_\(row)_\(column)", withExtension: "json"))
+                let url = try XCTUnwrap(IndoorMapService.bundledURL(for: .init(row: row, column: column)))
                 features += try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).features
             }
         }
@@ -472,7 +472,7 @@ final class BundledAirportCoverageTests: XCTestCase {
         var all: [IndoorFeature] = [], seen = Set<Int64>()
         for row in first.row...last.row {
             for column in first.column...last.column {
-                let url = try XCTUnwrap(Bundle.main.url(forResource: "indoor_\(row)_\(column)", withExtension: "json"),
+                let url = try XCTUnwrap(IndoorMapService.bundledURL(for: .init(row: row, column: column)),
                                         "\(code) cell \(row),\(column) isn't in the app bundle (run xcodegen)")
                 all += try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).features
             }
@@ -568,7 +568,7 @@ final class BundledAirportCoverageTests: XCTestCase {
             let high = IndoorMapService.Cell(.init(latitude: airport.center.latitude + dLat, longitude: airport.center.longitude + dLon))
             for row in low.row...high.row {
                 for column in low.column...high.column {
-                    guard let url = Bundle.main.url(forResource: "indoor_\(row)_\(column)", withExtension: "json") else { continue }
+                    guard let url = IndoorMapService.bundledURL(for: .init(row: row, column: column)) else { continue }
                     let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url))
                     XCTAssertEqual(response.landside, true, "\(airport.shortName) cell \(row),\(column)")
                     checked += 1
@@ -591,6 +591,32 @@ final class BundledAirportCoverageTests: XCTestCase {
         }
         XCTAssertFalse(IndoorMapService.overpassQuery(box: "{b}", includesLandside: false).contains("car_rental"))
     }
+
+    /// The app corrects the same floors as the build script, so a cell fetched live from Overpass
+    /// (no CDN copy) doesn't put DEN C31 or ORD L28 on the wrong floor.
+    func testLevelFixesMatchTheBundleScriptAndApplyToLiveAnswers() throws {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts/fetch_indoor_venues.py")
+        let source = try String(contentsOf: script, encoding: .utf8)
+        let block = try XCTUnwrap(source.range(of: "LEVEL_FIXES = {").map { source[$0.upperBound...] })
+        let body = block[..<(block.range(of: "\n}")?.lowerBound ?? block.endIndex)]
+        let regex = try NSRegularExpression(pattern: #"\("(\w+)",\s*(\d+)\):\s*"([^"]+)""#)
+        let text = String(body)
+        var scriptFixes: [String: String] = [:]
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            let part = { (i: Int) in String(text[Range(match.range(at: i), in: text)!]) }
+            scriptFixes["\(part(1))/\(part(2))"] = part(3)
+        }
+        XCTAssertFalse(scriptFixes.isEmpty)
+        XCTAssertEqual(scriptFixes, OverpassIndoorResponse.Element.levelFixes)
+
+        let live = #"{"elements":[{"type":"node","id":2412802669,"lat":39.85,"lon":-104.67,"tags":{"aeroway":"gate","ref":"C31","level":"2"}},{"type":"node","id":13522893199,"lat":41.98,"lon":-87.9,"tags":{"aeroway":"gate","ref":"L28","level":"0"}},{"type":"node","id":7,"lat":0,"lon":0,"tags":{"aeroway":"gate","ref":"C30","level":"2"}}]}"#
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(live.utf8))
+        let levels = Dictionary(uniqueKeysWithValues: response.elements.map { ($0.id, $0.tags?["level"]) })
+        XCTAssertEqual(levels[2412802669], "1")
+        XCTAssertEqual(levels[13522893199], "1")
+        XCTAssertEqual(levels[7], "2", "other elements are untouched")
+    }
 }
 
 /// How the service decides a cell is complete for an airport, and upgrades one that isn't.
@@ -603,10 +629,12 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         // or another test's, can't decide what it reads.
         cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
         IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
     }
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
+        IndoorMapService.usesManifest = false
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }
@@ -642,7 +670,7 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         defer { clear() }
         StubURLProtocol.reset()
         StubURLProtocol.respond = { request in
-            if request.url?.host == "kovamaps.com" {
+            if request.url?.host?.hasSuffix("kovamaps.com") == true {
                 return #"{"elements":[{"type":"node","id":5,"lat":0.007,"lon":0.007,"tags":{"shop":"gift","name":"Hudson","level":"1"}}]}"#
             }
             return #"{"elements":[{"type":"node","id":6,"lat":0.008,"lon":0.008,"tags":{"amenity":"taxi","name":"Taxi"}}]}"#
@@ -679,7 +707,7 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         StubURLProtocol.reset()
         StubURLProtocol.respond = { request in
             // No CDN copy: both go to Overpass.
-            if request.url?.host == "kovamaps.com" { return nil }
+            if request.url?.host?.hasSuffix("kovamaps.com") == true { return nil }
             return #"{"elements":[{"type":"node","id":7,"lat":0.015,"lon":0.015,"tags":{"shop":"gift","name":"Hudson","level":"1"}},{"type":"node","id":8,"lat":0.016,"lon":0.016,"tags":{"amenity":"taxi","name":"Taxi"}}]}"#
         }
         let service = IndoorMapService(session: StubURLProtocol.session())
@@ -695,7 +723,7 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         let other = IndoorMapService.Cell(row: 4, column: 4)
         StubURLProtocol.reset()
         StubURLProtocol.respond = { request in
-            request.url?.host == "kovamaps.com" ? nil
+            request.url?.host?.hasSuffix("kovamaps.com") == true ? nil
                 : #"{"elements":[{"type":"node","id":9,"lat":0.027,"lon":0.027,"tags":{"shop":"gift","name":"Hudson","level":"1"}}]}"#
         }
         async let first = service.load(other)
@@ -703,7 +731,7 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         let (firstLoaded, secondLoaded) = await (first, second)
         XCTAssertTrue(firstLoaded)
         XCTAssertTrue(secondLoaded)
-        XCTAssertEqual(StubURLProtocol.requests.filter { $0.url?.host != "kovamaps.com" }.count, 1)
+        XCTAssertEqual(StubURLProtocol.requests.filter { $0.url?.host?.hasSuffix("kovamaps.com") != true }.count, 1)
     }
 
     /// A standalone landside download (CDN miss) mustn't bring an expired plain copy back to life.
@@ -724,7 +752,7 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-21 * 24 * 3600)], ofItemAtPath: plain.path)
         StubURLProtocol.reset()
         StubURLProtocol.respond = { request in
-            request.url?.host == "kovamaps.com" ? nil
+            request.url?.host?.hasSuffix("kovamaps.com") == true ? nil
                 : #"{"elements":[{"type":"node","id":9,"lat":0.02,"lon":0.02,"tags":{"amenity":"taxi","name":"Taxi"}}]}"#
         }
         let service = IndoorMapService(session: StubURLProtocol.session())
@@ -753,7 +781,7 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         defer { clear() }
         StubURLProtocol.reset()
         StubURLProtocol.respond = { request in
-            request.url?.host == "kovamaps.com"
+            request.url?.host?.hasSuffix("kovamaps.com") == true
                 ? #"{"elements":[{"type":"node","id":7,"lat":0.013,"lon":0.013,"tags":{"amenity":"parking","parking":"multi-storey","name":"Deck","level":"2"}}]}"#
                 : nil
         }
@@ -806,10 +834,12 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         // or another test's, can't decide what it reads.
         cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
         IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
     }
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
+        IndoorMapService.usesManifest = false
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }
@@ -1024,10 +1054,12 @@ final class AirportPlanOwnershipTests: XCTestCase {
         // or another test's, can't decide what it reads.
         cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
         IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
     }
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
+        IndoorMapService.usesManifest = false
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }
@@ -1380,7 +1412,7 @@ final class AirportPlanOwnershipTests: XCTestCase {
         let cell = IndoorMapService.Cell(row: 3, column: 3)
         StubURLProtocol.reset()
         StubURLProtocol.respond = { request in
-            request.url?.host == "kovamaps.com"
+            request.url?.host?.hasSuffix("kovamaps.com") == true
                 ? #"{"elements":[{"type":"node","id":5,"lat":0.019,"lon":0.019,"tags":{"shop":"gift","name":"Hudson","level":"1"}}]}"#
                 : #"{"elements":[{"type":"node","id":6,"lat":0.02,"lon":0.02,"tags":{"amenity":"taxi","name":"Taxi"}}]}"#
         }

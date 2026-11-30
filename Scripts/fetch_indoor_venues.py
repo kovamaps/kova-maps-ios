@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Pre-fetches OpenStreetMap indoor data for airports and major venues into the app bundle.
+"""Pre-fetches OpenStreetMap indoor data for airports and major venues into IndoorCells/.
+
+The core cells are then copied into the app bundle (`indoor_bundle_core.py`); publish every cell
+to R2 with `supabase/imports/publish_indoor.py`.
 
 Writes one file per map cell, named and bounded exactly as IndoorMapService requests them, so
 these venues load instantly and offline.
@@ -26,7 +29,7 @@ which roughly halves the bundle against a raw Overpass response.
 import collections, json, math, pathlib, sys, time, urllib.error, urllib.parse, urllib.request
 
 CELL, MARGIN = 0.006, 0.002
-OUT = pathlib.Path(__file__).resolve().parent.parent / "Waypoint/Resources/IndoorVenues"
+OUT = pathlib.Path(__file__).resolve().parent.parent / "IndoorCells"  # all cells; indoor_bundle_core.py picks what ships
 # Public Overpass instances, tried in turn. They are volunteer-run and often busy (504, refused,
 # timeouts), so each round goes through all of them before backing off.
 ENDPOINTS = [
@@ -113,6 +116,15 @@ AIRPORTS = {
     "SAT": (29.522, -98.477, 29.532, -98.467), "MSY": (29.991, -90.263, 29.999, -90.251), "MKE": (42.943, -87.908, 42.954, -87.895),
     "CVG": (39.047, -84.662, 39.058, -84.649), "ONT": (34.057, -117.608, 34.064, -117.582), "BDL": (41.927, -72.694, 41.936, -72.678),
 }
+
+# Probed 2026-11-28 and left out, too little on floors in OSM (named shops or amenities with a
+# floor; no unit outlines for Overture to name, no public IMDF): ROC 1, TLH 0, 30th Street 0,
+# Newark Penn 0, Hoboken 6, Secaucus 3, Baltimore Penn 2, MiamiCentral 0, American Dream 12,
+# Garden State Plaza 4, Sawgrass Mills 1, Lenox Square 4, Mall at Millenia 1, Short Hills 0,
+# Burlington 8 (all on one floor), Natick 1, Yankee Stadium 0, Citi Field 0, Lincoln Financial
+# Field 0, Hard Rock Stadium 0, Kaseya Center 0, Mercedes-Benz Stadium 0, and hospitals (NYU
+# Langone 6, Mount Sinai 4, NYP Columbia 0, Bellevue 0, Mass General 4, Brigham 0, HUP 1, CHOP 1,
+# Jefferson 0, Jackson Memorial 0, UHealth Miami 0).
 
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
@@ -341,6 +353,28 @@ NAME_FIXES = {
     ("way", 284907690): "Terminal 8",  # JFK, the west half of Terminal 8's outline
 }
 
+# Floors OSM states wrongly, found by the 2026-11-28 floor audit (a gate on a different floor from
+# every gate, shop and room within 40 m, and from 80%+ of its concourse's gates within 150 m).
+# Checked against the venue's own OSM mapping only. Applied at fetch time; `apply_level_fixes`
+# rewrites the cells already built. The app applies the same table to what it decodes, live Overpass
+# answers included (`OverpassIndoorResponse.Element.levelFixes`): keep the two in step.
+LEVEL_FIXES = {
+    ("node", 2412802669): "1",   # DEN gate C31: on 2; Concourse C's gates and shops around it are on 1
+    ("node", 13522893199): "1",  # ORD gate L28: on 0; the L concourse's rooms and gates around it are on 1
+}
+
+
+def apply_level_fixes(elements):
+    """LEVEL_FIXES on compacted elements, in place; how many changed."""
+    changed = 0
+    for e in elements:
+        fixed = LEVEL_FIXES.get((e.get("type"), e.get("id")))
+        tags = e.get("tags") or {}
+        if fixed and "level" in tags and tags["level"] != fixed:
+            tags["level"] = fixed
+            changed += 1
+    return changed
+
 
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
@@ -348,6 +382,9 @@ def compact(element):
     fixed = NAME_FIXES.get((element["type"], element["id"]))
     if fixed and "name" in tags:
         tags["name"] = fixed
+    level = LEVEL_FIXES.get((element["type"], element["id"]))
+    if level and "level" in tags:
+        tags["level"] = level
     kind = element["type"]
     if not tags or not wanted(kind, tags):
         return None
@@ -599,6 +636,9 @@ def main():
         # cell can hold another venue's elements.
         import indoor_prune
         indoor_prune.prune()
+        # The app ships only the core cells; the rest go to R2 (supabase/imports/publish_indoor.py).
+        import indoor_bundle_core
+        indoor_bundle_core.main()
 
 
 if __name__ == "__main__":
