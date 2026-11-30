@@ -476,8 +476,8 @@ ends.
      the history completed. That is the recovery when a manifest is put back by hand after its
      tiles were pruned, or tiles were deleted: run `upload` on that build's directory. It can be
      run again safely. If no build directory with the right fingerprint survives, delete the
-     manifest key and upload a new build instead. With `--prune`, it also completes the live manifest's
-     history from the bucket, and puts the manifest again if that changed it.
+     manifest key and upload a new build instead. With `--prune`, it also completes the live
+     manifest's history from the bucket, and puts the manifest again if that changed it.
      So a manifest copied back by hand, whether a build directory's or a saved live one,
      cannot make prune take a build that was live before the copy went up. Deleting the key and
      uploading is still the cleaner way to recover;
