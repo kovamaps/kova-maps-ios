@@ -1414,6 +1414,25 @@ struct MapScreen: View {
                     distance: parts[2], heading: 0, pitch: 0))
             }
         }
+        // `-WaypointDebugRideDestination "Empire State Building|40.7484|-73.9857|US"` opens
+        // directions to that fixed place with its country already known, so the Ride UI tests
+        // depend on neither a live search nor the geocoder.
+        if let destination = DebugRideDestination.launch {
+            Task {
+                // Up to 10 s for a first fix, so the drive starts from it (and the route text is
+                // the same on a slow simulator as on a fast one), then on regardless.
+                for _ in 0..<100 where viewModel.currentLocation == nil {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                let item = MKMapItem(location: CLLocation(latitude: destination.coordinate.latitude,
+                                                          longitude: destination.coordinate.longitude),
+                                     address: nil)
+                item.name = destination.name
+                searchViewModel.selectResult(SearchResult(mapItem: item))
+                directionsViewModel.start(destination: item, from: viewModel.currentLocation)
+                directionsViewModel.debugSetRideCountry(destination.countryCode)
+            }
+        }
         #endif
     }
 
@@ -1500,7 +1519,7 @@ struct MapScreen: View {
         if searchDetent == .large {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
-            height = searchDetent == .directionsCollapsed ? 78 : screenHeight * 0.46
+            height = searchDetent == .directionsCollapsed ? 78 : PresentationDetent.directionsRestHeight(forMax: screenHeight)
         } else if searchDetent == .height(collapsedHeight) {
             height = collapsedHeight
         } else {
@@ -1517,7 +1536,7 @@ struct MapScreen: View {
         }
         if directionsViewModel.isActive {
             if searchDetent == .directionsCollapsed { return 78 + 12 }
-            return screenHeight * 0.46 + 12
+            return PresentationDetent.directionsRestHeight(forMax: screenHeight) + 12
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
         return screenHeight * 0.47 + 12

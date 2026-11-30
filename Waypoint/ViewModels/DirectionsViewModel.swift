@@ -57,8 +57,22 @@ final class DirectionsViewModel {
     }
 
     var mode: Mode = .automobile {
-        didSet { scheduleCalculation() }
+        didSet {
+            if mode != oldValue { ridePreviewID &+= 1 }
+            // Off Ride, nothing needs a country: what's queued or waiting to retry goes (answers
+            // so far are kept for coming back).
+            if oldValue == .ride, mode != .ride { cancelRideCountryLookups() }
+            if mode == .ride { resolveRideCountryIfNeeded() }
+            scheduleCalculation()
+        }
     }
+
+    /// Which Ride preview the card is showing. Bumped by every new or replaced destination, by
+    /// closing the card and by changing mode, and never by the drop-off's country arriving. A
+    /// ride row captures it when drawn, and an attempt (and its Try Again) opens nothing once it
+    /// has moved on, even if the same trip comes back later: comparing trips alone let an old
+    /// attempt become current again after A, B, A.
+    private(set) var ridePreviewID = 0
 
     var avoidTolls = false {
         didSet { scheduleCalculation() }
@@ -120,8 +134,260 @@ final class DirectionsViewModel {
         return RideRequest(
             pickup: .currentLocation,
             dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress,
-                               countryCode: destination.addressRepresentations?.region?.identifier)
+                               countryCode: Self.countryCode(of: destination) ?? rideCountryCode),
+            pickupCountry: !hasRidePickupFix ? .noFix
+                : ridePickupCountryAnswered && !ridePickupAnswerIsStale ? .known(ridePickupCountryCode) : .lookingUp
         )
+    }
+
+    /// The destination's country, when its map item says. A dropped pin or a saved coordinate
+    /// doesn't, and Ride works it out instead (`rideCountryCode`).
+    private static func countryCode(of item: MKMapItem) -> String? {
+        item.addressRepresentations?.region?.identifier
+    }
+
+    /// The country of a destination whose map item doesn't name one, looked up from its
+    /// coordinate on entering Ride. Only decides which providers are offered (Lyft, limited to
+    /// the US, Canada and Puerto Rico, stays hidden until this is known; see
+    /// `RideProvider.serves`); never sent anywhere but Apple's geocoder, which already
+    /// serves the app's searches.
+    private(set) var rideCountryCode: String?
+    /// The country of the rider's latest fix (where a provider would pick them up), so a
+    /// provider is only offered where it serves both ends. Kept across trips while the rider
+    /// stays within `ridePickupRefreshDistance` of where it was looked up. Looked up only once the drop-off is
+    /// known to be somewhere a country-limited provider serves: for a trip to Paris nothing could
+    /// change, so the fix isn't sent.
+    private(set) var ridePickupCountryCode: String?
+    /// The latest fix, kept fresh (unlike `origin`, which the route keeps). Ride's pickup is
+    /// wherever the rider is when they tap, not where directions were first asked for.
+    /// Not observed: it changes on every fix, and the card only needs to know whether there is
+    /// one (`hasRidePickupFix`) and whether the answer still holds (`ridePickupAnswerIsStale`).
+    @ObservationIgnored private var ridePickupLocation: CLLocation? {
+        didSet {
+            if hasRidePickupFix != (ridePickupLocation != nil) { hasRidePickupFix = ridePickupLocation != nil }
+            updateRidePickupStaleness()
+        }
+    }
+    private var hasRidePickupFix = false
+    /// Where the pickup's country was last looked up. A fix this far from it asks again, keeping
+    /// the old answer until the new one arrives.
+    @ObservationIgnored private var ridePickupLookedUpAt: CLLocation? {
+        didSet { updateRidePickupStaleness() }
+    }
+    /// Where the pickup's country was last asked about, answered or not.
+    @ObservationIgnored private var ridePickupAskedAt: CLLocation?
+    @ObservationIgnored private var ridePickupAskedTime: Date?
+    /// Shortened in tests.
+    var ridePickupMinInterval: TimeInterval = 10
+    /// Kept short: a pedestrian border crossing (San Ysidro, say) is a few hundred metres, and
+    /// past this the answer stops counting (`ridePickupAnswerIsStale`) until it's asked again.
+    /// Only asked while Ride is showing, so a rider waiting for a car costs one lookup.
+    private static let ridePickupRefreshDistance: CLLocationDistance = 200
+
+    /// The rider has moved on from where the pickup's country was answered, so the answer is
+    /// only a guess until it's asked again: an Open row waits meanwhile. Stored (and written only
+    /// when it flips) so the card redraws on that, not on every fix.
+    private var ridePickupAnswerIsStale = false
+
+    private func updateRidePickupStaleness() {
+        var stale = false
+        if let fix = ridePickupLocation, let last = ridePickupLookedUpAt {
+            stale = fix.distance(from: last) > Self.ridePickupRefreshDistance
+        }
+        if stale != ridePickupAnswerIsStale { ridePickupAnswerIsStale = stale }
+    }
+    private var rideCountryTask: Task<Void, Never>?
+    /// The next delayed retry of a failed lookup (see `rideCountryRetryDelay`).
+    private var rideCountryRetryTask: Task<Void, Never>?
+    /// A country lookup is in flight. Read by tests, which wait on it rather than guessing.
+    var isLookingUpRideCountry: Bool { rideCountryTask != nil }
+    /// Set once the geocoder has answered for this destination (or fix), a definite "no country"
+    /// (a pin in the sea) included, so it isn't asked again on every route and every return to
+    /// the app. Cleared with a new destination. Only a failed lookup (offline) leaves it unset.
+    private var rideCountryAnswered = false
+    private var ridePickupCountryAnswered = false
+    /// Asked for a lookup while one was out; a failure then retries at once.
+    private var rideCountryRetryAfterFailure = false
+    /// Delayed retries so far for this trip; each waits twice as long, up to 6x the first.
+    /// They go on while Ride is showing, so a disabled Lyft row is never left with nothing
+    /// checking (leaving Ride or the trip cancels them).
+    private var rideCountryDelayedRetries = 0
+    /// How long after a failed lookup the one delayed retry runs, for a phone that comes back
+    /// online without a route arriving or the app being reopened. Shortened in tests.
+    var rideCountryRetryDelay: Duration = .seconds(20)
+    /// Reverse-geocodes a coordinate to an ISO country code: nil when there is definitely none
+    /// there, a thrown error when the lookup failed and should be retried. Replaced in tests.
+    var lookUpCountry: @MainActor (CLLocation) async throws -> String? = { location in
+        // An invalid coordinate can't become valid by asking again.
+        guard let request = MKReverseGeocodingRequest(location: location) else { return nil }
+        let items: [MKMapItem]
+        do {
+            items = try await request.mapItems
+        } catch let error as MKError where error.code == .placemarkNotFound {
+            return nil  // Nowhere (out at sea): a definite answer.
+        }
+        // An answer with no country in it isn't "nowhere"; it's retried like a failure.
+        guard let code = items.first?.addressRepresentations?.region?.identifier else {
+            throw MKError(.serverFailure)
+        }
+        return code
+    }
+
+    /// Looks up the countries Ride needs (the drop-off's, when its map item doesn't say, and the
+    /// fix's) if any is missing and no lookup is running. Asked on entering Ride, on a first fix,
+    /// when a route arrives or comes from the cache, and when the app comes back to the
+    /// foreground, so a lookup that failed offline (Lyft hidden) is retried once the network is
+    /// back, without leaving Ride. A failure also gets one retry of its own after a delay.
+    /// `networkIsBack`: called because something just came over the network (a route arrived,
+    /// the app returned to the foreground). Only then does a lookup still out get retried at
+    /// once if it fails; a cache hit or a mode change says nothing about the network.
+    func resolveRideCountryIfNeeded(networkIsBack: Bool = false) {
+        guard mode == .ride, let destination else { return }
+        let dropoff = Self.countryCode(of: destination) == nil && !rideCountryAnswered ? destination.location : nil
+        // At most one pickup ask per `ridePickupMinInterval` once there's an answer: in a moving
+        // car a refresh every 200 m would otherwise run back to back.
+        let pickupDue = !ridePickupCountryAnswered
+            || ridePickupAskedTime.map { Date().timeIntervalSince($0) >= ridePickupMinInterval } ?? true
+        let pickup = pickupNeedsLookUp && pickupDue ? ridePickupLocation : nil
+        guard dropoff != nil || pickup != nil else { return }
+        guard rideCountryTask == nil else {
+            // A route arrived (or the app came back) while a lookup was still out: if that one
+            // fails, try again straight away rather than waiting for the next such moment.
+            if networkIsBack { rideCountryRetryAfterFailure = true }
+            return
+        }
+        rideCountryRetryAfterFailure = false
+        rideCountryRetryTask?.cancel()
+        rideCountryRetryTask = nil
+        if let pickup { ridePickupAskedAt = pickup; ridePickupAskedTime = Date() }
+        // Cancellation is the only thing stopping a lookup for an old destination from writing
+        // its country onto a new one: the task doesn't check which destination it was for. It
+        // relies on every change of destination (`start`, `stop`) going through
+        // `resetRideCountry()`, which cancels it. A new way to set `destination` must too.
+        // The view model is held weakly, and only between awaits.
+        rideCountryTask = Task { [weak self, lookUp = lookUpCountry] in
+            // Closed, replaced or off Ride before this even ran: ask nothing.
+            guard !Task.isCancelled else { return }
+            var failed = false
+            if let dropoff {
+                do {
+                    let code = try await lookUp(dropoff)
+                    guard !Task.isCancelled else { return }
+                    self?.rideCountryAnswered = true
+                    self?.rideCountryCode = code
+                } catch {
+                    // Cancelled (a new destination): ask nothing more for the old one.
+                    guard !Task.isCancelled else { return }
+                    failed = true
+                }
+            }
+            if let pickup {
+                do {
+                    let code = try await lookUp(pickup)
+                    guard !Task.isCancelled else { return }
+                    // An answer for a fix the rider has since moved well away from is for
+                    // somewhere they no longer are: dropped, and the newer fix asked about
+                    // (finishing rechecks what's missing).
+                    if let current = self?.ridePickupLocation,
+                       current.distance(from: pickup) <= Self.ridePickupRefreshDistance {
+                        self?.ridePickupCountryAnswered = true
+                        self?.ridePickupCountryCode = code
+                        self?.ridePickupLookedUpAt = pickup
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failed = true
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self?.finishRideCountryLookup(failed: failed)
+        }
+    }
+
+    /// Whether the pickup's country is wanted and missing or stale: only once the drop-off's
+    /// country is known to be one a country-limited provider serves (a drop-off still being
+    /// looked up is asked about first, and this is checked again when it answers).
+    private var pickupNeedsLookUp: Bool {
+        guard let destination, let fix = ridePickupLocation,
+              let code = Self.countryCode(of: destination) ?? (rideCountryAnswered ? rideCountryCode : nil),
+              RideProvider.allCases.contains(where: { $0.countries?.contains(code.uppercased()) == true })
+        else { return false }
+        guard ridePickupCountryAnswered else { return true }
+        // No place to measure from: set up front by a UI test, never refreshed.
+        guard let last = ridePickupLookedUpAt else { return false }
+        return fix.distance(from: last) > Self.ridePickupRefreshDistance
+    }
+
+    private func finishRideCountryLookup(failed: Bool) {
+        rideCountryTask = nil
+        // Whatever came in may make another lookup worth asking: the drop-off's country decides
+        // whether the pickup's matters, and a fix may have arrived or moved on meanwhile.
+        guard failed else { resolveRideCountryIfNeeded(); return }
+        if rideCountryRetryAfterFailure {
+            resolveRideCountryIfNeeded()
+        } else {
+            let delay = rideCountryRetryDelay * min(1 << min(rideCountryDelayedRetries, 3), 6)
+            rideCountryDelayedRetries += 1
+            rideCountryRetryTask = Task { [weak self, delay] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                self?.rideCountryRetryTask = nil
+                self?.resolveRideCountryIfNeeded()
+            }
+        }
+    }
+
+    #if DEBUG
+    /// UI tests (`-WaypointDebugRideDestination`): the trip's country (both ends) is known up
+    /// front, so Ride never asks the geocoder, and no route is asked for either.
+    func debugSetRideCountry(_ code: String) {
+        resetRideCountry()
+        calculatesRoutes = false
+        // `start()` already scheduled one; it goes too.
+        calcTask?.cancel()
+        isCalculating = false
+        rideCountryCode = code
+        rideCountryAnswered = true
+        ridePickupCountryCode = code
+        ridePickupCountryAnswered = true
+    }
+    #endif
+
+    /// Set while `start()` or `stop()` changes several things at once, so the mode change among
+    /// them doesn't schedule a calculation of its own (and send the map an extra, empty
+    /// `onRoutesChanged`): `start()` schedules once at the end, `stop()` not at all.
+    @ObservationIgnored private var suppressesCalculation = false
+    #if DEBUG
+    /// Off in tests (and the Ride UI tests' fixed destination) that exercise the card without
+    /// wanting a real routing request: the card then shows no route, as if none was found.
+    var calculatesRoutes = true
+    #else
+    private let calculatesRoutes = true
+    #endif
+
+    /// Stops what's queued or waiting to retry, keeping what has been answered.
+    private func cancelRideCountryLookups() {
+        rideCountryTask?.cancel()
+        rideCountryTask = nil
+        rideCountryRetryTask?.cancel()
+        rideCountryRetryTask = nil
+        rideCountryRetryAfterFailure = false
+        // A pickup lookup cut off here was never answered: the next fix may ask again.
+        ridePickupAskedAt = ridePickupLookedUpAt
+    }
+
+    private func resetRideCountry() {
+        rideCountryTask?.cancel()
+        rideCountryTask = nil
+        rideCountryRetryTask?.cancel()
+        rideCountryRetryTask = nil
+        rideCountryCode = nil
+        rideCountryAnswered = false
+        // The pickup's country is kept: it belongs to where the rider is, not to the trip, and is
+        // refreshed when they move (`pickupNeedsLookUp`). Only a lookup cut off here is redone.
+        ridePickupAskedAt = ridePickupLookedUpAt
+        rideCountryRetryAfterFailure = false
+        rideCountryDelayedRetries = 0
     }
 
     /// Ride mode routes as a drive, but as one hailed now, straight to the destination, on the
@@ -163,20 +429,58 @@ final class DirectionsViewModel {
 
     /// Internal for tests: a ride's key must not change with stops, times or avoidances.
     var routeCacheKey: RouteCacheKey? {
+        cacheKey(mode: mode, stops: routedStops,
+                 flags: routesForRide ? [] : [avoidTolls, avoidHighways, avoidFerries],
+                 departure: routedDeparture, arrival: routedArrival)
+    }
+
+    /// The key a plain drive to the destination is cached under: now, no stops, no avoidances.
+    /// That is exactly the request Ride makes, so Ride reuses such a drive rather than paying
+    /// for the same route twice. Internal for tests.
+    var plainDriveCacheKey: RouteCacheKey? {
+        cacheKey(mode: .automobile, stops: [], flags: [false, false, false], departure: nil, arrival: nil)
+    }
+
+    private func cacheKey(mode: Mode, stops: [RouteStop], flags: [Bool], departure: Date?, arrival: Date?) -> RouteCacheKey? {
         guard let destination, let origin else { return nil }
         // Three decimals of origin (~100m): a few seconds of walking is still the same trip.
         func round(_ value: Double, _ places: Double) -> Double { (value * places).rounded() / places }
         let end = destination.placemark.coordinate
         var points = [round(origin.coordinate.latitude, 1e3), round(origin.coordinate.longitude, 1e3),
                       round(end.latitude, 1e5), round(end.longitude, 1e5)]
-        for stop in routedStops { points += [round(stop.coordinate.latitude, 1e5), round(stop.coordinate.longitude, 1e5)] }
+        for stop in stops { points += [round(stop.coordinate.latitude, 1e5), round(stop.coordinate.longitude, 1e5)] }
         return RouteCacheKey(
             mode: mode,
             points: points,
-            flags: routesForRide ? [] : [avoidTolls, avoidHighways, avoidFerries],
-            times: [routedDeparture.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1,
-                    routedArrival.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1]
+            flags: flags,
+            times: [departure.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1,
+                    arrival.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1]
         )
+    }
+
+    /// Fresh routes for the trip as it stands, if any were cached: its own, or in Ride the
+    /// quickest of a plain drive's (the only one Ride shows).
+    private var cachedRoutes: (options: [RouteOption], selected: RouteOption.ID?)? {
+        func fresh(_ key: RouteCacheKey?) -> (storedAt: Date, options: [RouteOption], selected: RouteOption.ID?)? {
+            guard let key, let hit = routeCache[key], Date().timeIntervalSince(hit.storedAt) < routeCacheLifetime else { return nil }
+            return hit
+        }
+        if let hit = fresh(routeCacheKey) { return (hit.options, hit.selected) }
+        if routesForRide, let drive = fresh(plainDriveCacheKey), let quickest = Self.rideRoute(from: drive.options) {
+            return ([quickest], quickest.id)
+        }
+        return nil
+    }
+
+    /// The one drive Ride times: the quickest, whatever incident reports say (the provider's
+    /// driver picks the roads, not Kova Maps). The same choice whether the routes are fresh or a
+    /// plain drive's from the cache, whose order a reported incident may have changed.
+    static func rideRoute(from options: [RouteOption]) -> RouteOption? {
+        guard var quickest = options.min(by: { $0.travelTime < $1.travelTime }) else { return nil }
+        // As a fresh Ride request (made without reports) has it. Nothing in Ride shows the flag:
+        // its panel has no route tags, only the time and distance.
+        quickest.passesReportedIncident = false
+        return quickest
     }
 
     private func rememberRoutes() {
@@ -190,21 +494,43 @@ final class DirectionsViewModel {
     private let bicycleService = BicycleRoutesService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
+        ridePreviewID &+= 1
+        suppressesCalculation = true
         // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not one
         // that replaces the destination mid-preview (from Siri, a widget or a search).
-        if mode == .ride { mode = .automobile }
+        if let origin { ridePickupLocation = origin }
+        resetRideCountry()
+        // The destination goes in before the mode change, so the change never schedules a
+        // route to the old one.
         self.destination = destination
         self.origin = origin
+        if mode == .ride { mode = .automobile }
+        suppressesCalculation = false
         scheduleCalculation()
     }
 
     func updateOrigin(_ location: CLLocation) {
+        // Every fix, not just the first: Ride's pickup country follows the rider. A fix only asks
+        // the geocoder itself when it's the first or has moved on from the last one asked about,
+        // so fixes arriving every second while offline don't each send a request (a failure is
+        // retried on the next route, foreground or the delayed retry instead).
+        ridePickupLocation = location
+        // Only ever for the pickup: a drop-off lookup that failed waits for a route, the
+        // foreground or its delayed retry, never for the next fix (which would be every second).
+        if mode == .ride, rideCountryTask == nil, pickupNeedsLookUp,
+           ridePickupAskedAt.map({ location.distance(from: $0) > Self.ridePickupRefreshDistance }) ?? true {
+            resolveRideCountryIfNeeded()
+        }
         guard destination != nil, origin == nil else { return }
         origin = location
         scheduleCalculation()
     }
 
     func stop() {
+        ridePreviewID &+= 1
+        // Everything below is torn down here, once (see `suppressesCalculation`).
+        suppressesCalculation = true
+        defer { suppressesCalculation = false }
         calcTask?.cancel()
         trafficTask?.cancel()
         isCalculating = false
@@ -218,6 +544,9 @@ final class DirectionsViewModel {
         onRoutesChanged?([], nil)
         // A closed card doesn't stay on Ride: whatever opens next (a Siri request, a resumed
         // drive) must not be read as a ride.
+        // The countries go first, so nothing the mode change does can start a lookup for the
+        // trip being closed (it couldn't anyway: `destination` is already nil).
+        resetRideCountry()
         if mode == .ride { mode = .automobile }
     }
 
@@ -269,6 +598,7 @@ final class DirectionsViewModel {
     }
 
     private func scheduleCalculation() {
+        guard !suppressesCalculation else { return }
         calcTask?.cancel()
         trafficTask?.cancel()
         // Invalidate immediately: during the debounce an old drive must not remain
@@ -277,16 +607,21 @@ final class DirectionsViewModel {
         selectedRouteID = nil
         errorMessage = nil
         isCalculating = destination != nil && origin != nil
-        if let key = routeCacheKey, let hit = routeCache[key],
-           Date().timeIntervalSince(hit.storedAt) < routeCacheLifetime {
+        if let hit = cachedRoutes {
             routeOptions = hit.options
             selectedRouteID = hit.selected ?? hit.options.first?.id
             isCalculating = false
             onRoutesChanged?(routeOptions, selectedRoute)
             if let selectedRouteID { colorTraffic(on: selectedRouteID) }
+            // As when a route arrives: a chance to retry a country lookup that failed.
+            resolveRideCountryIfNeeded()
             return
         }
         onRoutesChanged?([], nil)
+        guard calculatesRoutes else {
+            isCalculating = false
+            return
+        }
         calcTask = Task {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
@@ -388,8 +723,9 @@ final class DirectionsViewModel {
                 )
             }
             guard !Task.isCancelled else { return }
+            // In Ride the route only times the trip; the ride rows stay offered without it.
             applyOptions(options, emptyMessage: mode == .ride
-                ? "No driving route found, so there's no ride to offer."
+                ? "Drive time unavailable"
                 : "No \(mode.label.lowercased()) route found.")
         } catch BicycleRoutingError.apiNotEnabled {
             guard !Task.isCancelled else { return }
@@ -402,7 +738,9 @@ final class DirectionsViewModel {
                 : "Couldn't calculate a \(mode.label.lowercased()) route."
         } catch {
             guard !Task.isCancelled else { return }
-            errorMessage = "Couldn't calculate a \(mode.label.lowercased()) route."
+            errorMessage = mode == .ride
+                ? "Drive time unavailable"
+                : "Couldn't calculate a \(mode.label.lowercased()) route."
         }
 
         if Task.isCancelled { return }
@@ -412,7 +750,7 @@ final class DirectionsViewModel {
     private func applyOptions(_ options: [RouteOption], emptyMessage: String) {
         // A ride takes the driver's way; only the quickest drive is drawn and timed, as in
         // Apple Maps' Ride tab, rather than alternates nobody will be choosing between.
-        let options = mode == .ride ? Array(options.prefix(1)) : options
+        let options = mode == .ride ? Self.rideRoute(from: options).map { [$0] } ?? [] : options
         guard !options.isEmpty else {
             errorMessage = emptyMessage
             return
@@ -435,5 +773,7 @@ final class DirectionsViewModel {
         onRoutesChanged?(routeOptions, routeOptions.first)
         rememberRoutes()
         if let first = routeOptions.first { colorTraffic(on: first.id) }
+        // A route came back, so the network is up: retry a country lookup that failed.
+        resolveRideCountryIfNeeded(networkIsBack: true)
     }
 }

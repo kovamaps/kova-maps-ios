@@ -13,6 +13,10 @@ struct WaypointApp: App {
     var body: some Scene {
         WindowGroup {
             MapScreen()
+                #if DEBUG
+                // `-WaypointDebugDeviceSize 375x667` lays the app out at another iPhone's size.
+                .background { if DebugDeviceSize.size != nil { DebugDeviceSizeInstaller() } }
+                #endif
                 // Google's sign-in sheet redirects back into the app through this URL scheme
                 // (see GOOGLE_IOS_URL_SCHEME in Secrets.xcconfig) rather than a completion handler.
                 .onOpenURL { url in

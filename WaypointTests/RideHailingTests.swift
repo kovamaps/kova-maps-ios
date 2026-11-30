@@ -92,19 +92,43 @@ struct RideHailingTests {
         #expect(universal.query(percentEncoded: true) == app.query(percentEncoded: true))
     }
 
-    @Test func lyftIsOfferedOnlyInTheUnitedStatesAndCanada() {
-        func providers(_ country: String?) -> [RideProvider] {
+    @Test func lyftIsOfferedOnlyWhenBothEndsAreInTheUSCanadaOrPuertoRico() throws {
+        func providers(_ country: String?, pickup: RideRequest.PickupCountry = .noFix) -> [RideProvider] {
             var place = empireState
             place.countryCode = country
-            return RideLinkBuilder.links(for: request(place)) { _ in true }.map(\.provider)
+            var ride = request(place)
+            ride.pickupCountry = pickup
+            return RideLinkBuilder.links(for: ride) { _ in true }.map(\.provider)
         }
         #expect(providers("US") == [.uber, .lyft])
         #expect(providers("ca") == [.uber, .lyft])
+        #expect(providers("PR") == [.uber, .lyft])
         #expect(providers("GB") == [.uber])
-        #expect(providers("FR") == [.uber])
-        // Unknown country: offer both rather than neither.
-        #expect(providers(nil) == [.uber, .lyft])
-        #expect(providers("") == [.uber, .lyft])
+        #expect(providers("FR") == [.uber], "Lyft's Europe rides are for North American accounts only")
+        // Both ends in the same country: no ride across any border, Canada's included.
+        #expect(providers("CA", pickup: .known("ca")) == [.uber, .lyft])
+        #expect(providers("CA", pickup: .known("US")) == [.uber])
+        #expect(providers("US", pickup: .known("CA")) == [.uber])
+        #expect(providers("US", pickup: .known("MX")) == [.uber])
+        // A pickup at sea (a ferry, a pier) is no evidence of a border: the drop-off decides.
+        #expect(providers("US", pickup: .known(nil)) == [.uber, .lyft])
+        // The pickup's country not known yet (or its lookup failed): the drop-off decides, so
+        // the row doesn't vanish under the rider's thumb, nor offline.
+        #expect(providers("US", pickup: .lookingUp) == [.uber, .lyft])
+        #expect(providers("FR", pickup: .lookingUp) == [.uber])
+        // ...but Lyft's Open waits for it, while Uber's (no country limit) and a Get don't.
+        var waiting = request()
+        waiting.pickupCountry = .lookingUp
+        let opens = RideLinkBuilder.links(for: waiting) { _ in true }
+        #expect(opens.map(\.isPending) == [false, true])
+        #expect(RideLinkBuilder.links(for: waiting) { _ in false }.map(\.isPending) == [false, false])
+        // And nothing opens from a pending row, whatever was tapped.
+        let lyft = try #require(opens.last)
+        #expect(RideLinkBuilder.linkToOpen(lyft, tappedFor: waiting, current: waiting, rows: opens) == nil)
+        // Unknown drop-off country (a dropped pin, say): Lyft waits until the card has looked it
+        // up, so a pin in Paris is never offered Lyft.
+        #expect(providers(nil) == [.uber])
+        #expect(providers("") == [.uber])
     }
 
     // MARK: Escaping and text
@@ -241,18 +265,22 @@ struct RideHailingTests {
     @Test func refusedAppLinkFallsBackToTheUniversalLink() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        var appOnly: [Bool] = []
+        let result = await RideLinkBuilder.open(link) { url, onlyInApp in
             opened.append(url)
+            appOnly.append(onlyInApp)
             return url.scheme == "https"
         }
         #expect(opened == [link.url, link.fallbackURL])
+        // The universal link carries the trip, so it may only open the app, never Safari.
+        #expect(appOnly == [false, true])
         #expect(result == link.fallbackURL)
     }
 
     @Test func openedAppLinkDoesNotAlsoOpenTheFallback() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        let result = await RideLinkBuilder.open(link) { url, _ in
             opened.append(url)
             return true
         }
@@ -263,7 +291,7 @@ struct RideHailingTests {
     @Test func twoFailedOpensReportFailure() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        let result = await RideLinkBuilder.open(link) { url, _ in
             opened.append(url)
             return false
         }
@@ -276,7 +304,7 @@ struct RideHailingTests {
     @Test func appStoreRowThatFailsHasNothingElseToTry() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in false }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        let result = await RideLinkBuilder.open(link) { url, _ in
             opened.append(url)
             return false
         }
@@ -284,7 +312,134 @@ struct RideHailingTests {
         #expect(result == nil)
     }
 
+    // MARK: Trips and Try Again
+
+    @Test func theTripIgnoresTheCountryThatArrivesLater() {
+        var unknown = empireState
+        unknown.countryCode = nil
+        #expect(request(unknown) != request())
+        #expect(request(unknown).trip == request().trip, "A country arriving from its lookup is the same ride")
+        let elsewhere = RidePlace(latitude: 40.70, longitude: -74.01, name: "Empire State Building")
+        #expect(request(elsewhere).trip != request().trip)
+    }
+
+    @Test func aTapOpensTheRowAsItIsNowForTheSameTrip() throws {
+        let trip = request()
+        let rows = RideLinkBuilder.links(for: trip) { _ in true }
+        let uber = try #require(rows.first)
+        #expect(RideLinkBuilder.linkToOpen(uber, tappedFor: trip, current: trip, rows: rows) == uber)
+
+        // The country arriving meanwhile doesn't make it another trip.
+        var later = trip
+        later.dropoff.countryCode = "US"
+        var earlier = trip
+        earlier.dropoff.countryCode = nil
+        #expect(RideLinkBuilder.linkToOpen(uber, tappedFor: earlier, current: later, rows: rows) == uber)
+    }
+
+    @Test func aTryAgainForAReplacedTripOrAfterLeavingRideOpensNothing() throws {
+        let trip = request()
+        let elsewhere = request(RidePlace(latitude: 40.70, longitude: -74.01, name: "Battery Park", countryCode: "US"))
+        // Get rows: the App Store link is the same whatever the trip, so the trip is compared,
+        // not the link.
+        let getA = try #require(RideLinkBuilder.links(for: trip) { _ in false }.first)
+        let rowsB = RideLinkBuilder.links(for: elsewhere) { _ in false }
+        #expect(getA == rowsB.first)
+        #expect(RideLinkBuilder.linkToOpen(getA, tappedFor: trip, current: elsewhere, rows: rowsB) == nil)
+
+        let openA = try #require(RideLinkBuilder.links(for: trip) { _ in true }.first)
+        let openRowsB = RideLinkBuilder.links(for: elsewhere) { _ in true }
+        #expect(RideLinkBuilder.linkToOpen(openA, tappedFor: trip, current: elsewhere, rows: openRowsB) == nil)
+        // Ride left: the card passes no current trip.
+        #expect(RideLinkBuilder.linkToOpen(openA, tappedFor: trip, current: nil, rows: []) == nil)
+    }
+
+    @Test func aGetTapNeverHandsOverTheTripEvenIfTheAppIsNowInstalled() throws {
+        let trip = request()
+        let get = try #require(RideLinkBuilder.links(for: trip) { _ in false }.first)
+        let nowInstalled = RideLinkBuilder.links(for: trip) { _ in true }
+        // The row now reads Open and waits for a tap on that: Get promises to send no trip.
+        #expect(RideLinkBuilder.linkToOpen(get, tappedFor: trip, current: trip, rows: nowInstalled) == nil)
+    }
+
+    @Test func anOpenWhoseAppWasRemovedOpensTheAppStore() throws {
+        let trip = request()
+        let open = try #require(RideLinkBuilder.links(for: trip) { _ in true }.first)
+        let nowMissing = RideLinkBuilder.links(for: trip) { _ in false }
+        let link = try #require(RideLinkBuilder.linkToOpen(open, tappedFor: trip, current: trip, rows: nowMissing))
+        #expect(!link.opensApp)
+        #expect(link.url == RideProvider.uber.appStoreURL)
+    }
+
+    @Test func noFallbackOnceTheTripWasReplacedWhileTheFirstLinkWasHandled() async throws {
+        let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
+        var stillCurrent = true
+        var opened: [URL] = []
+        let result = await RideLinkBuilder.open(link, while: { stillCurrent }) { url, _ in
+            opened.append(url)
+            // Siri replaces the destination while iOS is handling the app link, which then fails.
+            await Task.yield()
+            stillCurrent = false
+            return false
+        }
+        #expect(opened == [link.url], "The old trip's universal link is not tried")
+        #expect(result == nil)
+    }
+
+    @Test func anAttemptWhosePreviewHasMovedOnOpensNothing() async throws {
+        let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
+        var opened: [URL] = []
+        let result = await RideLinkBuilder.open(link, while: { false }) { url, _ in
+            opened.append(url)
+            return true
+        }
+        #expect(opened.isEmpty, "Not even the app link opens for a preview that has moved on")
+        #expect(result == nil)
+    }
+
+    @Test func thePreviewMovesOnWithEveryTripButNotWithItsCountry() async throws {
+        let directions = makeDirections()
+        directions.lookUpCountry = { _ in "US" }
+        let empire = place("Empire State Building", 40.748817, -73.985428)
+        directions.start(destination: empire, from: nil)
+        directions.mode = .ride
+        let first = directions.ridePreviewID
+        let firstTrip = try #require(directions.rideRequest).trip
+
+        // The country arriving from its lookup is the same preview.
+        await waitUntil { directions.rideCountryCode != nil }
+        #expect(directions.ridePreviewID == first)
+
+        // A, then B, then A again: the same trip, but not the same preview, so an attempt from
+        // the first one can't come back to life.
+        directions.start(destination: place("Battery Park", 40.70, -74.01), from: nil)
+        directions.start(destination: empire, from: nil)
+        directions.mode = .ride
+        #expect(try #require(directions.rideRequest).trip == firstTrip)
+        #expect(directions.ridePreviewID != first)
+
+        // Leaving Ride and coming back is a new preview too, and so is closing the card.
+        let second = directions.ridePreviewID
+        directions.mode = .automobile
+        directions.mode = .ride
+        #expect(directions.ridePreviewID != second)
+        let third = directions.ridePreviewID
+        directions.stop()
+        #expect(directions.ridePreviewID != third)
+    }
+
     // MARK: Mode
+
+    /// A card whose country lookups go nowhere: tests that enter Ride without caring about the
+    /// country make no real geocoding requests.
+    private func makeDirections() -> DirectionsViewModel {
+        let directions = DirectionsViewModel()
+        directions.lookUpCountry = { _ in nil }
+        // Nor routing requests: a test with a fix and a destination would otherwise ask for one.
+        directions.calculatesRoutes = false
+        directions.ridePickupMinInterval = 0
+        return directions
+    }
 
     private func place(_ name: String, _ latitude: Double, _ longitude: Double) -> MKMapItem {
         let item = MKMapItem(location: CLLocation(latitude: latitude, longitude: longitude), address: nil)
@@ -311,7 +466,7 @@ struct RideHailingTests {
     }
 
     @Test func aNewTripWithTheCardClosedOpensOnDriveNotRide() {
-        let directions = DirectionsViewModel()
+        let directions = makeDirections()
         directions.mode = .ride
         directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
         #expect(directions.mode == .automobile)
@@ -319,7 +474,7 @@ struct RideHailingTests {
     }
 
     @Test func replacingTheDestinationWithTheCardOpenLeavesRide() {
-        let directions = DirectionsViewModel()
+        let directions = makeDirections()
         directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
         directions.mode = .ride
         #expect(directions.rideRequest?.dropoff.latitude == 40.75)
@@ -336,12 +491,56 @@ struct RideHailingTests {
     }
 
     @Test func closingTheCardLeavesRide() {
-        let directions = DirectionsViewModel()
+        let directions = makeDirections()
         directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
         directions.mode = .ride
         directions.stop()
         #expect(directions.mode == .automobile)
         #expect(!directions.isActive)
+    }
+
+    /// Waits for the country lookup the card started (by entering Ride, say) to finish.
+    private func settle(_ directions: DirectionsViewModel) async {
+        await waitUntil { !directions.isLookingUpRideCountry }
+    }
+
+    /// Waits until `condition` holds, failing the test after two seconds rather than hanging.
+    private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("Timed out waiting", sourceLocation: sourceLocation)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test func aDroppedPinGetsLyftOnlyOnceItsCountryIsKnownToBeUSOrCanada() async throws {
+        for (country, expected) in [("FR", [RideProvider.uber]), ("US", [.uber, .lyft])] {
+            let directions = DirectionsViewModel()
+            var looked: [CLLocation] = []
+            directions.lookUpCountry = { location in
+                looked.append(location)
+                return country
+            }
+            directions.start(destination: place("Dropped Pin", 48.8584, 2.2945), from: nil)
+            let before = try #require(directions.rideRequest)
+            #expect(RideLinkBuilder.links(for: before) { _ in false }.map(\.provider) == [.uber])
+            #expect(looked.isEmpty, "Nothing is looked up until Ride is picked")
+
+            directions.mode = .ride
+            await settle(directions)
+            #expect(looked.count == 1)
+            let after = try #require(directions.rideRequest)
+            #expect(after.dropoff.countryCode == country)
+            #expect(RideLinkBuilder.links(for: after) { _ in false }.map(\.provider) == expected)
+
+            // A new destination forgets the old one's country.
+            directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+            #expect(directions.rideCountryCode == nil)
+            directions.stop()
+        }
     }
 
     @Test func rideRequestPicksUpHereAndDropsOffAtTheDestination() throws {
@@ -358,7 +557,7 @@ struct RideHailingTests {
     }
 
     @Test func switchingToRideKeepsTheStopsForDrive() {
-        let directions = DirectionsViewModel()
+        let directions = makeDirections()
         directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
         directions.addStop(place("Coffee", 40.74, -73.99))
         directions.addStop(place("Pharmacy", 40.73, -73.99))
@@ -374,7 +573,7 @@ struct RideHailingTests {
     }
 
     @Test func rideRouteCacheKeyIgnoresStopsTimesAndAvoidances() throws {
-        let directions = DirectionsViewModel()
+        let directions = makeDirections()
         let here = CLLocation(latitude: 40.70, longitude: -74.00)
         directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: here)
         directions.mode = .ride
@@ -390,6 +589,382 @@ struct RideHailingTests {
         let drive = try #require(directions.routeCacheKey)
         directions.avoidFerries = false
         #expect(directions.routeCacheKey != drive)
+        directions.stop()
+    }
+
+    @Test func rideReusesACachedPlainDriveInsteadOfAskingAgain() throws {
+        let directions = makeDirections()
+        let here = CLLocation(latitude: 40.70, longitude: -74.00)
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: here)
+        directions.mode = .automobile
+        let plainDrive = try #require(directions.routeCacheKey)
+
+        // Ride makes exactly the request a plain drive does, whatever the card's own settings.
+        directions.addStop(place("Coffee", 40.74, -73.99))
+        directions.avoidTolls = true
+        directions.mode = .ride
+        #expect(directions.plainDriveCacheKey == plainDrive)
+        #expect(directions.routeCacheKey != plainDrive)
+        directions.stop()
+    }
+
+    @Test func rideTimesTheQuickestDriveWhateverIncidentReportsDid() throws {
+        func drive(_ minutes: Double, incident: Bool) -> RouteOption {
+            var option = RouteOption(coordinates: [], travelTime: minutes * 60, distanceMeters: 1000,
+                                     summary: "\(minutes)", transitSteps: [])
+            option.passesReportedIncident = incident
+            return option
+        }
+        // A cached plain drive, reordered by a reported incident: the clean detour comes first.
+        let cached = [drive(18, incident: false), drive(12, incident: true), drive(15, incident: false)]
+        let picked = try #require(DirectionsViewModel.rideRoute(from: cached))
+        #expect(picked.travelTime == 12 * 60, "The quickest, as a fresh Ride request (no reports) gets")
+        #expect(!picked.passesReportedIncident)
+        #expect(DirectionsViewModel.rideRoute(from: []) == nil)
+    }
+
+    @Test func aLookupThatFailsWhileARouteArrivesIsRetriedAtOnce() async throws {
+        let directions = makeDirections()
+        var asked = 0
+        var release: CheckedContinuation<Void, Never>?
+        directions.lookUpCountry = { _ in
+            asked += 1
+            if asked == 1 {
+                // Held until a route has arrived, then fails.
+                await withCheckedContinuation { release = $0 }
+                throw URLError(.notConnectedToInternet)
+            }
+            return "US"
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        await waitUntil { release != nil }
+        // A live route arriving while the lookup is out queues an immediate retry.
+        directions.resolveRideCountryIfNeeded(networkIsBack: true)
+        release?.resume()
+        await waitUntil { directions.rideCountryCode != nil }
+        #expect(asked == 2)
+        #expect(directions.rideCountryCode == "US")
+        directions.stop()
+    }
+
+    @Test func aFailedCountryLookupIsRetriedWithoutLeavingRide() async throws {
+        let directions = makeDirections()
+        var asked = 0
+        directions.lookUpCountry = { _ in
+            asked += 1
+            if asked == 1 { throw URLError(.notConnectedToInternet) }
+            return "US"
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        await settle(directions)
+        #expect(asked == 1)
+        #expect(directions.rideCountryCode == nil, "Offline: Lyft stays hidden")
+
+        // Back in the foreground (or a route arrived): asked again, still on Ride.
+        directions.resolveRideCountryIfNeeded()
+        await settle(directions)
+        #expect(asked == 2)
+        #expect(directions.rideCountryCode == "US")
+        #expect(directions.mode == .ride)
+
+        // Known now, so not asked a third time; and never outside Ride.
+        directions.resolveRideCountryIfNeeded()
+        directions.mode = .automobile
+        directions.start(destination: place("Dropped Pin", 40.70, -74.01), from: nil)
+        directions.resolveRideCountryIfNeeded()
+        #expect(!directions.isLookingUpRideCountry, "No lookup was started")
+        #expect(asked == 2)
+        directions.stop()
+    }
+
+    @Test func aFailedLookupKeepsBeingRetriedWithBackoffWhileOnRide() async throws {
+        let directions = makeDirections()
+        directions.rideCountryRetryDelay = .milliseconds(10)
+        var asked = 0
+        directions.lookUpCountry = { _ in
+            asked += 1
+            throw URLError(.notConnectedToInternet)
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        // The first attempt, then retries 10, 20, 40 ms apart: a disabled row is never left
+        // with nothing checking.
+        await waitUntil { asked >= 4 }
+        // Leaving Ride stops them.
+        directions.mode = .automobile
+        let after = asked
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(asked == after)
+        directions.stop()
+    }
+
+    @Test func thePickupsCountryIsLookedUpOnceThereIsAFix() async throws {
+        let directions = makeDirections()
+        var looked: [CLLocationCoordinate2D] = []
+        directions.lookUpCountry = { location in
+            looked.append(location.coordinate)
+            return location.coordinate.latitude > 32.6 ? "US" : "MX"
+        }
+        // From Tijuana to a pin in San Diego.
+        directions.start(destination: place("Dropped Pin", 32.72, -117.16), from: nil)
+        directions.mode = .ride
+        await settle(directions)
+        #expect(looked.count == 1, "No fix yet: only the drop-off")
+        #expect(try #require(directions.rideRequest).pickupCountry == .noFix)
+        #expect(RideLinkBuilder.links(for: try #require(directions.rideRequest)) { _ in false }.map(\.provider) == [.uber, .lyft])
+
+        directions.updateOrigin(CLLocation(latitude: 32.52, longitude: -117.03))
+        #expect(try #require(directions.rideRequest).pickupCountry == .lookingUp)
+        await settle(directions)
+        #expect(looked.count == 2)
+        let ride = try #require(directions.rideRequest)
+        #expect(ride.pickupCountry == .known("MX"))
+        #expect(RideLinkBuilder.links(for: ride) { _ in false }.map(\.provider) == [.uber])
+        directions.stop()
+    }
+
+    @Test func aFirstFixDuringTheDropOffLookupStillGetsItsCountry() async throws {
+        let directions = makeDirections()
+        var looked: [CLLocationCoordinate2D] = []
+        var release: CheckedContinuation<Void, Never>?
+        directions.lookUpCountry = { location in
+            looked.append(location.coordinate)
+            if looked.count == 1 { await withCheckedContinuation { release = $0 } }
+            return "US"
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        await waitUntil { release != nil }
+        // The first fix lands while the drop-off is still being looked up.
+        directions.updateOrigin(CLLocation(latitude: 40.70, longitude: -74.00))
+        release?.resume()
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+        #expect(looked.count == 2)
+        directions.stop()
+    }
+
+    @Test func thePickupsCountryFollowsTheRiderButNotEveryFix() async throws {
+        let directions = makeDirections()
+        var looked: [CLLocationCoordinate2D] = []
+        directions.lookUpCountry = { location in
+            looked.append(location.coordinate)
+            return location.coordinate.latitude > 32.6 ? "US" : "MX"
+        }
+        let sanDiego = CLLocation(latitude: 32.72, longitude: -117.16)
+        directions.start(destination: place("Dropped Pin", 32.75, -117.15), from: sanDiego)
+        directions.mode = .ride
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+        #expect(looked.count == 2)
+
+        // Fixes a few dozen metres on don't ask again.
+        directions.updateOrigin(CLLocation(latitude: 32.7205, longitude: -117.1605))
+        directions.updateOrigin(CLLocation(latitude: 32.7210, longitude: -117.1600))
+        #expect(!directions.isLookingUpRideCountry)
+        #expect(looked.count == 2)
+
+        // Across the border, the pickup is asked about again: no Lyft.
+        directions.updateOrigin(CLLocation(latitude: 32.52, longitude: -117.03))
+        await settle(directions)
+        let ride = try #require(directions.rideRequest)
+        #expect(ride.pickupCountry == .known("MX"))
+        #expect(RideLinkBuilder.links(for: ride) { _ in false }.map(\.provider) == [.uber])
+        #expect(looked.count == 3)
+        directions.stop()
+    }
+
+    @Test func aDropOffNoLimitedProviderServesNeverSendsThePickup() async throws {
+        let directions = makeDirections()
+        var looked: [CLLocationCoordinate2D] = []
+        directions.lookUpCountry = { location in
+            looked.append(location.coordinate)
+            return "FR"
+        }
+        directions.start(destination: place("Dropped Pin", 48.8584, 2.2945),
+                         from: CLLocation(latitude: 48.85, longitude: 2.35))
+        directions.mode = .ride
+        await settle(directions)
+        #expect(looked.count == 1, "Only the drop-off: in France the pickup's country can't change anything")
+        #expect(looked.first?.latitude == 48.8584)
+        directions.stop()
+    }
+
+    @Test func aLookupForAReplacedDestinationWritesNothing() async throws {
+        let directions = makeDirections()
+        var release: CheckedContinuation<Void, Never>?
+        directions.lookUpCountry = { location in
+            // Each answer is decided by the place asked about, not by order: Paris is held.
+            guard location.coordinate.latitude > 45 else { return "US" }
+            await withCheckedContinuation { release = $0 }
+            return "FR"
+        }
+        directions.start(destination: place("Dropped Pin", 48.85, 2.29), from: nil)
+        directions.mode = .ride
+        await waitUntil { release != nil }
+        // Siri replaces the destination while the Paris lookup is out; the new one answers first.
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        await waitUntil { directions.rideCountryCode == "US" && !directions.isLookingUpRideCountry }
+        // Only now does Paris answer.
+        release?.resume()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(directions.rideCountryCode == "US", "The old pin's FR never lands on the new one")
+        directions.stop()
+    }
+
+    @Test func aPendingDelayedRetryGoesWithTheTrip() async throws {
+        let directions = makeDirections()
+        directions.rideCountryRetryDelay = .milliseconds(30)
+        var asked = 0
+        directions.lookUpCountry = { _ in
+            asked += 1
+            throw URLError(.notConnectedToInternet)
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        await settle(directions)
+        #expect(asked == 1)
+        directions.stop()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(asked == 1, "Closing the card cancelled the retry")
+    }
+
+    @Test func onlyTheEndThatFailedIsAskedAgain() async throws {
+        let directions = makeDirections()
+        var asked: [Double] = []
+        var pickupFails = true
+        directions.lookUpCountry = { location in
+            asked.append(location.coordinate.latitude)
+            if location.coordinate.latitude < 40.72, pickupFails { throw URLError(.notConnectedToInternet) }
+            return "US"
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98),
+                         from: CLLocation(latitude: 40.70, longitude: -74.00))
+        directions.mode = .ride
+        await settle(directions)
+        #expect(asked == [40.75, 40.70])
+        #expect(directions.rideCountryCode == "US")
+
+        pickupFails = false
+        directions.resolveRideCountryIfNeeded()
+        await settle(directions)
+        #expect(asked == [40.75, 40.70, 40.70], "Only the pickup, which failed")
+        #expect(directions.rideRequest?.pickupCountry == .known("US"))
+        directions.stop()
+    }
+
+    @Test func thePickupsCountryCarriesOverToTheNextTripNearby() async throws {
+        let directions = makeDirections()
+        var asked: [Double] = []
+        directions.lookUpCountry = { location in
+            asked.append(location.coordinate.latitude)
+            return "US"
+        }
+        let here = CLLocation(latitude: 40.70, longitude: -74.00)
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: here)
+        directions.mode = .ride
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+        #expect(asked == [40.75, 40.70])
+
+        // Another trip from the same spot: only the new drop-off is asked about.
+        directions.start(destination: place("Dropped Pin", 40.78, -73.96), from: here)
+        directions.mode = .ride
+        await settle(directions)
+        #expect(asked == [40.75, 40.70, 40.78])
+        #expect(directions.rideRequest?.pickupCountry == .known("US"))
+        directions.stop()
+    }
+
+    @Test func anAnswerForAFixTheRiderHasLeftIsDropped() async throws {
+        let directions = makeDirections()
+        var asked: [Double] = []
+        var release: CheckedContinuation<Void, Never>?
+        directions.lookUpCountry = { location in
+            asked.append(location.coordinate.latitude)
+            // The San Diego fix's answer is held; the drop-off and Tijuana answer at once.
+            if location.coordinate.latitude == 32.72 { await withCheckedContinuation { release = $0 } }
+            return location.coordinate.latitude > 32.6 ? "US" : "MX"
+        }
+        directions.start(destination: place("Dropped Pin", 32.75, -117.15),
+                         from: CLLocation(latitude: 32.72, longitude: -117.16))
+        directions.mode = .ride
+        await waitUntil { release != nil }
+        // Over the border before San Diego's answer comes back.
+        directions.updateOrigin(CLLocation(latitude: 32.52, longitude: -117.03))
+        #expect(directions.rideRequest?.pickupCountry == .lookingUp)
+        release?.resume()
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("MX") }
+        #expect(asked == [32.75, 32.72, 32.52], "San Diego's US was dropped; Tijuana asked")
+        directions.stop()
+    }
+
+    @Test func aMovedRiderWaitsForTheirNewCountryBeforeOpen() async throws {
+        let directions = makeDirections()
+        var offline = false
+        directions.lookUpCountry = { _ in
+            if offline { throw URLError(.notConnectedToInternet) }
+            return "US"
+        }
+        let here = CLLocation(latitude: 40.70, longitude: -74.00)
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: here)
+        directions.mode = .ride
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+
+        // A kilometre on, and the refresh fails: the old answer no longer counts.
+        offline = true
+        directions.updateOrigin(CLLocation(latitude: 40.709, longitude: -74.00))
+        await settle(directions)
+        let ride = try #require(directions.rideRequest)
+        #expect(ride.pickupCountry == .lookingUp)
+        #expect(RideLinkBuilder.links(for: ride) { _ in true }.map(\.isPending) == [false, true])
+        directions.stop()
+    }
+
+    @Test func aFailedDropOffLookupIsNotResentOnEveryFix() async throws {
+        let directions = makeDirections()
+        var asked = 0
+        directions.lookUpCountry = { _ in
+            asked += 1
+            throw URLError(.notConnectedToInternet)
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        await settle(directions)
+        #expect(asked == 1)
+        // A fix a second, for a while: none of them asks about the drop-off again.
+        for step in 0..<10 {
+            directions.updateOrigin(CLLocation(latitude: 40.70 + Double(step) * 0.01, longitude: -74.00))
+        }
+        #expect(!directions.isLookingUpRideCountry)
+        #expect(asked == 1)
+        directions.stop()
+    }
+
+    @Test func aDestinationWithNoCountryIsAskedAboutOnlyOnce() async throws {
+        let directions = makeDirections()
+        var asked = 0
+        directions.lookUpCountry = { _ in
+            asked += 1
+            return nil  // A pin in the sea: definitely no country.
+        }
+        directions.start(destination: place("Dropped Pin", 30.0, -40.0), from: nil)
+        directions.mode = .ride
+        await settle(directions)
+        #expect(asked == 1)
+
+        // Routes arriving and returns to the app don't ask again.
+        directions.resolveRideCountryIfNeeded()
+        directions.resolveRideCountryIfNeeded()
+        #expect(!directions.isLookingUpRideCountry, "No lookup was started")
+        #expect(asked == 1)
+        #expect(directions.rideCountryCode == nil)
+
+        // A new destination is asked about afresh.
+        directions.start(destination: place("Dropped Pin", 31.0, -41.0), from: nil)
+        directions.mode = .ride
+        await settle(directions)
+        #expect(asked == 2)
         directions.stop()
     }
 

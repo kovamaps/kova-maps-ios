@@ -4,15 +4,37 @@ import SwiftUI
 struct DirectionsCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// Watched so the Ride rows are checked again on returning to the app, in case Uber or Lyft
-    /// was installed or removed meanwhile.
-    @Environment(\.scenePhase) private var scenePhase
     /// Which ride apps are installed, asked of `canOpenURL` on appearing and on each return to
     /// the foreground rather than on every redraw.
     @State private var installedRideApps: Set<RideProvider> = []
     /// The ride row that didn't open (app link and its universal link, or the App Store page),
-    /// for the Try Again alert.
-    @State private var failedRide: RideLink?
+    /// for the Try Again alert, with the trip it was tapped for.
+    @State private var failedRide: FailedRide?
+    /// Whether the Try Again alert is up. Kept apart from `failedRide`, which the alert's own
+    /// dismissal (tapping Try Again) must not clear: a second failure sets it again while the
+    /// first alert is still going away, and the alert has to come back for it.
+    @State private var showsFailedRide = false
+    /// A row's link is being handed to iOS: a second tap meanwhile is ignored rather than
+    /// opening twice (and failing twice into two alerts).
+    @State private var isOpeningRide = false
+    /// Counts ride attempts, so a failure only presents its alert while it's still the latest.
+    @State private var rideAttempt = 0
+    #if DEBUG
+    /// UI tests only (`-WaypointRideInstalled`): the scheme of every link a ride row handed to
+    /// iOS, in order, exposed as the ride rows' accessibility value so a test can see what a tap
+    /// or a Try Again really did. Never set otherwise, so VoiceOver never reads it.
+    @State private var rideAttemptLog: [String] = []
+    private static let logsRideAttempts = UserDefaults.standard.string(forKey: "WaypointRideInstalled") != nil
+    #endif
+
+    private struct FailedRide {
+        /// One per failed attempt, so a delayed presentation shows only its own failure.
+        let id = UUID()
+        let link: RideLink
+        let trip: RideRequest
+        /// `DirectionsViewModel.ridePreviewID` when the row was drawn.
+        let preview: Int
+    }
     @Bindable var viewModel: DirectionsViewModel
     /// Read (not written) so the card knows whether it's been pulled to full height: at rest it
     /// pages through routes one at a time, expanded it lists them all, like Apple Maps.
@@ -83,17 +105,33 @@ struct DirectionsCard: View {
         .onChange(of: dynamicTypeSize, initial: true) { _, size in
             if size.isAccessibilitySize { detent = .large }
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { refreshInstalledRideApps() }
+        // Which ride apps are installed is asked on appearing and on every return to the app
+        // (one may have been installed from a Get row meanwhile). The app-wide notification,
+        // rather than `scenePhase`, which sheet content doesn't reliably see change.
+        .onAppear { refreshInstalledRideApps() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshInstalledRideApps()
+            // A country lookup that failed offline is retried once the phone is back.
+            viewModel.resolveRideCountryIfNeeded(networkIsBack: true)
+        }
+        // A Try Again is for the trip it failed on: a new destination or leaving Ride drops it.
+        // The drop-off's country arriving from its lookup isn't a new trip.
+        .onChange(of: viewModel.rideRequest?.trip) { failedRide = nil }
+        .onChange(of: viewModel.mode) { failedRide = nil }
+        // So is a row that has changed under it: a failed Get whose app has since been installed
+        // now reads Open, and its Try Again would do nothing (Get never sends the trip).
+        .onChange(of: rideLinks) { _, rows in
+            if let failed = failedRide, !rows.contains(failed.link) { failedRide = nil }
         }
         .alert(
-            "Couldn't open \(failedRide?.provider.name ?? "the ride app")",
-            isPresented: Binding(get: { failedRide != nil }, set: { if !$0 { failedRide = nil } }),
+            "Couldn't open \(failedRide?.link.provider.name ?? "the ride app")",
+            isPresented: Binding(get: { showsFailedRide && failedRide != nil }, set: { showsFailedRide = $0 }),
             presenting: failedRide
-        ) { link in
-            Button("Try Again") { openRide(link) }
-            Button("Cancel", role: .cancel) { }
-        } message: { link in
+        ) { failed in
+            Button("Try Again") { openRide(failed.link, for: failed.trip, preview: failed.preview, fromAlert: true) }
+            Button("Cancel", role: .cancel) { failedRide = nil }
+        } message: { failed in
+            let link = failed.link
             Text(link.opensApp
                  ? "The \(link.provider.name) app didn't open. Try again, or open \(link.provider.name) yourself."
                  : "The App Store didn't open. Check your connection and try again.")
@@ -482,6 +520,16 @@ struct DirectionsCard: View {
     private var rideList: some View {
         let links = rideLinks
         return VStack(alignment: .leading, spacing: 8) {
+            // The rows sit above the endpoints, so the drop-off is named here, where it's
+            // visible at the resting height before the rider picks an app. (The Mapbox edition
+            // has no such line on purpose: its Ride panel sits under the trip row, which names
+            // the drop-off already.)
+            Text("To \(viewModel.destinationTitle)")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .accessibilityIdentifier("rideDestination")
             Group {
                 if viewModel.isCalculating {
                     HStack(spacing: 6) {
@@ -492,7 +540,8 @@ struct DirectionsCard: View {
                     Text("\(route.shortDuration) by car · \(route.formattedDistance)")
                 } else {
                     // The ride rows don't depend on the route, so they stay offered without it.
-                    Text(viewModel.errorMessage ?? "Drive time unavailable")
+                    // With no fix yet, that's what the drive is waiting for, not a failure.
+                    Text(viewModel.originCoordinate == nil ? "Finding your location…" : "Drive time unavailable")
                 }
             }
             .font(.subheadline.weight(.medium))
@@ -525,6 +574,9 @@ struct DirectionsCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rideList")
+        #if DEBUG
+        .accessibilityValue(rideAttemptLog.joined(separator: ","))
+        #endif
     }
 
     private var rideLinks: [RideLink] {
@@ -533,23 +585,88 @@ struct DirectionsCard: View {
     }
 
     private func refreshInstalledRideApps() {
+        #if DEBUG
+        // UI tests stand in for installed apps (`-WaypointRideInstalled uber,lyft`); a simulator
+        // has neither, so their Open rows fail and show Try Again.
+        if let stand = UserDefaults.standard.string(forKey: "WaypointRideInstalled") {
+            installedRideApps = Set(stand.split(separator: ",").compactMap { RideProvider(rawValue: String($0)) })
+            return
+        }
+        #endif
         installedRideApps = RideLinkBuilder.installedProviders { UIApplication.shared.canOpenURL($0) }
     }
 
     /// Opens the row's app (or its App Store page), and says so with a Try Again if it didn't.
-    private func openRide(_ link: RideLink) {
+    /// Every attempt is bound to the trip it was tapped for: nothing opens, falls back or reports
+    /// a failure once Ride has moved on to another trip (`RideLinkBuilder.linkToOpen`).
+    private func openRide(_ tapped: RideLink, for trip: RideRequest, preview: Int, fromAlert: Bool = false) {
+        guard !isOpeningRide else { return }
+        failedRide = nil
+        // Asked again at the tap, so the row reflects an app installed or removed since.
+        refreshInstalledRideApps()
+        guard let link = RideLinkBuilder.linkToOpen(
+            tapped, tappedFor: trip,
+            current: isCurrentRide(trip, preview: preview) ? currentRideRequest : nil,
+            rows: rideLinks) else { return }
+        isOpeningRide = true
+        rideAttempt &+= 1
+        let attempt = rideAttempt
         Task {
-            if await RideLinkBuilder.open(link, using: { await UIApplication.shared.open($0) }) == nil {
-                Haptics.warning()
-                failedRide = link
+            // Checked again before each link and before reporting a failure: the preview can
+            // move on while iOS handles a link, and the provider's row can go (its pickup's
+            // country arriving, say).
+            let opened = await RideLinkBuilder.open(link, while: { isStillOffered(link, for: trip, preview: preview, ignoringPending: true) }) { url, appOnly in
+                #if DEBUG
+                if Self.logsRideAttempts { rideAttemptLog.append(url.scheme ?? "?") }
+                #endif
+                return await UIApplication.shared.open(url, options: appOnly ? [.universalLinksOnly: true] : [:])
+            }
+            isOpeningRide = false
+            // Reported only while the card still shows this exact row: a Get that became Open
+            // meanwhile would offer a Try Again that does nothing.
+            guard opened == nil, rideAttempt == attempt, isStillOffered(link, for: trip, preview: preview) else { return }
+            Haptics.warning()
+            let failure = FailedRide(link: link, trip: trip, preview: preview)
+            failedRide = failure
+            showsFailedRide = false
+            // A Try Again's own alert may still be going away: asking for the next one before it
+            // has, SwiftUI can drop the presentation.
+            if fromAlert { try? await Task.sleep(for: .milliseconds(350)) }
+            // Still this attempt's failure, for a row still on screen as it was.
+            if rideAttempt == attempt, failedRide?.id == failure.id, isStillOffered(link, for: trip, preview: preview) {
+                showsFailedRide = true
             }
         }
     }
 
+    /// The trip the ride rows are for, while the card is on Ride.
+    private var currentRideRequest: RideRequest? {
+        viewModel.mode == .ride ? viewModel.rideRequest : nil
+    }
+
+    /// Whether the card still shows `link`, exactly as it was (not a Get turned Open, nor an
+    /// Open now waiting on the pickup's country), in the preview its row was drawn in.
+    /// `ignoringPending`: for the fallback link mid-open, a row that only went pending (the
+    /// rider moved) still counts; the alert wants the row exactly as it was.
+    private func isStillOffered(_ link: RideLink, for trip: RideRequest, preview: Int,
+                                ignoringPending: Bool = false) -> Bool {
+        guard isCurrentRide(trip, preview: preview) else { return false }
+        guard ignoringPending else { return rideLinks.contains(link) }
+        return rideLinks.contains { $0.provider == link.provider && $0.url == link.url && $0.opensApp == link.opensApp }
+    }
+
+    /// Whether the card still shows the preview a row was drawn in (`preview`), for `trip`.
+    private func isCurrentRide(_ trip: RideRequest, preview: Int) -> Bool {
+        viewModel.ridePreviewID == preview && currentRideRequest?.trip == trip.trip
+    }
+
     private func rideRow(_ link: RideLink) -> some View {
-        Button {
+        // Captured as the row is drawn, so a tap acts on the preview the rider was looking at.
+        let trip = currentRideRequest
+        let preview = viewModel.ridePreviewID
+        return Button {
             Haptics.tap()
-            openRide(link)
+            if let trip { openRide(link, for: trip, preview: preview) }
         } label: {
             HStack(spacing: 12) {
                 Text(String(link.provider.name.prefix(1)))
@@ -562,7 +679,8 @@ struct DirectionsCard: View {
                     Text(link.provider.name)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(link.opensApp ? "Pickup at your location" : "Not installed · Get \(link.provider.name)")
+                    Text(link.isPending ? "Checking where you are…"
+                         : link.opensApp ? "Pickup at your location" : "Not installed")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -582,10 +700,14 @@ struct DirectionsCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
+        // Waiting on the pickup's country (`RideLink.isPending`): in place, but not tappable.
+        .disabled(link.isPending)
+        .opacity(link.isPending ? 0.5 : 1)
+        // The button itself is the row's one element; a wrapper element left a second button inside.
         .accessibilityLabel(link.accessibilityTitle)
-        .accessibilityHint(link.opensApp
-            ? "Opens \(link.provider.name) with pickup at your location and drop-off at \(viewModel.destinationTitle)"
+        .accessibilityValue(link.isPending ? "Checking your location" : "")
+        .accessibilityHint(link.isPending ? "" : link.opensApp
+            ? "Opens \(link.provider.name) with drop-off at \(viewModel.destinationTitle). \(link.provider.name) sets the pickup from your location"
             : "\(link.provider.name) isn't installed. Opens its App Store page")
         .accessibilityAddTraits(.isLink)
         .accessibilityIdentifier("ride-\(link.provider.rawValue)")

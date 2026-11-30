@@ -43,10 +43,30 @@ extension PresentationDetent {
     /// aligned, so lowering the card's top edge carries the mode picker, endpoints and route
     /// card down with it. Shrink the content first if you shrink this further; going tighter
     /// without that clips the route card and drops the page dots onto it.
-    static let directionsRest = PresentationDetent.fraction(0.46)
+    ///
+    /// On a small phone (an SE, 667pt) 46% is ~307pt, which cut the Ride tab's second provider
+    /// row off at rest. So the card never rests below `directionsRestFloor`, which fits the Ride
+    /// tab's header, both rows and the note under them. From a 6.1" phone up, 46% is already
+    /// more than that and nothing changes.
+    static let directionsRest = PresentationDetent.custom(DirectionsRestDetent.self)
+
+    /// The resting directions card's height for a sheet that can be up to `maxHeight` tall. The
+    /// map's inset and button padding mirror it through this same function.
+    static func directionsRestHeight(forMax maxHeight: CGFloat) -> CGFloat {
+        min(max(maxHeight * 0.46, directionsRestFloor), maxHeight)
+    }
+
+    static let directionsRestFloor: CGFloat = 372
+
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
     static let directionsCollapsed = PresentationDetent.height(78)
+}
+
+private struct DirectionsRestDetent: CustomPresentationDetent {
+    static func height(in context: Context) -> CGFloat? {
+        PresentationDetent.directionsRestHeight(forMax: context.maxDetentValue)
+    }
 }
 
 struct SearchSheet: View {
