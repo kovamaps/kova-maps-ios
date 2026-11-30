@@ -166,7 +166,7 @@ final class DirectionsViewModel {
                                countryCode: Self.countryCode(of: destination) ?? rideCountryCode),
             // No fix: only when location is off (denied, restricted) does the drop-off decide
             // alone; otherwise one is on its way and Open waits for its country.
-            pickupCountry: !hasRidePickupFix ? (locationIsAvailable() ? .lookingUp : .noFix)
+            pickupCountry: !hasRidePickupFix ? (locationIsAvailable() && !noFixWaitIsOver ? .lookingUp : .noFix)
                 : ridePickupCountryAnswered && !ridePickupAnswerIsStale ? .known(ridePickupCountryCode) : .lookingUp
         )
     }
@@ -202,8 +202,9 @@ final class DirectionsViewModel {
     private var hasRidePickupFix = false
     /// Whether the app may get a fix at all. Replaced in tests.
     var locationIsAvailable: () -> Bool = {
+        // Not yet asked counts as off: no fix is coming until the rider answers the prompt.
         let status = DirectionsViewModel.authorizationProbe.authorizationStatus
-        return status != .denied && status != .restricted
+        return status == .authorizedWhenInUse || status == .authorizedAlways
     }
     private static let authorizationProbe = CLLocationManager()
     /// Back from the background: the last fix may be far behind the rider, so the pickup's
@@ -213,11 +214,38 @@ final class DirectionsViewModel {
     }
 
     /// Called when the app returns to the foreground.
+    /// Only a real absence counts: a trip to Uber to compare prices, Control Center or a call
+    /// banner leave the rider where they were.
     func appDidBecomeActive() {
+        let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundedAt = nil
         // (Not for an answer set up front by a UI test, which has no place to go stale from.)
-        if ridePickupCountryAnswered, ridePickupLookedUpAt != nil { ridePickupAwaitsFreshFix = true }
+        if mode == .ride, away > staleAfterBackground, ridePickupCountryAnswered, ridePickupLookedUpAt != nil {
+            ridePickupAwaitsFreshFix = true
+            // A still phone may send no new fix for a while (or only a cached one): after a few
+            // seconds without one, the old answer counts again rather than leaving Open waiting.
+            freshFixTask?.cancel()
+            freshFixTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                self?.ridePickupAwaitsFreshFix = false
+            }
+        }
         resolveRideCountryIfNeeded(networkIsBack: true)
     }
+
+    func appDidEnterBackground() { backgroundedAt = Date() }
+    @ObservationIgnored private var backgroundedAt: Date?
+    @ObservationIgnored private var freshFixTask: Task<Void, Never>?
+    /// Shortened in tests.
+    var staleAfterBackground: TimeInterval = 60
+
+    /// Set a few seconds into a trip with location allowed but no fix yet: from then on the
+    /// drop-off decides alone (the provider app finds the rider itself), rather than Open
+    /// waiting indefinitely indoors or in a car park.
+    private var noFixWaitIsOver = false
+    @ObservationIgnored private var noFixWaitTask: Task<Void, Never>?
+    var noFixWait: Duration = .seconds(8)
     /// Where the pickup's country was last looked up. A fix this far from it asks again, keeping
     /// the old answer until the new one arrives.
     @ObservationIgnored private var ridePickupLookedUpAt: CLLocation? {
@@ -228,6 +256,7 @@ final class DirectionsViewModel {
     @ObservationIgnored private var ridePickupAskedTime: Date?
     /// Shortened in tests.
     var ridePickupMinInterval: TimeInterval = 10
+    @ObservationIgnored private var intervalRetryTask: Task<Void, Never>?
     /// Kept short: a pedestrian border crossing (San Ysidro, say) is a few hundred metres, and
     /// past this the answer stops counting (`ridePickupAnswerIsStale`) until it's asked again.
     /// Only asked while Ride is showing, so a rider waiting for a car costs one lookup.
@@ -246,7 +275,8 @@ final class DirectionsViewModel {
         if stale != ridePickupAnswerIsStale { ridePickupAnswerIsStale = stale }
     }
     private var rideCountryTask: Task<Void, Never>?
-    /// The next delayed retry of a failed lookup (see `rideCountryRetryDelay`).
+    /// The next delayed retry of a failed lookup; they back off and go on while Ride is showing
+    /// (see `rideCountryRetryDelay` and `rideCountryDelayedRetries`).
     private var rideCountryRetryTask: Task<Void, Never>?
     /// A country lookup is in flight. Read by tests, which wait on it rather than guessing.
     var isLookingUpRideCountry: Bool { rideCountryTask != nil }
@@ -261,8 +291,9 @@ final class DirectionsViewModel {
     /// They go on while Ride is showing, so a disabled Lyft row is never left with nothing
     /// checking (leaving Ride or the trip cancels them).
     private var rideCountryDelayedRetries = 0
-    /// How long after a failed lookup the one delayed retry runs, for a phone that comes back
-    /// online without a route arriving or the app being reopened. Shortened in tests.
+    /// The first delayed retry after a failed lookup (later ones wait 2x, 4x, then 6x this),
+    /// for a phone that comes back online without a route arriving or the app being reopened.
+    /// Shortened in tests.
     var rideCountryRetryDelay: Duration = .seconds(20)
     /// Reverse-geocodes a coordinate to an ISO country code: nil when there is definitely none
     /// there, a thrown error when the lookup failed and should be retried. Replaced in tests.
@@ -298,6 +329,16 @@ final class DirectionsViewModel {
         let pickupDue = !ridePickupCountryAnswered
             || ridePickupAskedTime.map { Date().timeIntervalSince($0) >= ridePickupMinInterval } ?? true
         let pickup = pickupNeedsLookUp && pickupDue ? ridePickupLocation : nil
+        if pickupNeedsLookUp, !pickupDue, let asked = ridePickupAskedTime, intervalRetryTask == nil {
+            // Held back only by the interval: ask once it's up, not on some later fix.
+            let wait = max(0, ridePickupMinInterval - Date().timeIntervalSince(asked))
+            intervalRetryTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                self?.intervalRetryTask = nil
+                self?.resolveRideCountryIfNeeded()
+            }
+        }
         guard dropoff != nil || pickup != nil else { return }
         guard rideCountryTask == nil else {
             // A route arrived (or the app came back) while a lookup was still out: if that one
@@ -400,6 +441,8 @@ final class DirectionsViewModel {
 
     /// Stops what's queued or waiting to retry, keeping what has been answered.
     private func cancelRideCountryLookups() {
+        intervalRetryTask?.cancel()
+        intervalRetryTask = nil
         rideCountryTask?.cancel()
         rideCountryTask = nil
         rideCountryRetryTask?.cancel()
@@ -536,6 +579,14 @@ final class DirectionsViewModel {
         // A card reopened before the map saw it close: the car-trip close never happened.
         endedForCarTrip = false
         if let origin { ridePickupLocation = origin }
+        // A new trip waits a few seconds for a first fix before Open stops waiting on one.
+        noFixWaitIsOver = false
+        noFixWaitTask?.cancel()
+        noFixWaitTask = Task { [weak self, wait = noFixWait] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            self?.noFixWaitIsOver = true
+        }
         resetRideCountry()
         // The destination goes in before any mode change, so the change never schedules a
         // route to the old one.
@@ -595,7 +646,7 @@ final class DirectionsViewModel {
         // the geocoder itself when it's the first or has moved on from the last one asked about,
         // so fixes arriving every second while offline don't each send a request (a failure is
         // retried on the next route, foreground or the delayed retry instead).
-        if ridePickupAwaitsFreshFix { ridePickupAwaitsFreshFix = false }
+        if ridePickupAwaitsFreshFix { ridePickupAwaitsFreshFix = false; freshFixTask?.cancel() }
         ridePickupLocation = location
         // Only ever for the pickup: a drop-off lookup that failed waits for a route, the
         // foreground or its delayed retry, never for the next fix (which would be every second).

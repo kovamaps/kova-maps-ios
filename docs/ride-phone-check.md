@@ -2,7 +2,9 @@
 
 About 10 minutes on a real iPhone, located in the US, with a build of the branch. Run it for each edition (Mapbox `feat/ride-hailing`, MapKit `feat/ride-hailing-mapkit`).
 
-Set up: sign in to Uber and Lyft beforehand, so their apps can show a destination. Location access for Waypoint: While Using.
+The app is called Kova Maps in the Mapbox edition and Waypoint in the MapKit edition; below, "the app" means whichever you're testing.
+
+Set up: sign in to Uber and Lyft beforehand, so their apps can show a destination. Location access for the app: While Using, Precise.
 
 ## A. Both apps installed
 
@@ -14,18 +16,19 @@ Set up: sign in to Uber and Lyft beforehand, so their apps can show a destinatio
    - [ ] Uber opens (not Safari), with the drop-off already set to the place's name or address.
    - [ ] The pickup is your current location.
    - Back out of Uber without requesting a ride.
-4. Return to Waypoint and tap **Lyft**. Check:
+4. Standing still, return to the app and tap **Lyft**. Check:
+   - [ ] Lyft is tappable straight away. If it shows "Checking where you are…", it lasts no more than a few seconds.
    - [ ] Lyft opens with the drop-off filled in and the pickup at your location.
 5. Drop a pin by long-pressing the map, tap Directions, then **Ride**. Check:
    - [ ] Lyft appears once the pin's country is known (a second or so), and Lyft opens with that point as the drop-off.
 
 ## B. Neither app installed
 
-1. Delete Uber and Lyft, open Waypoint, go to directions for a place, and tap **Ride**. Check:
+1. Delete Uber and Lyft, open the app, go to directions for a place, and tap **Ride**. Check:
    - [ ] Both rows read **Get** ("Not installed").
 2. Tap **Get** on Uber. Check:
    - [ ] The App Store opens on Uber's page.
-3. Install Uber from there, then switch back to Waypoint. Check:
+3. Install Uber from there, then switch back to the app. Check:
    - [ ] Uber's row now reads **Open**.
    - [ ] Tapping it opens Uber with the drop-off filled in.
 4. Repeat steps 2 and 3 for Lyft.
@@ -44,6 +47,10 @@ Set up: sign in to Uber and Lyft beforehand, so their apps can show a destinatio
 2. Turn on airplane mode before tapping **Ride** on a dropped pin. Check:
    - [ ] Lyft doesn't appear, or stays disabled.
 3. Turn airplane mode off. Check:
-   - [ ] Lyft appears within about a minute, or straight away after leaving and returning to the app.
+   - [ ] Lyft appears within about a minute.
+4. Set the app's location access to **Never**, then open Ride for a US place. Check:
+   - [ ] Both rows are tappable, and Lyft opens with the drop-off filled in (Lyft asks for your pickup itself).
+5. Set location access back to While Using, with **Precise** off. Check:
+   - [ ] Lyft becomes tappable within about 10 seconds.
 
 If any app opens without the destination filled in, write down the edition, which provider, and whether you came from Open or from Get → install → Open.
