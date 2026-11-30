@@ -78,18 +78,28 @@ do $$ declare tries int := 0; importer oid := current_setting('kova.importer_oid
   perform set_config('lock_timeout', '1s', true);
   loop
     begin
-      if importer <> 0 and exists (select 1 from pg_roles where rolname = 'kova_camera_importer'
-                                   and oid = importer) then
+      if importer <> 0 and exists (select 1 from pg_roles where rolname = 'kova_camera_importer') then
         alter role kova_camera_importer nologin;
+        -- The ALTER holds the role row now: if the name no longer has the captured oid (dropped and
+        -- made again since), undo it (this block's subtransaction) and leave that role alone.
+        if (select oid from pg_roles where rolname = 'kova_camera_importer') <> importer then
+          raise exception using errcode = 'KV001', message = 'another importer role';
+        end if;
       end if;
       exit;
-    exception when lock_not_available then
-      tries := tries + 1;
-      if tries >= 10 then
-        raise exception 'could not set the importer role NOLOGIN: its row stayed locked';
-      end if;
-      perform pg_terminate_backend(pid) from pg_stat_activity where usesysid = importer;
-      perform pg_sleep(0.2);
+    exception
+      when sqlstate 'KV001' then
+        raise notice 'the importer role was replaced since this run began; NOLOGIN not applied to it';
+        exit;
+      when lock_not_available then
+        tries := tries + 1;
+        raise notice 'NOLOGIN waited on the role row (try %); ending its holders', tries;
+        if tries >= 10 then
+          raise exception 'could not set the importer role NOLOGIN: its row stayed locked';
+        end if;
+        perform pg_stat_clear_snapshot();   -- see a holder that connected since the last read
+        perform pg_terminate_backend(pid) from pg_stat_activity where usesysid = importer;
+        perform pg_sleep(0.2);
     end;
   end loop;
 end $$;
@@ -121,7 +131,8 @@ do $$ begin
     raise exception 'the importer role changed while this ran (a new session?); nothing dropped';
   end if;
   -- drop owned reaches only this database; an object the login owns in another one would make the
-  -- role undroppable, so it is named here instead of a bare dependency error.
+  -- role undroppable, so it is named here instead of a bare dependency error. Shared objects
+  -- (dbid 0: a database or tablespace it owns or has privileges on) are named below too.
   if exists (select 1 from pg_shdepend d where d.refclassid = 'pg_authid'::regclass
              and d.refobjid = current_setting('kova.importer_oid')::oid
              and d.dbid not in (0, (select oid from pg_database where datname = current_database()))) then
@@ -129,6 +140,15 @@ do $$ begin
       (select string_agg(distinct db.datname, ', ') from pg_shdepend d join pg_database db on db.oid = d.dbid
        where d.refclassid = 'pg_authid'::regclass and d.refobjid = current_setting('kova.importer_oid')::oid
          and d.dbid <> (select oid from pg_database where datname = current_database()));
+  end if;
+  if exists (select 1 from pg_shdepend d where d.refclassid = 'pg_authid'::regclass
+             and d.refobjid = current_setting('kova.importer_oid')::oid and d.dbid = 0) then
+    raise exception 'the importer owns or holds privileges on shared objects (%); drop or reassign them first',
+      (select string_agg(case d.classid when 'pg_database'::regclass then 'database ' || (select datname from pg_database where oid = d.objid)
+                                        when 'pg_tablespace'::regclass then 'tablespace ' || (select spcname from pg_tablespace where oid = d.objid)
+                                        else d.classid::regclass::text end, ', ')
+       from pg_shdepend d where d.refclassid = 'pg_authid'::regclass
+         and d.refobjid = current_setting('kova.importer_oid')::oid and d.dbid = 0);
   end if;
 end $$;
 drop schema if exists kova_import cascade;
@@ -138,7 +158,12 @@ do $$ begin      -- anything else the login made (a large object, a table where 
     -- it holds no privileges of the role it created; drop owned needs them. It has ADMIN OPTION on
     -- that role, so it grants itself membership first (gone with the role, in this transaction).
     if not pg_has_role(current_user, 'kova_camera_importer', 'usage') then
-      execute format('grant kova_camera_importer to %I with inherit true', current_user);
+      begin
+        execute format('grant kova_camera_importer to %I with inherit true', current_user);
+      exception when insufficient_privilege or invalid_grant_operation then
+        raise exception 'the admin % cannot grant itself kova_camera_importer (no ADMIN OPTION on it): '
+          'run the end as the role that ran camera_import_session.sql, or as a superuser', current_user;
+      end;
     end if;
     execute 'drop owned by kova_camera_importer';
   end if;

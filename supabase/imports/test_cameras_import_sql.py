@@ -511,6 +511,7 @@ class ImportSession(unittest.TestCase):
         self.admin("create database kova_leftover owner kova_camera_importer")
         out = self.admin(self.end_sql(), check=False)
         self.assertNotEqual(out.returncode, 0)
+        self.assertIn("shared objects (database kova_leftover)", out.stderr)
         self.assertEqual(self.admin("select count(*) from pg_namespace where nspname = 'kova_import'")
                          .stdout.strip(), "1")                          # rolled back: the schema stays
         self.assertEqual(self.admin("select rolcanlogin from pg_roles where rolname = 'kova_camera_importer'")
@@ -1082,6 +1083,25 @@ class ImportSession(unittest.TestCase):
         finally:
             stop.set()
             t.join(10)
+        self.start_session(self.token, self.password, soon())       # for tearDown
+
+    def test_nologin_retries_while_the_role_row_is_held(self):
+        # Another session holds the importer's role row (an open ALTER ROLE) for 5 s, longer than
+        # NOLOGIN's 1 s lock wait: the retry loop waits, re-reads who is connected, tries again,
+        # and gets through once the row is free. (The reconnect case is covered by
+        # test_session_end_with_a_client_reconnecting; which of the two a live holder hits is timing.)
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "postgres", "postgres"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        holder.stdin.write("begin; alter role kova_camera_importer connection limit 3; select pg_sleep(5); commit;\n")
+        holder.stdin.close()
+        import time
+        time.sleep(0.5)
+        try:
+            out = self.admin(self.end_sql())
+            self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
+            self.assertIn("NOLOGIN waited on the role row (try 1)", out.stderr)
+        finally:
+            holder.wait(15)
         self.start_session(self.token, self.password, soon())       # for tearDown
 
     def run_quiet(self, f):
