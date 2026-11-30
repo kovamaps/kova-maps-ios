@@ -37,7 +37,7 @@ bucket for good (a different build under the same id is refused), sends the tile
 
 Coverage, written to out/coverage-<extract>.json: drivable roads and how much carries lanes,
 by class; and traffic signal and motorway exit nodes near a tagged way's end (see the doc)."""
-import argparse, bisect, datetime, glob, hashlib, json, math, os, re, shutil, sys, tempfile
+import argparse, bisect, datetime, hashlib, json, math, os, re, shutil, sys, tempfile
 
 Z = 14
 N = 1 << Z
@@ -378,6 +378,19 @@ def build(out, sources, now=None):
             locked_build(out, sources, now)
 
 
+class signals_ignored:
+    """While inside, SIGTERM, SIGHUP and SIGINT are ignored, so a second one cannot cut a cleanup
+    short; the handlers before are put back after. Only in the main thread."""
+    def __enter__(self):
+        import signal, threading
+        self.before = {}
+        if threading.current_thread() is threading.main_thread():
+            self.before = {n: signal.signal(n, signal.SIG_IGN) for n in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+    def __exit__(self, *exc):
+        import signal
+        for n, h in self.before.items(): signal.signal(n, h)
+
+
 class ended_by_signals:
     """While inside, SIGTERM and SIGHUP raise SystemExit (Ctrl-C already raises
     KeyboardInterrupt), so the run ends through its finally blocks. Only in the main thread."""
@@ -393,6 +406,8 @@ class ended_by_signals:
 
 
 def refuse_used(out):
+    if os.path.islink(out) and not os.path.exists(out):
+        sys.exit(f"{out} is a symlink to nothing: build into a new directory")
     if os.path.exists(out) and not os.path.isdir(out):
         sys.exit(f"{out} is a file, not a directory: build into a new directory")
     if os.path.exists(out) and visible(out):
@@ -415,8 +430,12 @@ def locked_build(out, sources, now):
     stage = None
     ok = False
     try:
-        for left in glob.glob(os.path.join(out, ".staging-*")):   # a killed build's copies
-            shutil.rmtree(left)
+        # A killed build's copies: only children of this very directory, matched by name (a glob
+        # built from the path would read `*` or `[` in it as patterns and reach other directories).
+        for name in os.listdir(out):
+            left = os.path.join(out, name)
+            if name.startswith(".staging-") and os.path.isdir(left) and not os.path.islink(left):
+                shutil.rmtree(left)
         need = sum(os.path.getsize(f) for f in sources + polys)
         free = shutil.disk_usage(out).free
         if free < need + STAGE_MARGIN:
@@ -426,15 +445,17 @@ def locked_build(out, sources, now):
         _build(out, stage, sources, names, polys, now)
         ok = True
     finally:
-        # Cleanup that fails is reported, never raised over the build's own error.
-        try:
+        # Cleanup that fails is reported, never raised over the build's own error; a second
+        # signal cannot cut it short.
+        with signals_ignored():
+          try:
             if stage: shutil.rmtree(stage)
             if made and not ok: shutil.rmtree(out)   # this run made it: nothing in it is worth keeping
             elif not ok:                             # it held nothing visible when this build began: all of it is this run's
                 for f in visible(out):
                     path = os.path.join(out, f)
                     shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
-        except OSError as e:
+          except OSError as e:
             print(f"warning: could not clean up {e.filename or out} ({e.strerror or e}); delete it by hand",
                   file=sys.stderr, flush=True)
 
@@ -816,17 +837,18 @@ def connect():
                  f"checksum settings). pip install -U boto3")
     # Checksums only where S3 requires them: boto3 1.36 began sending new default integrity
     # headers, which R2 did not accept at first.
-    client = lambda attempts: boto3.client(
+    client = lambda attempts, read_timeout=30: boto3.client(
         "s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT']}.r2.cloudflarestorage.com",
         aws_access_key_id=os.environ["R2_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET"],
         region_name="auto", config=Config(max_pool_connections=32, retries={"total_max_attempts": attempts, "mode": "adaptive"},
-                                          connect_timeout=10, read_timeout=30,
+                                          connect_timeout=10, read_timeout=read_timeout,
                                           request_checksum_calculation="when_required",
                                           response_checksum_validation="when_required"))
     s3 = client(9)            # the first try and up to eight retries
     # For the prune deletes, which are not conditional: a failed attempt keeps the lock rather than
     # being retried (see inflight).
-    s3.lanes_single_attempt = client(1)
+    # A batch of 1000 deletes can take a while, and with no retry a timeout keeps the lock.
+    s3.lanes_single_attempt = client(1, read_timeout=120)
     return s3, os.environ["R2_BUCKET"]
 
 
@@ -896,9 +918,12 @@ def resolve_claim(s3, bucket, gen, fp, claim_unused=True):
 
 def name_for_purge(gen, wrong):
     """Tiles are cached for a year as immutable: one that was in the bucket with other bytes may
-    have been served, so its key must be purged from Cloudflare's cache."""
+    have been served, so its key must be purged from Cloudflare's cache. Named before any of them
+    is put right: once one is, a rerun finds it right and could never name it, so a run that
+    fails part way must already have said so."""
     if wrong:
-        print(f"{len(wrong)} tiles were there with other bytes; purge these from the Cloudflare cache:", flush=True)
+        print(f"{len(wrong)} tiles are in the bucket with other bytes and are put right now; purge these from "
+              f"the Cloudflare cache, even if this run fails:", flush=True)
         for x, y in wrong: print(f"  lanes/v1/{gen}/14/{x}/{y}.json", flush=True)
 
 
@@ -911,9 +936,9 @@ def repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clo
     remote = remote_tiles(s3, bucket, gen)
     missing = {t for t in digests if remote.get(t) != digests[t][1]}
     if missing:
+        name_for_purge(gen, sorted(t for t in missing if t in remote))
         put_tiles(out, gen, missing, s3, bucket, digests)
         print(f"{gen} is live; put back {len(missing)} missing tiles", flush=True)
-        name_for_purge(gen, sorted(t for t in missing if t in remote))
     differs = identity(live) != identity(manifest)
     if not missing and not differs:
         print(f"{gen} is already live with every tile; nothing to upload", flush=True)
@@ -937,8 +962,8 @@ def publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock, sta
     remote = remote_tiles(s3, bucket, gen)
     todo = {t for t in digests if remote.get(t) != digests[t][1]}
     if len(todo) < len(digests): print(f"{len(digests) - len(todo)} tiles already there", flush=True)
-    put_tiles(out, gen, todo, s3, bucket, digests)
     name_for_purge(gen, sorted(t for t in todo if t in remote))
+    put_tiles(out, gen, todo, s3, bucket, digests)
     _, body = with_history(manifest, live["retired"] if live else [], s3, bucket, clock,
                            also=[live["generation"]] if live else [], floor=floor)
     live = as_landed(published_as(body), put_manifest(s3, bucket, body, state))
@@ -957,7 +982,12 @@ class Inflight:
     def __init__(self): self.depth, self.signal, self.unknown = 0, None, None
 
 
-INFLIGHT = Inflight()
+RUNS = []   # one Inflight per upload under way, innermost last: each run's state is its own
+
+
+def current():
+    """The innermost upload's state; a fresh one outside any (a direct call, as tests make)."""
+    return RUNS[-1] if RUNS else Inflight()
 
 
 def answered(e):
@@ -972,21 +1002,23 @@ def answered(e):
 def honour_signal():
     """Stops the run for a signal that came during a request, once nothing is under way. Called
     after each request and again where a failed one was recovered from (the manifest put's 412)."""
-    if INFLIGHT.depth == 0 and INFLIGHT.signal is not None: raise SystemExit(INFLIGHT.signal)
+    run = current()
+    if run.depth == 0 and run.signal is not None: raise SystemExit(run.signal)
 
 
 def inflight(call, **kw):
     """Runs one such request, noting an outcome left unknown (see answered)."""
     honour_signal()
-    INFLIGHT.depth += 1
+    run = current()
+    run.depth += 1
     try:
         r = call(**kw)
     except BaseException as e:      # an interrupt that got through is no answer either
-        if not (isinstance(e, Exception) and answered(e)) and INFLIGHT.unknown is None:
-            INFLIGHT.unknown = f"{kw.get('Key') or ('the lock put' if 'fields' in kw else 'a batch of prune deletes')} ({e!r})"
+        if not (isinstance(e, Exception) and answered(e)) and run.unknown is None:
+            run.unknown = f"{kw.get('Key') or ('the lock put' if 'fields' in kw else 'a batch of prune deletes')} ({e!r})"
         raise
     finally:
-        INFLIGHT.depth -= 1
+        run.depth -= 1
     honour_signal()                 # one that came while the request was under way
     return r
 
@@ -1048,7 +1080,9 @@ def take_lock(s3, bucket, clock, token):
         except Exception as e:
             if error_code(e) not in REFUSED: raise
         info, etag, modified = read_lock(s3, bucket)
-        if info is not None and info.get("token") == token and not is_free(info): return
+        if info is not None and info.get("token") == token and not is_free(info):
+            honour_signal()         # one that came during the put whose refusal was our own retry
+            return
     who = holder(info, modified, clock()) if not is_free(info) else "taken and freed repeatedly just now"
     sys.exit(f"another upload holds {LOCK} ({who}). Wait for it. If it is not running (killed mid-way), "
              f"run `lanes_tile.py unlock` and run again.")
@@ -1144,6 +1178,7 @@ def prune_dry_run(gen, fp, s3, bucket, clock, rollback=False):
     this one. Refuses what the real run would refuse before writing (a newer live build without
     --rollback, an id held by another build). Reads only: no lock, tile, manifest or record is
     written."""
+    check_clock(s3, bucket, clock())             # what a real prune on this clock would take
     live, floor, _ = read_live(s3, bucket)
     refuse_newer(live, gen, rollback)
     resolve_claim(s3, bucket, gen, fp, claim_unused=False)
@@ -1170,35 +1205,35 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
         if not prune: sys.exit("--dry-run lists what --prune would delete: pass both")
         return prune_dry_run(gen, fp, s3, bucket, clock, rollback)
     import signal, threading
-    global INFLIGHT
-    INFLIGHT = Inflight()
+    run = Inflight()          # this invocation's own: a nested or refused upload has its own too
     def stop(signum, frame):
         msg = (f"stopped by signal {signum}; the live build is as the last step that completed left it. "
                f"Run upload again.")
-        if INFLIGHT.depth:                            # raised once the request under way returns
-            if INFLIGHT.signal is None:
+        if run.depth:                                 # raised once the request under way returns
+            if run.signal is None:
                 print(f"signal {signum}: stopping once the request under way returns (up to a few minutes "
                       f"if the bucket is slow)", file=sys.stderr, flush=True)
-            INFLIGHT.signal = msg
+            run.signal = msg
         else: raise SystemExit(msg)
     # A kill, Ctrl-C or a closed terminal ends the run through its finally blocks, releasing the lock.
     caught = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
     before = {n: signal.signal(n, stop) for n in caught} if threading.current_thread() is threading.main_thread() else {}
     token = new_token()     # known before the put, so a signal mid-put still releases it
+    RUNS.append(run)
     try:
         take_lock(s3, bucket, clock, token)
         locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp)
     finally:
         # A second signal must not cut the release short.
         for n in before: signal.signal(n, signal.SIG_IGN)
-        if INFLIGHT.unknown:
-            print(f"warning: {LOCK} is kept (or may have been taken): the outcome of {INFLIGHT.unknown} is unknown, "
+        if run.unknown:
+            print(f"warning: {LOCK} is kept (or may have been taken): the outcome of {run.unknown} is unknown, "
                   f"and the request may still land. Check what is live; once this run is gone and a few minutes have passed, run "
                   f"`lanes_tile.py unlock`, then upload again.", file=sys.stderr, flush=True)
         else:
             release_lock(s3, bucket, token, clock)
         for n, h in before.items(): signal.signal(n, h)
-        INFLIGHT = Inflight()           # nothing of this run's carries over to the next
+        RUNS.remove(run)                # the outer run, if any, is current again, untouched
 
 
 def refuse_newer(live, gen, rollback):
@@ -1208,6 +1243,7 @@ def refuse_newer(live, gen, rollback):
 
 
 def locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp):
+    if prune: check_clock(s3, bucket, clock())   # before anything is written, not just before the deletes
     live, floor, etag = read_live(s3, bucket)
     state = {"etag": etag}
     refuse_newer(live, gen, rollback)
@@ -1255,9 +1291,12 @@ def check_clock(s3, bucket, now):
     try: h = s3.head_object(Bucket=bucket, Key="lanes/v1/manifest.json")
     except Exception as e:
         if error_code(e) not in ("NoSuchKey", "404", "NotFound"): raise
-        return
+        h = getattr(e, "response", None) or {}      # an error reply carries the Date too
     date = ((h.get("ResponseMetadata") or {}).get("HTTPHeaders") or {}).get("date")
-    if not date: return
+    if not date:
+        print("warning: the bucket sent no Date, so this machine's clock was not checked against it; prune counts "
+              "two days back from the clock as it is", file=sys.stderr, flush=True)
+        return
     import email.utils
     off = (now - email.utils.parsedate_to_datetime(date)).total_seconds()
     if abs(off) > CLOCK_SKEW:
@@ -1271,7 +1310,6 @@ def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
     `live` has just been completed from the bucket and its times corrected to when it landed (see
     landed), so a generation missing from its `retired` appeared since (an upload under way or
     interrupted): it is left for the next prune to record and age."""
-    if not dry_run: check_clock(s3, bucket, now)
     stamp = stamp_of(now - datetime.timedelta(days=KEEP_DAYS))
     retired = {r["generation"]: r["retired"] for r in live.get("retired", [])}
     stale, token = [], None
@@ -1345,10 +1383,11 @@ def check_r2(s3=None, bucket=None):
             if landed.get("ETag") != f'"{hashlib.md5(b"third").hexdigest()}"':
                 failures.append(f"the ETag of a single put is its body's MD5 ({landed.get('ETag')}: how upload "
                                 f"tells a tile already there, and its own manifest put)")
-            if not (landed.get("ETag") == h["ETag"] == g.get("ETag")):
-                failures.append(f"one ETag from put, head and get ({landed.get('ETag')}, {h['ETag']}, {g.get('ETag')}: "
+            if not (landed.get("ETag") == h.get("ETag") == g.get("ETag")):
+                failures.append(f"one ETag from put, head and get ({landed.get('ETag')}, {h.get('ETag')}, {g.get('ETag')}: "
                                 f"the record of upload's own manifest put)")
-            if stamp_of(h["LastModified"]) != stamp_of(g.get("LastModified")):
+            if not (h.get("LastModified") and g.get("LastModified")) \
+                    or stamp_of(h["LastModified"]) != stamp_of(g["LastModified"]):
                 failures.append("one LastModified from head and get (the record of upload's own manifest put)")
     finally:
         # delete_objects is how prune deletes: a failure here is a failed check, not just a leftover.
@@ -1362,8 +1401,9 @@ def check_r2(s3=None, bucket=None):
     if failures:
         sys.exit("the bucket does NOT honour: " + "; ".join(failures) + ". Uploads would not be kept apart: "
                  "do not upload to this bucket from more than one machine, and never hand-edit it mid-run.")
-    print("the bucket honours If-None-Match and If-Match on put: claims, the lock and the manifest switch are "
-          "atomic", flush=True)
+    print("the bucket passes: If-None-Match and If-Match on put (claims, the lock and the manifest switch are "
+          "atomic), MD5 ETags with one ETag and LastModified however asked (upload's record of its own puts), "
+          "and delete_objects (prune)", flush=True)
 
 
 def main(argv):

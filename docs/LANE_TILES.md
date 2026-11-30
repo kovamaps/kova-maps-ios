@@ -54,8 +54,8 @@ moment it takes to clear the record and send the manifest. Even that gap is clos
 equal to the manifest's own `published` was stamped as that manifest went up, so it counts
 from the manifest's `LastModified`, when the switch actually landed. Prune judges by the
 corrected time, and every later manifest that takes over the history (a newer build, or the
-same one rewritten) carries the corrected time, so the correction is never lost. A slow upload neither
-shortens the two days nor looks like a hand restore.
+same one rewritten) carries the corrected time, so the correction is never lost. A slow upload
+neither shortens the two days nor looks like a hand restore.
 
 `--prune` keeps a generation for two days from its recorded time, however soon another build
 follows. So a cached manifest never points at tiles from another build, or at deleted ones.
@@ -79,8 +79,9 @@ This holds as long as:
     says who holds it and how long ago it was taken.
   - **Stopping.** `SIGTERM`, `SIGHUP` and `SIGINT` (a `kill`, a closed terminal, Ctrl-C) end
     the run through its cleanup, which releases the lock. A signal that has to wait for a
-    request says so. Requests time out after 10 s to connect and 30 s to read. Signals are ignored while the lock
-    is released, so a second one cannot cut the release short. If the release fails, the run
+    request says so. Requests time out after 10 s to connect and 30 s to read (120 s for a
+    batch of prune deletes, which has no retry). Signals are ignored while the lock is
+    released, so a second one cannot cut the release short. If the release fails, the run
     says so (the lock stays held) without hiding its own error.
   - **No request may land after the lock is let go.** A signal that comes while the manifest
     put or a batch of prune deletes is under way takes effect when that request returns, or
@@ -342,16 +343,20 @@ python supabase/imports/lanes_tile.py upload out --prune
   checks, the hashes and timestamps in the manifest, the scan) reads only those copies. So a
   new download written over an extract or boundary mid-build cannot make the manifest describe
   one snapshot while the tiles come from another. The copies are deleted when the build ends,
-  failed or not, as are the copies a killed build left (`.staging-*` found at the start). Before
+  failed or not, as are the copies a killed build left: the build directory's own children
+  whose names start with `.staging-` (by name, never a pattern built from the path). Before
   copying, the build checks for room for the copies plus 2 GB for the tiles, and stops with the
   sizes if there is not (about 1 GB of copies for New York and Florida). A source whose size,
   mtime or inode changes while it is copied (a download still writing it) is refused. A build
-  that fails, or is stopped (Ctrl-C, `kill`, a closed terminal), removes the build directory if it made it, or else everything it wrote there (the
-  directory held nothing visible when the build locked it), so a rerun into it is not refused;
-  a cleanup that fails is reported, not hidden. A missing extract is named.
+  that fails, or is stopped (Ctrl-C, `kill`, a closed terminal), removes the build directory
+  if it made it, or else everything it wrote there (the directory held nothing visible when
+  the build locked it), so a rerun into it is not refused. Signals are ignored during that
+  cleanup, and a cleanup that fails is reported, not hidden. A missing extract is named, and a
+  build directory that is a symlink to nothing is refused.
 - An extract is named by its file name less `.pbf`, `.osm` and `-latest`, in that order
-  (`new-york-latest.osm.pbf`, `new-york.osm.pbf` and `new-york.pbf` are all `new-york`). That name is the source's `name` in the
-  manifest, its `coverage-<name>.json`, and its boundary `<name>.poly`.
+  (`new-york-latest.osm.pbf`, `new-york.osm.pbf` and `new-york.pbf` are all `new-york`). That
+  name is the source's `name` in the manifest, its `coverage-<name>.json`, and its boundary
+  `<name>.poly`.
 - Each extract needs its Geofabrik boundary (`<state>.poly`) beside it. Every boundary is read
   before any extract is scanned. A boundary is refused if it:
   - is cut short (no final `END`, or a hole without its `END`);
@@ -418,8 +423,9 @@ writes), which the claim, the lock and the manifest switch rely on.
    `LastModified`; and that a single put's ETag is the MD5 of its body (how upload tells a tile
    already there, and recognises its own manifest put). Then it deletes the key with
    `delete_objects`, pass or fail. That is how prune deletes, so a delete that fails, or leaves
-   the key there, fails the check too. No conditional delete is needed anywhere. A bucket that fails any check, including by refusing
-   a put after writing it, fails as a whole and names each failed check: uploads would not be
+   the key there, fails the check too. No conditional delete is needed anywhere. A bucket that
+   fails any check, including by refusing a put after writing it, fails as a whole and names
+   each failed check: uploads would not be
    kept apart, so upload from one machine at a time. Any other error (access denied, a network
    error) is shown as is and proves nothing either way. Run it again on the real bucket before
    its first upload.
@@ -455,12 +461,15 @@ ends.
      **A tile that was there with other bytes has been served under a key that is cached for a
      year** (`immutable`), so putting it right in the bucket is not enough: `upload` names each
      such key, and they must be purged from Cloudflare's cache (Caching > Configuration > Custom
-     Purge, by URL). A device that already fetched one keeps it until its own cache lets go (no
-     app reads tiles yet). If the live manifest says anything other than the build's own manifest (put back or edited by hand: a
-     tile dropped from `populated`, say), it puts the build's manifest up again, with the history
-     completed. That is the recovery when a manifest is put back by hand after its tiles were
-     pruned, or tiles were deleted: run `upload` on that build's directory. It can be run again
-     safely. If no build directory with the right fingerprint survives, delete the manifest
+     Purge, by URL). The keys are named before any is put right, so a run that fails part way
+     has already named them all (a rerun would find them right and could not). A publish of a
+     build whose tiles are partly there (a resumed upload, a rollback) does the same. A device
+     that already fetched one keeps it until its own cache lets go (no app reads tiles yet). If
+     the live manifest says anything other than the build's own manifest (put back or edited by
+     hand: a tile dropped from `populated`, say), it puts the build's manifest up again, with
+     the history completed. That is the recovery when a manifest is put back by hand after its
+     tiles were pruned, or tiles were deleted: run `upload` on that build's directory. It can be
+     run again safely. If no build directory with the right fingerprint survives, delete the manifest
      key and upload a new build instead. With `--prune`, it also completes the live manifest's
      history from the bucket, and puts the manifest again if that changed it.
      So a manifest copied back by hand, whether a build directory's or a saved live one,
@@ -490,12 +499,14 @@ again under the same keys. Whether Cloudflare's edge cached the 404s those keys 
 meantime has not been checked. Rebuilding is the safer way back.
 
 **`--prune`** then deletes the tiles of generations that are not live and whose `retired` time
-is more than two days old. "Two days" is counted on this machine's clock, so prune first
-compares it with the `Date` the bucket sends, and refuses if the two differ by more than five
-minutes: a clock days fast would otherwise prune what readers may still hold. A generation
-missing from `retired` is never deleted. It can only be
-missing if it appeared between the history being written and the listing, for example from
-another upload under way. The next upload or prune records it and ages it from then. So an
+is more than two days old. "Two days" is counted on this machine's clock, so a run with
+`--prune` (and a dry run) first compares it with the `Date` the bucket sends, straight after
+taking the lock and before writing anything, and refuses if the two differ by more than five
+minutes: a clock days fast would otherwise prune what readers may still hold. It reads the
+`Date` from an error reply too (no manifest yet), and says so if the bucket sent none. A
+generation missing from `retired` is never deleted. It can only be missing if it appeared
+between the history being written and the listing, for example from another upload under way.
+The next upload or prune records it and ages it from then. So an
 interrupted upload is cleaned up two days after it is first recorded.
 
 `upload <dir> --prune --dry-run` lists what that prune would delete, each generation with its

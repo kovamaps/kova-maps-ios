@@ -1696,7 +1696,7 @@ def test_a_live_tile_with_other_bytes_is_put_right(tmp_path, capsys):
     lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
     said = capsys.readouterr().out
     assert "put back 2 missing tiles" in said
-    assert f"1 tiles were there with other bytes; purge these from the Cloudflare cache:\n  {key}\n" in said
+    assert f"1 tiles are in the bucket with other bytes and are put right now; purge these from the Cloudflare cache, even if this run fails:\n  {key}\n" in said
     assert s3.objects[key][0] == (out / key).read_bytes()
 
 
@@ -2914,8 +2914,9 @@ def test_connect_sets_timeouts(monkeypatch):
     pytest.importorskip("boto3")
     for k in ("R2_ACCOUNT", "R2_KEY_ID", "R2_SECRET", "R2_BUCKET"): monkeypatch.setenv(k, "x")
     s3, _ = lt.connect()
-    for c in (s3, s3.lanes_single_attempt):
-        assert c.meta.config.connect_timeout == 10 and c.meta.config.read_timeout == 30
+    assert s3.meta.config.connect_timeout == 10 and s3.meta.config.read_timeout == 30
+    once = s3.lanes_single_attempt.meta.config
+    assert once.connect_timeout == 10 and once.read_timeout == 120       # a batch of 1000 deletes, no retry
 
 
 class OtherGetEtag(FakeS3):
@@ -3016,7 +3017,7 @@ def test_a_rollback_names_a_tile_that_was_there_with_other_bytes(tmp_path, capsy
     capsys.readouterr()
     lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW, rollback=True)
     said = capsys.readouterr().out
-    assert "tiles already there" in said and f"purge these from the Cloudflare cache:\n  {key}" in said
+    assert "tiles already there" in said and f"purge these from the Cloudflare cache, even if this run fails:\n  {key}" in said
     assert json.loads(s3.objects[key][0]) != {"altered": True}
 
 
@@ -3087,3 +3088,214 @@ def test_connect_refuses_an_old_botocore_too(monkeypatch):
     with pytest.raises(SystemExit) as e:
         lt.connect()
     assert "botocore 1.35.0" in str(e.value)
+
+
+
+# Round 4 (Sol)
+
+def test_staging_cleanup_touches_only_the_build_directory_itself(tmp_path):
+    """An output path with glob characters: `build*` must not reach build-other's staging copy,
+    nor `b[u]ild` reach `build`'s; and a symlink named like a staging dir is not followed."""
+    for name, other in (("build*", "build-other"), ("b[u]ild", "build")):
+        root = tmp_path / name.strip("*[]")
+        root.mkdir()
+        active = root / other / ".staging-active"
+        active.mkdir(parents=True)
+        (active / "copy.osm").write_text("theirs")
+        target = root / "elsewhere"
+        target.mkdir()
+        (target / "keep").write_text("x")
+        out = root / name
+        out.mkdir()
+        (out / ".staging-old").mkdir()
+        (out / ".staging-link").symlink_to(target)
+        lt.build(str(out), [fixture(root)], now=NOW)
+        assert (active / "copy.osm").read_text() == "theirs"
+        assert (target / "keep").exists()
+        assert not (out / ".staging-old").exists()
+
+
+class FailsAfterTheFirstTile(FakeS3):
+    """The tile puts fail after one lands (a dropped connection part way)."""
+    puts = 0
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+        if "/14/" in Key:
+            self.puts += 1
+            if self.puts > 1: raise OSError("network")
+        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+
+
+@pytest.mark.parametrize("path", ["repair of the live build", "rollback"])
+def test_a_purge_notice_is_given_before_a_failed_run_puts_the_tile_right(tmp_path, capsys, monkeypatch, path):
+    """Both tiles in the bucket differ; the run fails after putting one right. That one would
+    look right to a rerun, so the notice must already have named it, and the rerun does not
+    name it again."""
+    monkeypatch.setattr(lt, "WINDOW", 1)
+    old, mo = build(tmp_path, [fixture(tmp_path)], "old", now=NOW - datetime.timedelta(hours=1))
+    new, _ = build(tmp_path, [fixture(tmp_path)], "new", now=NOW)
+    s3 = FailsAfterTheFirstTile()
+    s3.puts = -10**6
+    lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW)
+    if path == "rollback": lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW)
+    keys = sorted(mo["tiles"].format(x=x, y=y) for x, y in lt.from_runs(mo["populated"]))
+    assert len(keys) == 2
+    for k in keys: s3.objects[k] = (b'{"altered": true}', NOW)
+    s3.puts = 0
+    capsys.readouterr()
+    with pytest.raises(OSError):
+        lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW, rollback=path == "rollback")
+    said = capsys.readouterr().out
+    assert all(f"  {k}\n" in said for k in keys)
+    assert sum(s3.objects[k][0] != b'{"altered": true}' for k in keys) == 1    # one put right, then the failure
+    s3.puts = -10**6
+    lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW, rollback=path == "rollback")
+    again = capsys.readouterr().out
+    assert sum(f"  {k}\n" in again for k in keys) == 1                        # only the one still wrong
+
+
+def test_a_nested_upload_does_not_reset_the_outer_runs_signal_state(tmp_path):
+    """A signal comes while the outer run's manifest put is under way, and during that put a
+    second upload in the same process (refused by the lock) starts and ends. The outer run must
+    still stop for the signal once its put returns, and keep or release the lock by its own
+    state."""
+    import signal
+    q, mq, n, s3, _ = three_builds(tmp_path)
+    inner = []
+    class S3(type(s3)):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == "lanes/v1/manifest.json" and not inner:
+                os.kill(os.getpid(), signal.SIGTERM)                       # deferred: the put is under way
+                with pytest.raises(SystemExit) as e:
+                    lt.upload(str(q), prune=False, s3=self, bucket="b", now=NOW, rollback=True)
+                inner.append(str(e.value))
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3.__class__ = S3
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(n), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "another upload holds" in inner[0]
+    assert "stopped by signal" in str(e.value) and s3.deleted == []        # stopped before the prune
+    assert free(s3) and lt.RUNS == []
+
+
+def test_a_dry_run_refuses_a_clock_far_from_the_buckets(tmp_path, capsys):
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    real = s3.head_object
+    def dated(Bucket, Key):
+        h = real(Bucket, Key)
+        h["ResponseMetadata"] = {"HTTPHeaders": {"date": "Fri, 20 Nov 2026 18:00:00 GMT"}}
+        return h
+    s3.head_object = dated
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
+    assert "prune refused" in str(e.value) and "would delete" not in capsys.readouterr().out
+
+
+
+# Round 4 (Fable)
+
+def test_a_signal_during_a_lock_put_retried_by_the_sdk_still_stops_the_run(tmp_path):
+    """The lock put lands, its reply is lost, the retry is refused, and a SIGTERM came meanwhile:
+    the run finds the lock its own, then stops before reading or writing anything else."""
+    import signal
+    class S3(LandsThenRefused):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == lt.LOCK and b'"free"' not in Body: os.kill(os.getpid(), signal.SIGTERM)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = S3()
+    s3.key = lt.LOCK
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "stopped by signal" in str(e.value) and s3.order == [] and free(s3)
+
+
+def test_a_lock_taken_and_freed_twice_over_stops_with_a_plain_message():
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == lt.LOCK and b'"mine"' in Body:
+                lt.take_lock(self, "b", lambda: NOW, "quick")          # in and out, before each try
+                lt.release_lock(self, "b", "quick", lambda: NOW)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3 = S3()
+    with pytest.raises(SystemExit) as e:
+        lt.take_lock(s3, "b", lambda: NOW, "mine")
+    assert "taken and freed repeatedly just now" in str(e.value) and free(s3)
+
+
+def test_a_second_signal_during_a_failed_builds_cleanup_does_not_cut_it_short(tmp_path, monkeypatch):
+    import signal
+    src = fixture(tmp_path)
+    out = tmp_path / "out"
+    def fails(*a): raise RuntimeError("scan failed")
+    monkeypatch.setattr(lt, "build_tiles", fails)
+    real = shutil.rmtree
+    def interrupted(path, *a, **kw):
+        os.kill(os.getpid(), signal.SIGTERM)                   # a kill while it cleans up
+        return real(path, *a, **kw)
+    monkeypatch.setattr(lt.shutil, "rmtree", interrupted)
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(RuntimeError, match="scan failed"):
+        lt.build(str(out), [src], now=NOW)
+    assert not out.exists() and signal.getsignal(signal.SIGTERM) == before
+
+
+def test_prune_checks_the_clock_before_it_writes_anything(tmp_path):
+    """A clock two days fast is refused when the lock is taken, before a tile or the manifest."""
+    old, _ = build(tmp_path, [fixture(tmp_path)], "old", now=NOW - datetime.timedelta(hours=1))
+    new, _ = build(tmp_path, [fixture(tmp_path)], "new", now=NOW)
+    s3 = FakeS3()
+    lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW)
+    before = but_lock(s3.objects)
+    real = s3.head_object
+    def dated(Bucket, Key):
+        h = real(Bucket, Key)
+        h["ResponseMetadata"] = {"HTTPHeaders": {"date": "Fri, 20 Nov 2026 18:00:00 GMT"}}
+        return h
+    s3.head_object = dated
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(new), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "prune refused" in str(e.value) and but_lock(s3.objects) == before and free(s3)
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(new), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
+    assert "prune refused" in str(e.value)
+    lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW)           # no prune: no clock check
+
+
+def test_the_clock_is_checked_from_a_404_and_a_missing_date_is_said(capsys):
+    class NoManifest(FakeS3):
+        def head_object(self, Bucket, Key):
+            e = Missing()
+            e.response = {"Error": {"Code": "NoSuchKey"},
+                          "ResponseMetadata": {"HTTPHeaders": {"date": "Fri, 20 Nov 2026 18:00:00 GMT"}}}
+            raise e
+    with pytest.raises(SystemExit) as e:
+        lt.check_clock(NoManifest(), "b", NOW)
+    assert "+48.0 hours off" in str(e.value)
+    lt.check_clock(FakeS3(), "b", NOW)                         # the stub sends no Date
+    assert "sent no Date" in capsys.readouterr().err
+
+
+def test_a_dangling_symlink_is_refused_as_a_build_directory(tmp_path):
+    link = tmp_path / "out"
+    link.symlink_to(tmp_path / "gone")
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(link), [fixture(tmp_path)], now=NOW)
+    assert "symlink to nothing" in str(e.value)
+
+
+def test_check_r2_fails_a_bucket_that_sends_no_last_modified():
+    class NoTime(FakeS3):
+        def head_object(self, Bucket, Key):
+            h = super().head_object(Bucket, Key); h.pop("LastModified"); return h
+    s3 = NoTime()
+    with pytest.raises(SystemExit) as e:
+        lt.check_r2(s3, "b")
+    assert "one LastModified from head and get" in str(e.value) and s3.objects == {}
+
+
+def test_check_r2_says_everything_it_proved(capsys):
+    lt.check_r2(FakeS3(), "b")
+    said = capsys.readouterr().out
+    assert "If-None-Match and If-Match on put" in said and "MD5 ETags" in said and "delete_objects" in said
