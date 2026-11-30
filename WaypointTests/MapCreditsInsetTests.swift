@@ -88,4 +88,26 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertNil(MapOrnamentLayout.tripCreditsBottom(isWide: false, windowWidth: 440, tripBarWidth: 520,
                                                          transitCardTop: nil))
     }
+
+    // MARK: Docked card reach
+
+    func testCardOnTheLeftReachesToItsTrailingEdge() {
+        // Open Duo on its side: a 640pt card 12pt in from the left edge.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 12, y: 0, width: 640, height: 600),
+                                                         windowWidth: 951), 652)
+    }
+
+    func testCardOnTheRightReachesFromItsLeadingEdge() {
+        // Right to left, if frames come back in physical space: the same card on the right.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 299, y: 0, width: 640, height: 600),
+                                                         windowWidth: 951), 652)
+    }
+
+    func testABadReadingNeverCoversMostOfTheMap() {
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 951, height: 600),
+                                                         windowWidth: 951), 712)
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: .zero, windowWidth: 951), 0)
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 300, height: 600),
+                                                         windowWidth: 0), 0)
+    }
 }

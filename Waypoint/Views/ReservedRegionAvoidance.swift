@@ -99,8 +99,8 @@ private struct ClearsReservedRegions: ViewModifier {
                         // Query UIKit's reserved regions outside SwiftUI's layout pass. During a
                         // rail transition the query can ask SwiftUI for the frame being laid out,
                         // and doing that in an onChange value re-enters layout.
-                        // Asked again on a size change (a fold or rotation), the only time a
-                        // window that had no reserved regions can gain one.
+                        // Started afresh on a size change (a fold or rotation), so a new
+                        // layout is read at the fast rate straight away.
                         .task(id: [isEnabled ? 1 : 0, proxy.size.width, proxy.size.height]) {
                             guard isEnabled else {
                                 trailingInset = 0
@@ -110,10 +110,11 @@ private struct ClearsReservedRegions: ViewModifier {
                             var emptyReadings = 0
                             await Task.yield()
                             while !Task.isCancelled {
-                                // Every iPhone but the Duo has no reserved regions: stop asking
-                                // once a few readings in a row find none anywhere in the window.
-                                if Self.windowHasRegions(proxy) { emptyReadings = 0 } else { emptyReadings += 1 }
-                                if emptyReadings >= 3, trailingInset == 0 { return }
+                                // Every iPhone but the Duo has no reserved regions over this
+                                // view: after a few readings in a row find none, ask every few
+                                // seconds instead of every second. Not never: the Duo's rail can
+                                // come back over the view without the window changing size.
+                                if Self.hasRegions(proxy) { emptyReadings = 0 } else { emptyReadings += 1 }
                                 let inset = Self.inset(in: proxy, applied: trailingInset)
                                 if inset > trailingInset + 0.5 {
                                     smallerReadings = 0
@@ -124,7 +125,7 @@ private struct ClearsReservedRegions: ViewModifier {
                                 } else {
                                     smallerReadings = 0
                                 }
-                                try? await Task.sleep(for: .seconds(1))
+                                try? await Task.sleep(for: .seconds(emptyReadings >= 3 && trailingInset == 0 ? 4 : 1))
                             }
                         }
                 }
@@ -132,7 +133,7 @@ private struct ClearsReservedRegions: ViewModifier {
             .padding(.trailing, isEnabled ? trailingInset : 0)
     }
 
-    private static func windowHasRegions(_ proxy: GeometryProxy) -> Bool {
+    private static func hasRegions(_ proxy: GeometryProxy) -> Bool {
         guard #available(iOS 27.1, *) else { return false }
         return !proxy.reservedRegions(kind: .occlusion).isEmpty
     }

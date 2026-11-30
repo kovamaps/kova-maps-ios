@@ -836,11 +836,19 @@ struct MapScreen: View {
             searchSheetContent
             // The sheet's real height, not the detent's nominal one: the detents floor at
             // ~430pt, and on a short window the sheet is taller than the fraction suggests.
-            .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { searchSheetHeight = $0 }
-            // Where the card ends, not how wide it is: the docked card sits in from the leading
-            // edge, and its content width alone left the route and credits a margin short.
-            // (SwiftUI's frames run from the leading edge, so this holds right to left too.)
-            .onGeometryChange(for: CGFloat.self) { ($0.frame(in: .global).maxX / 4).rounded() * 4 } action: { searchSheetTrailingEdge = $0 }
+            // Not while it is going away: a reading from the dismiss animation would outlive the
+            // reset and place the next card's buttons off this one.
+            .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: {
+                if isSearchSheetPresented { searchSheetHeight = $0 }
+            }
+            // How far the card reaches in from its edge, not how wide it is: the docked card sits
+            // in from the edge, and its content width alone left the route and credits a margin
+            // short. Taken from whichever side the card is on, so it holds whether right-to-left
+            // frames come back mirrored or physical; never more than most of the window.
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                guard isSearchSheetPresented else { return }
+                searchSheetTrailingEdge = MapOrnamentLayout.dockedCardReach(frame: frame, windowWidth: screenWidth)
+            }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
             .horizontalStatusBarOnDuo(true)
@@ -2850,7 +2858,7 @@ struct MapScreen: View {
             return screenHeight - 140
         }
         if directionsViewModel.isActive, searchDetent == .directionsCollapsed { return 78 + 12 }
-        if searchDetent == .collapsedBar { return collapsedHeight + 12 }
+        if !directionsViewModel.isActive, searchDetent == .collapsedBar { return collapsedHeight + 12 }
         let nominal = directionsViewModel.isActive
             ? DirectionsRestDetent.height(forWindow: screenHeight) : HomeDetent.height(forWindow: screenHeight)
         // The system sheet's measured height only where it outgrows the detent: the detents
@@ -4441,7 +4449,10 @@ private struct SheetAndKeyboardTracking: ViewModifier {
     @Binding var keyboardFreeBottomInset: CGFloat
 
     @State private var keyboardDuration: Double = 0.25
+    /// Until when a keyboard is sliding away; only then is a falling inset held back.
+    @State private var keyboardHidesUntil: Date = .distantPast
     @State private var settle: Task<Void, Never>?
+    @State private var pendingBottom: CGFloat?
 
     func body(content: Content) -> some View {
         content
@@ -4473,19 +4484,40 @@ private struct SheetAndKeyboardTracking: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                 keyboardDuration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+                let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+                keyboardHidesUntil = .now + duration + 0.1
+            }
+            // Off screen (another tab), a held reading would land on a map nobody can see and
+            // then be stale when it comes back; settle it now.
+            .onDisappear { settleNow() }
+    }
+
+    private func settleNow() {
+        settle?.cancel()
+        settle = nil
+        if let pendingBottom { keyboardBottomInset = pendingBottom }
+        pendingBottom = nil
     }
 
     /// The inset jumps to its new value as the keyboard starts moving. Rising, the credits go
-    /// up at once, ahead of the keyboard; falling, they wait for it to finish sliding away
-    /// instead of dropping underneath it. (Mapbox repositions ornaments without animation.)
+    /// up at once, ahead of the keyboard; falling while a keyboard hides, they wait for it to
+    /// finish sliding away instead of dropping underneath it (Mapbox repositions ornaments
+    /// without animation). Any other change, such as a rotation, is taken at once.
     private func followKeyboard(to bottom: CGFloat) {
         settle?.cancel()
-        guard bottom < keyboardBottomInset else { keyboardBottomInset = bottom; return }
-        let delay = keyboardDuration
+        pendingBottom = nil
+        guard bottom < keyboardBottomInset, Date.now < keyboardHidesUntil else {
+            keyboardBottomInset = bottom
+            return
+        }
+        pendingBottom = bottom
+        let delay = max(0, keyboardHidesUntil.timeIntervalSinceNow)
         settle = Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             keyboardBottomInset = bottom
+            pendingBottom = nil
         }
     }
 }

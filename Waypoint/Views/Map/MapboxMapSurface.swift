@@ -553,10 +553,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
         .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
-        // A route framed beside the docked card: the card's width arrives a frame or more after
-        // the fit (first presentation, a cached route) and changes on a fold or rotation, and
-        // the route stayed framed for the old width, half under the card.
-        .onChange(of: leadingCoverage) { _, _ in
+        // A framed route is framed again when what covers the map, or the map's own size,
+        // changes: the docked card's reach arrives a frame or more after the fit (first
+        // presentation, a cached route) and changes on a fold or rotation, along with the
+        // card's height and the window. Framed for the old layout, the route sat half under
+        // the card. Not once the map has been moved off the framing.
+        .onChange(of: [leadingCoverage, bottomCoverage, geometry.size.width, geometry.size.height]) { _, _ in
             guard position.rect != nil, !followsPuck, !movedSinceFit else { return }
             apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
         }
@@ -572,6 +574,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         .onChange(of: flight) { _, value in
             guard !followsPuck, let value, let map = proxy.map else { return }
+            // A flight leaves the framing as surely as a pan does.
+            movedSinceFit = true
             let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
                                    heading: value.heading, pitch: value.pitch)
             let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
@@ -2117,6 +2121,16 @@ enum MapOrnamentLayout {
     /// Duo's status column is empty, so this can place an ornament inside the column.
     static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
         wanted - statusColumn
+    }
+
+    /// How far a card docked down one side reaches into the window, from its frame in window
+    /// space: its trailing edge when it sits on the left, the window's width less its leading
+    /// edge when on the right. That holds whichever way right-to-left frames come back, and
+    /// it is capped at three quarters of the window so a bad reading can't cover the map.
+    static func dockedCardReach(frame: CGRect, windowWidth: CGFloat) -> CGFloat {
+        guard windowWidth > 0, frame.width > 0 else { return 0 }
+        let reach = frame.midX <= windowWidth / 2 ? frame.maxX : windowWidth - frame.minX
+        return (min(max(0, reach), windowWidth * 0.75) / 4).rounded() * 4
     }
 
     /// Where the bottom-right trip credits sit, measured up from the map's bottom safe area,
