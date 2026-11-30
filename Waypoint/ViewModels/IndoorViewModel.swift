@@ -99,6 +99,19 @@ final class IndoorViewModel {
         return footprints.filter { $0.levels.isEmpty || $0.levels.contains(level) }.map(\.coordinates)
     }
 
+    /// The venue's outline and the other outlines that are part of its plan: those overlapping
+    /// it (a wing, a concourse building), not a separate building nearby. Pure, for tests.
+    nonisolated static func planFootprints(of venue: IndoorFeature, among all: [IndoorFeature]) -> [IndoorFeature] {
+        let ring = venue.coordinates
+        let wings = all.filter { other in
+            other.kind == .footprint && other.id != venue.id && other.coordinates.count >= 3
+                // Never one bigger than the venue (a mall's copy of itself): the slab stays the venue's.
+                && area(of: other.coordinates) < area(of: ring)
+                && (other.coordinates.contains { contains(ring, $0) } || ring.contains { contains(other.coordinates, $0) })
+        }
+        return [venue] + wings
+    }
+
     /// Whether any of `outlines` (with at least a triangle) holds `point`. Pure, for tests.
     nonisolated static func holds(_ point: CLLocationCoordinate2D, outlines: [[CLLocationCoordinate2D]]) -> Bool {
         outlines.contains { $0.count >= 3 && contains($0, point) }
@@ -848,7 +861,9 @@ final class IndoorViewModel {
             venueProbePoints = Self.probePoints(in: venue.footprint.coordinates)
         }
         let pierGates = hood.pierGates[venue.footprint.id] ?? []
-        let scoped = [venue.footprint] + venue.contents + pierGates
+        // Every outline of the plan (its wings too), so a building tapped between rooms in any of
+        // them is the plan's (`planHolds`, the footprint's tap layer).
+        let scoped = Self.planFootprints(of: venue.footprint, among: unique) + venue.contents + pierGates
         let values = Self.floorValues(in: venue.contents + pierGates)
         let newLevels = values.map(IndoorLevel.init(value:))
         let previous = selectedLevel

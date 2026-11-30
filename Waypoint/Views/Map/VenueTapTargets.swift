@@ -264,6 +264,17 @@ final class VenueTapTargets {
                   IndoorViewModel.contains(ring, point) else { continue }
             return MapboxTapSelection.venueItem(properties: feature.properties ?? [:], geometry: feature.geometry!)
         }
+        // From afar a small venue's target is a disc (its outline too small to hit), but a
+        // building tapped inside its real stored outline is still the venue.
+        if reach == "far" {
+            for venue in shown {
+                guard let ring = found[Self.key(of: venue)] ?? nil, ring.count >= 3,
+                      IndoorViewModel.contains(ring, point) else { continue }
+                return MapboxTapSelection.venueItem(
+                    properties: Self.feature(venue: venue, ring: ring, reach: "far").properties ?? [:],
+                    geometry: .polygon(Polygon([ring])))
+            }
+        }
         return nil
     }
 

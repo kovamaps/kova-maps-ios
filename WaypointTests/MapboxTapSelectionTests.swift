@@ -284,6 +284,20 @@ final class BuildingSelectionTests: XCTestCase {
         XCTAssertEqual(model.selectedResult?.keepsCamera, true)
     }
 
+    /// A category search started while a building's address is on its way: the late address
+    /// doesn't replace the search.
+    func testACategorySearchOutdatesABuildingLookup() async {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
+        model.browseCategory(title: "Coffee", symbol: "cup.and.saucer", includedTypes: ["cafe"], near: at)
+        geocoder.answer(BuildingAddress(name: nil, address: "625 Atlantic Ave", coordinate: at))
+        await lookup?.value
+        XCTAssertNil(model.selectedResult)
+        XCTAssertEqual(model.activeCategory, "Coffee")
+        model.clearCategory()
+    }
+
     func testAMissOpensNothing() async {
         let geocoder = HeldGeocoder()
         let model = model(geocoder)

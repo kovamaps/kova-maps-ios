@@ -577,6 +577,47 @@ final class GooglePhotoRetryTests: XCTestCase {
         XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 2)
     }
 
+    /// A card closed while its photos waited on the probe: they buy nothing once the probe ends.
+    func testAPhotoNobodyWaitsForAnyMoreBuysNothing() async {
+        let backend = FakePhotoBackend()
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        let hold = TestSignal()
+        backend.placesHold = hold
+        backend.placesEntered = TestSignal()
+        let probeURL = photo("probe"), leftURL = photo("left")
+        let probe = Task { await fetcher.load(probeURL) }
+        await backend.placesEntered.wait()
+        backend.placesHold = nil
+        let left = Task { await fetcher.load(leftURL) }
+        while await fetcher.probeWaitCount < 1 { await Task.yield() }
+        left.cancel()
+        _ = await left.value
+        while await fetcher.hasSubscribers(leftURL) { await Task.yield() }
+        hold.fire()
+        _ = await probe.value
+        // Let the queued load wake and see nobody wants it.
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(backend.places, 1, "only the probe's request")
+    }
+
+    /// A 200 that isn't an image (a captive portal's page) is the host still unreachable: it
+    /// doesn't mark the host as answering, and the photo isn't refused for good.
+    func testA200ThatIsNoImageIsAFailedDownload() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.ok(Data("<html>login</html>".utf8), 200))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for index in 0..<GooglePhotoFetcher.hostFailureLimit { _ = await fetcher.load(photo("p\(index)")) }
+        // Three photos failed that way: the host pause holds, the next photo buys nothing.
+        let outcome = await fetcher.load(photo("next"))
+        XCTAssertTrue(waitsForReconnect(outcome))
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit)
+        // And none was written off: a working download later still loads the first.
+        backend.reconnect()
+        backend.answerDownloads(.ok(FakePhotoBackend.png, 200))
+        let first = await fetcher.load(photo("p0"))
+        XCTAssertTrue(isImage(first))
+    }
+
     /// At launch nothing says the host answers: a card's photos opened together on a network that
     /// blocks it buy `hostFailureLimit` addresses between them, not one each.
     func testAColdBatchOnABlockedHostSpendsOnlyTheLimit() async {
@@ -721,15 +762,6 @@ final class GooglePhotoRetryTests: XCTestCase {
         XCTAssertEqual(backend.places, 4)
     }
 
-    func testBytesThatAreNotAnImageAreFinal() async {
-        let backend = FakePhotoBackend()
-        backend.answerDownloads(.ok(Data("<html>".utf8), 200))
-        let fetcher = GooglePhotoFetcher(backend.dependencies)
-        guard case .unavailable = await fetcher.load(url) else { return XCTFail("expected unavailable") }
-        _ = await fetcher.load(url)
-        XCTAssertEqual(backend.places, 1)
-        XCTAssertEqual(backend.downloads, 1)
-    }
 
     func testOnlyAnErrorBeforeSendingCountsAsNeverSent() {
         XCTAssertTrue(GooglePhotoFetcher.neverSent(URLError(.notConnectedToInternet)))

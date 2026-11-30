@@ -288,6 +288,21 @@ final class VenueTapTargetsTests: XCTestCase {
         XCTAssertEqual(VenueTapTargets.missRetry(after: 20), VenueTapTargets.maxMissRetry)
     }
 
+    /// From afar a small venue's target is a disc, but a building inside its stored outline is
+    /// still the venue.
+    @MainActor
+    func testASmallVenuesStoredOutlineStillOpensItFromAfar() async {
+        let small = KnownVenue(name: "Little Hall", shortName: "Little", center: brookfield.center, radius: 30, kind: .mall)
+        let targets = VenueTapTargets()
+        let visible = region(at: small.center, zoom: 14.5, width: 402, height: 874)
+        let tiny = square(around: small.center, half: 12)
+        targets.cameraChanged(region: visible, venues: [small], enabled: true) { _ in tiny }
+        await settle(targets) { targets.venue(at: small.center, zoom: 14.5) != nil }
+        XCTAssertEqual(targets.venue(at: small.center, zoom: 14.5)?.name, "Little Hall")
+        let outside = CLLocationCoordinate2D(latitude: small.center.latitude + 40 / 111_320, longitude: small.center.longitude)
+        XCTAssertNil(targets.venue(at: outside, zoom: 14.5), "the disc around it isn't the venue")
+    }
+
     /// Once the venue's plan takes taps, a building tap between its units isn't the venue's;
     /// before then, the plan's outline opens the venue as any outline does.
     @MainActor

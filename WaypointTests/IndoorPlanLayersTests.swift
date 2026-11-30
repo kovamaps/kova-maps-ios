@@ -279,6 +279,32 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(shape(content, 2).flatMap { property($0, "footprintFloors") }, .string(IndoorPlanLayers.floorsValue([1])))
     }
 
+    /// A plan's wings (outlines overlapping the venue's) are part of it; a separate building
+    /// nearby and a bigger copy of the venue aren't.
+    func testEveryWingOfThePlanReachesTheLivePlan() {
+        func ring(_ south: Double, _ west: Double, _ size: Double) -> [CLLocationCoordinate2D] {
+            [(south, west), (south, west + size), (south + size, west + size), (south + size, west), (south, west)]
+                .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        }
+        let venue = IndoorFeature(id: 1, kind: .footprint, name: nil, levels: [0], coordinates: ring(40, -73, 0.002), isArea: true)
+        let wing = IndoorFeature(id: 2, kind: .footprint, name: nil, levels: [1], coordinates: ring(40.0015, -73, 0.001), isArea: true)
+        let apart = IndoorFeature(id: 3, kind: .footprint, name: nil, levels: [0], coordinates: ring(40.01, -73, 0.001), isArea: true)
+        let copy = IndoorFeature(id: 4, kind: .footprint, name: nil, levels: [0], coordinates: ring(39.999, -73.001, 0.004), isArea: true)
+        let plan = IndoorViewModel.planFootprints(of: venue, among: [venue, wing, apart, copy])
+        XCTAssertEqual(plan.map(\.id), [1, 2])
+        // On the wing's floor, a tap in the wing is the plan's.
+        let inWing = CLLocationCoordinate2D(latitude: 40.0022, longitude: -72.9995)
+        XCTAssertTrue(IndoorViewModel.holds(inWing, outlines: IndoorViewModel.planOutlines(features: plan, level: 1, boundary: [])))
+    }
+
+    /// A corridor or common area carries no place, so its room tap falls through (to a Standard
+    /// label over it, else the footprint's layer).
+    func testARoomWithNoPlaceHasNothingToOpen() {
+        let corridor = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let content = IndoorPlanLayers.content(features: [corridor], pois: [], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: shape(content, 1)?.properties ?? [:], level: 0))
+    }
+
     func testAStoreBeatsARestroomPinForItsUnitsTint() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
         let (_, primary) = IndoorPlanLayers.placesInUnits(

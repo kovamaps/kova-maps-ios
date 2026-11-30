@@ -115,6 +115,8 @@ final class SearchViewModel {
             return
         }
         categoryTask?.cancel()
+        // A building's address still on its way would replace this search when it lands.
+        cancelBuildingLookup()
         activeCategory = title
         activeCategoryTypes = includedTypes
         categorySymbol = symbol
@@ -265,6 +267,7 @@ final class SearchViewModel {
 
     func searchInCurrentRegion(center: CLLocationCoordinate2D) {
         showSearchHereButton = false
+        cancelBuildingLookup()
         if activeCategory != nil {
             // The one case with an actual query to rerun: browsing a category, re-centred.
             // A single selected place has nothing to search again — it's already the one result.
@@ -299,6 +302,7 @@ final class SearchViewModel {
     }
 
     func select(_ completion: MKLocalSearchCompletion) async {
+        cancelBuildingLookup()
         isSearching = true
         errorMessage = nil
         defer { isSearching = false }

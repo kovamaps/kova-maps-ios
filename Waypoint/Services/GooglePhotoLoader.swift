@@ -163,13 +163,37 @@ actor GooglePhotoFetcher {
     /// Joins the load already running for `url`, else starts one. A caller that is cancelled
     /// stops caring; the load carries on for whoever asks next, and is not counted a failure.
     func load(_ url: URL) async -> GooglePhotoLoader.Outcome {
-        if let task = running[url] { return await task.value }
+        subscribers[url, default: 0] += 1
+        // A caller that stops caring (its card closed) no longer counts: a load still queued
+        // behind the probe then buys nothing for nobody (`hasSubscribers`).
+        defer { subscribers[url, default: 1] -= 1; if subscribers[url] == 0 { subscribers[url] = nil } }
+        if let task = running[url] { return await waitCancellably(task) }
         let task = Task { await self.fetch(url) }
         running[url] = task
-        let outcome = await task.value
-        running[url] = nil
+        let outcome = await waitCancellably(task)
+        if running[url] == task { running[url] = nil }
         return outcome
     }
+
+    /// Callers still waiting on each URL's load.
+    private var subscribers: [URL: Int] = [:]
+
+    /// The load's outcome, or `.retryable` as soon as this caller is cancelled (the load carries
+    /// on for anyone else still waiting).
+    private func waitCancellably(_ task: Task<GooglePhotoLoader.Outcome, Never>) async -> GooglePhotoLoader.Outcome {
+        let answer = OnceAnswer()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                answer.install(continuation)
+                Task { answer.give(await task.value) }
+            }
+        } onCancel: {
+            answer.give(.retryable)
+        }
+    }
+
+    /// Whether anyone still waits on `url` (tests).
+    func hasSubscribers(_ url: URL) -> Bool { (subscribers[url] ?? 0) > 0 }
 
     private func fetch(_ url: URL) async -> GooglePhotoLoader.Outcome {
         if let image = await Self.cached(url, in: deps.cachedImage) { return .image(image) }
@@ -209,6 +233,11 @@ actor GooglePhotoFetcher {
             // Counted from here: a reconnect while it waited on the probe is one it has seen, so
             // a pause it leaves is this network's, not ended at once by that reconnect.
             reconnects = deps.reconnects()
+            // Everyone who wanted it left while it waited (the card closed): nothing is bought.
+            guard hasSubscribers(url) else {
+                if hostProbe == url { endProbe() }
+                return .retryable
+            }
             switch await askPlaces(url) {
             case .success(let uri): imageURL = uri
             case .failure(let stop):
@@ -350,6 +379,11 @@ actor GooglePhotoFetcher {
         default:
             return downloadFailed(url, reconnects: reconnects)
         }
+        // Decoded before anything counts as the host answering: a captive portal's 200 with a
+        // web page is the host still unreachable, not a working download.
+        guard let image = UIImage(data: data) else {
+            return downloadFailed(url, reconnects: reconnects)
+        }
         photoURIs[url] = nil
         downloadFailures[url] = nil
         downloadRest[url] = nil
@@ -358,10 +392,6 @@ actor GooglePhotoFetcher {
         probeAfterPause = false
         hostAnswered = reconnects
         endProbe()
-        guard let image = UIImage(data: data) else {
-            refused.insert(url)
-            return .unavailable
-        }
         // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the bitmap
         // decode to the main thread at draw time.
         let ready = await deps.store(data, image, url, generation)
@@ -430,5 +460,34 @@ extension GooglePhotoLoader {
             }
             return components.url
         }
+    }
+}
+
+/// A continuation answered once, by whichever comes first: the load or the caller's cancellation
+/// (which may come before the continuation is installed).
+private final class OnceAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<GooglePhotoLoader.Outcome, Never>?
+    private var early: GooglePhotoLoader.Outcome?
+    private var done = false
+
+    func install(_ continuation: CheckedContinuation<GooglePhotoLoader.Outcome, Never>) {
+        let ready = lock.withLock { () -> GooglePhotoLoader.Outcome? in
+            if let early { done = true; return early }
+            self.continuation = continuation
+            return nil
+        }
+        if let ready { continuation.resume(returning: ready) }
+    }
+
+    func give(_ outcome: GooglePhotoLoader.Outcome) {
+        let waiting = lock.withLock { () -> CheckedContinuation<GooglePhotoLoader.Outcome, Never>? in
+            guard !done else { return nil }
+            guard let continuation else { early = early ?? outcome; return nil }
+            done = true
+            self.continuation = nil
+            return continuation
+        }
+        waiting?.resume(returning: outcome)
     }
 }

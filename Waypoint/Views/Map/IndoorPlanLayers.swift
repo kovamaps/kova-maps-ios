@@ -110,11 +110,10 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         // handler, so a tap on the new floor's shop isn't lost to the old floor above it.
         let shownLevel = phase.current
         TapInteraction(.layer(Self.hitLayerID(prefix: prefix, set: phase.front ? "a" : "b"))) { feature, _ in
-            if let id = Self.unitPlace(in: feature.properties, level: shownLevel) {
-                Task { @MainActor in select(id) }
-            } else {
-                Task { @MainActor in empty() }
-            }
+            // A room with no place on this floor (a corridor, a common area) doesn't take the
+            // tap: a Standard place label over it wins, else the footprint's layer below has it.
+            guard let id = Self.unitPlace(in: feature.properties, level: shownLevel) else { return false }
+            Task { @MainActor in select(id) }
             return true
         }
         // Inside the venue but on no room of this floor (an atrium, a smaller upper floor, the
