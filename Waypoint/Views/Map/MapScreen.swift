@@ -91,6 +91,8 @@ struct MapScreen: View {
     /// Bumped on a rotation or fold, so the sheet's height settles again for the new layout
     /// even if it measures the same as before.
     @State private var layoutEpoch = 0
+    /// The window's larger horizontal safe-area inset (a Pro iPhone on its side: 62pt).
+    @State private var horizontalSafeInset: CGFloat = 0
     /// The window width `searchSheetFrame` was measured at; a frame from another width is
     /// the old layout's and doesn't count.
     @State private var searchSheetFrameWindowWidth: CGFloat = 0
@@ -990,7 +992,8 @@ struct MapScreen: View {
             // came to rest; once per settle.
             guard MapOrnamentLayout.detentChangeRefitsRoute(from: old, to: detent),
                   !navigationViewModel.isActive else { return }
-            owesRouteFit(.explicit)
+            // Down from full height keeps a pan; to or from collapsed asks for the route.
+            owesRouteFit(old == .large ? .layout : .explicit)
         }
         .onChange(of: navigationViewModel.isActive, initial: true) { _, active in
             // Both Apple and Google keep the screen on for a trip; Settings can turn it off.
@@ -1077,6 +1080,8 @@ struct MapScreen: View {
         .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented, usesInlineCard: usesInlineCard,
                                            sheetHeight: $searchSheetHeight, settledSheetHeight: $settledSheetHeight,
                                            layoutEpoch: layoutEpoch,
+                                           horizontalSafeInset: $horizontalSafeInset,
+                                           onSettleStarted: { pendingRouteFit.heightStartedSettling() },
                                            onSettled: makeOwedRouteFit(measuredAt:),
                                            sheetFrame: $searchSheetFrame,
                                            keyboardBottomInset: $keyboardBottomSafeArea,
@@ -1338,6 +1343,7 @@ struct MapScreen: View {
             position: viewModel.cameraPosition,
             fitRevision: viewModel.fitRevision,
             layoutRefitRevision: layoutRefitRevision,
+            layoutFitOwed: pendingRouteFit.pending == .layout,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
                 ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
@@ -2901,7 +2907,7 @@ struct MapScreen: View {
     private var searchSheetReach: CGFloat? {
         searchSheetFrame == .zero || abs(searchSheetFrameWindowWidth - screenWidth) > 1 ? nil
             : MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth,
-                                                windowHeight: screenHeight)
+                                                windowHeight: screenHeight, sideInset: horizontalSafeInset)
     }
 
     private func owesRouteFit(_ kind: PendingRouteFit.Kind) {
@@ -2911,13 +2917,18 @@ struct MapScreen: View {
         routeFitDeadline = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled else { return }
-            makeOwedRouteFit(measuredAt: .now)
+            guard let kind = pendingRouteFit.deadline(at: .now) else { return }
+            makeRouteFit(kind)
         }
     }
 
     private func makeOwedRouteFit(measuredAt: Date) {
         guard let kind = pendingRouteFit.settle(measuredAt: measuredAt) else { return }
         routeFitDeadline?.cancel()
+        makeRouteFit(kind)
+    }
+
+    private func makeRouteFit(_ kind: PendingRouteFit.Kind) {
         guard directionsViewModel.isActive, !navigationViewModel.isActive,
               let selected = directionsViewModel.selectedRoute else { return }
         switch kind {
@@ -4542,6 +4553,8 @@ private struct SheetAndKeyboardTracking: ViewModifier {
     @Binding var sheetHeight: CGFloat
     @Binding var settledSheetHeight: CGFloat
     let layoutEpoch: Int
+    @Binding var horizontalSafeInset: CGFloat
+    let onSettleStarted: () -> Void
     /// Called each time a settled height lands, with when that height was reached.
     let onSettled: (Date) -> Void
     @Binding var sheetFrame: CGRect
@@ -4584,6 +4597,9 @@ private struct SheetAndKeyboardTracking: ViewModifier {
                 GeometryReader { proxy in
                     Color.clear
                         .onChange(of: proxy.safeAreaInsets.bottom, initial: true) { _, bottom in keyboardFreeBottomInset = bottom }
+                        .onChange(of: max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing), initial: true) { _, inset in
+                            horizontalSafeInset = inset
+                        }
                 }
                 .ignoresSafeArea(.keyboard)
             }
@@ -4603,6 +4619,7 @@ private struct SheetAndKeyboardTracking: ViewModifier {
         guard height > 0 else { settledSheetHeight = 0; return }
         guard keyboardBottomInset <= keyboardFreeBottomInset + 1 else { return }
         let reachedAt = Date.now
+        onSettleStarted()
         heightSettle = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }

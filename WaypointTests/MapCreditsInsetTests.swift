@@ -258,4 +258,46 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertFalse(CarConnectedPhoneView.showsIcon(height: 519))
         XCTAssertTrue(CarConnectedPhoneView.showsIcon(height: 520))
     }
+
+    // MARK: Fable round
+
+    func testProMaxOnItsSideWithTheIslandStillDocks() {
+        // 956x440, Dynamic Island inset 62pt: the card starts 72pt in.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 72, y: 0, width: 400, height: 380),
+                                                         windowWidth: 956, windowHeight: 440, sideInset: 62), 472)
+        // Without the inset that edge is past the bare tolerance.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 72, y: 0, width: 400, height: 380),
+                                                         windowWidth: 956, windowHeight: 440), 0)
+        // Right to left, mirrored.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 484, y: 0, width: 400, height: 380),
+                                                         windowWidth: 956, windowHeight: 440, sideInset: 62), 472)
+    }
+
+    func testAnInsetSheetPastTheSafeAreaIsStillNotDocked() {
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 158, y: 0, width: 640, height: 380),
+                                                         windowWidth: 956, windowHeight: 440, sideInset: 62), 0)
+    }
+
+    func testTheDeadlineWaitsForASettlingHeight() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        var fit = PendingRouteFit()
+        fit.request(.explicit, at: t0)
+        fit.heightStartedSettling()
+        XCTAssertNil(fit.deadline(at: t0.addingTimeInterval(0.8)))
+        XCTAssertEqual(fit.settle(measuredAt: t0.addingTimeInterval(0.9)), .explicit)
+    }
+
+    func testTheDeadlineFitsWhenNothingSettles() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        var fit = PendingRouteFit()
+        fit.request(.layout, at: t0)
+        XCTAssertEqual(fit.deadline(at: t0.addingTimeInterval(0.8)), .layout)
+        XCTAssertNil(fit.settle(measuredAt: t0.addingTimeInterval(1)))
+    }
+
+    func testALayoutRefitLeavesAPannedMapAlone() {
+        XCTAssertTrue(MapOrnamentLayout.layoutRefitApplies(refits: true, framed: true, followsPuck: false, movedSinceFit: false))
+        XCTAssertFalse(MapOrnamentLayout.layoutRefitApplies(refits: true, framed: true, followsPuck: false, movedSinceFit: true))
+        XCTAssertFalse(MapOrnamentLayout.layoutRefitApplies(refits: false, framed: true, followsPuck: false, movedSinceFit: false))
+    }
 }

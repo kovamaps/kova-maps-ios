@@ -130,6 +130,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Bumped once the sheet has settled after a rotation or fold: the route is framed again
     /// for the new layout, unless the map has been moved off the framing.
     var layoutRefitRevision = 0
+    /// A rotation's refit is owed and will come once the sheet settles.
+    var layoutFitOwed = false
     let flight: MapCameraFlight?
     let mode: MapMode
     /// The map's light, chosen separately from the phone's appearance.
@@ -567,7 +569,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
         .onChange(of: layoutRefitRevision) { _, _ in
-            guard refitsFramedRoute, position.rect != nil, !followsPuck, !movedSinceFit else { return }
+            guard MapOrnamentLayout.layoutRefitApplies(refits: refitsFramedRoute, framed: position.rect != nil,
+                                                       followsPuck: followsPuck, movedSinceFit: movedSinceFit) else { return }
             apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
         }
         .onChange(of: fitRevision) { _, _ in
@@ -582,7 +585,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // once per detent change after the sheet settles (`MapScreen`). Not once the map has been moved off the framing, nor
         // after directions close.
         .onChange(of: [leadingCoverage, geometry.size.width, geometry.size.height]) { _, _ in
-            guard refitsFramedRoute, position.rect != nil, !followsPuck, !movedSinceFit else { return }
+            // Not while a rotation's own refit is owed: that one comes once the sheet settles.
+            guard !layoutFitOwed,
+                  MapOrnamentLayout.layoutRefitApplies(refits: refitsFramedRoute, framed: position.rect != nil,
+                                                       followsPuck: followsPuck, movedSinceFit: movedSinceFit) else { return }
             apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
         }
         .onChange(of: bottomCoverage) { _, _ in
@@ -2172,6 +2178,12 @@ enum MapOrnamentLayout {
     /// a landscape safe area.
     static let dockedEdgeTolerance: CGFloat = 40
 
+    /// Whether a framed route is framed again for a new layout: only while directions show a
+    /// framed route, not following the dot, and not once the map has been moved off it.
+    static func layoutRefitApplies(refits: Bool, framed: Bool, followsPuck: Bool, movedSinceFit: Bool) -> Bool {
+        refits && framed && !followsPuck && !movedSinceFit
+    }
+
     static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
         wanted - statusColumn
     }
@@ -2195,13 +2207,18 @@ enum MapOrnamentLayout {
     /// window a card spanning nearly the whole width is one.
     /// Docked means hugging a side edge, within `dockedEdgeTolerance` (its margin plus a safe
     /// area); a sheet inset from both edges is a bottom sheet, however off-centre it sits.
-    static func dockedCardReach(frame: CGRect, windowWidth: CGFloat, windowHeight: CGFloat) -> CGFloat {
+    /// `sideInset` is the window's larger horizontal safe-area inset: on a Pro iPhone on its
+    /// side the Dynamic Island's 62pt puts a docked card's edge 60-75pt in, so the tolerance is
+    /// that inset plus a margin, and never less than `dockedEdgeTolerance`.
+    static func dockedCardReach(frame: CGRect, windowWidth: CGFloat, windowHeight: CGFloat,
+                                sideInset: CGFloat = 0) -> CGFloat {
         guard windowWidth > 0, frame.width > 0, windowDocksCards(width: windowWidth, height: windowHeight),
               frame.width < windowWidth * 0.9 else { return 0 }
+        let tolerance = max(dockedEdgeTolerance, sideInset + 24)
         let reach: CGFloat
-        if frame.minX <= dockedEdgeTolerance {
+        if frame.minX <= tolerance {
             reach = frame.maxX
-        } else if frame.maxX >= windowWidth - dockedEdgeTolerance {
+        } else if frame.maxX >= windowWidth - tolerance {
             reach = windowWidth - frame.minX
         } else {
             return 0
@@ -2277,6 +2294,17 @@ struct PendingRouteFit: Equatable {
 
     private(set) var pending: Kind?
     private(set) var requestedAt: Date?
+    /// A height is settling right now; its settle, not the deadline, makes the fit.
+    private(set) var heightSettling = false
+
+    mutating func heightStartedSettling() { heightSettling = true }
+
+    /// The fallback deadline passed: the fit to make, unless a height is still settling (then
+    /// the settle makes it, so a slow sheet isn't framed at its old height).
+    mutating func deadline(at time: Date) -> Kind? {
+        guard !heightSettling else { return nil }
+        return settle(measuredAt: time)
+    }
 
     mutating func request(_ kind: Kind, at time: Date) {
         pending = max(pending ?? kind, kind)
@@ -2287,6 +2315,7 @@ struct PendingRouteFit: Equatable {
     /// one is owed. A settle on a reading taken before the request (one already under way when
     /// the detent changed) is the old layout's and is ignored. Cleared once taken.
     mutating func settle(measuredAt: Date) -> Kind? {
+        heightSettling = false
         guard let pending, let requestedAt, measuredAt >= requestedAt else { return nil }
         self.pending = nil
         self.requestedAt = nil
