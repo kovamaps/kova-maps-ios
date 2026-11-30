@@ -54,7 +54,9 @@ Set up: sign in to Uber and Lyft beforehand, so their apps can show a destinatio
    - [ ] Any "Checking where you are…" on Lyft clears within about 10 seconds, and Lyft opens.
 6. With Lyft tappable, leave the app for over a minute, then return while standing still. Check:
    - [ ] Lyft shows "Checking where you are…" for no more than about 5 seconds, then is tappable.
-7. With Lyft tappable, turn on airplane mode and walk a few blocks. Check:
-   - [ ] Lyft stays tappable, or shows "Checking where you are…" for no more than about 10 seconds.
+7. With Lyft tappable, turn on airplane mode and walk a few blocks, then tap **Lyft**. Check:
+   - [ ] Lyft is tappable, or shows "Checking where you are…" for no more than about 20 seconds, and then opens.
+8. Repeat step 7 on a very slow connection instead of airplane mode (a captive Wi-Fi network you haven't signed in to, or Network Link Conditioner at 100% loss). Check:
+   - [ ] The same: Lyft never stays on "Checking where you are…" for more than about 20 seconds.
 
 If any app opens without the destination filled in, write down the edition, which provider, and whether you came from Open or from Get → install → Open.

@@ -1062,6 +1062,47 @@ struct RideHailingTests {
         directions.stop()
     }
 
+    @Test func aHungLookupTimesOutEvenIfItIgnoresCancellation() async throws {
+        let directions = makeDirections()
+        directions.lookupTimeout = .milliseconds(30)
+        var asked = 0
+        directions.lookUpCountry = { _ in
+            asked += 1
+            // Never answers, and ignores cancellation, like a stalled completion handler.
+            await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
+            return "US"
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        await waitUntil { asked == 1 && !directions.isLookingUpRideCountry }
+        directions.stop()
+    }
+
+    @Test func givingWayFollowsTheRiderInAndOutOfWhereTheLookupFailed() async throws {
+        let directions = makeDirections()
+        var failing = false
+        directions.lookUpCountry = { _ in
+            if failing { throw URLError(.timedOut) }
+            return "US"
+        }
+        let a = CLLocation(latitude: 40.70, longitude: -74.00)
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: a)
+        directions.mode = .ride
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+
+        // A refresh 1 km on fails: the last answer counts there.
+        failing = true
+        let b = CLLocation(latitude: 40.709, longitude: -74.00)
+        directions.updateOrigin(b)
+        await settle(directions)
+        #expect(directions.rideRequest?.pickupCountry == .known("US"))
+
+        // Another 1 km on, away from where it failed: Open waits again.
+        directions.updateOrigin(CLLocation(latitude: 40.718, longitude: -74.00))
+        #expect(directions.rideRequest?.pickupCountry == .lookingUp)
+        directions.stop()
+    }
+
     @Test func aDestinationWithNoCountryIsAskedAboutOnlyOnce() async throws {
         let directions = makeDirections()
         var asked = 0
