@@ -196,4 +196,15 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertEqual(padding.left, 791)
         XCTAssertGreaterThanOrEqual(951 - padding.left - padding.right, 120)
     }
+
+    func testDetentRuleIgnoresTheHomeCard() {
+        XCTAssertFalse(MapOrnamentLayout.detentChangeRefitsRoute(from: .home, to: .directionsRest))
+        XCTAssertFalse(MapOrnamentLayout.detentChangeRefitsRoute(from: .large, to: .home))
+    }
+
+    func testCarIconNeedsRoom() {
+        XCTAssertFalse(CarConnectedPhoneView.showsIcon(height: nil))
+        XCTAssertFalse(CarConnectedPhoneView.showsIcon(height: 519))
+        XCTAssertTrue(CarConnectedPhoneView.showsIcon(height: 520))
+    }
 }

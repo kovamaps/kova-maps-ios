@@ -571,17 +571,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // A framed route is framed again when the docked card's reach or the map's size
         // changes: the reach arrives a frame or more after the fit (first presentation, a
         // cached route) and changes on a fold or rotation. Framed for the old layout, the
-        // route sat half under the card. Not on the bottom sheet's height: dragging it to full
-        // height left no room to fit anything, and its resting heights refit on their own
-        // (`MapScreen`'s detent handler). Not once the map has been moved off the framing, nor
+        // route sat half under the card. Not on the bottom sheet's height: that refit is made
+        // once per detent change after the sheet settles (`MapScreen`). Not once the map has been moved off the framing, nor
         // after directions close.
         .onChange(of: [leadingCoverage, geometry.size.width, geometry.size.height]) { _, _ in
             guard refitsFramedRoute, position.rect != nil, !followsPuck, !movedSinceFit else { return }
             apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
         }
         .onChange(of: bottomCoverage) { _, _ in
-            // A framed route is refit by the detent change once the sheet has settled
-            // (`MapScreen`), not here: this changes with every point of a drag.
+            // Only a camera following the dot re-centres here. The coverage comes from the
+            // sheet's settled height (150ms still), so a drag doesn't move it every frame; a
+            // framed route is refit by the detent change instead (`MapScreen`).
             if followsPuck, let camera = position.camera {
                 if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
                 else { apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion) }
@@ -2146,7 +2146,8 @@ enum MapOrnamentLayout {
     /// any change that gives the map more room (down from full height, or to collapsed), and
     /// lifting it from collapsed back to rest. Not going up to full height, where nothing fits.
     static func detentChangeRefitsRoute(from old: PresentationDetent, to new: PresentationDetent) -> Bool {
-        guard new != .large, old != new else { return false }
+        let directions: Set<PresentationDetent> = [.large, .directionsRest, .directionsCollapsed]
+        guard directions.contains(old), directions.contains(new), new != .large, old != new else { return false }
         return old == .large || new == .directionsCollapsed || old == .directionsCollapsed
     }
 
@@ -2185,7 +2186,7 @@ enum MapOrnamentLayout {
     static func dockedCardReach(frame: CGRect, windowWidth: CGFloat, windowHeight: CGFloat) -> CGFloat {
         guard windowWidth > 0, frame.width > 0, windowDocksCards(width: windowWidth, height: windowHeight),
               frame.width < windowWidth * 0.9,
-              abs(frame.midX - windowWidth / 2) > windowWidth * 0.05 else { return 0 }
+              abs(frame.minX - (windowWidth - frame.maxX)) > windowWidth * 0.1 else { return 0 }
         let reach = frame.midX <= windowWidth / 2 ? frame.maxX : windowWidth - frame.minX
         return (min(max(0, reach), windowWidth * 0.75) / 4).rounded() * 4
     }

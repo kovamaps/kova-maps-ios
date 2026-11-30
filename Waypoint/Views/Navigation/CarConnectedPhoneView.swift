@@ -12,12 +12,17 @@ struct CarConnectedPhoneView: View {
     /// chrome leaves room for the text and button only.
     static let iconMinimumHeight: CGFloat = 520
 
+    static func showsIcon(height: CGFloat?) -> Bool {
+        guard let height else { return false }
+        return height >= iconMinimumHeight
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             VStack(spacing: 14) {
-                if let height, height >= Self.iconMinimumHeight {
+                if Self.showsIcon(height: height) {
                     Image(systemName: "car.fill")
                         .font(.system(size: 44, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))

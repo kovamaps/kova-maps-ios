@@ -1053,15 +1053,12 @@ struct MapScreen: View {
         // the 466pt outer one and kept the wide layout. This fires on every size change.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
-        .onChange(of: screenWidth) { _, _ in
-            DuoStatusBar.reassert()
-            // A rotation or fold changes how the card is presented (and the closed Duo's inline
-            // card gives way to a sheet); measure it afresh.
-            searchSheetFrame = .zero
-            searchSheetHeight = 0
-        }
+        .onChange(of: screenWidth) { _, _ in DuoStatusBar.reassert() }
         .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
-        .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented,
+        // The card's frame is kept across a rotation: its reach is worked out against the
+        // current width (`searchSheetReach`), and a reset could wipe a reading that landed
+        // first. Its height goes when the inline card and the sheet trade places (below).
+        .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented, usesInlineCard: usesInlineCard,
                                            sheetHeight: $searchSheetHeight, settledSheetHeight: $settledSheetHeight,
                                            sheetFrame: $searchSheetFrame,
                                            keyboardBottomInset: $keyboardBottomSafeArea,
@@ -2856,7 +2853,9 @@ struct MapScreen: View {
         }
         // The sheet's measured height once it has one: the detents floor at ~430pt, so on a
         // short window the nominal height left the credits and the route fit under the card.
-        let covered = !usesInlineCard && settledSheetHeight > 0 ? settledSheetHeight : height
+        // Never less than the detent's own height: the content measures short of the home
+        // indicator (and the keyboard), which left ordinary iPhones a little under-covered.
+        let covered = !usesInlineCard && settledSheetHeight > 0 ? max(settledSheetHeight, height) : height
         return min(max(covered / max(screenHeight, 1), 0), 0.9)
     }
 
@@ -3100,6 +3099,7 @@ struct MapScreen: View {
                     // Past a card docked down the leading edge, which otherwise covered them.
                     .padding(.leading, isSheetDockedLeading && isSearchSheetPresented
                              ? max(0, (searchSheetReach ?? dockedCardFallbackEdge) - 4) : 0)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchSheetReach)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -4497,6 +4497,7 @@ private extension View {
 /// Two measurements for the map's credits, kept out of `MapScreen.body`'s long chain.
 private struct SheetAndKeyboardTracking: ViewModifier {
     let isSheetPresented: Bool
+    let usesInlineCard: Bool
     @Binding var sheetHeight: CGFloat
     @Binding var settledSheetHeight: CGFloat
     @Binding var sheetFrame: CGRect
@@ -4523,6 +4524,9 @@ private struct SheetAndKeyboardTracking: ViewModifier {
                     settledSheetHeight = height
                 }
             }
+            // The closed Duo's inline card and the sheet trading places: one's height means
+            // nothing for the other.
+            .onChange(of: usesInlineCard) { _, _ in sheetHeight = 0 }
             .onChange(of: isSheetPresented) { _, presented in
                 guard !presented else { return }
                 sheetHeight = 0
