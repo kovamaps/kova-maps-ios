@@ -1015,6 +1015,61 @@ class ImportSession(unittest.TestCase):
             self.importer(f"select kova_import.stage(:'token', '00000000-0000-0000-0000-0000000007a1', 'dc_ddot', "
                           f"'{fetched(1)}', {ci._literal([bad])});")
 
+    def test_a_writer_committing_mid_plan_cannot_split_changes(self):
+        # A move committed after changes() starts (here while check_ids is slowed down) must not
+        # show up in lines measured against the older p_seen: the snapshot and the lines are read
+        # in one statement, so the call refuses instead.
+        import threading, time
+        self.seed([row(i) for i in range(3)])
+        seen = self.snap()
+        self.admin("alter function kova_import.check_ids(jsonb) rename to check_ids_real; "
+                   "create function kova_import.check_ids(p_rows jsonb) returns void language plpgsql "
+                   "set search_path = pg_catalog, pg_temp as "
+                   "$$ begin perform pg_sleep(2); perform kova_import.check_ids_real(p_rows); end $$")
+        writer = threading.Thread(target=lambda: (time.sleep(0.7), self.admin(
+            "update public.enforcement_cameras set lat = lat + 0.01 where id = 'dc_ddot:1'")))
+        writer.start()
+        try:
+            with self.assertRaisesRegex(ci.ImportFailed, "changed while the plan read them"):
+                self.importer(f"select kova_import.changes(:'token', 'dc_ddot', "
+                              f"{ci._literal([row(i) for i in range(3)])}, '{seen}');")
+        finally:
+            writer.join(10)
+        self.assertNotEqual(self.snap(), seen)        # the move did commit meanwhile
+
+    def test_session_end_names_another_databases_objects(self):
+        self.admin("create database kova_other")
+        try:
+            subprocess.run([PSQL, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", self.dir, "-p", str(self.port), "-U",
+                            "postgres", "kova_other"], check=True, capture_output=True, text=True,
+                           input="create table t (x int); alter table t owner to kova_camera_importer;")
+            out = self.admin(self.end_sql(), check=False)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn("objects in database(s) kova_other", out.stderr)
+        finally:
+            self.admin("drop database kova_other")
+        self.assertEqual(self.admin(self.end_sql()).stdout.split()[-2:], ["0", "0"])
+        self.start_session(self.token, self.password, soon())       # for tearDown
+
+    def test_session_end_with_a_client_reconnecting(self):
+        import threading
+        stop = threading.Event()
+        env = {**os.environ, "PGPASSWORD": self.password}
+
+        def churn():
+            while not stop.is_set():
+                subprocess.run([PSQL, "-X", "-At", "-h", "127.0.0.1", "-p", str(self.port), "-U", "kova_camera_importer",
+                                "postgres", "-c", "select pg_sleep(0.3)"], env=env, capture_output=True)
+        t = threading.Thread(target=churn)
+        t.start()
+        try:
+            out = self.admin(self.end_sql())
+            self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
+        finally:
+            stop.set()
+            t.join(10)
+        self.start_session(self.token, self.password, soon())       # for tearDown
+
     def run_quiet(self, f):
         try:
             return ("ok", f())

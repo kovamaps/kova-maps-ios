@@ -232,6 +232,8 @@ class Kml(unittest.TestCase):
         self.assertTrue(ci.deldot_fully_read("Route 13 &amp; Route 72<br>Monitored: NBT, NBL, SBR"))
         self.assertFalse(ci.deldot_fully_read("Route 13<br>Monitored: NBT, <b>SBT</b>"))
         self.assertFalse(ci.deldot_fully_read("Route 13<br>Monitored: NBT, SXT"))
+        self.assertFalse(ci.deldot_fully_read("Route 13<br>Monitored: NBT, EBSB"))     # run together
+        self.assertFalse(ci.deldot_fully_read("Route 13<br>Monitored: NBT SBT"))
         kml = KML.replace(b"Monitored: NBT, NBL, SBR", b"Monitored: NBT, <i>SBR</i>")
         with mock.patch.object(ci, "kml_placemarks", return_value=list(ci.kml_points(kml))):
             self.assertEqual([r["id"] for r in ci.deldot()], ["de_deldot:12:NB"])

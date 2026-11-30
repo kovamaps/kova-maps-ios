@@ -277,7 +277,7 @@ $$;
 -- source (the key is global; publish would fail on it). Reads; writes nothing.
 create function kova_import.changes(p_token text, p_source text, p_rows jsonb, p_seen text) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
-declare clash text;
+declare clash text; now_seen text; result json;
 begin
   perform kova_import.check_token(p_token);
   perform kova_import.check_owner();
@@ -294,7 +294,9 @@ begin
   select c.id || ' (' || c.source || ')' into clash from jsonb_array_elements(p_rows) r
   join public.enforcement_cameras c on c.id = r->>'id' and c.source <> p_source limit 1;
   if found then raise exception 'id % is live under another source', clash; end if;
-  return (select json_build_object(
+  -- The snapshot and the lines in one statement (one MVCC snapshot: both functions are STABLE),
+  -- so a writer committing while this runs cannot make the lines differ from the snapshot checked.
+  select kova_import.snapshot(p_source), (select json_build_object(
     'added', coalesce(json_agg(json_build_object('id', x.id, 'line', x.line) order by x.id collate "C")
                       filter (where x.op = 'added'), '[]'),
     'changed', coalesce(json_agg(json_build_object('id', x.id, 'why', x.why, 'line', x.line) order by x.id collate "C")
@@ -303,7 +305,12 @@ begin
                         filter (where x.op = 'renamed'), '[]'),
     'nudged', coalesce(json_agg(json_build_object('id', x.id, 'line', x.line) order by x.id collate "C")
                        filter (where x.op = 'nudged'), '[]'))
-    from kova_import.row_changes(p_source, p_rows) x);
+    from kova_import.row_changes(p_source, p_rows) x)
+  into now_seen, result;
+  if p_seen is distinct from now_seen then
+    raise exception 'the live rows changed while the plan read them; plan again';
+  end if;
+  return result;
 end $$;
 
 -- What --plan checks before an upload spends the session, over the same connection path: the

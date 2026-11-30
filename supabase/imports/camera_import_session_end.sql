@@ -23,6 +23,8 @@ set lock_timeout = '30s';
 select coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0) as importer_oid \gset
 select set_config('kova.importer_oid', :'importer_oid', false) is null as unset \gset kova_
 
+-- Scope: one database. drop owned cleans only the one this runs in; step 3 refuses if the
+-- importer has anything in another database.
 -- 1. The session ends now, before anything is waited for: check_token and the commit check refuse
 -- from here on, whatever happens below (an update of kova_import.session, which the importer
 -- cannot write or lock). Only the session named by token_sha256, under the role found above, is
@@ -45,7 +47,8 @@ end $$;
 -- session was open; from step 1 on, none can.
 -- Needs pg_signal_backend on Supabase; see camera_import_session.sql. Termination is
 -- asynchronous: end whatever is there, again each 0.1 s, until none has been seen for a whole
--- second, for up to 10 s.
+-- second, for up to 10 s; a client that keeps reconnecting does not stop the script here: 2b
+-- disables the login whatever this loop saw, and the loop after it is the one that fails.
 do $$ declare waited int := 0; quiet int := 0; importer oid := current_setting('kova.importer_oid')::oid; begin
   loop
     perform pg_stat_clear_snapshot();     -- pg_stat_activity is otherwise read once per transaction
@@ -56,8 +59,9 @@ do $$ declare waited int := 0; quiet int := 0; importer oid := current_setting('
       quiet := quiet + 1;
     end if;
     exit when quiet >= 10;
-    if waited >= 100 then
-      raise exception 'importer connections still open 10 s after they were ended';
+    if waited >= 100 then        -- a client reconnecting: go on to NOLOGIN (2b), which ends that
+      raise notice 'importer connections still appearing after 10 s; disabling the login next';
+      exit;
     end if;
     perform pg_sleep(0.1);
     waited := waited + 1;
@@ -114,6 +118,16 @@ do $$ begin
   if coalesce((select oid from pg_roles where rolname = 'kova_camera_importer'), 0)
      <> current_setting('kova.importer_oid')::oid then
     raise exception 'the importer role changed while this ran (a new session?); nothing dropped';
+  end if;
+  -- drop owned reaches only this database; an object the login owns in another one would make the
+  -- role undroppable, so it is named here instead of a bare dependency error.
+  if exists (select 1 from pg_shdepend d where d.refclassid = 'pg_authid'::regclass
+             and d.refobjid = current_setting('kova.importer_oid')::oid
+             and d.dbid not in (0, (select oid from pg_database where datname = current_database()))) then
+    raise exception 'the importer owns or holds privileges on objects in database(s) %; drop them there first',
+      (select string_agg(distinct db.datname, ', ') from pg_shdepend d join pg_database db on db.oid = d.dbid
+       where d.refclassid = 'pg_authid'::regclass and d.refobjid = current_setting('kova.importer_oid')::oid
+         and d.dbid <> (select oid from pg_database where datname = current_database()));
   end if;
 end $$;
 drop schema if exists kova_import cascade;

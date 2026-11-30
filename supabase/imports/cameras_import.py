@@ -663,7 +663,8 @@ def deldot_fully_read(desc):
     desc = re.sub(r"<br\s*/?>", "<br>", html.unescape(desc), flags=re.I)
     _, _, rest = desc.partition("<br>")
     m = re.search(r"Monitored:(.*)$", rest, re.S)
-    return bool(m) and re.fullmatch(r"(\s*(NB|SB|EB|WB)[TLR]?\s*,?)+\s*", m.group(1)) is not None
+    code = r"\s*(NB|SB|EB|WB)[TLR]?\s*"         # codes separated by commas ("EBSB" is not two codes)
+    return bool(m) and re.fullmatch(rf"{code}(,{code})*,?\s*", m.group(1)) is not None
 
 
 def deldot():
