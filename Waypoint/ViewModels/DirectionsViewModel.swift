@@ -142,8 +142,7 @@ final class DirectionsViewModel {
                 // The geocoder failed for where the rider is now: rather than Open waiting through
                 // every retry, the last answer counts if there is one, else the drop-off decides
                 // (retries go on). Not while waiting on a fresh fix after returning to the app.
-                : ridePickupFailures >= Self.pickupFailuresBeforeGivingWay && !ridePickupAwaitsFreshFix
-                    && ridePickupFailedNearHere
+                : ridePickupGivesWay && !ridePickupAwaitsFreshFix
                     ? (ridePickupCountryAnswered ? .known(ridePickupCountryCode) : .noFix)
                     : .lookingUp
         )
@@ -175,6 +174,7 @@ final class DirectionsViewModel {
         didSet {
             if hasRidePickupFix != (ridePickupLocation != nil) { hasRidePickupFix = ridePickupLocation != nil }
             updateRidePickupStaleness()
+            updateRidePickupGiveWay()
         }
     }
     private var hasRidePickupFix = false
@@ -224,12 +224,24 @@ final class DirectionsViewModel {
     /// waiting indefinitely indoors or in a car park.
     private var noFixWaitIsOver = false
     /// Failed pickup lookups this trip (see `rideRequest`).
-    private var ridePickupFailures = 0
+    @ObservationIgnored private var ridePickupFailures = 0 {
+        didSet { updateRidePickupGiveWay() }
+    }
     /// Where the last failed pickup lookup was for: giving way only counts near there.
-    @ObservationIgnored private var ridePickupFailedAt: CLLocation?
-    private var ridePickupFailedNearHere: Bool {
-        guard let fix = ridePickupLocation, let failedAt = ridePickupFailedAt else { return false }
-        return fix.distance(from: failedAt) <= Self.ridePickupRefreshDistance
+    @ObservationIgnored private var ridePickupFailedAt: CLLocation? {
+        didSet { updateRidePickupGiveWay() }
+    }
+    /// Observed, and written only when it flips (like `ridePickupAnswerIsStale`), so the rows
+    /// redraw when the rider walks into or out of where the lookup failed.
+    private var ridePickupGivesWay = false
+
+    private func updateRidePickupGiveWay() {
+        var givesWay = false
+        if ridePickupFailures >= Self.pickupFailuresBeforeGivingWay,
+           let fix = ridePickupLocation, let failedAt = ridePickupFailedAt {
+            givesWay = fix.distance(from: failedAt) <= Self.ridePickupRefreshDistance
+        }
+        if givesWay != ridePickupGivesWay { ridePickupGivesWay = givesWay }
     }
     private static let pickupFailuresBeforeGivingWay = 1
     @ObservationIgnored private var noFixWaitTask: Task<Void, Never>?
@@ -244,6 +256,8 @@ final class DirectionsViewModel {
     @ObservationIgnored private var ridePickupAskedTime: Date?
     /// Shortened in tests.
     var ridePickupMinInterval: TimeInterval = 10
+    /// A lookup that hangs counts as failed after this. Shortened in tests.
+    var lookupTimeout: Duration = .seconds(8)
     @ObservationIgnored private var intervalRetryTask: Task<Void, Never>?
     /// Kept short: a pedestrian border crossing (San Ysidro, say) is a few hundred metres, and
     /// past this the answer stops counting (`ridePickupAnswerIsStale`) until it's asked again.
@@ -343,13 +357,13 @@ final class DirectionsViewModel {
         // relies on every change of destination (`start`, `stop`) going through
         // `resetRideCountry()`, which cancels it. A new way to set `destination` must too.
         // The view model is held weakly, and only between awaits.
-        rideCountryTask = Task { [weak self, lookUp = lookUpCountry] in
+        rideCountryTask = Task { [weak self, lookUp = lookUpCountry, timeout = lookupTimeout] in
             // Closed, replaced or off Ride before this even ran: ask nothing.
             guard !Task.isCancelled else { return }
             var failed = false
             if let dropoff {
                 do {
-                    let code = try await lookUp(dropoff)
+                    let code = try await Self.withTimeout(timeout) { try await lookUp(dropoff) }
                     guard !Task.isCancelled else { return }
                     self?.rideCountryAnswered = true
                     self?.rideCountryCode = code
@@ -362,7 +376,7 @@ final class DirectionsViewModel {
             if let pickup {
                 do {
                     // A lookup that hangs counts as a failure after 8 s, so Open never waits on it.
-                    let code = try await Self.withTimeout(.seconds(8)) { try await lookUp(pickup) }
+                    let code = try await Self.withTimeout(timeout) { try await lookUp(pickup) }
                     guard !Task.isCancelled else { return }
                     // An answer for a fix the rider has since moved well away from is for
                     // somewhere they no longer are: dropped, and the newer fix asked about
@@ -447,21 +461,32 @@ final class DirectionsViewModel {
     private let calculatesRoutes = true
     #endif
 
-    /// Stops what's queued or waiting to retry, keeping what has been answered.
-    /// Runs `operation`, throwing if it takes longer than `limit` (the operation is cancelled).
-    private static func withTimeout<T: Sendable>(_ limit: Duration,
-                                                 _ operation: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(for: limit)
-                throw URLError(.timedOut)
+    /// Runs `operation`, throwing `URLError(.timedOut)` if it takes longer than `limit`. Not a
+    /// task group, which would wait for an operation that ignores cancellation (the geocoder's
+    /// request may): whichever finishes first resumes the caller, and the other is dropped.
+    static func withTimeout<T: Sendable>(_ limit: Duration,
+                                         _ operation: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
+        let once = ResumeOnce()
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+            let work = Task { @MainActor in
+                do {
+                    let value = try await operation()
+                    if once.claim() { continuation.resume(returning: value) }
+                } catch {
+                    if once.claim() { continuation.resume(throwing: error) }
+                }
             }
-            defer { group.cancelAll() }
-            return try await group.next()!
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                if once.claim() {
+                    work.cancel()
+                    continuation.resume(throwing: URLError(.timedOut))
+                }
+            }
         }
     }
 
+    /// Stops what's queued or waiting to retry, keeping what has been answered.
     private func cancelRideCountryLookups() {
         ridePickupFailures = 0
         ridePickupFailedAt = nil
@@ -892,5 +917,16 @@ final class DirectionsViewModel {
         if let first = routeOptions.first { colorTraffic(on: first.id) }
         // A route came back, so the network is up: retry a country lookup that failed.
         resolveRideCountryIfNeeded(networkIsBack: true)
+    }
+}
+
+/// Lets exactly one of two racing tasks resume a continuation.
+@MainActor
+private final class ResumeOnce {
+    private var done = false
+    func claim() -> Bool {
+        guard !done else { return false }
+        done = true
+        return true
     }
 }
