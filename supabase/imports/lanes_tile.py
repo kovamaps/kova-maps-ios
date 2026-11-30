@@ -416,6 +416,7 @@ def refuse_used(out):
 
 def locked_build(out, sources, now):
     refuse_used(out)
+    root = os.path.realpath(out)
     names = [extract_name(s) for s in sources]
     if len(set(names)) != len(names):
         sys.exit(f"two extracts share a name ({names}): each needs its own coverage file and boundary")
@@ -425,6 +426,9 @@ def locked_build(out, sources, now):
         if not os.path.exists(poly):
             sys.exit(f"no boundary file {poly}: get it from Geofabrik beside the extract")
         polys.append(poly)
+    for f in sources + polys:        # cleanup must never reach an input
+        if os.path.commonpath([root, os.path.realpath(f)]) == root:
+            sys.exit(f"{f} is inside the build directory {out}: keep extracts and boundaries outside it")
     made = not os.path.exists(out)
     os.makedirs(out, exist_ok=True)
     stage = None
@@ -455,12 +459,11 @@ def locked_build(out, sources, now):
                           file=sys.stderr, flush=True)
             if stage: tidy(lambda: shutil.rmtree(stage))     # each on its own: one failing never skips the other
             if made and not ok: tidy(lambda: shutil.rmtree(out))   # this run made it: nothing in it is worth keeping
-            elif not ok:                             # it held nothing visible when this build began: all of it is this run's
-                def written():
-                    for f in visible(out):
-                        path = os.path.join(out, f)
-                        tidy(lambda: shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path))
-                tidy(written)                        # listing it can fail too
+            elif not ok:                             # only what this build writes, never anything else put there meanwhile
+                for f in [f"coverage-{n}.json" for n in names] + ["lanes"]:
+                    path = os.path.join(out, f)
+                    if os.path.isdir(path) and not os.path.islink(path): tidy(lambda: shutil.rmtree(path))
+                    elif os.path.lexists(path): tidy(lambda: os.remove(path))
 
 
 def fingerprint_file(path):
@@ -1061,6 +1064,9 @@ def write_once(s3, method, before=None, **kw):
             return inflight(getattr(client, method), **kw)
         except Exception as e:
             if not throttled(e) or attempt == 5: raise
+            # Turned away: nothing landed, so a signal that came meanwhile stops the run here,
+            # rather than after a resend it asked not to happen.
+            if current().signal is not None: raise SystemExit(current().signal)
             wait = retry_after(e)
             print(f"note: the bucket asked to slow down; sending {kw.get('Key') or 'this batch of deletes'} again "
                   f"in {wait:g}s", flush=True)

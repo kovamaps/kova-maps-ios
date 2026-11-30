@@ -3509,23 +3509,6 @@ def test_signal_handlers_are_put_back_even_when_the_run_stops_at_once(tmp_path):
     assert signal.getsignal(signal.SIGTERM) == before
 
 
-def test_a_cleanup_whose_listing_fails_is_reported_not_raised_over_the_builds_error(tmp_path, monkeypatch, capsys):
-    src = fixture(tmp_path)
-    out = tmp_path / "out"; out.mkdir()
-    def fails(*a): raise RuntimeError("scan failed")
-    monkeypatch.setattr(lt, "build_tiles", fails)
-    real = lt.visible
-    calls = []
-    def flaky(path):
-        calls.append(path)
-        if len(calls) > 2 and str(path) == str(out): raise PermissionError(13, "Permission denied", str(path))
-        return real(path)
-    monkeypatch.setattr(lt, "visible", flaky)
-    with pytest.raises(RuntimeError, match="scan failed"):
-        lt.build(str(out), [src], now=NOW)
-    assert "could not clean up" in capsys.readouterr().err
-
-
 def test_the_clock_is_read_after_the_buckets_reply():
     s3 = FakeS3({"lanes/v1/manifest.json": (b"{}", NOW)})
     real = s3.head_object
@@ -3555,3 +3538,47 @@ def test_a_stop_while_the_handlers_go_in_still_puts_back_the_ones_already_in(tmp
         lt.upload(str(out), prune=False, s3=FakeS3(), bucket="b", now=NOW)
     monkeypatch.undo()
     assert signal.getsignal(signal.SIGTERM) == before
+
+
+
+# Round 6 (Sol)
+
+def test_an_input_inside_the_build_directory_is_refused_before_anything_is_cleared(tmp_path):
+    out = tmp_path / "out"
+    inputs = out / ".staging-inputs"; inputs.mkdir(parents=True)
+    src = fixture(inputs)
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(out), [src], now=NOW)
+    assert "inside the build directory" in str(e.value)
+    assert os.path.exists(src) and (inputs / "orlando.poly").exists()
+
+
+def test_a_failed_build_leaves_files_another_process_put_there(tmp_path, monkeypatch):
+    src = fixture(tmp_path)
+    out = tmp_path / "out"; out.mkdir()
+    def fails(*a):
+        (out / "notes.txt").write_text("someone else's")         # put there while the build ran
+        raise RuntimeError("scan failed")
+    monkeypatch.setattr(lt, "build_tiles", fails)
+    with pytest.raises(RuntimeError):
+        lt.build(str(out), [src], now=NOW)
+    assert sorted(os.listdir(out)) == ["notes.txt"]
+
+
+def test_a_signal_during_a_throttled_switch_stops_before_the_resend(tmp_path, monkeypatch):
+    """Ctrl-C while the manifest put is turned away: nothing landed, so the run stops there
+    instead of resending and making the build live after it was asked to stop."""
+    import signal
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3()
+    real = s3.put_object
+    def slow(Bucket, Key, Body, ContentType, CacheControl, **kw):
+        if Key == "lanes/v1/manifest.json":
+            os.kill(os.getpid(), signal.SIGINT)
+            raise Throttled("1")
+        return real(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3.put_object = slow
+    monkeypatch.setattr(lt, "pause", lambda s: pytest.fail("resent after a signal"))
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "stopped by signal" in str(e.value) and "lanes/v1/manifest.json" not in s3.objects and free(s3)

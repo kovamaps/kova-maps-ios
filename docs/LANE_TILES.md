@@ -334,8 +334,8 @@ What the numbers show:
 pip install osmium 'boto3>=1.36'   # see "The R2 client" below
 G=https://download.geofabrik.de/north-america/us
 for s in new-york florida; do curl -LO $G/$s/$s-latest.osm.pbf -LO $G/$s/$s.poly; done
-python supabase/imports/lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf
-rm *-latest.osm.pbf *.poly                                  # upload reads only out/
+python supabase/imports/lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf &&
+  rm new-york-latest.osm.pbf florida-latest.osm.pbf new-york.poly florida.poly   # only once built; upload reads only out/
 set -a; . ~/.kova-import/r2.env; set +a
 python supabase/imports/lanes_tile.py upload out --prune
 ```
@@ -361,8 +361,9 @@ python supabase/imports/lanes_tile.py upload out --prune
   sizes if there is not (about 1 GB of copies for New York and Florida). A source whose size,
   mtime or inode changes while it is copied (a download still writing it) is refused. A build
   that fails, or is stopped (Ctrl-C, `kill`, a closed terminal), removes the build directory
-  if it made it, or else everything it wrote there (the directory held nothing visible when
-  the build locked it), so a rerun into it is not refused. Signals are ignored during that
+  if it made it, or else just what it writes there (its `coverage-*.json` and `lanes/`, never a
+  file anything else put there meanwhile), so a rerun into it is not refused. An extract or
+  boundary inside the build directory is refused before anything is cleared. Signals are ignored during that
   cleanup, and a cleanup that fails is reported, not hidden. A missing extract is named, and a
   build directory that is a symlink to nothing is refused.
 - An extract is named by its file name less `.pbf`, `.osm` and `-latest`, in that order
