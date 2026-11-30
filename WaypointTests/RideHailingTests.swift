@@ -1045,6 +1045,22 @@ struct RideHailingTests {
         directions.stop()
     }
 
+    @Test func aGeocoderThatKeepsFailingForThePickupGivesWay() async throws {
+        let directions = makeDirections()
+        directions.rideCountryRetryDelay = .milliseconds(5)
+        directions.lookUpCountry = { location in
+            if location.coordinate.latitude < 40.72 { throw URLError(.timedOut) }
+            return "US"
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98),
+                         from: CLLocation(latitude: 40.70, longitude: -74.00))
+        directions.mode = .ride
+        await waitUntil { directions.rideRequest?.pickupCountry == .noFix }
+        let ride = try #require(directions.rideRequest)
+        #expect(RideLinkBuilder.links(for: ride) { _ in true }.map(\.isPending) == [false, false])
+        directions.stop()
+    }
+
     @Test func aDestinationWithNoCountryIsAskedAboutOnlyOnce() async throws {
         let directions = makeDirections()
         var asked = 0

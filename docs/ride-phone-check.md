@@ -47,10 +47,12 @@ Set up: sign in to Uber and Lyft beforehand, so their apps can show a destinatio
 2. Turn on airplane mode before tapping **Ride** on a dropped pin. Check:
    - [ ] Lyft doesn't appear, or stays disabled.
 3. Turn airplane mode off. Check:
-   - [ ] Lyft appears within about a minute.
+   - [ ] Lyft appears within about two minutes, or within a few seconds of leaving the app and coming back.
 4. Set the app's location access to **Never**, then open Ride for a US place. Check:
    - [ ] Both rows are tappable, and Lyft opens with the drop-off filled in (Lyft asks for your pickup itself).
-5. Set location access back to While Using, with **Precise** off. Check:
-   - [ ] Lyft becomes tappable within about 10 seconds.
+5. Set location access back to While Using, with **Precise** off, then start a new trip and tap **Ride**. Check:
+   - [ ] Any "Checking where you are…" on Lyft clears within a few seconds, and Lyft opens.
+6. With Lyft tappable, leave the app for over a minute, then return while standing still. Check:
+   - [ ] Lyft shows "Checking where you are…" for no more than about 5 seconds, then is tappable.
 
 If any app opens without the destination filled in, write down the edition, which provider, and whether you came from Open or from Get → install → Open.

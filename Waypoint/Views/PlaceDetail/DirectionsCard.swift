@@ -122,8 +122,15 @@ struct DirectionsCard: View {
         ) { failed in
             Button("Try Again") {
                 if rideLinks.contains(where: { $0.provider == failed.link.provider && $0.isPending }) {
-                    // Waiting on where the rider is: opens once that's confirmed.
+                    // Waiting on where the rider is: opens once that's confirmed, if that's soon.
+                    // A wait of more than a few seconds drops it, so Lyft never opens minutes
+                    // later without a tap.
                     retryWhenReady = failed
+                    let waiting = failed.id
+                    Task {
+                        try? await Task.sleep(for: .seconds(10))
+                        if retryWhenReady?.id == waiting { retryWhenReady = nil }
+                    }
                 } else {
                     openRide(failed.link, for: failed.trip, preview: failed.preview, fromAlert: true)
                 }
@@ -146,6 +153,8 @@ struct DirectionsCard: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
             viewModel.appDidEnterBackground()
+            // Never opened from the background, nor waiting there to open on return.
+            retryWhenReady = nil
         }
         // A Try Again is for the trip it failed on: a new destination or leaving Ride drops it.
         // The drop-off's country arriving from its lookup isn't a new trip.
@@ -159,6 +168,10 @@ struct DirectionsCard: View {
             if let failed = failedRide, !rows.contains(where: {
                 $0.provider == failed.link.provider && $0.url == failed.link.url && $0.opensApp == failed.link.opensApp
             }) { failedRide = nil }
+            // The provider gone from the rows (its pickup country ruled it out): nothing to wait for.
+            if let waiting = retryWhenReady, !rows.contains(where: { $0.provider == waiting.link.provider }) {
+                retryWhenReady = nil
+            }
             if let waiting = retryWhenReady,
                let row = rows.first(where: { $0.provider == waiting.link.provider && $0.url == waiting.link.url }),
                !row.isPending {
@@ -558,6 +571,8 @@ struct DirectionsCard: View {
     /// a failure once Ride has moved on to another trip (`RideLinkBuilder.linkToOpen`).
     private func openRide(_ tapped: RideLink, for trip: RideRequest, preview: Int, fromAlert: Bool = false) {
         guard !isOpeningRide else { return }
+        // Any open (a tap, or the waiting Try Again itself) replaces a waiting Try Again.
+        retryWhenReady = nil
         failedRide = nil
         // Asked again at the tap, so the row reflects an app installed or removed since.
         refreshInstalledRideApps()

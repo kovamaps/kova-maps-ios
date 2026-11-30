@@ -167,7 +167,10 @@ final class DirectionsViewModel {
             // No fix: only when location is off (denied, restricted) does the drop-off decide
             // alone; otherwise one is on its way and Open waits for its country.
             pickupCountry: !hasRidePickupFix ? (locationIsAvailable() && !noFixWaitIsOver ? .lookingUp : .noFix)
-                : ridePickupCountryAnswered && !ridePickupAnswerIsStale ? .known(ridePickupCountryCode) : .lookingUp
+                : ridePickupCountryAnswered && !ridePickupAnswerIsStale ? .known(ridePickupCountryCode)
+                // The geocoder keeps failing for where the rider is: rather than Open waiting
+                // through every retry, the drop-off decides (retries go on in the background).
+                : ridePickupFailures >= Self.pickupFailuresBeforeGivingWay ? .noFix : .lookingUp
         )
     }
 
@@ -244,6 +247,9 @@ final class DirectionsViewModel {
     /// drop-off decides alone (the provider app finds the rider itself), rather than Open
     /// waiting indefinitely indoors or in a car park.
     private var noFixWaitIsOver = false
+    /// Failed pickup lookups this trip (see `rideRequest`).
+    private var ridePickupFailures = 0
+    private static let pickupFailuresBeforeGivingWay = 3
     @ObservationIgnored private var noFixWaitTask: Task<Void, Never>?
     var noFixWait: Duration = .seconds(8)
     /// Where the pickup's country was last looked up. A fix this far from it asks again, keeping
@@ -384,8 +390,10 @@ final class DirectionsViewModel {
                         self?.ridePickupCountryCode = code
                         self?.ridePickupLookedUpAt = pickup
                     }
+                    self?.ridePickupFailures = 0
                 } catch {
                     guard !Task.isCancelled else { return }
+                    self?.ridePickupFailures += 1
                     failed = true
                 }
             }
@@ -453,6 +461,10 @@ final class DirectionsViewModel {
     }
 
     private func resetRideCountry() {
+        ridePickupFailures = 0
+        freshFixTask?.cancel()
+        intervalRetryTask?.cancel()
+        intervalRetryTask = nil
         rideCountryTask?.cancel()
         rideCountryTask = nil
         rideCountryRetryTask?.cancel()
@@ -664,6 +676,7 @@ final class DirectionsViewModel {
         // Everything below is torn down here, once (see `suppressesCalculation`).
         suppressesCalculation = true
         defer { suppressesCalculation = false }
+        noFixWaitTask?.cancel()
         calcTask?.cancel()
         trafficTask?.cancel()
         isCalculating = false
