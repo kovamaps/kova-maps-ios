@@ -198,7 +198,11 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         // largest the slab is drawn from, so a tap between rooms in another wing is the plan's
         // too. From where the floors take theirs (`takesTapsFrom`).
         FillLayer(id: Self.footprintHitLayerID(prefix: prefix), source: "\(prefix)-shapes")
-            .filter(Exp(.eq) { Exp(.get) { "footprint" }; true })
+            // Only the outlines of the floor shown: a wing mapped on other floors isn't the plan's here.
+            .filter(Exp(.all) {
+                Exp(.eq) { Exp(.get) { "footprint" }; true }
+                Self.onFloor(phase.current, key: "footprintFloors")
+            })
             .fillColor(UIColor.black)
             .fillOpacity(0.004)
             .minZoom(Self.takesTapsFrom)
@@ -360,12 +364,12 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     }
 
     /// Shapes and places on `level`; nil draws nothing (a plan set with no floor to show).
-    static func onFloor(_ level: Double?) -> Exp {
+    static func onFloor(_ level: Double?, key: String = "floors") -> Exp {
         guard let level else { return Exp(.literal) { false } }
         return Exp(.any) {
-            Exp(.inExpression) { floorToken(level); Exp(.get) { "floors" } }
+            Exp(.inExpression) { floorToken(level); Exp(.get) { key } }
             // A gate mapped with no floor is still at its stand: shown on every floor.
-            Exp(.eq) { Exp(.get) { "floors" }; everyFloor }
+            Exp(.eq) { Exp(.get) { key }; everyFloor }
         }
     }
 
@@ -665,6 +669,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 "order": .number(style.order),
                 // Its outline takes the taps between rooms (`footprintHitLayerID`).
                 "footprint": .boolean(feature.kind == .footprint),
+                // The floors its outline is mapped on, for its taps (drawn under every floor).
+                "footprintFloors": .string(floorsValue(feature.levels)),
             ]
             for (level, place) in placeOfUnit[feature.id] ?? [:] { shape.properties?[placeKey(level)] = .string(place) }
             shapes.append(shape)

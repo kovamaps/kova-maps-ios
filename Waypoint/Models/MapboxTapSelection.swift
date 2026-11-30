@@ -28,8 +28,26 @@ enum MapboxTapSelection {
     /// Whether a tap at `tap` (screen points) is a near-miss on one of the result pins at `pins`:
     /// then the building or venue under it doesn't open, and the search stays up. Elsewhere on the
     /// map, a list being loaded doesn't stop a building or venue opening.
-    static func isNearPin(_ tap: CGPoint, pins: [CGPoint]) -> Bool {
-        pins.contains { hypot($0.x - tap.x, $0.y - tap.y) <= pinSlack }
+    /// `visible` is the map's own rect: a pin off screen (Mapbox projects it to about (-1,-1))
+    /// is no pin to miss, and would otherwise swallow taps near the top-left corner.
+    static func isNearPin(_ tap: CGPoint, pins: [CGPoint], visible: CGRect) -> Bool {
+        pins.contains { pin in
+            pin.x.isFinite && pin.y.isFinite && visible.contains(pin) && hypot(pin.x - tap.x, pin.y - tap.y) <= pinSlack
+        }
+    }
+
+    /// What a tap on a Standard building does, in order: a near-miss on a result pin opens
+    /// nothing; inside a shown floor plan it is the plan's; inside a venue's real outline it is
+    /// the venue; else the building's address.
+    enum BuildingTap: Equatable {
+        case nearPin, plan, venue(String), building
+    }
+
+    static func buildingTap(nearPin: Bool, inPlan: Bool, venue: String?) -> BuildingTap {
+        if nearPin { return .nearPin }
+        if inPlan { return .plan }
+        if let venue { return .venue(venue) }
+        return .building
     }
 
     /// A landmark icon (a library, a tower): its name, where it stands.

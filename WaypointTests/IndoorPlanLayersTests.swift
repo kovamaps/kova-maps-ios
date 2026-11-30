@@ -238,6 +238,10 @@ final class IndoorPlanLayersTests: XCTestCase {
     /// buildings, and every outline (each wing) is in it, not only the largest.
     func testEveryOutlineTakesTapsBetweenRoomsUnderTheLabels() {
         XCTAssertEqual(IndoorPlanLayers.footprintSlot, .middle)
+        // In the venue targets' slot, so it sits above them by being added after them
+        // (`MapScreen` mounts `VenueTargetLayers` before the plan): the plan wins a tap between
+        // rooms over the venue, and Standard's labels and buildings win over both.
+        XCTAssertEqual(IndoorPlanLayers.footprintSlot, VenueTapTargets.slot)
         func outline(_ id: Int64, south: Double) -> IndoorFeature {
             let ring = [(south, -73.0), (south, -72.999), (south + 0.001, -72.999), (south + 0.001, -73.0), (south, -73.0)]
                 .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
@@ -254,6 +258,25 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertTrue(IndoorViewModel.holds(wing, outlines: [outline(1, south: 40).coordinates, outline(2, south: 40.002).coordinates]))
         XCTAssertFalse(IndoorViewModel.holds(CLLocationCoordinate2D(latitude: 40.0015, longitude: -72.9995),
                                              outlines: [outline(1, south: 40).coordinates, outline(2, south: 40.002).coordinates]))
+    }
+
+    /// Between rooms a building tap is the plan's only inside the outlines of the floor shown;
+    /// the boundary counts only for a plan with no footprints, and never with under 3 points.
+    func testThePlanHoldsOnlyTheFloorShown() {
+        func ring(_ south: Double) -> [CLLocationCoordinate2D] {
+            [(south, -73.0), (south, -72.999), (south + 0.001, -72.999), (south + 0.001, -73.0), (south, -73.0)]
+                .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        }
+        let ground = IndoorFeature(id: 1, kind: .footprint, name: nil, levels: [0], coordinates: ring(40), isArea: true)
+        let upper = IndoorFeature(id: 2, kind: .footprint, name: nil, levels: [1], coordinates: ring(40.002), isArea: true)
+        let wingPoint = CLLocationCoordinate2D(latitude: 40.0025, longitude: -72.9995)
+        XCTAssertTrue(IndoorViewModel.holds(wingPoint, outlines: IndoorViewModel.planOutlines(features: [ground, upper], level: 1, boundary: [])))
+        XCTAssertFalse(IndoorViewModel.holds(wingPoint, outlines: IndoorViewModel.planOutlines(features: [ground, upper], level: 0, boundary: ring(40.002))))
+        XCTAssertEqual(IndoorViewModel.planOutlines(features: [], level: 0, boundary: ring(40)).count, 1)
+        XCTAssertTrue(IndoorViewModel.planOutlines(features: [], level: 0, boundary: Array(ring(40).prefix(2))).isEmpty)
+        // The tap layer has the same floors.
+        let content = IndoorPlanLayers.content(features: [ground, upper], pois: [], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 2).flatMap { property($0, "footprintFloors") }, .string(IndoorPlanLayers.floorsValue([1])))
     }
 
     func testAStoreBeatsARestroomPinForItsUnitsTint() {

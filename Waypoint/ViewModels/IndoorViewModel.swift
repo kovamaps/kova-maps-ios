@@ -85,7 +85,18 @@ final class IndoorViewModel {
     /// the plan's, between its rooms, and opens nothing.
     func planHolds(_ point: CLLocationCoordinate2D, zoom: Double) -> Bool {
         guard zoom >= IndoorPlanLayers.takesTapsFrom, shownPlanOutline != nil else { return false }
-        return Self.holds(point, outlines: features.filter { $0.kind == .footprint }.map(\.coordinates) + [venueBoundary])
+        return Self.holds(point, outlines: Self.planOutlines(features: features, level: selectedLevel, boundary: venueBoundary))
+    }
+
+    /// The outlines a building tap counts as the plan's on `level`: the footprints mapped on it
+    /// (or on every floor), as the footprint's tap layer has them; the venue's boundary only
+    /// when the plan has no footprints at all. Pure, for tests.
+    nonisolated static func planOutlines(features: [IndoorFeature], level: Double?,
+                                         boundary: [CLLocationCoordinate2D]) -> [[CLLocationCoordinate2D]] {
+        let footprints = features.filter { $0.kind == .footprint && $0.coordinates.count >= 3 }
+        guard !footprints.isEmpty else { return boundary.count >= 3 ? [boundary] : [] }
+        guard let level else { return [] }
+        return footprints.filter { $0.levels.isEmpty || $0.levels.contains(level) }.map(\.coordinates)
     }
 
     /// Whether any of `outlines` (with at least a triangle) holds `point`. Pure, for tests.

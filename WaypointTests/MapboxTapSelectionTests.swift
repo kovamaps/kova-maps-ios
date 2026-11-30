@@ -45,10 +45,21 @@ final class MapboxTapSelectionTests: XCTestCase {
 
     /// A loaded list blocks a building or venue only right at one of its pins, not everywhere.
     func testOnlyANearMissOnAResultPinBlocksATap() {
+        let screen = CGRect(x: 0, y: 0, width: 402, height: 874)
         let pins = [CGPoint(x: 100, y: 100), CGPoint(x: 300, y: 500)]
-        XCTAssertTrue(MapboxTapSelection.isNearPin(CGPoint(x: 110, y: 112), pins: pins))
-        XCTAssertFalse(MapboxTapSelection.isNearPin(CGPoint(x: 200, y: 300), pins: pins))
-        XCTAssertFalse(MapboxTapSelection.isNearPin(CGPoint(x: 110, y: 112), pins: []))
+        XCTAssertTrue(MapboxTapSelection.isNearPin(CGPoint(x: 110, y: 112), pins: pins, visible: screen))
+        XCTAssertFalse(MapboxTapSelection.isNearPin(CGPoint(x: 200, y: 300), pins: pins, visible: screen))
+        XCTAssertFalse(MapboxTapSelection.isNearPin(CGPoint(x: 110, y: 112), pins: [], visible: screen))
+        // An off-screen pin comes back from Mapbox as about (-1,-1): not one to miss.
+        XCTAssertFalse(MapboxTapSelection.isNearPin(CGPoint(x: 5, y: 5), pins: [CGPoint(x: -1, y: -1)], visible: screen))
+    }
+
+    /// A building tap goes: near a pin, then the plan, then the venue, then the building.
+    func testABuildingTapIsDecidedInOrder() {
+        XCTAssertEqual(MapboxTapSelection.buildingTap(nearPin: true, inPlan: true, venue: "Mall"), .nearPin)
+        XCTAssertEqual(MapboxTapSelection.buildingTap(nearPin: false, inPlan: true, venue: "Mall"), .plan)
+        XCTAssertEqual(MapboxTapSelection.buildingTap(nearPin: false, inPlan: false, venue: "Mall"), .venue("Mall"))
+        XCTAssertEqual(MapboxTapSelection.buildingTap(nearPin: false, inPlan: false, venue: nil), .building)
     }
 
     /// A tap doesn't cancel the building lookup its own handler just started; moving the map does.
