@@ -193,8 +193,6 @@ final class MapViewModel {
                                            heading: camera.heading, pitch: pitch))
     }
 
-    /// Puts the tilt back to the one the map rests at (flat, or 3D if that is the setting) when
-    /// leaving directions or navigation, or when the setting itself changes.
     /// Lets go of a route's framing once directions have closed, so a fold or rotation before
     /// the next route arrives doesn't fly back to the old one. The camera stays where it is.
     func releaseRouteFraming(at camera: MapCamera?) {
@@ -202,6 +200,8 @@ final class MapViewModel {
         cameraPosition = .camera(camera)
     }
 
+    /// Puts the tilt back to the one the map rests at (flat, or 3D if that is the setting) when
+    /// leaving directions or navigation, or when the setting itself changes.
     func resetTo2D(from camera: MapCamera?) {
         let resting = Self.restingPitch()
         guard let camera else { return }

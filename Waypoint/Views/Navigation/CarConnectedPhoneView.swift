@@ -6,14 +6,18 @@ struct CarConnectedPhoneView: View {
     let onShowMap: () -> Void
     /// A short window (an iPhone or the closed Duo on its side): the search pill and chips take
     /// the top ~130pt, and the car icon, centred, ran up under the chip row.
-    @State private var height: CGFloat = 1_000
+    /// Nil until measured, so a short window never flashes the icon on its first frame.
+    @State private var height: CGFloat?
+    /// Below this the icon is left out: 440pt (an iPhone on its side) less ~130pt of search
+    /// chrome leaves room for the text and button only.
+    static let iconMinimumHeight: CGFloat = 520
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
             VStack(spacing: 14) {
-                if height >= 520 {
+                if let height, height >= Self.iconMinimumHeight {
                     Image(systemName: "car.fill")
                         .font(.system(size: 44, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.85))

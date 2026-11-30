@@ -80,6 +80,11 @@ struct MapScreen: View {
     @State private var searchSheetHeight: CGFloat = 0
     /// How far from the leading edge the card docked on a wide window ends (see `isSheetDockedLeading`).
     @State private var searchSheetFrame: CGRect = .zero
+    /// `searchSheetHeight` once it has held still for a moment: what the map's coverage (route
+    /// fit, credits, centring) follows, so a drag doesn't re-fit the map every 4pt.
+    @State private var settledSheetHeight: CGFloat = 0
+    /// The one route fit a detent change asks for, made once the sheet has settled there.
+    @State private var routeFitAfterSettle: Task<Void, Never>?
     /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
     /// whether this window has ever shown it (see `usesInlineCard`).
     @State private var railWidth: CGFloat = 0
@@ -968,10 +973,18 @@ struct MapScreen: View {
             // Pulling the card down is how you ask to see the route, so give the whole thing back
             // rather than leaving the map wherever the expanded card had it. Lifting it from
             // there back to rest keeps the whole route in view above the taller card.
+            // Made once the sheet's settled height has caught up (`SheetAndKeyboardTracking`
+            // waits 150ms), so the fit is framed against the card where it came to rest, and
+            // is the only fit for that settle.
+            routeFitAfterSettle?.cancel()
             let asksForRoute = MapOrnamentLayout.detentChangeRefitsRoute(from: old, to: detent)
-            guard asksForRoute, !navigationViewModel.isActive,
-                  let selected = directionsViewModel.selectedRoute else { return }
-            viewModel.fitCamera(toRoute: selected.boundingMapRect)
+            guard asksForRoute, !navigationViewModel.isActive else { return }
+            routeFitAfterSettle = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, searchDetent == detent, !navigationViewModel.isActive,
+                      let selected = directionsViewModel.selectedRoute else { return }
+                viewModel.fitCamera(toRoute: selected.boundingMapRect)
+            }
         }
         .onChange(of: navigationViewModel.isActive, initial: true) { _, active in
             // Both Apple and Google keep the screen on for a trip; Settings can turn it off.
@@ -1042,12 +1055,15 @@ struct MapScreen: View {
         // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
         .onChange(of: screenWidth) { _, _ in
             DuoStatusBar.reassert()
-            // A rotation or fold changes how the card is presented; measure it afresh.
+            // A rotation or fold changes how the card is presented (and the closed Duo's inline
+            // card gives way to a sheet); measure it afresh.
             searchSheetFrame = .zero
+            searchSheetHeight = 0
         }
         .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
         .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented,
-                                           sheetHeight: $searchSheetHeight, sheetFrame: $searchSheetFrame,
+                                           sheetHeight: $searchSheetHeight, settledSheetHeight: $settledSheetHeight,
+                                           sheetFrame: $searchSheetFrame,
                                            keyboardBottomInset: $keyboardBottomSafeArea,
                                            keyboardFreeBottomInset: $keyboardFreeBottomSafeArea))
         .background {
@@ -2840,7 +2856,7 @@ struct MapScreen: View {
         }
         // The sheet's measured height once it has one: the detents floor at ~430pt, so on a
         // short window the nominal height left the credits and the route fit under the card.
-        let covered = !usesInlineCard && searchSheetHeight > 0 ? searchSheetHeight : height
+        let covered = !usesInlineCard && settledSheetHeight > 0 ? settledSheetHeight : height
         return min(max(covered / max(screenHeight, 1), 0), 0.9)
     }
 
@@ -2879,7 +2895,9 @@ struct MapScreen: View {
         guard #available(iOS 27.0, *), isWideLayout else { return false }
         // Before the card is measured, judge by the window: iOS docks it down a side only on a
         // window wider than tall, and gives an upright one a bottom sheet.
-        guard isSearchSheetPresented, let reach = searchSheetReach else { return screenWidth > screenHeight }
+        guard isSearchSheetPresented, let reach = searchSheetReach else {
+            return MapOrnamentLayout.windowDocksCards(width: screenWidth, height: screenHeight)
+        }
         return reach > 0
     }
 
@@ -4480,6 +4498,7 @@ private extension View {
 private struct SheetAndKeyboardTracking: ViewModifier {
     let isSheetPresented: Bool
     @Binding var sheetHeight: CGFloat
+    @Binding var settledSheetHeight: CGFloat
     @Binding var sheetFrame: CGRect
     @Binding var keyboardBottomInset: CGFloat
     @Binding var keyboardFreeBottomInset: CGFloat
@@ -4488,11 +4507,22 @@ private struct SheetAndKeyboardTracking: ViewModifier {
     @State private var keyboardHidesUntil: Date = .distantPast
     @State private var settle: Task<Void, Never>?
     @State private var pendingBottom: CGFloat?
+    @State private var heightSettle: Task<Void, Never>?
 
     func body(content: Content) -> some View {
         content
             // A dismissed sheet's last measurement would otherwise outlive it, and the next one
             // would place the buttons and credits off the old card until it measured itself.
+            // The settled height follows the live one once it has held still for 150ms.
+            .onChange(of: sheetHeight) { _, height in
+                heightSettle?.cancel()
+                guard height > 0 else { settledSheetHeight = 0; return }
+                heightSettle = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    settledSheetHeight = height
+                }
+            }
             .onChange(of: isSheetPresented) { _, presented in
                 guard !presented else { return }
                 sheetHeight = 0

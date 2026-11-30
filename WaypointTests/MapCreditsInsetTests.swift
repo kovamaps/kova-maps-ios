@@ -133,6 +133,26 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertFalse(MapOrnamentLayout.detentChangeRefitsRoute(from: .directionsRest, to: .directionsRest))
     }
 
+    func testCentredVersusDockedBoundary() {
+        // 5% of a 951pt window either side of centre (475.5) is the line: 47.55pt.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 110, y: 0, width: 640, height: 400),
+                                                         windowWidth: 951, windowHeight: 669), 0)   // 45pt off
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 106, y: 0, width: 640, height: 400),
+                                                         windowWidth: 951, windowHeight: 669), 712) // 49pt off, capped at 3/4
+    }
+
+    func testAnUprightIPadStillDocks() {
+        XCTAssertTrue(MapOrnamentLayout.windowDocksCards(width: 820, height: 1180))
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 12, y: 0, width: 400, height: 900),
+                                                         windowWidth: 820, windowHeight: 1180), 412)
+    }
+
+    func testOnlyTheNarrowUprightWideWindowGetsABottomSheet() {
+        XCTAssertFalse(MapOrnamentLayout.windowDocksCards(width: 669, height: 951))  // Duo open, upright
+        XCTAssertTrue(MapOrnamentLayout.windowDocksCards(width: 951, height: 669))   // Duo open, on its side
+        XCTAssertTrue(MapOrnamentLayout.windowDocksCards(width: 956, height: 440))   // Pro Max on its side
+    }
+
     func testAnUprightWindowNeverDocks() {
         // The open Duo held upright: even a narrower card is a bottom sheet there.
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 8, y: 0, width: 560, height: 500),
