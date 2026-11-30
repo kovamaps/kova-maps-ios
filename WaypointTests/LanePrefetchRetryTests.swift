@@ -48,7 +48,7 @@ final class LanePrefetchRetryTests: XCTestCase {
     /// The service on the stub network and a test clock; `advance` moves that clock five seconds.
     private func service(network: AnyClass = FailingNetwork.self) -> (LaneGuidanceService, advance: () -> Void) {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [network]
+        configuration.protocolClasses = [network, BlockGoogleURLProtocol.self]
         let uptime = Uptime()
         let clock = LaneGuidanceService.Clock(now: { uptime.now }, sleep: { uptime.now += $0 })
         let lanes = LaneGuidanceService(session: URLSession(configuration: configuration), clock: clock)
@@ -259,7 +259,8 @@ final class LanePrefetchRetryTests: XCTestCase {
 }
 
 /// Answers every request with a 500 and records Overpass request bodies. Nothing reaches the
-/// network.
+/// network. A failed lookup tries every server in `SpeedCameraService.overpassEndpoints` in
+/// turn; only the first server's request is recorded, so each lookup counts once.
 class FailingNetwork: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var bodies: [String] = []
@@ -271,7 +272,8 @@ class FailingNetwork: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        if request.url?.host?.contains("overpass") == true {
+        if request.url?.host?.contains("overpass") == true,
+           request.url?.absoluteString == SpeedCameraService.overpassEndpoints.first {
             var data = request.httpBody ?? Data()
             if data.isEmpty, let stream = request.httpBodyStream {
                 stream.open()

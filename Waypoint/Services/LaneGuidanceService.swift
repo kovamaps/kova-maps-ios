@@ -541,7 +541,7 @@ final class LaneGuidanceService {
         lastOverpassRequest = clock.now()
         lastOverpassSent = lastOverpassRequest
         let osm = await fetch(for: junction)
-        guard !Task.isCancelled, case .answered(let raw?) = osm,
+        guard !Task.isCancelled, case .answered(let raw?, _) = osm,
               !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
         await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
                                    forKey: junction.cacheKey)

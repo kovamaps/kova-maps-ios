@@ -82,7 +82,6 @@ final class LaneVerificationTests: XCTestCase {
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
         let data = response(trace: trace, [
-        let data = response([
             node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true]),
         ])
@@ -209,7 +208,6 @@ final class LaneVerificationTests: XCTestCase {
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
         let data = response(trace: trace, [
-        let data = response([
             node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [true, false, false, true]),
         ])
@@ -310,20 +308,20 @@ final class LaneVerificationTests: XCTestCase {
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let lanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
         let displaced = at(15 * sin(angle), 300 + 15 * cos(angle))
-        let data = response([node(displaced, bearings: [3, 183, 270], into: 1, out: 0, lanes: lanes)])
+        let data = response(trace: trace, [node(displaced, bearings: [3, 183, 270], into: 1, out: 0, lanes: lanes)])
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace)) {
             XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
         }
         // A split node (two shallow ways out) 15 m on: the fork's own gore, placed differently
         // by the two maps. Taken.
-        let split = response([node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes)])
+        let split = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes)])
         XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: split, at: junction, trace: trace))
         // Two shallow legs, but the second is a one-way feeder coming in: no split. Refused.
-        let feeder = response([node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes, entry: [true, false, false])])
+        let feeder = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes, entry: [true, false, false])])
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: feeder, at: junction, trace: trace)) {
             XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
         }
-        let atJunction = response([node(junction, bearings: [3, 180, 270], into: 1, out: 0, lanes: lanes)])
+        let atJunction = response(trace: trace, [node(junction, bearings: [3, 180, 270], into: 1, out: 0, lanes: lanes)])
         XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: atJunction, at: junction, trace: trace))
     }
 
@@ -336,7 +334,6 @@ final class LaneVerificationTests: XCTestCase {
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let shared = #"[{"valid":true,"active":true,"indications":["straight","left"]},{"valid":true,"indications":["straight"]}]"#
         let data = response(trace: trace, [
-        let data = response([
             node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: shared, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true]),
         ])
