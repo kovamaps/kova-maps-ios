@@ -88,11 +88,11 @@ final class VoiceMuteSyncTests: XCTestCase {
         voice.isMuted = false
         NavigationViewModel.shared.end()
         // Voice Guidance turned off on the phone between trips; the car starts the next one,
-        // as `CarPlayController.startTrip` does: the trip mute and the voice from the setting.
+        // as `CarPlayController.startTrip` does: the shared start sets the trip mute from the
+        // setting, and the car's voice adopts it.
         setVoiceGuidance(on: false)
         startTrip()
-        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
-        voice.resetToPreference()
+        voice.adoptTripMute()
         XCTAssertTrue(voice.isMuted)
         XCTAssertTrue(CarScreen.shared.isVoiceMuted, "speaker-off icon")
         voice.speak("first prompt, silent")
@@ -133,5 +133,34 @@ final class VoiceMuteSyncTests: XCTestCase {
         late.speak("first prompt from a voice that hadn't read this trip")
         XCTAssertTrue(late.isMuted)
         XCTAssertTrue(CarScreen.shared.isVoiceMuted)
+    }
+
+    func testATapBeforeTheOtherScreenCatchesUpIsKept() {
+        setVoiceGuidance(on: true)
+        startTrip()
+        let phone = silentVoice()
+        phone.adoptTripMute()
+        // The phone mutes; the car's voice, made or reset after that, adopts the trip's mute
+        // rather than rereading Voice Guidance, so the tap isn't undone.
+        phone.isMuted = true
+        let car = silentVoice()
+        car.adoptTripMute()
+        XCTAssertTrue(car.isMuted)
+        car.speak("next turn")
+        XCTAssertTrue(car.isMuted)
+        XCTAssertTrue(CarScreen.shared.isVoiceMuted)
+    }
+
+    func testTheCarsMuteAndUnmuteReachThePhoneVoiceWithoutAPrompt() async {
+        setVoiceGuidance(on: true)
+        startTrip()
+        let phone = silentVoice()
+        phone.adoptTripMute()
+        CarScreen.shared.isVoiceMuted = true
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertTrue(phone.isMuted, "the car's mute shows on the phone without waiting for a prompt")
+        CarScreen.shared.isVoiceMuted = false
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertFalse(phone.isMuted, "and the unmute right after it")
     }
 }

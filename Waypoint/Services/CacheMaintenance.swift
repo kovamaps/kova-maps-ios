@@ -27,22 +27,25 @@ enum CacheMaintenance {
         await PhotoCache.shared.removeAll()
         URLCache.shared.removeAllCachedResponses()
         BuildingFootprintService.tileSession.configuration.urlCache?.removeAllCachedResponses()
-        await Task.detached(priority: .utility) {
+        // Every cache file on disk, opened this launch or not (by the name `DiskCache` gives
+        // them), deleted here. Failures are counted from the deletes themselves, not from a
+        // later look at the disk: a photo look-up finishing just after would write a fresh
+        // entry that a scan counted as a delete that failed.
+        let leftover = await Task.detached(priority: .utility) { () -> Int in
             let files = FileManager.default
-            guard let caches = cachesDirectory else { return }
-            // Caches not opened this launch: their files, by the name `DiskCache` gives them.
+            guard let caches = cachesDirectory else { return 0 }
             let names = (try? files.contentsOfDirectory(atPath: caches.path)) ?? []
+            var failed = 0
             for name in names where isOwnCache(name) {
-                try? files.removeItem(at: caches.appendingPathComponent(name))
+                do {
+                    try files.removeItem(at: caches.appendingPathComponent(name))
+                } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                    // Gone already (an open cache removed it first): nothing to clear.
+                } catch {
+                    failed += 1
+                }
             }
-        }.value
-        // Checked on disk straight after the app's own deletes, not after Mapbox's clear below:
-        // a photo look-up finishing in that longer wait could write a fresh entry that would
-        // count as a delete that failed. Anything left with something in it is one that did.
-        // An emptied cache can write back "{}", and the photo folder is made again empty on
-        // the next look-up; neither holds anything.
-        let leftover = await Task.detached(priority: .utility) {
-            deletedLocations().filter { !isEmptyRemnant($0) }.count
+            return failed
         }.value
         let mapboxError = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
             MapboxMap.clearData { error in done.resume(returning: error?.localizedDescription) }

@@ -778,15 +778,10 @@ struct MapScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .onChange(of: CarScreen.shared.isVoiceMuted) { _, muted in
-            if voiceGuidance.isMuted != muted { voiceGuidance.isMuted = muted }
-        }
-        // And back: `CarScreen.isVoiceMuted` is the trip's one mute state. A trip started on the
-        // phone (reset from Settings) or the phone's speaker button shows on the car's button too,
-        // so its icon and its first tap agree with what is spoken.
-        .onChange(of: voiceGuidance.isMuted) { _, muted in
-            if CarScreen.shared.isVoiceMuted != muted { CarScreen.shared.isVoiceMuted = muted }
-        }
+        // No render-time mute sync either way: the voice follows the car's taps itself
+        // (`VoiceGuidanceService.observeTripMute`) and writes its own at once (`isMuted`).
+        // Replayed at the next render, one undid a CarPlay tap and the other missed a mute and
+        // unmute made between two renders.
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
             roadMatchRetries = 0
@@ -1950,7 +1945,6 @@ struct MapScreen: View {
                         ?? viewModel.currentLocation?.coordinate
                         ?? CLLocationCoordinate2D()
                     navigationViewModel.isWalking = directionsViewModel.mode == .walking
-                    voiceGuidance.resetToPreference()
                     navigationViewModel.start(
                         route: route,
                         destinationName: name,
@@ -1958,6 +1952,8 @@ struct MapScreen: View {
                         intermediateStops: directionsViewModel.stops.map(\.coordinate),
                         mode: directionsViewModel.mode
                     )
+                    // The shared start set the trip's mute from Voice Guidance; the voice takes it.
+                    voiceGuidance.adoptTripMute()
                     ActiveTripStore.shared.save(
                         route: route,
                         destinationName: name,

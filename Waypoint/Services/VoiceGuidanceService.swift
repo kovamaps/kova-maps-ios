@@ -64,6 +64,22 @@ final class VoiceGuidanceService {
             isMuted = CarScreen.shared.isVoiceMuted
             trip = NavigationViewModel.shared.tripGeneration
         }
+        observeTripMute()
+    }
+
+    /// The other screen's speaker taps reach this voice, and the icon drawn from it, as they
+    /// happen. A render-time `onChange` compared against what the screen last drew, so a mute
+    /// and unmute on the car between two phone renders left the phone's icon showing muted.
+    private func observeTripMute() {
+        withObservationTracking {
+            _ = CarScreen.shared.isVoiceMuted
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.isMuted != CarScreen.shared.isVoiceMuted { self.isMuted = CarScreen.shared.isVoiceMuted }
+                self.observeTripMute()
+            }
+        }
     }
 
     func stop() {
