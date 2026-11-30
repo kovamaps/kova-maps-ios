@@ -70,8 +70,10 @@ This holds as long as:
   - **Held and free, never deleted.** The key, once made, stays. Taking the lock puts a held
     body over a free one, or makes the key, on condition that it is still what the run read
     (`If-Match` on its ETag, or `If-None-Match: *`). Releasing puts a free body over the run's
-    own held one, again with `If-Match`. A held body names the host
-    (as a hash, since the bucket is public), pid, token and time. Every body carries a token
+    own held one, again with `If-Match`. A held body names the machine
+    by a random id made once and kept in `~/.kova-import/lanes-host-id` (not the host name,
+    which macOS can change mid-run and the public bucket would show), and the pid, token and
+    time. Every body carries a token
     and a time, so every change is a new ETag. The lock therefore changes only through
     conditional puts, which `check-r2` proves, and never through a delete: a delete's SDK retry
     could remove the next run's lock. If a put is refused and the lock turns out to hold this
@@ -80,8 +82,8 @@ This holds as long as:
     says who holds it and how long ago it was taken.
   - **Stopping.** `SIGTERM`, `SIGHUP` and `SIGINT` (a `kill`, a closed terminal, Ctrl-C) end
     the run through its cleanup, which releases the lock. A signal that has to wait for a
-    request says so. Requests time out after 10 s to connect and 30 s to read (120 s for a
-    batch of prune deletes, which has no retry). Signals are ignored while the lock is
+    request says so. Requests time out after 10 s to connect and 30 s to read (120 s for the
+    lock put, the manifest switch and a batch of prune deletes, which have no retry). Signals are ignored while the lock is
     released, so a second one cannot cut the release short. If the release fails, the run
     says so (the lock stays held) without hiding its own error. A run that stopped before its
     lock put (the bucket unreachable, say) says nothing about the lock: it never had it.
@@ -93,7 +95,8 @@ This holds as long as:
     that got through: the bucket may have carried it out, or may yet), the run keeps the lock
     and says so. A 4xx answer (a refusal, access denied) is definite. So is a request turned
     away to slow down (`SlowDown`, HTTP 429): nothing was carried out. So is one that never
-    left (no connection could be made, or the SDK refused its parameters).
+    left (no connection could be made, a connect that timed out, or the SDK refused its
+    parameters).
   - **One attempt each.** The lock put, the manifest switch and each batch of prune deletes
     go through a client with no SDK retries: a retry that ended in an answer (a 403, a 412)
     would hide a first attempt still on its way, and the run would let the lock go while it
@@ -451,7 +454,9 @@ and `LastModified`, and a whole upload, repair and prune.
 
 **`upload`**
 Before anything else it takes the bucket lock (see above), and it releases it when the run
-ends.
+ends. It then refuses a build stamped more than five minutes after the bucket's own time (the
+`Date` of a reply): one built on a machine with a fast clock would have an id that sorts after
+every correct build for as long as the gap lasts.
 1. Checks the build directory before sending anything, and stops on any difference:
    - the manifest is whole: `format` 2, its `tiles` pattern names its own generation,
      `covered` and `populated` are well-formed runs, there is at least one source and each has

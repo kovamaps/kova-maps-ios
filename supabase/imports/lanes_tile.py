@@ -547,7 +547,9 @@ def local_tiles(out, generation):
     if not os.path.isdir(root): return set()
     found = set()
     for x in visible(root):
-        if not os.path.isdir(f"{root}/{x}"): continue
+        if not os.path.isdir(f"{root}/{x}"):
+            found.add((x, None))     # a stray file where a column belongs: "not listed"
+            continue
         for f in visible(f"{root}/{x}"):
             # Only the names upload will open (no leading zeros); anything else is "not listed".
             found.add((int(x), int(f[:-5])) if re.fullmatch(NUMBER, x) and re.fullmatch(NUMBER + r"\.json", f)
@@ -732,7 +734,8 @@ def switch_and_record(s3, bucket, body, state):
                          ContentType="application/json", CacheControl="public, max-age=3600", **cond)
     except Exception as e:
         if error_code(e) not in REFUSED: raise
-        # An SDK retry of a put that had landed is refused too: then the manifest is this body.
+        # Belt and braces (this put has no SDK retry): a refusal of a put that had in fact
+        # landed would find the manifest is this body.
         try: there = s3.head_object(Bucket=bucket, Key="lanes/v1/manifest.json").get("ETag")
         except Exception as e2:
             if error_code(e2) not in ("NoSuchKey", "404", "NotFound"): raise
@@ -872,9 +875,9 @@ def connect():
                                           request_checksum_calculation="when_required",
                                           response_checksum_validation="when_required"))
     s3 = client(9)            # the first try and up to eight retries
-    # For the prune deletes, which are not conditional: a failed attempt keeps the lock rather than
-    # being retried (see inflight).
-    # A batch of 1000 deletes can take a while, and with no retry a timeout keeps the lock.
+    # For the requests that must not be retried (the lock put, the manifest switch, prune deletes;
+    # see write_once): a failed attempt keeps the lock rather than being retried. A batch of 1000
+    # deletes can take a while, and with no retry a timeout keeps the lock, hence 120 s.
     s3.lanes_single_attempt = client(1, read_timeout=120)
     return s3, os.environ["R2_BUCKET"]
 
@@ -893,8 +896,9 @@ def read_build(out):
     on_disk = local_tiles(out, gen)
     listed = {t for t in on_disk if in_runs(manifest["populated"], t)}
     if len(listed) != len(on_disk) or len(on_disk) != manifest["tile_count"]:
-        sys.exit(f"{out} does not match its manifest: {manifest['tile_count'] - len(listed)} tiles missing, "
-                 f"{len(on_disk) - len(listed)} not listed. Rebuild rather than upload this.")
+        sys.exit(f"{out} does not match its manifest: it lists {manifest['tile_count']} tiles, {len(listed)} of "
+                 f"them on disk, and {len(on_disk) - len(listed)} files on disk it does not list. Rebuild rather "
+                 f"than upload this.")
     digests = read_tiles(out, gen, on_disk)
     return manifest, gen, digests, fingerprint(manifest, digests)
 
@@ -1025,7 +1029,7 @@ def answered(e):
     have been, or may yet be."""
     status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode")
     if throttled(e): return True     # turned away before it was carried out
-    if type(e).__name__ in ("EndpointConnectionError", "ParamValidationError"):
+    if type(e).__name__ in ("EndpointConnectionError", "ConnectTimeoutError", "ParamValidationError"):
         return True                  # never sent: no connection made, or refused by the SDK itself
     return error_code(e) is not None and not (status and status >= 500) \
         and error_code(e) not in ("InternalError", "ServiceUnavailable")
@@ -1089,7 +1093,7 @@ def inflight(call, **kw):
         r = call(**kw)
     except BaseException as e:      # an interrupt that got through is no answer either
         if not (isinstance(e, Exception) and answered(e)) and run.unknown is None:
-            run.unknown = f"{kw.get('Key') or ('the lock put' if 'fields' in kw else 'a batch of prune deletes')} ({e!r})"
+            run.unknown = f"{kw.get('Key') or 'a batch of prune deletes'} ({e!r})"
         raise
     finally:
         run.depth -= 1
@@ -1118,11 +1122,23 @@ def is_free(info):
     return info is None or info.get("free") is True
 
 
-def host_id(name=None):
-    """This machine, as the lock names it: a hash, since the bucket is served to anyone and the
-    lock is in it. `unlock` only compares it with its own."""
-    import socket
-    return hashlib.sha256((name or socket.gethostname()).encode()).hexdigest()[:12]
+HOST_ID_FILE = os.path.expanduser("~/.kova-import/lanes-host-id")
+
+
+def host_id():
+    """This machine, as the lock names it: a random id made once and kept in HOST_ID_FILE. Not
+    the host name, which macOS can change mid-run (a clash gives "-2.local") and which the public
+    bucket would show anyone. `unlock` only compares it with its own."""
+    try:
+        with open(HOST_ID_FILE) as f: got = f.read().strip()
+        if re.fullmatch(r"[0-9a-f]{12}", got): return got
+    except FileNotFoundError:
+        pass
+    import uuid
+    got = uuid.uuid4().hex[:12]
+    os.makedirs(os.path.dirname(HOST_ID_FILE), exist_ok=True)
+    with open(HOST_ID_FILE, "w") as f: f.write(got + "\n")
+    return got
 
 
 def holder(info, modified, now):
@@ -1153,7 +1169,6 @@ def take_lock(s3, bucket, clock, token):
     turns out to be this run's own put (an SDK retry after the first try landed) is taken as
     held. A lock is never taken over by age: its holder may still be running (a prune paused
     mid-batch), so only `unlock`, run by someone who has made sure that run is gone, frees it."""
-    import socket
     info, etag, modified = read_lock(s3, bucket)
     for attempt in range(2):        # a second try if another run took and freed it in between
         if not is_free(info): break
@@ -1168,7 +1183,7 @@ def take_lock(s3, bucket, clock, token):
             if error_code(e) not in REFUSED: raise
         info, etag, modified = read_lock(s3, bucket)
         if info is not None and info.get("token") == token and not is_free(info):
-            honour_signal()         # one that came during the put whose refusal was our own retry
+            honour_signal()         # one that came during the put (belt and braces: no SDK retry here)
             return
     who = holder(info, modified, clock()) if not is_free(info) else "taken and freed repeatedly just now"
     sys.exit(f"another upload holds {LOCK} ({who}). Wait for it. If it is not running (killed mid-way), "
@@ -1221,7 +1236,6 @@ def unlock(s3=None, bucket=None, confirm=input, now=None, force=False):
         return
     now = now or datetime.datetime.now(datetime.timezone.utc)
     print(f"{LOCK} is held by {holder(info, modified, now)}", flush=True)
-    import socket
     if info.get("host") == host_id() and isinstance(info.get("pid"), int) and alive(info["pid"]):
         import subprocess
         try: what = subprocess.run(["ps", "-o", "command=", "-p", str(info["pid"])], capture_output=True,
@@ -1339,6 +1353,7 @@ def refuse_newer(live, gen, rollback):
 
 def locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp):
     if prune: check_clock(s3, bucket, clock)     # before anything is written, not just before the deletes
+    refuse_future_build(s3, bucket, manifest)
     live, floor, etag = read_live(s3, bucket)
     state = {"etag": etag}
     refuse_newer(live, gen, rollback)
@@ -1391,6 +1406,17 @@ def bucket_now(s3, bucket):
     if not date: return None
     import email.utils
     return email.utils.parsedate_to_datetime(date)
+
+
+def refuse_future_build(s3, bucket, manifest):
+    """A build stamped later than the bucket's time came from a machine whose clock runs fast. Its
+    id would sort after every correct build for as long as the gap lasts (each refused as older
+    without --rollback), and the run would stamp retirements in the future."""
+    there = bucket_now(s3, bucket)
+    built = datetime.datetime.strptime(manifest["built"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    if there is not None and (built - there).total_seconds() > CLOCK_SKEW:
+        sys.exit(f"this build is stamped {manifest['built']}, {(built - there).total_seconds() / 3600:.1f} hours after "
+                 f"the bucket's time: the machine that built it has a fast clock. Set it right and rebuild.")
 
 
 def check_clock(s3, bucket, clock):

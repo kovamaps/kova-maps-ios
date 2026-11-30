@@ -151,13 +151,19 @@ The tests cover:
   prune deletes, a prune dry run checked against the real prune, and an extract or boundary
   rewritten mid-build.
 """
-import datetime, json, math, os, random, shutil, sys
+import datetime, json, math, os, random, re, shutil, sys
 
 import pytest
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lanes_tile as lt  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def own_host_id(tmp_path_factory, monkeypatch):
+    """Each test gets its own machine id file, never the real one under ~/.kova-import."""
+    monkeypatch.setattr(lt, "HOST_ID_FILE", str(tmp_path_factory.mktemp("host") / "lanes-host-id"))
 
 # A signalised junction in Orlando at (-81.3790, 28.5400), node 2.
 #  way 1  comes in from the south, one-way, and ends at it: the approach
@@ -949,6 +955,7 @@ def test_a_rollback_retires_the_newer_build_and_prune_keeps_both(tmp_path):
     new, _ = build(tmp_path, [fixture(tmp_path)], "new", now=NOW + datetime.timedelta(hours=1))
     s3 = bucket_with(None)
     lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW)
+    s3.clock = NOW + datetime.timedelta(hours=1)
     lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW + datetime.timedelta(hours=1))
     later = NOW + datetime.timedelta(days=5)
     s3.clock = later
@@ -1267,6 +1274,7 @@ def test_times_are_taken_when_the_manifest_goes_up_not_when_the_run_starts(tmp_p
     new, m = build(tmp_path, [fixture(tmp_path)], "new", now=NOW + datetime.timedelta(hours=1))
     s3 = Recorded()
     lt.upload(str(old), prune=False, s3=s3, bucket="b", clock=lambda: s3.clock)
+    s3.clock = max(s3.clock, NOW + datetime.timedelta(hours=1))      # the new build exists by now
     start = s3.clock
     lt.upload(str(new), prune=False, s3=s3, bucket="b", clock=lambda: s3.clock)
     live = json.loads(s3.objects["lanes/v1/manifest.json"][0])
@@ -1416,7 +1424,9 @@ def test_a_different_build_with_a_retired_id_is_refused_before_writing(tmp_path)
     c, _ = build(tmp_path, [fixture(tmp_path)], "c", now=NOW + datetime.timedelta(hours=1))
     s3 = bucket_with(None)
     lt.upload(str(a), prune=False, s3=s3, bucket="b", now=NOW)
+    s3.clock = NOW + datetime.timedelta(hours=1)
     lt.upload(str(c), prune=False, s3=s3, bucket="b", now=NOW + datetime.timedelta(hours=1))
+    s3.clock = NOW + datetime.timedelta(hours=2)
     before = dict(s3.objects)
     with pytest.raises(SystemExit) as e:
         lt.upload(str(b), prune=False, s3=s3, bucket="b", now=NOW + datetime.timedelta(hours=2), rollback=True)
@@ -1474,6 +1484,7 @@ def test_the_retirement_time_is_taken_after_the_bucket_is_listed(tmp_path, path)
     new, _ = build(tmp_path, [fixture(tmp_path)], "new", now=NOW + datetime.timedelta(hours=1))
     s3 = SlowList()
     lt.upload(str(old), prune=False, s3=s3, bucket="b", clock=lambda: s3.clock)
+    s3.clock = max(s3.clock, NOW + datetime.timedelta(hours=1))      # the new build exists by now
     if path == "prune of the live build":
         lt.upload(str(new), prune=False, s3=s3, bucket="b", clock=lambda: s3.clock)
         s3.objects["lanes/v1/manifest.json"] = (s3.objects["lanes/v1/manifest.json"][0], s3.clock)  # put back by hand
@@ -1851,6 +1862,7 @@ def test_a_replaced_build_with_no_tiles_is_still_recorded(tmp_path):
     s3 = FakeS3()
     lt.upload(str(empty), prune=False, s3=s3, bucket="b", now=NOW)
     assert me["generation"] not in s3.generations()               # no folder at all
+    s3.clock = NOW + datetime.timedelta(hours=1)
     lt.upload(str(full), prune=False, s3=s3, bucket="b", now=NOW + datetime.timedelta(hours=1))
     retired = json.loads(s3.objects["lanes/v1/manifest.json"][0])["retired"]
     assert retired == [{"generation": me["generation"], "retired": "2026-11-22T19:00:00Z"}]
@@ -2197,7 +2209,7 @@ class SwitchedBetweenBatches(FakeS3):
 
 
 def test_prune_checks_the_live_manifest_again_before_every_batch_of_deletes(tmp_path):
-    out, _ = build(tmp_path, [fixture(tmp_path)])
+    out, _ = build(tmp_path, [fixture(tmp_path)], now=days_ago(5))
     s3 = SwitchedBetweenBatches()
     s3.clock = days_ago(5)
     lt.upload(str(out), prune=False, s3=s3, bucket="b", now=days_ago(5))
@@ -2507,7 +2519,7 @@ def test_a_failed_cleanup_is_reported_without_hiding_the_builds_error(tmp_path, 
 
 def prune_ready(tmp_path, s3):
     """A live build, and an old generation retired long enough ago to be pruned."""
-    out, _ = build(tmp_path, [fixture(tmp_path)])
+    out, _ = build(tmp_path, [fixture(tmp_path)], now=days_ago(5))      # built before it is uploaded
     s3.clock = days_ago(5)
     lt.upload(str(out), prune=False, s3=s3, bucket="b", now=days_ago(5))
     s3.objects["lanes/v1/g20261001T000000Z/14/1/1.json"] = (b"x", days_ago(52))
@@ -3272,7 +3284,9 @@ def test_prune_checks_the_clock_before_it_writes_anything(tmp_path):
     with pytest.raises(SystemExit) as e:
         lt.upload(str(new), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
     assert "prune refused" in str(e.value)
-    lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW)           # no prune: no clock check
+    with pytest.raises(SystemExit) as e:                                    # without prune, the build's own stamp
+        lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "fast clock" in str(e.value)
 
 
 def test_the_clock_is_checked_from_a_404_and_a_missing_date_is_said(capsys):
@@ -3497,7 +3511,6 @@ def test_a_connection_that_never_opened_is_a_definite_outcome():
     for name in ("EndpointConnectionError", "ParamValidationError"):
         assert lt.answered(type(name, (Exception,), {})())
     assert not lt.answered(type("ReadTimeoutError", (Exception,), {})())
-    assert not lt.answered(type("ConnectTimeoutError", (Exception,), {})())
 
 
 def test_signal_handlers_are_put_back_even_when_the_run_stops_at_once(tmp_path):
@@ -3582,3 +3595,33 @@ def test_a_signal_during_a_throttled_switch_stops_before_the_resend(tmp_path, mo
     with pytest.raises(SystemExit) as e:
         lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
     assert "stopped by signal" in str(e.value) and "lanes/v1/manifest.json" not in s3.objects and free(s3)
+
+
+
+# Round 6 (Opus)
+
+def test_the_machine_id_is_random_kept_and_not_the_host_name():
+    import socket
+    first = lt.host_id()
+    assert re.fullmatch(r"[0-9a-f]{12}", first) and lt.host_id() == first
+    assert socket.gethostname() not in first and open(lt.HOST_ID_FILE).read().strip() == first
+
+
+def test_a_build_stamped_after_the_buckets_time_is_refused(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)], now=NOW + datetime.timedelta(days=30))
+    s3 = FakeS3()                                            # the bucket says NOW
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW + datetime.timedelta(days=30))
+    assert "fast clock" in str(e.value) and "720.0 hours" in str(e.value) and s3.order == [] and free(s3)
+
+
+def test_a_connect_timeout_is_a_definite_outcome():
+    assert lt.answered(type("ConnectTimeoutError", (Exception,), {})())
+
+
+def test_a_stray_file_where_a_column_belongs_is_not_listed(tmp_path):
+    out, m = build(tmp_path, [fixture(tmp_path)])
+    (out / f"lanes/v1/{m['generation']}/14/stray.json").write_text("{}")
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=FakeS3(), bucket="b", now=NOW)
+    assert "1 files on disk it does not list" in str(e.value)
