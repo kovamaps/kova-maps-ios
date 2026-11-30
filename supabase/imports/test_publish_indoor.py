@@ -14,7 +14,8 @@ class FakeR2:
     """Just enough of an S3 client: objects with md5 ETags, conditional PUTs, and a hook that runs
     before each listing (another publisher acting in the middle of this one)."""
     class exceptions: ClientError = Missing
-    def __init__(self): self.objects, self.before_list, self.before_get, self.before_index_put, self.gets = {}, [], [], [], 0
+    def __init__(self):
+        self.objects, self.before_list, self.after_list, self.before_get, self.before_index_put, self.gets = {}, [], [], [], [], 0
     def etag(self, key): return hashlib.md5(self.objects[key]).hexdigest()
     def put(self, key, body): self.objects[key] = body
     def put_object(self, Bucket, Key, Body, IfMatch=None, IfNoneMatch=None, **_):
@@ -35,7 +36,9 @@ class FakeR2:
         class Pages:
             def paginate(self, Bucket, Prefix):
                 if fake.before_list: fake.before_list.pop(0)()
-                return [{"Contents": [{"Key": k, "ETag": f'"{fake.etag(k)}"'} for k in sorted(fake.objects) if k.startswith(Prefix)]}]
+                pages = [{"Contents": [{"Key": k, "ETag": f'"{fake.etag(k)}"'} for k in sorted(fake.objects) if k.startswith(Prefix)]}]
+                if fake.after_list: fake.after_list.pop(0)()
+                return pages
         return Pages()
 
 def cell(elements, landside=True): return json.dumps({"landside": landside, "elements": elements}).encode()
@@ -111,6 +114,16 @@ class WriteIndexTests(unittest.TestCase):
         written = json.loads(r2.objects[p.INDEX])
         self.assertEqual(written["cells"], {"1_1": False, "2_2": False, "3_3": True})
         self.assertEqual(written["indoorOnly"], ["1_1"], "only empty indoor-only cells: a full one says so itself")
+
+    def test_a_cell_filled_after_the_listing_is_not_called_empty(self):
+        r2 = FakeR2()
+        empty, full = cell([]), cell([{"id": 1}])
+        r2.put(p.PREFIX + "indoor_1_1.json", empty)
+        # Right after this run lists R2, another publish uploads 1_1 with content and stops before
+        # writing its index (a partial publish): the index ETag is unchanged.
+        r2.after_list = [lambda: r2.put(p.PREFIX + "indoor_1_1.json", full)]
+        p.write_index(r2, "b", {hashlib.md5(empty).hexdigest(): (False, True)})
+        self.assertEqual(self.index(r2), {"1_1": True}, "listed again: 1_1 isn't called empty")
 
     def test_gives_up_when_the_index_keeps_changing(self):
         r2 = FakeR2()

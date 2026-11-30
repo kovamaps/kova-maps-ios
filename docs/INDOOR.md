@@ -121,7 +121,14 @@ Where a cell comes from, in order:
    snapshot from another build is stale. `provisional` marks a stand-in (Pages' copy of an R2 cell, or
    Overpass's raw answer while the CDN was down), so after a relaunch an upgrade of it still owes
    the CDN's copy. A Pages stand-in replaces an Overpass one; an Overpass stand-in for a cell
-   neither CDN turns out to have becomes final as it is, without asking Overpass again. Files from before snapshots
+   neither CDN turns out to have (and R2's list doesn't name) becomes final as it is, without asking
+   Overpass again, for the rest of 14 days from when it was fetched; neighbours do the same. The
+   metadata line also records `fetched`, when the plan was fetched (kept through a landside
+   upgrade, which adds surroundings, not a fresher plan; snapshots without it use the file's
+   date). A raw Overpass stand-in whose plan is 14 days old is never made final as it is: with
+   the CDN still out of reach it is refreshed from Overpass, and if that fails too it stays and
+   Overpass is asked again after 15 minutes, not every minute. A list that arrives while a cell is
+   asked and says it's empty is the answer: the cell is drawn empty. Files from before snapshots
    (`<row>_<column>[_L].json`) are read only as a stale fallback: the `_L` copy when it is at
    least as new as the plain one, else the plain copy with what only the `_L` copy had (its
    garages and stations) added. Both are deleted once the cell's snapshot is written.

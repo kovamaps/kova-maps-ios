@@ -18,7 +18,10 @@ If-None-Match when there is none yet). If another run wrote it meanwhile, this o
 and rebuilds, so whichever run writes last describes every cell either uploaded. A cell whose bytes
 on R2 this run doesn't know (another run's upload) is read back from R2 to see whether it is empty,
 and remembered under the ETag of the bytes read, not the listing's.
-Needs boto3 with botocore 1.35 or later (conditional writes).
+Just before that write, every cell the list will call empty is checked again (HEAD): one
+replaced meanwhile (a publish still uploading, or one that stopped partway) makes the run list
+again, so the list never calls a cell empty that no longer is.
+Needs boto3 with botocore 1.36 or later (If-Match on PutObject).
 
 R2_ACCOUNT, R2_BUCKET, R2_KEY_ID and R2_SECRET come from the environment."""
 import hashlib, json, os, pathlib, re, sys, uuid
@@ -80,6 +83,17 @@ def is_conflict(error):
     status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     return code in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409") or status in (409, 412)
 
+def empties_changed(s3, bucket, have, published):
+    """Whether any cell `published` calls empty no longer has the ETag listed in `have`."""
+    for name, (non_empty, _) in published.items():
+        if non_empty: continue
+        try:
+            etag = s3.head_object(Bucket=bucket, Key=PREFIX + name)["ETag"].strip('"')
+        except s3.exceptions.ClientError:
+            return True   # gone, or unreadable: list again
+        if etag != have.get(PREFIX + name): return True
+    return False
+
 def write_index(s3, bucket, known):
     """Writes index.json from R2 as it is now; retries when another run wrote it meanwhile.
     `known`: {etag: cell_info} for bytes this run has read. Returns the number of cells listed."""
@@ -101,6 +115,11 @@ def write_index(s3, bucket, known):
             known[got["ETag"].strip('"')] = info
             if info is not None: published[name] = info
         # The ETag quoted, as HTTP sends it (and as S3 and R2 return it).
+        # The cells the list calls empty still hold the bytes listed: another run's upload since
+        # (finished or not) is listed again rather than marked empty from old bytes.
+        if empties_changed(s3, bucket, have, published):
+            print(f"cells changed during the listing (another publish); listing again ({attempt}/{ATTEMPTS})", flush=True)
+            continue
         condition = {"IfMatch": f'"{expected}"'} if expected else {"IfNoneMatch": "*"}
         try:
             s3.put_object(Bucket=bucket, Key=INDEX, Body=manifest(published).encode(),
@@ -114,8 +133,8 @@ def write_index(s3, bucket, known):
 def main():
     import boto3, botocore
     from botocore.config import Config
-    if tuple(int(p) for p in botocore.__version__.split(".")[:2]) < (1, 35):
-        raise SystemExit(f"botocore {botocore.__version__} has no conditional writes: pip install -U boto3")
+    if tuple(int(p) for p in botocore.__version__.split(".")[:2]) < (1, 36):
+        raise SystemExit(f"botocore {botocore.__version__} has no If-Match on PutObject (1.36+): pip install -U boto3")
     s3 = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT']}.r2.cloudflarestorage.com",
                       aws_access_key_id=os.environ["R2_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET"],
                       region_name="auto", config=Config(max_pool_connections=32, retries={"max_attempts": 8, "mode": "adaptive"}))
