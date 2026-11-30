@@ -309,10 +309,12 @@ def socrata(source, url, kind, name, ident, texts=("first_approach", "second_app
             raise ImportFailed(f"{url}: got {len(rows)} rows ({len(distinct)} distinct), dataset reports {expected}")
         UNPLACED[source] = set()
         for a in rows:
-            if not keep(a):
-                continue
             if not a.get("latitude") or not a.get("longitude"):
-                UNPLACED[source].add(f"{source}:{ident(a)}")   # listed, no point today: not removed unseen
+                # Listed with no point today: not removed unseen, even if the fields keep() reads
+                # were blanked with it.
+                UNPLACED[source].add(f"{source}:{ident(a)}")
+                continue
+            if not keep(a):
                 continue
             yield {"id": f"{source}:{ident(a)}", "source": source, "kind": kind,
                    "lat": float(a["latitude"]), "lon": float(a["longitude"]),
@@ -1382,8 +1384,8 @@ def shown(line):
     """A line as --plan prints it: format and control characters (bidi overrides, zero-width
     spaces) escaped, so what the operator reads is what the digest binds."""
     import unicodedata
-    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp") else c
-                   for c in line)
+    return "".join(f"\\u{ord(c):04x}" if unicodedata.category(c) in ("Cf", "Cc", "Zl", "Zp")
+                   else "\\\\" if c == "\\" else c for c in line)    # a literal backslash is doubled
 
 
 def approval_digest(lines):

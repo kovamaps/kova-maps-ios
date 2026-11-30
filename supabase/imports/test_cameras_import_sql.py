@@ -764,12 +764,14 @@ class ImportSession(unittest.TestCase):
         # With connections that cannot be ended (no pg_signal_backend, say), step 2 fails; the
         # session must already be over by then.
         sql = text("camera_import_session_end.sql").replace(
-            "-- 1. No new login", "select 'cannot end connections'::int;\n-- 1. No new login", 1)
+            "-- 2. End the open connections", "select 'cannot end connections'::int;\n-- 2. End the open connections", 1)
         out = self.admin(sql, check=False)
         self.assertNotEqual(out.returncode, 0)
-        with self.assertRaisesRegex(ci.ImportFailed, "session ended"):
+        with self.assertRaisesRegex(ci.ImportFailed, "session ended|not permitted to log in"):
             self.importer("select kova_import.live_rows(:'token', 'dc_ddot');")
-        self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '1 hour'")   # for tearDown
+        self.assertEqual(self.admin("select valid_until <= clock_timestamp() from kova_import.session").stdout.strip(), "t")
+        self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '1 hour'; "
+                   "alter role kova_camera_importer login")                       # for tearDown
 
     def test_preflight_sees_what_publish_would_refuse(self):
         call = "select kova_import.preflight(:'token', '[]');"
@@ -829,6 +831,30 @@ class ImportSession(unittest.TestCase):
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, '[]', "
                                        f"'{digest}', '[\"dc_ddot:1\"]', '{snap}');"), "3")
         self.assertEqual(self.admin("select mph from public.enforcement_cameras where id = 'dc_ddot:1'").stdout.strip(), "30")
+
+    def test_the_importer_cannot_hold_teardown_off(self):
+        # The login may take any advisory lock, but not the table lock setup and teardown use.
+        with self.assertRaisesRegex(ci.ImportFailed, "permission denied"):
+            self.importer("begin; lock table public.enforcement_cameras in share update exclusive mode; commit;")
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "kova_camera_importer",
+                                   "postgres", "-c", "select pg_advisory_lock(hashtext('kova_import_session')), pg_sleep(30)"],
+                                  env={**os.environ, "PGPASSWORD": self.password, "PGHOST": "127.0.0.1"},
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            import time
+            time.sleep(1)
+            started = time.monotonic()
+            out = self.admin(text("camera_import_session_end.sql"))
+            self.assertEqual(out.stdout.split(), ["0", "0"])
+            self.assertLess(time.monotonic() - started, 15)           # not held off by the importer
+        finally:
+            holder.kill()
+        self.start_session(self.token, self.password, soon())        # for tearDown
+
+    def test_entry_points_refuse_an_older_snapshot(self):
+        with self.assertRaisesRegex(ci.ImportFailed, "READ COMMITTED"):
+            self.importer("begin isolation level repeatable read;\n"
+                          "select kova_import.live_rows(:'token', 'dc_ddot');\ncommit;")
 
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):

@@ -603,6 +603,15 @@ class Publishing(unittest.TestCase):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:1"])
         self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc:2", "dc:3", "dc:4"})
 
+    def test_a_socrata_row_without_a_point_is_unplaced_before_its_filter(self):
+        rows = [{":id": "a", "latitude": "53.5", "longitude": "-113.5", "go": "y"},
+                {":id": "b", "latitude": None, "longitude": None, "go": None}]
+        with mock.patch.object(ci, "get", side_effect=[[{"count": "2"}], rows]):
+            got = list(ci.socrata("ab_edmonton", "u", "speed", lambda a: "x", lambda a: a[":id"],
+                                  keep=lambda a: a.get("go") == "y")())
+        self.assertEqual([r["id"] for r in got], ["ab_edmonton:a"])
+        self.assertEqual(ci.UNPLACED["ab_edmonton"], {"ab_edmonton:b"})
+
     def test_digest_lines_are_framed(self):
         self.assertNotEqual(ci.approval_digest(["-a:1 x\n-a:2 y"]), ci.approval_digest(["-a:1 x", "-a:2 y"]))
         self.assertNotEqual(ci.approval_digest(["a\\nb"]), ci.approval_digest(["a\nb"]))
@@ -664,6 +673,7 @@ class Publishing(unittest.TestCase):
     def test_plan_lines_escape_invisible_characters(self):
         self.assertEqual(ci.shown('+x:1 speed 1,2 dir none limit 25 "A\u202eB\u200bC"'),
                          '+x:1 speed 1,2 dir none limit 25 "A\\u202eB\\u200bC"')
+        self.assertNotEqual(ci.shown("a\u202eb"), ci.shown("a\\u202eb"))      # a literal "\u202e" differs
 
     def test_speed_limits_out_of_range_are_unknown(self):
         feats = [{"attributes": {"OBJECTID": i, "L": v}, "geometry": {"x": -77.0, "y": 38.9 + i * 0.001}}

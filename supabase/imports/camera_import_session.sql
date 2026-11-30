@@ -59,7 +59,7 @@
 -- Only a SCRAM verifier is accepted (Postgres stores it as given); a clear password would be
 -- stored by the server and could reach its log.
 -- Its two keys must decode to 32 bytes each: a malformed one would be taken as a clear password.
-select :'verifier' ~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=$'
+select :'verifier' ~ '^SCRAM-SHA-256\$[1-9][0-9]{3,6}:([A-Za-z0-9+/]{4})+(|[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=$'
    and length(decode(split_part(split_part(:'verifier', '$', 3), ':', 1), 'base64')) = 32
    and length(decode(split_part(split_part(:'verifier', '$', 3), ':', 2), 'base64')) = 32 as is_verifier \gset
 \if :is_verifier
@@ -73,8 +73,9 @@ select :'valid_until'::timestamptz between now() and now() + interval '24 hours'
 \endif
 
 begin;
--- Setup and teardown (camera_import_session_end.sql) take this lock, so one cannot run inside the other.
-do $$ begin perform pg_advisory_xact_lock(hashtext('kova_import_session')); end $$;
+-- Setup and teardown (camera_import_session_end.sql) take this lock, so one cannot run inside the
+-- other; the importer login has no privilege on the table, so it can never hold it.
+lock table public.enforcement_cameras in share update exclusive mode;
 create role kova_camera_importer login password :'verifier' valid until :'valid_until'
   noinherit connection limit 3;
 -- A statement is cancelled by the server before psql's own 300 s timeout gives up on it, so a call
@@ -105,6 +106,11 @@ create function kova_import.check_token(p_token text) returns void language plpg
 set search_path = pg_catalog, pg_temp set extra_float_digits = 1 as $$
 declare s kova_import.session;
 begin
+  -- At READ COMMITTED each statement sees what is committed when it starts, so a session ended by
+  -- camera_import_session_end.sql is refused at once; an older snapshot could still show it open.
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'kova_import runs only at READ COMMITTED, not %', current_setting('transaction_isolation');
+  end if;
   select * into s from kova_import.session
   where p_token is not null and token_sha256 = encode(sha256(convert_to(p_token, 'UTF8')), 'hex');
   if not found then
