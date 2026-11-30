@@ -1103,6 +1103,55 @@ struct RideHailingTests {
         directions.stop()
     }
 
+    @Test func aPickupLookupThatFailsAfterTheRiderMovedOnAsksAboutTheNewSpot() async throws {
+        let directions = makeDirections()
+        var asked: [Double] = []
+        var release: CheckedContinuation<Void, Never>?
+        directions.lookUpCountry = { location in
+            asked.append(location.coordinate.latitude)
+            if location.coordinate.latitude == 40.70 {
+                await withCheckedContinuation { release = $0 }
+                throw URLError(.timedOut)
+            }
+            return "US"
+        }
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98),
+                         from: CLLocation(latitude: 40.70, longitude: -74.00))
+        directions.mode = .ride
+        await waitUntil { release != nil }
+        // A kilometre on while that lookup is out; then it fails.
+        directions.updateOrigin(CLLocation(latitude: 40.709, longitude: -74.00))
+        release?.resume()
+        // The new spot is asked about straight away, not after the retry delay.
+        await waitUntil { directions.rideRequest?.pickupCountry == .known("US") }
+        #expect(asked == [40.75, 40.70, 40.709])
+        directions.stop()
+    }
+
+    @Test func aTimedRaceReturnsAtOnceWhenItsCallerIsCancelled() async throws {
+        var operationSawCancel = false
+        let caller = Task { @MainActor in
+            try await DirectionsViewModel.withTimeout(.seconds(60)) {
+                // Answers only if cancelled.
+                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+                operationSawCancel = true
+                return "late"
+            }
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        let start = ContinuousClock.now
+        caller.cancel()
+        let result = await caller.result
+        #expect(ContinuousClock.now - start < .seconds(1))
+        #expect(throws: CancellationError.self) { try result.get() }
+        await waitUntil { operationSawCancel }
+    }
+
+    @Test func aTimedRaceThatTheOperationWinsReturnsItsValue() async throws {
+        let value = try await DirectionsViewModel.withTimeout(.seconds(60)) { "US" }
+        #expect(value == "US")
+    }
+
     @Test func aDestinationWithNoCountryIsAskedAboutOnlyOnce() async throws {
         let directions = makeDirections()
         var asked = 0
