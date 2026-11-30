@@ -647,7 +647,8 @@ final class NavigationViewModel {
         // A Settings voice sample stops as any trip starts, from the phone or the car.
         VoicePreview.cutOff(handingOver: false)
         self.origin = origin
-        travelMode = mode
+        // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
+        travelMode = mode.startsNavigation ? mode : .automobile
         tripGeneration += 1
         // The trip's one mute state starts here, from Settings' Voice Guidance, once for both
         // screens. Each voice then reads it (`VoiceGuidanceService.adoptTripMute`) rather than

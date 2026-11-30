@@ -552,10 +552,10 @@ struct PlaceDetailContent: View {
     /// Horizontally scrolling photo cards, mirroring Apple's "From the Business / All Photos".
     private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            // Lazy: every photo is a billed request, and a plain HStack fetched all ten the
-            // moment the card opened. Now only the cards on screen load, the rest as they're
-            // swiped to.
-            LazyHStack(spacing: 10) {
+            // All ten load as the card opens, so every photo is there without swiping or
+            // tapping, and the menu pages among them are found straight away. Each photo is a
+            // billed request; the per-device photo budget (`GoogleCallGate`) still caps them.
+            HStack(spacing: 10) {
                 ForEach(Array(photos.prefix(10).enumerated()), id: \.element.id) { index, photo in
                     Button {
                         openLightbox(photos, at: index)

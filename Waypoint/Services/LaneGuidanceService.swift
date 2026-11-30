@@ -931,30 +931,37 @@ final class LaneGuidanceService {
         let query = """
         [out:json][timeout:5];(way(\(around))[~"^turn:lanes"~"."];way(\(around))[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?$"];);out geom;
         """
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        // Short: a junction a few hundred metres off is no use answered after it.
-        request.timeoutInterval = 4
-        request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
+        let body = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
             .data(using: .utf8)
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+        // The camera service's servers, tried in turn with an app name, so one full server or a
+        // block on anonymous clients doesn't leave every junction without lanes. Short in all:
+        // a junction a few hundred metres off is no use answered after it.
+        let started = Date()
+        for endpoint in SpeedCameraService.overpassEndpoints {
+            let left = Self.overpassBudget - Date().timeIntervalSince(started)
+            guard left > 1, !Task.isCancelled, let url = URL(string: endpoint) else { break }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = min(4, left)
+            request.setValue("KovaMaps/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+            request.httpBody = body
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
             guard !Task.isCancelled else { return .failed }
-            let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
+            guard let decoded = try? JSONDecoder().decode(OverpassResponse.self, from: data) else { continue }
             // A 200 that says the query ran out of time or memory is no answer: not written
             // down for 30 days as "no lanes here".
             if let remark = decoded.remark, remark.localizedCaseInsensitiveContains("error")
                 || remark.localizedCaseInsensitiveContains("timed out") || remark.localizedCaseInsensitiveContains("runtime") {
-                return .failed
+                continue
             }
             return .answered(Self.osmRow(in: decoded.elements, for: junction, allRoads: true))
-        } catch {
-            return .failed
         }
+        return .failed
     }
+
+    /// The longest the lane lookup may take across every Overpass server.
+    nonisolated static let overpassBudget: TimeInterval = 8
 
     // MARK: Mapbox lanes
 

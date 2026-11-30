@@ -36,7 +36,7 @@ struct NavigationSettingsView: View {
         Form {
             Section {
                 Picker("Preferred Travel", selection: $preferredTravelMode) {
-                    ForEach(DirectionsViewModel.Mode.allCases, id: \.rawValue) { mode in
+                    ForEach(DirectionsViewModel.Mode.preferable, id: \.rawValue) { mode in
                         Label(mode.label, systemImage: mode.symbolName).tag(mode.rawValue)
                     }
                 }

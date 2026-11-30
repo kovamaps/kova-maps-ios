@@ -513,3 +513,73 @@ final class TollAndTrafficCameraTests: XCTestCase {
         XCTAssertFalse(SpeedCameraService.areaContains(key, CLLocationCoordinate2D(latitude: 40.85, longitude: -73.94)))
     }
 }
+
+final class OfficialCameraTests: XCTestCase {
+    /// DC's rows: a speed camera's beam points back at the traffic it enforces, stop signs have
+    /// no marker yet, and an OSM camera of the same kind on the same spot gives way.
+    func testOfficialRowsBecomeCameras() throws {
+        let json = """
+        [{"id":"dc:1","kind":"speed","lat":38.9,"lon":-77.0,"bearing":0,"mph":25,"name":"Wisconsin Ave N/B"},
+         {"id":"dc:2","kind":"red_light","lat":38.91,"lon":-77.01,"bearing":null,"mph":null,"name":null},
+         {"id":"dc:3","kind":"stop_sign","lat":38.92,"lon":-77.02,"bearing":90,"mph":null,"name":null}]
+        """
+        let cameras = try XCTUnwrap(SpeedCameraService.parseOfficial(Data(json.utf8)))
+        XCTAssertEqual(cameras.count, 2)
+        XCTAssertEqual(cameras[0].type, .fixedRadar)
+        XCTAssertEqual(cameras[0].headingDegrees, 180)
+        XCTAssertEqual(cameras[0].maxSpeedKph, 40)
+        XCTAssertEqual(cameras[1].beamAngle, 360)
+        XCTAssertEqual(cameras[0].id, SpeedCameraService.stableID(officialID: "dc:1"))
+        XCTAssertNotEqual(cameras[0].id, cameras[1].id)
+
+        let osm = SpeedCamera(id: UUID(), coordinate: .init(latitude: 38.90005, longitude: -77.0), headingDegrees: 0,
+                              beamAngle: 360, rangeMeters: 100, type: .fixedRadar)
+        let far = SpeedCamera(id: UUID(), coordinate: .init(latitude: 38.95, longitude: -77.0), headingDegrees: 0,
+                              beamAngle: 360, rangeMeters: 100, type: .fixedRadar)
+        let merged = SpeedCameraService.addingOfficial(cameras, to: [osm, far])
+        XCTAssertEqual(merged.count, 3)
+        XCTAssertFalse(merged.contains { $0.id == osm.id })
+        XCTAssertNil(SpeedCameraService.parseOfficial(Data("{}".utf8)))
+    }
+}
+
+final class OfficialCameraMergeTests: XCTestCase {
+    private func camera(_ lat: Double, heading: Double?, type: SpeedCamera.CameraType = .redLight) -> SpeedCamera {
+        SpeedCamera(id: UUID(), coordinate: .init(latitude: lat, longitude: -77.0), headingDegrees: heading ?? 0,
+                    beamAngle: heading == nil ? 360 : 60, rangeMeters: 60, type: type)
+    }
+
+    /// Opposite approaches of one junction are two cameras, not one.
+    func testOppositeApproachesAreBothKept() {
+        let osm = camera(38.9, heading: 0)
+        let agency = camera(38.90005, heading: 180)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([agency], to: [osm]).count, 2)
+    }
+
+    /// The same approach is one camera, the agency's.
+    func testSameApproachKeepsTheAgencyCamera() {
+        let osm = camera(38.9, heading: 10)
+        let agency = camera(38.90005, heading: 0)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([agency], to: [osm]).map(\.id), [agency.id])
+    }
+
+    /// An agency row with no direction never turns a directional OSM alert into an all-round one.
+    func testDirectionlessAgencyRowKeepsTheDirectionalOSMCamera() {
+        let osm = camera(38.9, heading: 90)
+        let agency = camera(38.90005, heading: nil)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([agency], to: [osm]).map(\.id), [osm.id])
+    }
+
+    /// A directional agency row covers the spot: the all-round agency row beside it is dropped.
+    func testDirectionalAgencyRowWinsOverADirectionlessOne() {
+        let osm = camera(38.9, heading: 0)
+        let directional = camera(38.90003, heading: 5)
+        let roundAbout = camera(38.90005, heading: nil)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([directional, roundAbout], to: [osm]).map(\.id), [directional.id])
+    }
+
+    func testStableIDIsStable() {
+        XCTAssertEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:1"))
+        XCTAssertNotEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:2"))
+    }
+}
