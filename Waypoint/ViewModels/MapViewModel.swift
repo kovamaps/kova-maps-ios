@@ -92,7 +92,13 @@ final class MapViewModel {
     func fitCamera(toRoute mapRect: MKMapRect) {
         lastCommandedHeading = 0
         cameraPosition = .rect(mapRect)
+        // Asking for the same route again assigns an equal position, which the map can't see;
+        // this tells it a fit was asked for (and that it's back on the framing after a pan).
+        fitRevision &+= 1
     }
+
+    /// Bumped by every `fitCamera`, so a repeat request for the same framing still applies.
+    private(set) var fitRevision = 0
 
     // MARK: Fitting the user into the part of the map you can actually see
 
@@ -186,7 +192,13 @@ final class MapViewModel {
     /// leaving directions or navigation, or when the setting itself changes.
     func resetTo2D(from camera: MapCamera?) {
         let resting = Self.restingPitch()
-        guard let camera, abs(camera.pitch - resting) > 1 else { return }
+        guard let camera else { return }
+        guard abs(camera.pitch - resting) > 1 else {
+            // Already flat: still let go of a route's framing, so a fold or rotation before the
+            // next route arrives doesn't fly back to the old one. The camera stays where it is.
+            if cameraPosition.rect != nil { cameraPosition = .camera(camera) }
+            return
+        }
         lastCommandedHeading = camera.heading
         cameraPosition = .camera(
             MapCamera(

@@ -45,8 +45,12 @@ final class MapCreditsInsetTests: XCTestCase {
 
     func testDockedCardBeforeItIsMeasuredUsesTheFallback() {
         XCTAssertEqual(MapOrnamentLayout.leadingInset(isWide: true, isNavigating: false, searchPanelWidth: nil,
-                                                      hasDockedCard: true, measuredCardEdge: 0,
+                                                      hasDockedCard: true, measuredCardEdge: nil,
                                                       fallbackCardEdge: 666), 674)
+        // Measured, and not docked after all (a full-width sheet): nothing to step past.
+        XCTAssertEqual(MapOrnamentLayout.leadingInset(isWide: true, isNavigating: false, searchPanelWidth: nil,
+                                                      hasDockedCard: true, measuredCardEdge: 0,
+                                                      fallbackCardEdge: 666), 0)
     }
 
     func testNarrowWindowsTripsAndTheBareMapStayAtTheEdge() {
@@ -104,8 +108,11 @@ final class MapCreditsInsetTests: XCTestCase {
     }
 
     func testABadReadingNeverCoversMostOfTheMap() {
-        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 951, height: 600),
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 800, height: 600),
                                                          windowWidth: 951), 712)
+        // A full-width bottom sheet isn't docked down a side.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 669, height: 400),
+                                                         windowWidth: 669), 0)
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: .zero, windowWidth: 951), 0)
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 300, height: 600),
                                                          windowWidth: 0), 0)
@@ -114,12 +121,12 @@ final class MapCreditsInsetTests: XCTestCase {
     // MARK: Transit credits beside the trip buttons
 
     func testTransitCreditsStepPastTheTripButtonColumn() {
-        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: true, buttonsBeside: true), 64)
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: true, buttonsBeside: true, buttonColumnWidth: 60), 76)
     }
 
     func testCreditsStayInTheCornerWithoutButtonsBesideThem() {
-        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: true, buttonsBeside: false), 0)
-        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: false, buttonsBeside: true), 0)
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: true, buttonsBeside: false, buttonColumnWidth: 60), 0)
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: false, buttonsBeside: true, buttonColumnWidth: 60), 0)
     }
 
     // MARK: Route fit padding

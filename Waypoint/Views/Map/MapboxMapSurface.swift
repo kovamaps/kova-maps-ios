@@ -124,6 +124,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// refitted to a new card width while the user hasn't moved the map off it.
     @State private var movedSinceFit = false
     let position: MapCameraPosition
+    /// Bumped with every route fit (`MapViewModel.fitRevision`), so a fit to the same framing
+    /// as before still applies, and counts as being back on the framing after a pan.
+    var fitRevision = 0
     let flight: MapCameraFlight?
     let mode: MapMode
     /// The map's light, chosen separately from the phone's appearance.
@@ -560,6 +563,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
         .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+        .onChange(of: fitRevision) { _, _ in
+            movedSinceFit = false
+            guard position.rect != nil, !followsPuck else { return }
+            apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
+        }
         // A framed route is framed again when the docked card's reach or the map's size
         // changes: the reach arrives a frame or more after the fit (first presentation, a
         // cached route) and changes on a fold or rotation. Framed for the old layout, the
@@ -2152,8 +2160,10 @@ enum MapOrnamentLayout {
     /// space: its trailing edge when it sits on the left, the window's width less its leading
     /// edge when on the right. That holds whichever way right-to-left frames come back, and
     /// it is capped at three quarters of the window so a bad reading can't cover the map.
+    /// A card spanning nearly the whole width isn't docked down a side at all (a bottom sheet,
+    /// as the open Duo may present it upright): it reaches nowhere sideways.
     static func dockedCardReach(frame: CGRect, windowWidth: CGFloat) -> CGFloat {
-        guard windowWidth > 0, frame.width > 0 else { return 0 }
+        guard windowWidth > 0, frame.width > 0, frame.width < windowWidth * 0.9 else { return 0 }
         let reach = frame.midX <= windowWidth / 2 ? frame.maxX : windowWidth - frame.minX
         return (min(max(0, reach), windowWidth * 0.75) / 4).rounded() * 4
     }
@@ -2176,7 +2186,7 @@ enum MapOrnamentLayout {
     /// margin; the 44pt (i) sat under it. They start past that column, which keeps them clear
     /// of the recenter button on the leading side too. Elsewhere they sit below the buttons.
     static func tripCreditsTrailingInset(onTransitCard: Bool, buttonsBeside: Bool,
-                                         buttonColumnWidth: CGFloat = 48) -> CGFloat {
+                                         buttonColumnWidth: CGFloat) -> CGFloat {
         onTransitCard && buttonsBeside ? 16 + buttonColumnWidth : 0
     }
 
@@ -2201,11 +2211,14 @@ enum MapOrnamentLayout {
     /// the search panel, or past a card docked down the leading edge (`measuredCardEdge`, where
     /// it ends). Before the card has been measured, `fallbackCardEdge` stands in, so the first frame isn't drawn underneath it.
     static func leadingInset(isWide: Bool, isNavigating: Bool, searchPanelWidth: CGFloat?,
-                             hasDockedCard: Bool, measuredCardEdge: CGFloat,
+                             hasDockedCard: Bool, measuredCardEdge: CGFloat?,
                              fallbackCardEdge: CGFloat) -> CGFloat {
         guard isWide, !isNavigating else { return 0 }
         if let searchPanelWidth { return searchPanelWidth + 16 }
-        if hasDockedCard { return (measuredCardEdge > 0 ? measuredCardEdge : fallbackCardEdge) + 8 }
+        if hasDockedCard {
+            let edge = measuredCardEdge ?? fallbackCardEdge
+            return edge > 0 ? edge + 8 : 0
+        }
         return 0
     }
 

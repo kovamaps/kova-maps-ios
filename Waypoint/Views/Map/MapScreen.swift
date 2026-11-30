@@ -848,7 +848,12 @@ struct MapScreen: View {
             // The frame is kept and the reach worked out against the current window width
             // (`searchSheetReach`): the sheet's own update can land before the window's on a
             // rotation, and a reach taken then was never corrected.
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+            // Only its horizontal extent, rounded: the full frame changed with every point of a
+            // drag and re-ran this whole screen's body each time.
+            .onGeometryChange(for: CGRect.self) { proxy in
+                let frame = proxy.frame(in: .global)
+                return CGRect(x: frame.minX.rounded(), y: 0, width: frame.width.rounded(), height: 1)
+            } action: { frame in
                 if isSearchSheetPresented { searchSheetFrame = frame }
             }
             .presentationDetents(sheetDetents, selection: $searchDetent)
@@ -959,10 +964,13 @@ struct MapScreen: View {
                 openVenueIfArrived(newValue)
             }
         }
-        .onChange(of: searchDetent) { _, detent in
+        .onChange(of: searchDetent) { old, detent in
             // Pulling the card down is how you ask to see the route, so give the whole thing back
-            // rather than leaving the map wherever the expanded card had it.
-            guard detent == .directionsCollapsed, !navigationViewModel.isActive,
+            // rather than leaving the map wherever the expanded card had it. Lifting it from
+            // there back to rest keeps the whole route in view above the taller card.
+            let asksForRoute = detent == .directionsCollapsed
+                || (detent == .directionsRest && old == .directionsCollapsed)
+            guard asksForRoute, !navigationViewModel.isActive,
                   let selected = directionsViewModel.selectedRoute else { return }
             viewModel.fitCamera(toRoute: selected.boundingMapRect)
         }
@@ -1293,6 +1301,7 @@ struct MapScreen: View {
     private var mapSurface: some View {
         MapboxMapSurface(
             position: viewModel.cameraPosition,
+            fitRevision: viewModel.fitRevision,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
                 ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
@@ -1319,7 +1328,7 @@ struct MapScreen: View {
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + bannerTopGap + 8,
             // Unfolded Duo: the card docked down the leading edge covered half the route it framed.
             leadingCoverage: isSheetDockedLeading && isSearchSheetPresented
-                ? (searchSheetReach > 0 ? searchSheetReach : dockedCardFallbackEdge) : 0,
+                ? (searchSheetReach ?? dockedCardFallbackEdge) : 0,
             refitsFramedRoute: directionsViewModel.isActive && !navigationViewModel.isActive,
             ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
@@ -2847,8 +2856,10 @@ struct MapScreen: View {
     }
 
     /// How far the docked card reaches into the window, from its last measured frame.
-    private var searchSheetReach: CGFloat {
-        MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth)
+    /// Nil before the card has been measured; 0 when it turned out not to be docked.
+    private var searchSheetReach: CGFloat? {
+        searchSheetFrame == .zero ? nil
+            : MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth)
     }
 
     /// The docked card's trailing edge before it has been measured: its share of the open Duo on its

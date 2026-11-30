@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Directions: pulling the card down shows the whole route again even after the map was moved, and lifting it back to rest keeps the route clear of the card.
 - iPhone Duo, open: a framed route is framed again when the window changes too (fold, rotation), not only the card's width; a fly-to counts as moving the map, and nothing is reframed once directions close.
 - Map credits no longer hop up for a moment when the phone is turned with no keyboard up.
 - Transit trips: the Mapbox wordmark and (i) sit above the transit card instead of overlapping it (iPhone in landscape and the open Duo).
