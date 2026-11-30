@@ -1936,8 +1936,8 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertTrue(complete)
     }
 
-    /// A list saying "empty" that arrives while the camera's cell is being fetched wins over
-    /// the copy that then arrives.
+    /// R2's own copy beats a list saying "empty" that arrives while it is fetched: the edge's
+    /// list can lag a fresh publish by an hour.
     func testR2HitBeatsAListSayingEmptyMidFetch() async throws {
         IndoorMapService.usesManifest = true
         try writeManifest(#"{"version":1,"cells":{"362_362":true}}"#)

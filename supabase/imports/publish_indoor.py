@@ -118,7 +118,8 @@ def acquire_lock(s3, bucket, now=None):
     if lock_token(s3, bucket) == token: return token
     try:
         head = s3.head_object(Bucket=bucket, Key=LOCK)
-    except s3.exceptions.ClientError:
+    except s3.exceptions.ClientError as error:
+        if error.response.get("Error", {}).get("Code") not in ("404", "NoSuchKey", "NotFound"): raise
         raise SystemExit("the publish lock changed hands just now; run this again")
     now = now or datetime.datetime.now(datetime.timezone.utc)
     age = (now - head["LastModified"]).total_seconds()
@@ -128,6 +129,7 @@ def acquire_lock(s3, bucket, now=None):
         s3.put_object(Bucket=bucket, Key=LOCK, Body=body, IfMatch=head["ETag"])
     except Exception as error:
         if not is_conflict(error): raise
+        if lock_token(s3, bucket) == token: return token   # landed; its response was lost
         raise SystemExit("another publish took the stale lock first; run this again when it is done")
     print(f"took over a stale publish lock ({int(age)} s old)", flush=True)
     return token
@@ -239,7 +241,9 @@ def publish(s3, bucket, upload_all=False):
         print(f"{len(cells)} cells, {len(sent)} uploaded ({sum(sent) / 1e6:.1f} MB)", flush=True)
         # A run that outlived LOCK_STALE may have lost the lock to another, now uploading: its list
         # would be stale, so it isn't written.
-        if lock_token(s3, bucket) != token:
+        held = lock_token(s3, bucket)
+        if held is None: held = lock_token(s3, bucket)   # one unreadable GET isn't a lost lock
+        if held != token:
             raise SystemExit("lost the publish lock to another run (this one took over an hour); its index is left to that run")
         # After the cells, so the list never names one that isn't there yet.
         count = write_index(s3, bucket, {etag: info for etag, info, _ in results})
