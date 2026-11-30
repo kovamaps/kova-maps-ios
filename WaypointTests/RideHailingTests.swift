@@ -961,7 +961,7 @@ struct RideHailingTests {
         directions.stop()
     }
 
-    @Test func aMovedRiderWaitsForTheirNewCountryBeforeOpen() async throws {
+    @Test func aMovedRiderWhoseRefreshFailsKeepsTheLastAnswer() async throws {
         let directions = makeDirections()
         var offline = false
         directions.lookUpCountry = { _ in
@@ -977,9 +977,10 @@ struct RideHailingTests {
         offline = true
         directions.updateOrigin(CLLocation(latitude: 40.709, longitude: -74.00))
         await settle(directions)
+        // The refresh failed: the last answer counts rather than Open waiting through retries.
         let ride = try #require(directions.rideRequest)
-        #expect(ride.pickupCountry == .lookingUp)
-        #expect(RideLinkBuilder.links(for: ride) { _ in true }.map(\.isPending) == [false, true])
+        #expect(ride.pickupCountry == .known("US"))
+        #expect(RideLinkBuilder.links(for: ride) { _ in true }.map(\.isPending) == [false, false])
         directions.stop()
     }
 
