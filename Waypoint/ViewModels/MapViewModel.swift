@@ -91,13 +91,18 @@ final class MapViewModel {
 
     func fitCamera(toRoute mapRect: MKMapRect) {
         lastCommandedHeading = 0
-        cameraPosition = .rect(mapRect)
-        // Asking for the same route again assigns an equal position, which the map can't see;
-        // this tells it a fit was asked for (and that it's back on the framing after a pan).
-        fitRevision &+= 1
+        let fit = MapCameraPosition.rect(mapRect)
+        if cameraPosition == fit {
+            // Asking for the same route again assigns an equal position, which the map can't
+            // see; this tells it a fit was asked for (and that it's back on the framing after a
+            // pan). A new framing is applied through the position alone, so it eases once.
+            fitRevision &+= 1
+        } else {
+            cameraPosition = fit
+        }
     }
 
-    /// Bumped by every `fitCamera`, so a repeat request for the same framing still applies.
+    /// Bumped when `fitCamera` asks for the framing already set, so the repeat still applies.
     private(set) var fitRevision = 0
 
     // MARK: Fitting the user into the part of the map you can actually see
