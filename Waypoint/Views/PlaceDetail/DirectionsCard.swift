@@ -81,7 +81,10 @@ struct DirectionsCard: View {
 
     private var isExpanded: Bool { detent == .large || isWideLayout }
     private var isCollapsed: Bool { detent == .directionsCollapsed && !isWideLayout }
-    private var listsAlternates: Bool { isExpanded }
+    /// The full list only when the card is pulled up to full height. The open Duo's docked card
+    /// counts as expanded for everything else, but at rest it uses the same capsule route chips
+    /// as the iPhone card, not a list of squarer cards.
+    private var listsAlternates: Bool { detent == .large && !isWideLayout }
 
     var body: some View {
         VStack(spacing: 0) {
