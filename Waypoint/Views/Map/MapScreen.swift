@@ -102,6 +102,7 @@ struct MapScreen: View {
     /// The leading safe-area inset, to tell the Duo's one-sided status column from a notch.
     @State private var leadingSafeInset: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var hasStatusRail = false
     @State private var inlineDragOffset: CGFloat = 0
     @State private var screenWidth: CGFloat = 440
@@ -1215,13 +1216,40 @@ struct MapScreen: View {
         navigationViewModel.isActive && railWidth > 20 && !isWideLayout && !Self.debugRegularPhone
     }
 
+    /// A card up on a wide window: the credits go in the bottom-right corner under the location
+    /// and map-mode column (`MapOrnamentLayout.browsingCreditsInCorner`). Not over the search
+    /// page, which keeps them past its panel, and not on the home screen, whose tab bar holds
+    /// that corner.
+    private var browsingCreditsInCorner: Bool {
+        !isShowingSearchScreen && !navigationViewModel.isActive
+            && MapOrnamentLayout.browsingCreditsInCorner(
+                isWide: isWideLayout, hasCard: isSearchSheetPresented, dockedLeading: isSheetDockedLeading,
+                windowDocksCards: MapOrnamentLayout.windowDocksCards(width: screenWidth, height: screenHeight))
+    }
+
+    /// With a card up, the location and map-mode column stands in the open Duo's status column
+    /// under its clock, as the trip buttons do (`buttonsOnStatusColumn`); left inside the safe
+    /// area it floated a column's width in from the edge.
+    private var browseColumnOnStatusColumn: Bool {
+        browsingCreditsInCorner && layoutDirection == .leftToRight && !Self.debugRegularPhone
+            && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth)
+    }
+
+    /// The location and map-mode pair's width (and the compass's above it).
+    private static let browseColumnWidth: CGFloat = 48
+
     /// Mid-trip, the trip buttons stand in the status column under its clock: closed beside the
     /// rail (`usesRailColumn`), and open too, where the column runs down the trailing edge of
     /// the whole inner display. Left inside the safe area they floated a column's width (about
     /// 80pt) in from it, in the middle of the map. A notch or the Dynamic Island, on a phone on
     /// its side, reserves both sides and keeps them in the safe area.
+    /// Left to right only: the reach across the column below is measured on the physical right,
+    /// and right to left the buttons stand on the left, away from the column. An inset that
+    /// isn't one-sided on the trailing edge (the column, if the phone ever puts it on the leading
+    /// side) also keeps them in the safe area, where they were before.
     private var buttonsOnStatusColumn: Bool {
         usesRailColumn || (navigationViewModel.isActive && isWideLayout && !Self.debugRegularPhone
+            && layoutDirection == .leftToRight
             && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
     }
 
@@ -1257,7 +1285,7 @@ struct MapScreen: View {
     }
 
     private var railButtonsFit: Bool {
-        !isTripListExpanded && railButtonsTop + Self.railButtonsHeight + 8 <= screenHeight - bottomControlClearance
+        !isTripListExpanded && railButtonsTop + navSideButtonsHeight + 8 <= screenHeight - bottomControlClearance
     }
 
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
@@ -1481,8 +1509,13 @@ struct MapScreen: View {
             navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
                 onTransitCard: isTransitTrip, buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
                 buttonColumnWidth: Self.navSideButtonSize),
-            navigationButtonSize: Self.navSideButtonSize,
-            navigationButtonsOnStatusColumn: buttonsOnStatusColumn,
+            // The credits line up with the trip buttons mid-trip, else the location and
+            // map-mode column beside a card.
+            trailingColumnWidth: navigationViewModel.isActive ? Self.navSideButtonSize : Self.browseColumnWidth,
+            trailingColumnMargin: navigationViewModel.isActive ? MapOrnamentLayout.buttonColumnMargin : Self.wideCornerInset,
+            trailingColumnOnStatusColumn: navigationViewModel.isActive ? buttonsOnStatusColumn : browseColumnOnStatusColumn,
+            trailingSafeInset: railWidth,
+            browsingCreditsInCorner: browsingCreditsInCorner,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in
@@ -3372,8 +3405,20 @@ struct MapScreen: View {
                     )
                 }
                 // With a card resting over the map these sit level with iPhone Duo's status
-                // rail, which covered them; step left of whatever the rail reserves.
-                .clearsReservedRegions()
+                // rail, which covered them; step left of whatever the rail reserves. Not once
+                // they stand in the open Duo's column, under its clock, on purpose.
+                .clearsReservedRegions(!browseColumnOnStatusColumn)
+                // In the status column, centred under the clock: past the overlay's own margin
+                // and the column's safe area (the overlay sits inside the safe area). An offset,
+                // not negative padding: in this HStack the padding could only take the column's
+                // own 48pt back, not the 88pt the reach needs. Taps follow the offset. Left to
+                // right only (`browseColumnOnStatusColumn`), so +x is towards the column.
+                .offset(x: browseColumnOnStatusColumn
+                        ? -MapOrnamentLayout.statusColumnPadding(width: Self.browseColumnWidth, overhang: railWidth,
+                                                                 margin: Self.wideCornerInset)
+                        : 0)
+                // Room for the credits in the corner beneath.
+                .padding(.bottom, browsingCreditsInCorner ? MapOrnamentLayout.cornerCreditsLift : 0)
             }
             .overlay(alignment: .bottom) { browsePill(hidden: navigationViewModel.isActive) }
             // The unfolded panel's corners are deeply rounded and its edge sits right at the
