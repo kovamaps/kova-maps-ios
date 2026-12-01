@@ -221,6 +221,142 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertEqual(MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: false, buttonsBeside: true, buttonColumnWidth: 60), 0)
     }
 
+    // MARK: Trailing column: trip buttons and credits
+
+    func testStatusColumnIsTheOneSidedTrailingInset() {
+        XCTAssertTrue(MapOrnamentLayout.hasStatusColumn(safeLeading: 0, safeTrailing: 84))   // Duo open, on its side
+        XCTAssertTrue(MapOrnamentLayout.hasStatusColumn(safeLeading: 0, safeTrailing: 64))   // Duo closed, upright
+        XCTAssertFalse(MapOrnamentLayout.hasStatusColumn(safeLeading: 62, safeTrailing: 62)) // Pro iPhone on its side
+        XCTAssertFalse(MapOrnamentLayout.hasStatusColumn(safeLeading: 0, safeTrailing: 0))   // iPhone upright
+        XCTAssertFalse(MapOrnamentLayout.hasStatusColumn(safeLeading: 0, safeTrailing: 12))  // a sliver isn't a column
+        // A column on the leading side (or right to left, where SwiftUI's trailing is the
+        // physical left) isn't taken for one: the buttons stay in the safe area there.
+        XCTAssertFalse(MapOrnamentLayout.hasStatusColumn(safeLeading: 84, safeTrailing: 0))
+    }
+
+    func testButtonsCentreOnTheStatusColumnHoweverWideItsInset() {
+        // The clock and signal ring sit 48pt in: a 60pt button's edge is 18pt in, on the
+        // simulator's 84pt column and a real phone's wider one alike.
+        for inset: CGFloat in [64, 84, 110] {
+            XCTAssertEqual(MapOrnamentLayout.buttonColumnTrailing(statusColumn: true, safeTrailing: inset,
+                                                                  buttonSize: 60), 18, "inset \(inset)")
+        }
+    }
+
+    func testButtonsWithoutAColumnKeepTheIPhoneMargin() {
+        XCTAssertEqual(MapOrnamentLayout.buttonColumnTrailing(statusColumn: false, safeTrailing: 0, buttonSize: 60), 16)
+        XCTAssertEqual(MapOrnamentLayout.buttonColumnTrailing(statusColumn: false, safeTrailing: 62, buttonSize: 60), 78)
+    }
+
+    func testOpenDuoOverlayReachesAcrossTheColumn() {
+        XCTAssertEqual(MapOrnamentLayout.statusColumnOverhang(windowWidth: 951, overlayMaxX: 867), 84)
+        XCTAssertEqual(MapOrnamentLayout.statusColumnOverhang(windowWidth: 951, overlayMaxX: 951), 0)
+        XCTAssertEqual(MapOrnamentLayout.statusColumnOverhang(windowWidth: 951, overlayMaxX: 960), 0)
+    }
+
+    /// The (i) glyph's trailing edge, from the window's trailing edge.
+    private func glyphEdge(_ margins: (wordmark: CGFloat, attribution: CGFloat), safeTrailing: CGFloat) -> CGFloat {
+        margins.attribution + safeTrailing + MapOrnamentLayout.attributionGlyphInset
+    }
+
+    func testCreditsLineUpWithTheButtonsOnTheOpenDuo() {
+        // Open Duo on its side: buttons 18pt in, so the (i) glyph ends 18pt in too, not ~100.
+        let column = MapOrnamentLayout.buttonColumnTrailing(statusColumn: true, safeTrailing: 84, buttonSize: 60)
+        let margins = MapOrnamentLayout.cornerCreditsMargins(columnTrailing: column, beside: 0, safeTrailing: 84)
+        XCTAssertEqual(glyphEdge(margins, safeTrailing: 84), 18)
+        XCTAssertEqual(margins.wordmark - margins.attribution, 46, "the wordmark just past the (i) button")
+    }
+
+    func testCreditsLineUpWithTheButtonsOnAnIPhone() {
+        for inset: CGFloat in [0, 62] {  // upright, and on its side
+            let column = MapOrnamentLayout.buttonColumnTrailing(statusColumn: false, safeTrailing: inset, buttonSize: 60)
+            let margins = MapOrnamentLayout.cornerCreditsMargins(columnTrailing: column, beside: 0, safeTrailing: inset)
+            XCTAssertEqual(glyphEdge(margins, safeTrailing: inset), column, "inset \(inset)")
+        }
+    }
+
+    func testCreditsBesideTheButtonsClearTheColumn() {
+        // On a transit card, beside the buttons: the (i) button starts past the 60pt column.
+        let beside = MapOrnamentLayout.tripCreditsTrailingInset(onTransitCard: true, buttonsBeside: true, buttonColumnWidth: 60)
+        let margins = MapOrnamentLayout.cornerCreditsMargins(columnTrailing: 16, beside: beside, safeTrailing: 0)
+        XCTAssertGreaterThan(margins.attribution, 16 + 60)
+    }
+
+    // MARK: Browsing beside a card: the location and map-mode column
+
+    func testBrowseColumnCentresOnTheStatusColumn() {
+        // Open Duo on its side, a card docked: the 48pt pair inside an overlay that stops at the
+        // 84pt column, with the overlay's 28pt corner margin. Its trailing edge lands 24pt in,
+        // centred on the clock's line 48pt in, as the trip buttons' does.
+        for inset: CGFloat in [84, 110] {
+            let padding = MapOrnamentLayout.statusColumnPadding(width: 48, overhang: inset, margin: 28)
+            XCTAssertEqual(inset + 28 + padding, 24, "inset \(inset)")
+            XCTAssertEqual(inset + 28 + padding + 24, MapOrnamentLayout.statusColumnCentreInset)
+        }
+    }
+
+    func testBrowseCreditsLineUpUnderTheColumn() {
+        // Open Duo on its side: the (i) glyph ends 24pt in, under the pair's trailing edge.
+        let column = MapOrnamentLayout.buttonColumnTrailing(statusColumn: true, safeTrailing: 84, buttonSize: 48, margin: 28)
+        XCTAssertEqual(column, 24)
+        XCTAssertEqual(glyphEdge(MapOrnamentLayout.cornerCreditsMargins(columnTrailing: column, beside: 0, safeTrailing: 84),
+                                 safeTrailing: 84), 24)
+        // An iPhone on its side: the pair 28pt inside the 62pt safe area, credits likewise.
+        let phone = MapOrnamentLayout.buttonColumnTrailing(statusColumn: false, safeTrailing: 62, buttonSize: 48, margin: 28)
+        XCTAssertEqual(phone, 90)
+        XCTAssertEqual(glyphEdge(MapOrnamentLayout.cornerCreditsMargins(columnTrailing: phone, beside: 0, safeTrailing: 62),
+                                 safeTrailing: 62), 90)
+    }
+
+    func testBrowsingCreditsTakeTheCornerOnlyWhereItIsFree() {
+        typealias L = MapOrnamentLayout
+        // Open Duo on its side, card docked down the left: the corner is free.
+        XCTAssertTrue(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: true,
+                                                windowDocksCards: L.windowDocksCards(width: 951, height: 669)))
+        // Open Duo upright: a bottom sheet across the width, the credits ride on it.
+        XCTAssertTrue(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: false,
+                                                windowDocksCards: L.windowDocksCards(width: 669, height: 951)))
+        // iPhone on its side: the card is centred along the bottom and covers the corner.
+        XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: false,
+                                                 windowDocksCards: L.windowDocksCards(width: 874, height: 402)))
+        // A card pulled to full height, or the keyboard up: bottom left as before, where the
+        // column (hugging the top, or not following the keyboard) can't land on them.
+        XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: false,
+                                                 windowDocksCards: false, fullHeightCard: true))
+        XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: true,
+                                                 windowDocksCards: true, keyboardUp: true))
+        // No card (the home screen's tab bar holds the corner), and narrow iPhones: unchanged.
+        XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: false, dockedLeading: false, windowDocksCards: true))
+        XCTAssertFalse(L.browsingCreditsInCorner(isWide: false, hasCard: true, dockedLeading: false,
+                                                 windowDocksCards: L.windowDocksCards(width: 402, height: 874)))
+    }
+
+    func testTheColumnRisesClearOfTheCornerCredits() {
+        // The credits' bottom sits at the column's old bottom; the (i) button's 44pt frame
+        // (2pt lower) and the ~22pt wordmark stay under the lifted column.
+        XCTAssertGreaterThanOrEqual(MapOrnamentLayout.cornerCreditsLift, 44 - 2)
+    }
+
+    func testNarrowTripCreditsSitOnTopOfTheButtons() {
+        // iPhone upright: the buttons stand on the trip bar in the corner, so the credits go
+        // above the top button instead of under the bottom one.
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: false, windowWidth: 402, tripBarWidth: 520,
+                                                           transitCardTop: nil, buttonColumnTop: 360), 368)
+        // Closed Duo: the buttons are up in the status column, so just above the bar.
+        XCTAssertNil(MapOrnamentLayout.tripCreditsBottom(isWide: false, windowWidth: 466, tripBarWidth: 520,
+                                                         transitCardTop: nil, buttonColumnTop: nil))
+    }
+
+    func testWideCornerCreditsIgnoreTheButtons() {
+        // Open Duo and an iPhone on its side: the bar keeps to the left, the corner is free.
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: 951, tripBarWidth: 520,
+                                                           transitCardTop: nil, buttonColumnTop: 360), 8)
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: 874, tripBarWidth: 520,
+                                                           transitCardTop: nil, buttonColumnTop: 360), 8)
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: 640, tripBarWidth: 520,
+                                                           transitCardTop: nil, buttonColumnTop: 360), 368)
+    }
+
     // MARK: Route fit padding
 
     func testFitPaddingKeepsTheDockedCardOnItsSide() {

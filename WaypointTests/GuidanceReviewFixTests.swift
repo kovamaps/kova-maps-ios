@@ -1058,13 +1058,12 @@ final class SpeedLimitPositionTests: XCTestCase {
 }
 
 final class OrnamentAndFixScreeningTests: XCTestCase {
-    func testStatusColumnInsetOnlyInPortrait() {
+    func testStatusColumnIsOneSided() {
         typealias Surface = MapOrnamentLayout
-        XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 64, size: CGSize(width: 400, height: 860)), 64)
-        XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 59, size: CGSize(width: 860, height: 400)), 0, "a notch in landscape")
-        XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 0, size: CGSize(width: 400, height: 860)), 0)
-        XCTAssertEqual(64 + Surface.ornamentMargin(8, statusColumn: 64), 8, "eight points from the screen edge")
-        XCTAssertEqual(Surface.ornamentMargin(44, statusColumn: 0), 44)
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 0, safeTrailing: 64), 64, "closed Duo, upright")
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 0, safeTrailing: 84), 84, "open Duo, on its side")
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 59, safeTrailing: 59), 0, "a notch in landscape")
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 0, safeTrailing: 0), 0)
     }
 
     func testLocationScreening() {

@@ -192,6 +192,19 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// During a trip, how much further in from the trailing edge the credits start, past a
     /// column of trip buttons standing on the same card (see `tripCreditsTrailingInset`).
     var navigationOrnamentTrailingInset: CGFloat = 0
+    /// The trailing column of buttons the corner credits line up with: the trip buttons, or
+    /// the location and map-mode pair beside a card. Its width, its margin inside the safe area,
+    /// and whether it stands on iPhone Duo's status column (`MapOrnamentLayout.hasStatusColumn`)
+    /// instead.
+    var trailingColumnWidth: CGFloat = 60
+    var trailingColumnMargin: CGFloat = MapOrnamentLayout.buttonColumnMargin
+    var trailingColumnOnStatusColumn = false
+    /// The screen's trailing safe-area inset (the status column's, a notch's or none), which
+    /// Mapbox measures the credits' margins from. Passed in so a rotation updates them.
+    var trailingSafeInset: CGFloat = 0
+    /// Browsing with a card up on a wide window: the credits sit in the bottom-right corner
+    /// under the trailing column (at `ornamentBottomInset`) rather than bottom left past the card.
+    var browsingCreditsInCorner = false
     /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
@@ -456,7 +469,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                    preferred: MapboxFrameRate.current(following: glide))
         // The status column is on the physical right; right to left that's the leading side,
         // where the trip credits never go.
-        .ornamentOptions(ornaments(trailing: layoutDirection == .rightToLeft ? 0 : Self.trailingStatusColumnInset))
+        .ornamentOptions(ornaments())
         .onMapLoadingError { error in
             // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
             guard mode == .satellite, error.type == .tile || error.type == .source,
@@ -930,13 +943,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     /// Mapbox anchors to UIKit's safe area. The SwiftUI map fills it, so its
     /// GeometryReader no longer sees the Duo's status-column inset.
-    private static var trailingStatusColumnInset: CGFloat {
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return 0 }
-        return MapOrnamentLayout.statusColumnInset(safeTrailing: window.safeAreaInsets.right, size: window.bounds.size)
+    /// The corner credits' trailing margins, lined up with the trailing column wherever it stands.
+    private func cornerCreditsMargins(beside: CGFloat) -> (wordmark: CGFloat, attribution: CGFloat) {
+        let columnTrailing = MapOrnamentLayout.buttonColumnTrailing(statusColumn: trailingColumnOnStatusColumn,
+                                                                    safeTrailing: trailingSafeInset,
+                                                                    buttonSize: trailingColumnWidth,
+                                                                    margin: trailingColumnMargin)
+        return MapOrnamentLayout.cornerCreditsMargins(columnTrailing: columnTrailing, beside: beside,
+                                                      safeTrailing: trailingSafeInset)
     }
 
-    private func ornaments(trailing: CGFloat) -> OrnamentOptions {
+    private func ornaments() -> OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
         // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
@@ -954,10 +971,21 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // report button in the middle of the right edge.
             let logoY = navigationOrnamentBottom ?? bottomCoverage - 22
             // Trailing, so right to left they mirror into the corner the trip bar leaves empty.
+            // Their trailing edge lines up with the trip buttons', on the status column or not.
+            let margins = cornerCreditsMargins(beside: navigationOrnamentTrailingInset)
             options.logo.position = .bottomTrailing
-            options.logo.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(54 + navigationOrnamentTrailingInset, statusColumn: trailing), y: logoY)
+            options.logo.margins = CGPoint(x: margins.wordmark, y: logoY)
             options.attributionButton.position = .bottomTrailing
-            options.attributionButton.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(8 + navigationOrnamentTrailingInset, statusColumn: trailing), y: logoY - 2)
+            options.attributionButton.margins = CGPoint(x: margins.attribution, y: logoY - 2)
+        } else if browsingCreditsInCorner {
+            // A wide window with a card up: the bottom-right corner, under the location and
+            // map-mode column (lifted to make room) and lined up with it. Bottom left they sat
+            // in the middle of the map, past a docked card, beside nothing.
+            let margins = cornerCreditsMargins(beside: 0)
+            options.logo.position = .bottomTrailing
+            options.logo.margins = CGPoint(x: margins.wordmark, y: ornamentBottomInset)
+            options.attributionButton.position = .bottomTrailing
+            options.attributionButton.margins = CGPoint(x: margins.attribution, y: ornamentBottomInset - 2)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.
@@ -2258,12 +2286,80 @@ private enum IndoorProbeGeneration {
 
 /// Where the Mapbox wordmark and (i) sit during a trip.
 enum MapOrnamentLayout {
-    /// How much of the map view's own trailing inset is the iPhone Duo's status column: all of
-    /// it in portrait when it is that wide, none otherwise. In landscape the trailing inset is
-    /// a notch or the home indicator, which the wordmark must stay clear of. Read from the map
-    /// view's geometry, so it follows rotation and the column coming and going.
-    static func statusColumnInset(safeTrailing: CGFloat, size: CGSize) -> CGFloat {
-        size.height > size.width && safeTrailing > 20 ? safeTrailing : 0
+    /// Whether a window's trailing inset is iPhone Duo's status column: a column runs down one
+    /// side only, while a phone on its side reserves the same inset both sides (the notch or
+    /// Dynamic Island's, mirrored). Physical sides, read from the window, so it holds closed and
+    /// open, upright and on its side, and follows the column coming and going.
+    static func hasStatusColumn(safeLeading: CGFloat, safeTrailing: CGFloat) -> Bool {
+        safeTrailing > 20 && safeTrailing - safeLeading > 20
+    }
+
+    /// How much of the map view's trailing inset is the status column: all of it, or none.
+    static func statusColumnInset(safeLeading: CGFloat, safeTrailing: CGFloat) -> CGFloat {
+        hasStatusColumn(safeLeading: safeLeading, safeTrailing: safeTrailing) ? safeTrailing : 0
+    }
+
+    /// How far the status column's clock and signal ring are centred in from the window's
+    /// trailing edge, closed and open. The trip buttons stand on that line, under them.
+    static let statusColumnCentreInset: CGFloat = 48
+    /// The trip buttons' trailing margin inside the safe area where there's no status column.
+    static let buttonColumnMargin: CGFloat = 16
+
+    /// How far in from the window's trailing edge a column of buttons' trailing edge sits:
+    /// centred on the status column where there is one (however much of the edge the column's
+    /// safe area reserves, which differs between phones), else `margin` inside the safe area.
+    static func buttonColumnTrailing(statusColumn: Bool, safeTrailing: CGFloat, buttonSize: CGFloat,
+                                     margin: CGFloat = buttonColumnMargin) -> CGFloat {
+        statusColumn ? statusColumnCentreInset - buttonSize / 2 : safeTrailing + margin
+    }
+
+    /// How far a column of `width` pads past its overlay's trailing edge (negative) to stand
+    /// centred on the status column, from an overlay inset `overhang` from the window's edge
+    /// with `margin` of its own padding: the reach across both, less the column's own inset.
+    static func statusColumnPadding(width: CGFloat, overhang: CGFloat, margin: CGFloat) -> CGFloat {
+        statusColumnCentreInset - width / 2 - overhang - margin
+    }
+
+    /// Whether the browsing credits go in the bottom-right corner, under the location and
+    /// map-mode column, on a wide window with a card up. Only where that corner is free: past
+    /// a card docked down the leading edge (the open Duo on its side, where bottom left they
+    /// floated in the middle of the map beside the card), or above a bottom sheet spanning an
+    /// upright window (the open Duo upright, where they ride on it). A card centred along the
+    /// bottom of a window on its side (an iPhone in landscape) covers that corner: there they
+    /// stay bottom left, beside it. Not with the card at full height, where the column hugs
+    /// the top of the window and the credits ride the card's edge beside it, nor with the
+    /// keyboard up, where the credits rise above the keyboard and the column needn't follow.
+    /// Turned the other way, a column down the leading edge isn't one (`hasStatusColumn`): the
+    /// buttons then keep their margin inside the safe area, which is where they always were.
+    static func browsingCreditsInCorner(isWide: Bool, hasCard: Bool, dockedLeading: Bool,
+                                        windowDocksCards: Bool, fullHeightCard: Bool = false,
+                                        keyboardUp: Bool = false) -> Bool {
+        isWide && hasCard && !fullHeightCard && !keyboardUp && (dockedLeading || !windowDocksCards)
+    }
+
+    /// How far a trailing column rises off its usual bottom to leave the corner credits room
+    /// beneath it: the wordmark's ~22pt and the (i) button's 44pt frame, less what overlaps.
+    static let cornerCreditsLift: CGFloat = 44
+
+    /// How far the trip overlay must reach past its own trailing edge to stand the buttons on the
+    /// status column: the gap between it (laid out inside the safe area) and the window's edge.
+    static func statusColumnOverhang(windowWidth: CGFloat, overlayMaxX: CGFloat) -> CGFloat {
+        max(0, windowWidth - overlayMaxX)
+    }
+
+    /// The (i) button's 44pt frame centres a ~22pt glyph: its visible trailing edge is this far in.
+    static let attributionGlyphInset: CGFloat = 11
+    /// The wordmark's margin past the (i) button's: the button's 44pt and a 2pt gap.
+    static let wordmarkBesideAttribution: CGFloat = 46
+
+    /// The corner credits' trailing margins (wordmark, then (i) button) in Mapbox's safe-area
+    /// space: the (i) glyph's trailing edge lines up with the trip buttons' trailing edge
+    /// (`columnTrailing`, from the window's edge), plus `beside` when they stand next to the
+    /// buttons rather than above or below them. `safeTrailing` is the map's trailing inset.
+    static func cornerCreditsMargins(columnTrailing: CGFloat, beside: CGFloat,
+                                   safeTrailing: CGFloat) -> (wordmark: CGFloat, attribution: CGFloat) {
+        let attribution = max(4, columnTrailing - attributionGlyphInset) + beside - safeTrailing
+        return (attribution + wordmarkBesideAttribution, attribution)
     }
 
     /// Whether a change of the directions card's detent should frame the whole route again:
@@ -2283,8 +2379,6 @@ enum MapOrnamentLayout {
         width > height || width >= 700
     }
 
-    /// Converts a screen-edge margin to Mapbox's safe-area coordinates. The bottom of the
-    /// Duo's status column is empty, so this can place an ornament inside the column.
     /// How far in from a side edge a docked card may start: its own margin (about 12pt) plus
     /// a landscape safe area.
     static let dockedEdgeTolerance: CGFloat = 40
@@ -2293,10 +2387,6 @@ enum MapOrnamentLayout {
     /// framed route, not following the dot, and not once the map has been moved off it.
     static func layoutRefitApplies(refits: Bool, framed: Bool, followsPuck: Bool, movedSinceFit: Bool) -> Bool {
         refits && framed && !followsPuck && !movedSinceFit
-    }
-
-    static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
-        wanted - statusColumn
     }
 
     /// The padding a route is framed inside, kept to leave at least `minimumBand` points of map
@@ -2344,10 +2434,14 @@ enum MapOrnamentLayout {
     /// On a wide window the trip bar is `tripBarWidth` wide in the bottom-leading corner, so the
     /// corner credits only fit beside it with room for the wordmark and (i) (about 140pt from
     /// the trailing edge) and a gap; on a narrower wide window they ride above the bar.
+    /// Riding above the bar, they would sit beside the bottom trip button, under it on a narrow
+    /// iPhone (the wordmark ran under the report button), so with the buttons standing on the
+    /// bar (`buttonColumnTop`, the top of the column in the same space) they sit on top of it.
     static func tripCreditsBottom(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat,
-                                  transitCardTop: CGFloat?) -> CGFloat? {
+                                  transitCardTop: CGFloat?, buttonColumnTop: CGFloat? = nil) -> CGFloat? {
         if let transitCardTop { return transitCardTop + 8 }
-        return isWide && windowWidth >= tripBarWidth + 8 + cornerCreditsFootprint ? 8 : nil
+        if isWide && windowWidth >= tripBarWidth + 8 + cornerCreditsFootprint { return 8 }
+        return buttonColumnTop.map { $0 + 8 }
     }
 
     /// On a transit trip the credits stand on the card at the same height as the trip
@@ -2356,7 +2450,7 @@ enum MapOrnamentLayout {
     /// of the recenter button on the leading side too. Elsewhere they sit below the buttons.
     static func tripCreditsTrailingInset(onTransitCard: Bool, buttonsBeside: Bool,
                                          buttonColumnWidth: CGFloat) -> CGFloat {
-        onTransitCard && buttonsBeside ? 16 + buttonColumnWidth : 0
+        onTransitCard && buttonsBeside ? buttonColumnWidth + 16 : 0
     }
 
     /// How far in from the trailing edge the trip credits reach: the wordmark's 54pt margin
