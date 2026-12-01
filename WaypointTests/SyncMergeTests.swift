@@ -45,6 +45,23 @@ struct SyncMergeTests {
         #expect(merged.favorites.first?.address == "625 Atlantic Ave, Brooklyn, NY")
     }
 
+    /// Deleted on this device but renamed by an older build elsewhere: the item survives with the
+    /// edit, and its address fields come back from the last synced copy.
+    @Test func anOlderBuildsEditOfAnItemThisDeviceDroppedKeepsTheAddress() {
+        let id = UUID()
+        let synced = FavoritePlace(id: id, title: "625 Atlantic Ave", subtitle: "", latitude: 40.68, longitude: -73.97,
+                                   isAddress: true, address: "625 Atlantic Ave, Brooklyn, NY")
+        var edited = synced
+        edited.title = "Barclays"
+        edited.isAddress = nil
+        edited.address = nil
+        let merged = SyncSnapshot.merged(local: snapshot([]), remote: snapshot([edited]), base: snapshot([synced]))
+        #expect(merged.favorites.count == 1)
+        #expect(merged.favorites.first?.title == "Barclays")
+        #expect(merged.favorites.first?.isAddress == true)
+        #expect(merged.favorites.first?.address == "625 Atlantic Ave, Brooklyn, NY")
+    }
+
     /// The bug this exists for: phone B adds a favorite and pushes; phone A then edits its own list
     /// and pushes. Whole-snapshot last-writer-wins dropped B's favorite.
     @Test func addOnAnotherDeviceSurvivesLocalPush() {

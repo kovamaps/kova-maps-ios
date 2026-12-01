@@ -48,7 +48,7 @@ struct SyncSnapshot: Codable, Equatable {
         // A saved address has no subtitle: its full address tells "100 Main St" in two towns apart,
         // as the favourites store does.
         let favorites = mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
-            .map { keepingAddress(of: $0, from: local.favorites) }
+            .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) }
             .uniqued { "\($0.title)\u{1}\($0.subtitle)\u{1}\($0.isAddress == true ? ($0.address ?? "") : "")" }
         // Recents are a most-recent-first list of the last ten, so after merging they're
         // re-deduplicated by place (keeping the newest visit) and re-trimmed.
@@ -61,8 +61,13 @@ struct SyncSnapshot: Codable, Equatable {
 
     /// An older build's copy of a saved address comes back without the address fields it can't
     /// read: this device's are kept, or the address would reopen through a billed place lookup.
-    static func keepingAddress(of favorite: FavoritePlace, from local: [FavoritePlace]) -> FavoritePlace {
-        guard favorite.isAddress == nil, let mine = local.first(where: { $0.id == favorite.id }), mine.isAddress == true
+    /// A device that no longer has the item (deleted here, or never synced to it) takes them from
+    /// the last synced copy (`base`) instead.
+    static func keepingAddress(of favorite: FavoritePlace, from local: [FavoritePlace],
+                               base: [FavoritePlace] = []) -> FavoritePlace {
+        guard favorite.isAddress == nil,
+              let mine = local.first(where: { $0.id == favorite.id }) ?? base.first(where: { $0.id == favorite.id }),
+              mine.isAddress == true
         else { return favorite }
         var kept = favorite
         kept.isAddress = mine.isAddress
