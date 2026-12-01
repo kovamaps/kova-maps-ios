@@ -99,6 +99,8 @@ struct MapScreen: View {
     /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
     /// whether this window has ever shown it (see `usesInlineCard`).
     @State private var railWidth: CGFloat = 0
+    /// The leading safe-area inset, to tell the Duo's one-sided status column from a notch.
+    @State private var leadingSafeInset: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @State private var hasStatusRail = false
     @State private var inlineDragOffset: CGFloat = 0
@@ -1161,6 +1163,7 @@ struct MapScreen: View {
                 // side rail for a top strip after this view has appeared.
                 .onChange(of: proxy.safeAreaInsets.top) { _, top in topSafeArea = top }
                 .onChange(of: proxy.size.height) { _, height in screenHeight = height }
+                .onChange(of: proxy.safeAreaInsets.leading, initial: true) { _, leading in leadingSafeInset = leading }
                 .onChange(of: proxy.safeAreaInsets.trailing, initial: true) { _, trailing in
                     railWidth = trailing
                     if trailing > 20, !isWideLayout, !Self.debugRegularPhone { hasStatusRail = true }
@@ -1203,7 +1206,7 @@ struct MapScreen: View {
     /// turn banner and the trip card. With the card pulled up on a short screen they don't.
     private var navigationControlsFit: Bool {
         // With the trip buttons in the rail's column only the location button is left here.
-        !isTripListExpanded && screenHeight - bottomControlClearance - (usesRailColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
+        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
     }
 
     /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
@@ -1212,12 +1215,24 @@ struct MapScreen: View {
         navigationViewModel.isActive && railWidth > 20 && !isWideLayout && !Self.debugRegularPhone
     }
 
+    /// Mid-trip, the trip buttons stand in the status column under its clock: closed beside the
+    /// rail (`usesRailColumn`), and open too, where the column runs down the trailing edge of
+    /// the whole inner display. Left inside the safe area they floated a column's width (about
+    /// 80pt) in from it, in the middle of the map. A notch or the Dynamic Island, on a phone on
+    /// its side, reserves both sides and keeps them in the safe area.
+    private var buttonsOnStatusColumn: Bool {
+        usesRailColumn || (navigationViewModel.isActive && isWideLayout && !Self.debugRegularPhone
+            && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
+    }
+
     /// Top of the trip buttons in the trip overlay's (safe-area) space: just under the rail's
     /// clock and signal ring, which end about 160pt down the screen.
-    private var railButtonsTop: CGFloat { max(0, Self.railContentHeight - topSafeArea) }
+    /// Open, the status pill is shorter (it ends about 104-112pt down, with the location arrow): 12pt under it.
+    private var railButtonsTop: CGFloat {
+        max(0, (usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight) - topSafeArea)
+    }
     private static let railContentHeight: CGFloat = 172
-    /// How far the rail's centre line is from the trailing screen edge.
-    private static let railCentreInset: CGFloat = 48
+    private static let openRailContentHeight: CGFloat = 124
 
     /// The window's full width, safe area or not. Asked of UIKit because every SwiftUI
     /// measurement on this screen is taken inside the safe area, which is the thing in doubt.
@@ -1235,6 +1250,11 @@ struct MapScreen: View {
     private static let railBannerTrailing: CGFloat = 80
     /// Three buttons and the gaps between them.
     private static let railButtonsHeight: CGFloat = navSideButtonSize * 3 + navSideButtonGap * 2
+    /// The trip buttons' column as shown: no report button off the road.
+    private var navSideButtonsHeight: CGFloat {
+        let count: CGFloat = tripMode == .automobile ? 3 : 2
+        return Self.navSideButtonSize * count + Self.navSideButtonGap * (count - 1)
+    }
 
     private var railButtonsFit: Bool {
         !isTripListExpanded && railButtonsTop + Self.railButtonsHeight + 8 <= screenHeight - bottomControlClearance
@@ -1453,10 +1473,16 @@ struct MapScreen: View {
             // card when one is up (its measured height includes its gap off the safe area).
             navigationOrnamentBottom: MapOrnamentLayout.tripCreditsBottom(
                 isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
-                transitCardTop: isTransitTrip ? transitCardHeight : nil),
+                transitCardTop: isTransitTrip ? transitCardHeight : nil,
+                // Standing on the trip bar, the buttons fill the corner above it: the credits
+                // go on top of them rather than under the bottom one.
+                buttonColumnTop: !buttonsOnStatusColumn && navigationControlsFit
+                    ? bottomControlClearance + navSideButtonsHeight : nil),
             navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
-                onTransitCard: isTransitTrip, buttonsBeside: !usesRailColumn && navigationControlsFit,
+                onTransitCard: isTransitTrip, buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
                 buttonColumnWidth: Self.navSideButtonSize),
+            navigationButtonSize: Self.navSideButtonSize,
+            navigationButtonsOnStatusColumn: buttonsOnStatusColumn,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in
@@ -3744,7 +3770,7 @@ struct MapScreen: View {
 
                         Spacer()
 
-                        if !usesRailColumn { navigationSideButtons }
+                        if !buttonsOnStatusColumn { navigationSideButtons }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomControlClearance)
@@ -3757,11 +3783,15 @@ struct MapScreen: View {
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: navBarHeight)
                 }
 
-                if usesRailColumn {
+                if buttonsOnStatusColumn {
                     navigationSideButtons
                         // Centred on the rail's own clock and signal ring, which sit 48pt in
                         // from the screen edge: not on the wider strip the safe area reserves.
-                        .frame(width: Self.railCentreInset * 2)
+                        .frame(width: MapOrnamentLayout.statusColumnCentreInset * 2)
+                        // Open, the overlay stops at the safe area: reach across the column.
+                        .padding(.trailing, usesRailColumn ? 0 : -MapOrnamentLayout.statusColumnOverhang(
+                            windowWidth: Self.windowWidth(fallback: overlayProxy),
+                            overlayMaxX: overlayProxy.frame(in: .global).maxX))
                         .padding(.top, railButtonsTop)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .opacity(railButtonsFit ? 1 : 0)
