@@ -43,15 +43,14 @@ struct SpeedCameraAlert: Equatable, Sendable {
     }
 }
 
-/// The warning as the map draws it: which camera, the distance as written ("0.2 mi"), and
-/// whether the car is over its limit. Changes only when what is drawn changes — the distance
-/// ticks every 50 ft rather than every fix — so the camera markers are not rebuilt each second.
+/// The warning as the map draws it: which camera, how urgent, whether the car is over its
+/// limit. It changes when the warning does, not as the distance counts down (that is
+/// `CameraAlertCenter.shownDistance`, read by the warned marker alone), so the map's content
+/// and the other markers are not rebuilt on the run-in.
 struct ShownCameraWarning: Equatable, Sendable {
     let cameraID: UUID
     let level: SpeedCameraAlert.Level
     let isOverLimit: Bool
-    /// Nil once the car is inside the coverage.
-    let distanceText: String?
     /// The camera's limit in the driver's units, when known.
     let limit: Int?
 
@@ -59,7 +58,6 @@ struct ShownCameraWarning: Equatable, Sendable {
         cameraID = alert.camera.id
         level = alert.level
         isOverLimit = alert.isOverLimit
-        distanceText = alert.formattedDistance(usesMiles: usesMiles)
         limit = alert.camera.type == .redLight ? nil : alert.camera.limit(usesMiles: usesMiles)
     }
 }
@@ -96,10 +94,17 @@ enum SpeedCameraAlertEvaluator {
 
         var best: SpeedCameraAlert?
         for camera in cameras where camera.type.alertsDriver && alerting(camera.type) {
-            // A camera that points a known way watches the traffic driving at it. Past the
-            // northbound camera on 14th St NW, the car sat in the southbound one's cone across
-            // the road — behind it, driving away — and was told it was in its zone.
-            if let course, !watches(camera, course: course) { continue }
+            // A pair of cameras, one per direction (14th St NW's northbound and southbound,
+            // 20 m apart): only the one watching this direction warns. Past the northbound
+            // camera the car sat in the southbound one's cone, behind it, and was told it was in
+            // its zone. A lone camera is left alone: OSM's `direction` is mapped both ways, and
+            // a rear-facing camera watches traffic driving away from it.
+            if let course, !watches(camera, course: course),
+               cameras.contains(where: { other in
+                   other.id != camera.id && other.type == camera.type && !other.isOmnidirectional
+                       && watches(other, course: course)
+                       && RadarGeometry.distance(from: other.coordinate, to: camera.coordinate) <= pairMetres
+               }) { continue }
             let toPole = RadarGeometry.distance(from: position, to: camera.coordinate)
             // Nothing past the lookahead plus the cone's own reach can be entered in time.
             guard toPole <= lookahead + camera.rangeMeters else { continue }
@@ -125,6 +130,9 @@ enum SpeedCameraAlertEvaluator {
         }
         return best
     }
+
+    /// How close the other camera of a one-per-direction pair stands.
+    static let pairMetres = 40.0
 
     /// Whether a car on `course` is driving into the camera's view rather than away from it:
     /// within 90° of the way the watched traffic goes (opposite the way the camera points).

@@ -13,6 +13,14 @@ struct CameraMarker: View {
     var usesMiles = true
     /// The live warning, when this is the camera it is about.
     var warning: ShownCameraWarning? = nil
+    /// The distance under a warned sign. Read from `CameraAlertCenter` in this view's own body,
+    /// so the countdown redraws this marker only; set directly by tests and previews.
+    var distanceText: String? = nil
+
+    private var distance: String? {
+        guard warning != nil else { return nil }
+        return distanceText ?? CameraAlertCenter.shared.shownDistance
+    }
 
     @ScaledMetric(relativeTo: .caption) private var scaledSide: CGFloat = 26
 
@@ -33,7 +41,7 @@ struct CameraMarker: View {
             // Hung under the sign rather than stacked with it, so the annotation's centre (the
             // camera's spot) stays the sign's centre and the sign doesn't jump when it appears.
             .overlay(alignment: .bottom) {
-                if let distance = warning?.distanceText {
+                if let distance {
                     Text(distance)
                         .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
                         .monospacedDigit()
@@ -147,7 +155,7 @@ struct CameraMarker: View {
         let unit = usesMiles ? "mph" : "km/h"
         if let warning {
             var text = camera.type.plainName
-            if let distance = warning.distanceText {
+            if let distance {
                 text += " in \(SpeedCameraAlert.spoken(distance))"
             } else {
                 text += camera.type.isToll ? ", passing now" : ", in its zone now"

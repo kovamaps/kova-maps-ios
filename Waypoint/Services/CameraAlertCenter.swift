@@ -16,12 +16,18 @@ final class CameraAlertCenter {
     /// fix on the run-in (the distance), and the map only needs `shown`.
     @ObservationIgnored private(set) var current: SpeedCameraAlert? {
         didSet {
-            let next = current.map { ShownCameraWarning($0, usesMiles: Preferences.usesMiles()) }
+            let usesMiles = Preferences.usesMiles()
+            let next = current.map { ShownCameraWarning($0, usesMiles: usesMiles) }
             if next != shown { shown = next }
+            let distance = current?.formattedDistance(usesMiles: usesMiles)
+            if distance != shownDistance { shownDistance = distance }
         }
     }
     /// The warning as the map draws it (the marker ahead, the speed-limit sign's tint).
     private(set) var shown: ShownCameraWarning?
+    /// "0.2 mi" under the warned marker; nil inside the zone. Its own property, ticking every
+    /// 50 ft, so only that marker redraws as it counts down.
+    private(set) var shownDistance: String?
 
     /// Called once when a camera first comes up, keyed by owner, so the car screen can show
     /// its own banner.
