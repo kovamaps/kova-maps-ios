@@ -205,6 +205,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Browsing with a card up on a wide window: the credits sit in the bottom-right corner
     /// under the trailing column (at `ornamentBottomInset`) rather than bottom left past the card.
     var browsingCreditsInCorner = false
+    /// During a trip on an upright phone: the credits sit bottom left, just above the recenter
+    /// button and lined up with it (`MapOrnamentLayout.tripCreditsAboveRecenter`), at
+    /// `navigationOrnamentBottom`, mirroring the trip buttons on the right.
+    var navigationCreditsLeading = false
     /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
@@ -972,6 +976,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             let logoY = navigationOrnamentBottom ?? bottomCoverage - 22
             // Trailing, so right to left they mirror into the corner the trip bar leaves empty.
             // Their trailing edge lines up with the trip buttons', on the status column or not.
+            if navigationCreditsLeading {
+                let leading = MapOrnamentLayout.recenterCreditsMargins
+                options.logo.position = .bottomLeading
+                options.logo.margins = CGPoint(x: leading.wordmark, y: logoY)
+                options.attributionButton.position = .bottomLeading
+                options.attributionButton.margins = CGPoint(x: leading.attribution, y: logoY - 2)
+                return options
+            }
             let margins = cornerCreditsMargins(beside: navigationOrnamentTrailingInset)
             options.logo.position = .bottomTrailing
             options.logo.margins = CGPoint(x: margins.wordmark, y: logoY)
@@ -2346,6 +2358,25 @@ enum MapOrnamentLayout {
     static func statusColumnOverhang(windowWidth: CGFloat, overlayMaxX: CGFloat) -> CGFloat {
         max(0, windowWidth - overlayMaxX)
     }
+
+    /// Whether the trip credits go bottom left, above the recenter button, instead of the
+    /// trailing side: an upright phone (not a wide window), not on a transit trip (whose credits
+    /// stand on its card), with the trip buttons standing on the trip bar on the right (not on
+    /// iPhone Duo's status column). There, above the right-hand column, they floated partway up
+    /// the map; the bottom-left corner above the recenter button mirrors that column and is
+    /// clear of the street-name pill (centred, level with the recenter button) and the trip bar.
+    static func tripCreditsAboveRecenter(isWide: Bool, onTransitCard: Bool, buttonsOnBar: Bool) -> Bool {
+        !isWide && !onTransitCard && buttonsOnBar
+    }
+
+    /// The recenter button's own height, 48pt, which the credits stand on, with a gap.
+    static func recenterCreditsBottom(buttonBottom: CGFloat, buttonHeight: CGFloat = 48) -> CGFloat {
+        buttonBottom + buttonHeight + 8
+    }
+
+    /// Leading margins in Mapbox's safe-area space: the wordmark's left edge on the recenter
+    /// button's (16pt in, the trip overlay's margin), the (i) button past the ~84pt wordmark.
+    static let recenterCreditsMargins: (wordmark: CGFloat, attribution: CGFloat) = (16, 100)
 
     /// The (i) button's 44pt frame centres a ~22pt glyph: its visible trailing edge is this far in.
     static let attributionGlyphInset: CGFloat = 11

@@ -1253,6 +1253,12 @@ struct MapScreen: View {
     /// and right to left the buttons stand on the left, away from the column. An inset that
     /// isn't one-sided on the trailing edge (the column, if the phone ever puts it on the leading
     /// side) also keeps them in the safe area, where they were before.
+    /// Upright phone mid-trip: the credits sit bottom left above the recenter button.
+    private var navigationCreditsAboveRecenter: Bool {
+        MapOrnamentLayout.tripCreditsAboveRecenter(isWide: isWideLayout, onTransitCard: isTransitTrip,
+                                                   buttonsOnBar: !buttonsOnStatusColumn && navigationControlsFit)
+    }
+
     private var buttonsOnStatusColumn: Bool {
         usesRailColumn || (navigationViewModel.isActive && isWideLayout && !Self.debugRegularPhone
             && layoutDirection == .leftToRight
@@ -1505,7 +1511,9 @@ struct MapScreen: View {
             // Measured from the map's safe area (Mapbox pins ornaments to its layout guide), so
             // 8 already clears the home indicator on an iPhone on its side. Above the transit
             // card when one is up (its measured height includes its gap off the safe area).
-            navigationOrnamentBottom: MapOrnamentLayout.tripCreditsBottom(
+            navigationOrnamentBottom: navigationCreditsAboveRecenter
+                ? MapOrnamentLayout.recenterCreditsBottom(buttonBottom: bottomControlClearance)
+                : MapOrnamentLayout.tripCreditsBottom(
                 isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
                 transitCardTop: isTransitTrip ? transitCardHeight : nil,
                 // Standing on the trip bar, the buttons fill the corner above it: the credits
@@ -1522,6 +1530,7 @@ struct MapScreen: View {
             trailingColumnOnStatusColumn: navigationViewModel.isActive ? buttonsOnStatusColumn : browseColumnOnStatusColumn,
             trailingSafeInset: railWidth,
             browsingCreditsInCorner: browsingCreditsInCorner,
+            navigationCreditsLeading: navigationViewModel.isActive && navigationCreditsAboveRecenter,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in

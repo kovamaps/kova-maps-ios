@@ -459,4 +459,16 @@ final class MapCreditsInsetTests: XCTestCase {
         fit.heightSettleAbandoned()
         XCTAssertEqual(fit.deadline(at: t0.addingTimeInterval(1.4)), .explicit)
     }
+
+    /// An upright phone mid-trip with the trip buttons on the bar: the credits go bottom left,
+    /// above the recenter button and lined up with it. Not on a wide window (the open Duo, a
+    /// phone on its side), a transit trip, or with the buttons on the status column.
+    func testUprightTripCreditsSitAboveTheRecenterButton() {
+        XCTAssertTrue(MapOrnamentLayout.tripCreditsAboveRecenter(isWide: false, onTransitCard: false, buttonsOnBar: true))
+        XCTAssertFalse(MapOrnamentLayout.tripCreditsAboveRecenter(isWide: true, onTransitCard: false, buttonsOnBar: true))
+        XCTAssertFalse(MapOrnamentLayout.tripCreditsAboveRecenter(isWide: false, onTransitCard: true, buttonsOnBar: true))
+        XCTAssertFalse(MapOrnamentLayout.tripCreditsAboveRecenter(isWide: false, onTransitCard: false, buttonsOnBar: false))
+        XCTAssertEqual(MapOrnamentLayout.recenterCreditsBottom(buttonBottom: 100), 156)
+        XCTAssertEqual(MapOrnamentLayout.recenterCreditsMargins.wordmark, 16)
+    }
 }

@@ -10,6 +10,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Directions: a new Ride tab opens Uber or Lyft with your destination filled in (Lyft within the US, Canada and Puerto Rico).
 - Indoor maps: floor plans for venues across the country now download when you first look and are saved on the phone, and a venue opens whole with the areas around it. Denver gate C31 and O'Hare gate L28 are now on the right floor.
 - iPhone Duo, open: place and directions cards, map buttons and the Mapbox credits stay clear of each other, the clock and the keyboard; routes stay framed beside the docked card through folds and rotation; You, Discover and Settings keep a readable column in landscape.
+- iPhone Duo: map buttons and Mapbox credits sit neatly in the right-hand column and corner on the open display.
 - Directions: pulling the card down shows the whole route again, and lifting it back keeps the route clear of the card.
 - Photos appear on search, Discover and guide results without a tap. Place card photos still load as you swipe to them, to keep costs down.
 - Explore map: store names fill in as soon as they arrive.
