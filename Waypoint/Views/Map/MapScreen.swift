@@ -3302,6 +3302,9 @@ struct MapScreen: View {
             // bezel; controls at the usual 12 pt hug the corner.
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, mapControlsBottomPadding)
+            // Below the weather chip in the top-left corner: an open floor list on a short map
+            // (a place card up) grew up under it. The list shrinks and scrolls instead.
+            .padding(.top, showsWeatherChip ? Self.weatherChipClearance : 0)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchSheetHeight)
@@ -4086,10 +4089,17 @@ struct MapScreen: View {
             .contentShape(Circle())
     }
 
+    /// Whether the weather chip is in the top-left corner (`weatherWidgetOverlay`).
+    private var showsWeatherChip: Bool {
+        weatherService.temperature != nil && weatherService.symbolName != nil && visibleMapHeight >= 300
+    }
+
+    /// The chip's top margin with a card up (8), its height (two lines, about 52) and a gap.
+    private static let weatherChipClearance: CGFloat = 72
+
     @ViewBuilder
     private var weatherWidgetOverlay: some View {
-        if let temperature = weatherService.temperature, let symbolName = weatherService.symbolName,
-           visibleMapHeight >= 300 {
+        if showsWeatherChip, let temperature = weatherService.temperature, let symbolName = weatherService.symbolName {
             VStack {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)
@@ -4658,6 +4668,10 @@ private extension View {
     func waypointSheetPlacement(isWide: Bool) -> some View {
         if #available(iOS 27.0, *) {
             presentationPlacement(isWide ? .leading : .automatic)
+                // An iPhone on its side has a compact height, where iOS turns any sheet into a
+                // full-screen cover: the place card hid the whole map and its buttons. Kept a
+                // card docked beside the map instead.
+                .presentationCompactAdaptation(horizontal: .none, vertical: .none)
         } else {
             self
         }

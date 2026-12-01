@@ -52,12 +52,12 @@ struct SyncMergeTests {
         let synced = FavoritePlace(id: id, title: "625 Atlantic Ave", subtitle: "", latitude: 40.68, longitude: -73.97,
                                    isAddress: true, address: "625 Atlantic Ave, Brooklyn, NY")
         var edited = synced
-        edited.title = "Barclays"
+        edited.customTitle = "Barclays"
         edited.isAddress = nil
         edited.address = nil
         let merged = SyncSnapshot.merged(local: snapshot([]), remote: snapshot([edited]), base: snapshot([synced]))
         #expect(merged.favorites.count == 1)
-        #expect(merged.favorites.first?.title == "Barclays")
+        #expect(merged.favorites.first?.customTitle == "Barclays")
         #expect(merged.favorites.first?.isAddress == true)
         #expect(merged.favorites.first?.address == "625 Atlantic Ave, Brooklyn, NY")
     }

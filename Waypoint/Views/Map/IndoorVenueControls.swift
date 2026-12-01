@@ -161,7 +161,10 @@ struct IndoorFloorButton: View {
                     }
                 }
                 }
-                .frame(width: 52, height: CGFloat(min(levels.count, 6)) * 46)
+                // Up to six floors tall, less where the map has less room (the list then
+                // scrolls), so it never runs up under the controls above it.
+                .frame(width: 52)
+                .frame(minHeight: 46, maxHeight: CGFloat(min(levels.count, 6)) * 46)
                 .defaultScrollAnchor(.bottom)
                 // Scrolling a tall venue's floors counts as using the list: it stays open.
                 .onScrollPhaseChange { _, _ in listTouches &+= 1 }
