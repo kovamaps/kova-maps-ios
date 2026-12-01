@@ -120,11 +120,11 @@ struct GooglePlacesService {
     /// The billed half of `details(name:coordinate:)`.
     private func lookUp(name: String, coordinate: CLLocationCoordinate2D, key: String) async throws -> DetailedPlace {
         // A Text Search already paid for this card (it closed before its Details): straight on.
+        // Every card that asked has already closed: nothing to buy, Text Search or Details.
+        guard await Self.lookups.callers(key) > 0 else { throw CancellationError() }
         if let placeID = await Self.matchedIDs.value(forKey: key) {
             return try await finish(placeID: placeID, name: name, coordinate: coordinate, key: key)
         }
-        // Every card that asked has already closed: nothing to buy a Text Search for.
-        guard await Self.lookups.callers(key) > 0 else { throw CancellationError() }
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
@@ -263,6 +263,9 @@ struct GooglePlacesService {
 
     /// One name is written in Latin letters and the other has none. Pure, for tests.
     static func differentScripts(_ a: String, _ b: String) -> Bool {
+        // Accents folded first: "Musée" is Latin, not another script.
+        let a = a.folding(options: .diacriticInsensitive, locale: nil)
+        let b = b.folding(options: .diacriticInsensitive, locale: nil)
         func latin(_ s: String) -> Bool { s.unicodeScalars.contains { $0.isASCII && CharacterSet.letters.contains($0) } }
         func other(_ s: String) -> Bool { s.unicodeScalars.contains { !$0.isASCII && CharacterSet.letters.contains($0) } }
         return (latin(a) && !other(a) && other(b) && !latin(b)) || (latin(b) && !other(b) && other(a) && !latin(a))

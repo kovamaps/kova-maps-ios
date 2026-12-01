@@ -161,6 +161,7 @@ final class PlaceMatchingTests: XCTestCase {
     func testCrossScriptAndShortBrandsMatchOnTheSpot() {
         XCTAssertTrue(GooglePlacesService.differentScripts("東京タワー", "Tokyo Tower"))
         XCTAssertFalse(GooglePlacesService.differentScripts("Joe's", "Joe Allen"))
+        XCTAssertTrue(GooglePlacesService.differentScripts("Musée du Louvre", "ルーヴル美術館"))
         XCTAssertTrue(GooglePlacesService.shortNameLeads("BP", "BP Gas Station"))
         XCTAssertTrue(GooglePlacesService.shortNameLeads("76 Gas Station", "76"))
         XCTAssertFalse(GooglePlacesService.shortNameLeads("TD", "Chase Bank"))

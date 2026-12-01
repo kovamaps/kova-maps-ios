@@ -41,7 +41,12 @@ final class PlaceDetailViewModel {
     /// Finds an address card's street line when it came without one (free: Apple's).
     var addressGeocoder: any BuildingGeocoder = AppleBuildingGeocoder()
 
+    /// Which `load` is the card's own: one this card moved on from leaves the spinner alone.
+    private var loadGeneration = 0
+
     func load(for result: SearchResult) async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
         place = nil
@@ -49,7 +54,7 @@ final class PlaceDetailViewModel {
         detailsTask = nil
         reviewsTask?.cancel()
         reviewsTask = nil
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
 
         // A tapped building's address: Apple's own answer is the card, at no cost.
         if result.isAddress {
@@ -77,6 +82,8 @@ final class PlaceDetailViewModel {
                 place = found
                 return
             } catch {
+                // Moved on: no fallback lookup for a card nobody is looking at.
+                if Task.isCancelled || generation != loadGeneration { return }
                 Logger.places.error("Google Places details failed, falling back to MapKit: \(String(describing: error), privacy: .public)")
                 // Fall through to MapKit rather than leaving the card empty.
             }
