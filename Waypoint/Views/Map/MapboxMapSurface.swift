@@ -2326,10 +2326,15 @@ enum MapOrnamentLayout {
     /// floated in the middle of the map beside the card), or above a bottom sheet spanning an
     /// upright window (the open Duo upright, where they ride on it). A card centred along the
     /// bottom of a window on its side (an iPhone in landscape) covers that corner: there they
-    /// stay bottom left, beside it.
+    /// stay bottom left, beside it. Not with the card at full height, where the column hugs
+    /// the top of the window and the credits ride the card's edge beside it, nor with the
+    /// keyboard up, where the credits rise above the keyboard and the column needn't follow.
+    /// Turned the other way, a column down the leading edge isn't one (`hasStatusColumn`): the
+    /// buttons then keep their margin inside the safe area, which is where they always were.
     static func browsingCreditsInCorner(isWide: Bool, hasCard: Bool, dockedLeading: Bool,
-                                        windowDocksCards: Bool) -> Bool {
-        isWide && hasCard && (dockedLeading || !windowDocksCards)
+                                        windowDocksCards: Bool, fullHeightCard: Bool = false,
+                                        keyboardUp: Bool = false) -> Bool {
+        isWide && hasCard && !fullHeightCard && !keyboardUp && (dockedLeading || !windowDocksCards)
     }
 
     /// How far a trailing column rises off its usual bottom to leave the corner credits room

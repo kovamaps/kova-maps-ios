@@ -1220,11 +1220,17 @@ struct MapScreen: View {
     /// and map-mode column (`MapOrnamentLayout.browsingCreditsInCorner`). Not over the search
     /// page, which keeps them past its panel, and not on the home screen, whose tab bar holds
     /// that corner.
+    /// A card not yet measured counts as docked only beside the Duo's status column: on an
+    /// iPhone on its side the card may come up centred, and the credits flashed into the corner
+    /// for a frame before it was measured.
     private var browsingCreditsInCorner: Bool {
-        !isShowingSearchScreen && !navigationViewModel.isActive
+        let docked = searchSheetReach.map { $0 > 0 }
+            ?? (isSheetDockedLeading && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
+        return !isShowingSearchScreen && !navigationViewModel.isActive
             && MapOrnamentLayout.browsingCreditsInCorner(
-                isWide: isWideLayout, hasCard: isSearchSheetPresented, dockedLeading: isSheetDockedLeading,
-                windowDocksCards: MapOrnamentLayout.windowDocksCards(width: screenWidth, height: screenHeight))
+                isWide: isWideLayout, hasCard: isSearchSheetPresented, dockedLeading: docked,
+                windowDocksCards: MapOrnamentLayout.windowDocksCards(width: screenWidth, height: screenHeight),
+                fullHeightCard: searchDetent == .large, keyboardUp: keyboardOrnamentLift > 0)
     }
 
     /// With a card up, the location and map-mode column stands in the open Duo's status column
@@ -3361,7 +3367,10 @@ struct MapScreen: View {
                     // Same clearance as the home screen: the Mapbox wordmark and scale bar ride
                     // just above the sheet, and on a short window (iPhone Duo unfolded) these
                     // buttons sat right on top of them.
-                    .padding(.bottom, navigationViewModel.isActive ? 0 : Self.creditsClearance)
+                    // With the credits in the bottom-right corner instead, level with the lifted
+                    // location and map-mode pair.
+                    .padding(.bottom, navigationViewModel.isActive ? 0
+                             : browsingCreditsInCorner ? MapOrnamentLayout.cornerCreditsLift : Self.creditsClearance)
                     // Past a card docked down the leading edge, which otherwise covered them.
                     .padding(.leading, isSheetDockedLeading && isSearchSheetPresented
                              ? max(0, (searchSheetReach ?? dockedCardFallbackEdge) - 4) : 0)

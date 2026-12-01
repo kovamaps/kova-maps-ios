@@ -319,6 +319,12 @@ final class MapCreditsInsetTests: XCTestCase {
         // iPhone on its side: the card is centred along the bottom and covers the corner.
         XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: false,
                                                  windowDocksCards: L.windowDocksCards(width: 874, height: 402)))
+        // A card pulled to full height, or the keyboard up: bottom left as before, where the
+        // column (hugging the top, or not following the keyboard) can't land on them.
+        XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: false,
+                                                 windowDocksCards: false, fullHeightCard: true))
+        XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: true, dockedLeading: true,
+                                                 windowDocksCards: true, keyboardUp: true))
         // No card (the home screen's tab bar holds the corner), and narrow iPhones: unchanged.
         XCTAssertFalse(L.browsingCreditsInCorner(isWide: true, hasCard: false, dockedLeading: false, windowDocksCards: true))
         XCTAssertFalse(L.browsingCreditsInCorner(isWide: false, hasCard: true, dockedLeading: false,
