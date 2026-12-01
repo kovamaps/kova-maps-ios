@@ -673,6 +673,34 @@ final class CameraReviewFixTests: XCTestCase {
         XCTAssertEqual(alertable.map(\.id), [ahead.id, radar.id])
     }
 
+    /// A route MapKit says is toll-free warns of no toll, even one on its line (the Express Toll
+    /// Lanes' gantries, 25-30 m off I-95's free lanes); one it says has tolls, or one nobody
+    /// said about, still judges by the line.
+    func testTollFreeRouteWarnsOfNoToll() {
+        let start = CLLocationCoordinate2D(latitude: 40.60, longitude: -74.05)
+        func east(_ metres: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: start.latitude,
+                                   longitude: start.longitude + metres / (111_320 * cos(start.latitude * .pi / 180)))
+        }
+        let gantry = toll(1, east(800).latitude, east(800).longitude)
+        let radar = SpeedCamera(id: UUID(), coordinate: east(900), headingDegrees: 270, beamAngle: 60,
+                                rangeMeters: 200, type: .fixedRadar)
+        for (hasTolls, expected) in [(false, [radar.id]), (true, [gantry.id, radar.id]), (nil, [gantry.id, radar.id])] as [(Bool?, [UUID])] {
+            let navigation = NavigationViewModel()
+            navigation.coastsAutomatically = false
+            var now = Date()
+            navigation.clock = { now }
+            var route = RouteOption(coordinates: [start, east(3_000)], travelTime: 200, distanceMeters: 3_000, summary: "", transitSteps: [])
+            route.hasTolls = hasTolls
+            navigation.start(route: route, destinationName: "x", destinationCoordinate: east(3_000))
+            navigation.update(with: CLLocation(coordinate: east(500), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 20, timestamp: now))
+            now = now.addingTimeInterval(0.1)
+            XCTAssertEqual(CameraAlertCenter.alertable([gantry, radar], navigation: navigation, speed: 20).map(\.id), expected,
+                           "hasTolls \(String(describing: hasTolls))")
+        }
+    }
+
     /// A wide gantry whose lowest id is the far carriageway's booth, 60 m off the route, with a
     /// lane of it on the route: merged (through `combined`, as on the map) it still warns, from
     /// the lane on the route, under the group's id.

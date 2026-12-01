@@ -1747,14 +1747,24 @@ struct MapScreen: View {
         // Each kind only while its switch in Settings is on.
         let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras)
         if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
+            // The camera being warned about (`CameraAlertCenter`) is the indicator: drawn larger,
+            // with the distance to it, and never dropped for a street label. It changes with the
+            // warning, once a fix at most, not with the map's frames.
+            let ahead = cameraAlerts.current
             ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
+                let warning = ahead?.camera.id == camera.id ? ahead : nil
                 MapViewAnnotation(coordinate: camera.coordinate) {
-                    CameraMarker(camera: camera, usesMiles: Preferences.usesMiles())
+                    CameraMarker(camera: camera, usesMiles: Preferences.usesMiles(), warning: warning)
                         // A traffic camera opens its live picture; the rest are just markers.
                         .onTapGesture { if camera.liveImageURL != nil { liveTrafficCamera = camera } }
                         .accessibilityAddTraits(camera.liveImageURL != nil ? .isButton : [])
                 }
-                .allowOverlap(false)
+                .allowOverlap(warning != nil)
+                .priority(warning != nil ? 10 : 0)
+                // The drive's camera padding puts the car low on the screen; without this a
+                // camera on the road ahead stayed hidden until it was about 60 m away, too late
+                // to be the warning.
+                .ignoreCameraPadding(true)
             }
         }
         // The streets of the next two turns, named at their junctions.
@@ -3776,18 +3786,6 @@ struct MapScreen: View {
                             if !isStepListExpanded { navBannerHeight = $0 }
                         }
 
-                        // Slides in and out as the shared warning (`CameraAlertCenter`) changes.
-                        VStack(spacing: 0) {
-                            if let cameraAlert = cameraAlerts.current, tripMode == .automobile {
-                                SpeedCameraAlertBar(alert: cameraAlert, usesMiles: Preferences.usesMiles())
-                                    .padding(.top, 6)
-                                    .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .transition(.move(edge: .top).combined(with: .opacity))
-                            }
-                        }
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: cameraAlerts.current)
-
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.
                         // Only the lanes loaded for this trip and step, as the car does: the old
@@ -3828,7 +3826,9 @@ struct MapScreen: View {
 
                         if tripMode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {
                             HStack {
-                                SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit)
+                                // Over a camera's limit on the run-in to it: the sign says so, in red.
+                                SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit,
+                                               isCameraWarning: cameraAlerts.current?.isOverLimit == true)
                                     .padding(.leading, 16)
                                     .padding(.top, 6)
                                     .transition(.scale.combined(with: .opacity))

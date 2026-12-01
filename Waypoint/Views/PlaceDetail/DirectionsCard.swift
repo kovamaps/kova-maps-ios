@@ -793,6 +793,9 @@ struct DirectionsCard: View {
         var tags: [Fact] = []
         if isFastest(option) { tags.append(Fact(text: "Fastest", symbol: "bolt.fill", tint: .green)) }
         if option.hasTraffic { tags.append(Fact(text: "Traffic ahead", symbol: "car.side.and.exclamationmark", tint: .orange)) }
+        // Tolls are said here, calmly, before the trip: on the road there is only the marker
+        // at the gantry and the voice line.
+        if option.hasTolls == true { tags.append(Fact(text: "Tolls", symbol: "dollarsign.circle.fill", tint: .secondary)) }
         if option.passesReportedIncident { tags.append(Fact(text: "Reported incident", symbol: "exclamationmark.triangle.fill", tint: .orange)) }
         if viewModel.mode == .cycling, option.requiresWalking { tags.append(Fact(text: "Some walking", symbol: "figure.walk", tint: .orange)) }
         if let fare = option.fare { tags.append(Fact(text: fare, symbol: "creditcard", tint: .secondary)) }

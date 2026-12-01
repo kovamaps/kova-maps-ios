@@ -504,7 +504,7 @@ final class TollAndTrafficCameraTests: XCTestCase {
         XCTAssertEqual(toll?.camera.type, .tollGantry)
         XCTAssertEqual(toll?.level, .approaching)
         XCTAssertEqual(toll?.isOverLimit, false)
-        XCTAssertEqual(toll.map(CameraAlertCenter.spokenWarning), "Toll Camera ahead")
+        XCTAssertEqual(toll.map(CameraAlertCenter.spokenWarning), "Toll ahead")
     }
 
     func testAreaContainsItsThreeByThreeBlock() {

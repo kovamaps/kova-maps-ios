@@ -197,12 +197,14 @@ struct AppleRoutesService {
         var totalTime: TimeInterval = 0
         var totalDistance: Double = 0
         var anyTraffic = false
+        var anyTolls = false
 
         for (legNumber, options) in legs.enumerated() {
             let choice = options[min(indices[legNumber], options.count - 1)]
             totalTime += choice.travelTime
             totalDistance += choice.distanceMeters
             anyTraffic = anyTraffic || choice.hasTraffic
+            anyTolls = anyTolls || choice.hasTolls == true
 
             // The end of one leg and the start of the next are the same place. Concatenating them
             // raw left a duplicate point at every stop, which reads as a zero-length segment to
@@ -244,6 +246,7 @@ struct AppleRoutesService {
             transitSteps: [],
             steps: steps,
             hasTraffic: anyTraffic,
+            hasTolls: anyTolls,
             stopIndices: stopIndices
         )
     }
@@ -461,6 +464,7 @@ struct AppleRoutesService {
                 // Only claim traffic when it's actually slowing things down enough to notice;
                 // this drives the orange duration + car-with-exclamation badge on the card.
                 hasTraffic: trafficFactor > 1.15,
+                hasTolls: route.hasTolls,
                 roadName: route.name.isEmpty ? nil : route.name
             )
         }

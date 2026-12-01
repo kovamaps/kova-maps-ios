@@ -25,6 +25,30 @@ struct SpeedCameraAlert: Equatable, Sendable {
     let distanceMeters: Double
     /// Only true when the camera's limit is actually known and the car is over it.
     let isOverLimit: Bool
+
+    /// "0.2 mi", "450 ft", "300 m": the run-in to the coverage, rounded so it ticks down
+    /// calmly rather than every fix. Nil once the car is inside.
+    func formattedDistance(usesMiles: Bool) -> String? {
+        guard level == .approaching else { return nil }
+        return Self.formatted(metres: distanceMeters, usesMiles: usesMiles)
+    }
+
+    static func formatted(metres: Double, usesMiles: Bool) -> String {
+        if usesMiles {
+            let feet = metres * 3.28084
+            return feet < 1_000 ? "\(Int((feet / 50).rounded() * 50)) ft" : String(format: "%.1f mi", metres / 1_609.344)
+        }
+        return metres < 1_000 ? "\(Int((metres / 10).rounded() * 10)) m" : String(format: "%.1f km", metres / 1_000)
+    }
+
+    /// The same distance for VoiceOver: "0.2 miles", "450 feet".
+    static func spoken(_ formatted: String) -> String {
+        let units = [(" mi", " miles"), (" ft", " feet"), (" km", " kilometres"), (" m", " metres")]
+        for (short, long) in units where formatted.hasSuffix(short) {
+            return formatted.dropLast(short.count) + long
+        }
+        return formatted
+    }
 }
 
 /// Decides which camera, if any, deserves the driver's attention.

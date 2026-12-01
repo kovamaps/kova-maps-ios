@@ -34,10 +34,24 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .speedTrap: "Speed Trap"
             case .redLight: "Red-Light Camera"
             case .averageSpeed: "Average Speed"
-            case .fixedRadar: "Fixed Radar"
+            case .fixedRadar: "Speed Camera"
             case .tollGantry: "Toll Camera"
             case .tollBooth: "Toll Plaza"
             case .trafficCamera: "Traffic Camera"
+            }
+        }
+
+        /// What a driver calls it, for the warning spoken, posted to the Lock Screen and shown
+        /// on CarPlay: "Speed camera ahead", never the data's "fixed radar".
+        var plainName: String {
+            switch self {
+            case .speedTrap: "Speed trap"
+            case .redLight: "Red-light camera"
+            case .averageSpeed: "Average speed zone"
+            case .fixedRadar: "Speed camera"
+            case .tollGantry: "Toll"
+            case .tollBooth: "Toll plaza"
+            case .trafficCamera: "Traffic camera"
             }
         }
 

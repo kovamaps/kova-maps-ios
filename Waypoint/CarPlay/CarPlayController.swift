@@ -956,7 +956,7 @@ final class CarPlayController: NSObject {
             for: trip)
     }
 
-    /// "Toll Camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
+    /// "Speed camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
     /// dialog to dismiss at 60 mph.
     private func showCameraBanner(_ alert: SpeedCameraAlert) {
         guard !isTornDown, navigationSession != nil else { return }
@@ -968,11 +968,8 @@ final class CarPlayController: NSObject {
         let distance: String
         if alert.level == .inZone {
             distance = alert.camera.type.isToll ? (alert.camera.name ?? "Now") : "Now"
-        } else if usesMiles {
-            let feet = metres * 3.28084
-            distance = feet < 1_000 ? "\(Int((feet / 50).rounded() * 50)) ft" : String(format: "%.1f mi", metres / 1_609.344)
         } else {
-            distance = metres < 1_000 ? "\(Int((metres / 10).rounded() * 10)) m" : String(format: "%.1f km", metres / 1_000)
+            distance = SpeedCameraAlert.formatted(metres: metres, usesMiles: usesMiles)
         }
         let title = CameraAlertCenter.spokenWarning(for: alert)
         var subtitle = [distance]

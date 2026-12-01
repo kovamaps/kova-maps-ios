@@ -14,6 +14,10 @@ struct RouteOption: Identifiable {
     let transitSteps: [TransitStep]
     var steps: [RouteStep] = []
     var hasTraffic: Bool = false
+    /// Whether MapKit says some stretch of this driving route charges a toll; nil where nobody
+    /// said (other providers, a trip resumed from disk). MapKit gives no amount, so the card says
+    /// "Tolls" and no price rather than a guessed one.
+    var hasTolls: Bool?
     /// Slow and jammed stretches from Google, cut from this route's own geometry. Empty for MapKit routes.
     var congestionSpans: [CongestionSpan] = []
     /// Ordered walk/transit legs for the transit card's icon sequence.

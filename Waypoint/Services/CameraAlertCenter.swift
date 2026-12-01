@@ -139,13 +139,18 @@ final class CameraAlertCenter {
     /// expressway under a bridge, or on the parallel road, is not this trip's toll. A merged
     /// toll counts when any of its points is on the route ahead, and is judged from the nearest
     /// such point (its representative may be the other carriageway's booth).
+    ///
+    /// A route MapKit says has no tolls warns of none: the Express Toll Lanes' gantries sit
+    /// 25-30 m from I-95's free lanes, so the distance alone said "Toll plaza ahead" on one
+    /// phone and nothing on another, by a few metres of route line.
     static func alertable(_ cameras: [SpeedCamera], navigation: NavigationViewModel, speed: Double) -> [SpeedCamera] {
         let tollsOn = RemoteFlags.allows(.tollTrafficCameras)
         let lookahead = SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: speed)
         return cameras.compactMap { camera in
             guard camera.type.isToll else { return camera }
             guard tollsOn else { return nil }
-            guard navigation.isActive, navigation.route != nil else { return camera }
+            guard navigation.isActive, let route = navigation.route else { return camera }
+            if route.hasTolls == false { return nil }
             let ahead = camera.points.compactMap { point in
                 navigation.metresAheadOnRoute(to: point, within: 25, lookahead: lookahead + camera.rangeMeters).map { (point, $0) }
             }
@@ -173,6 +178,6 @@ final class CameraAlertCenter {
     }
 
     nonisolated static func spokenWarning(for alert: SpeedCameraAlert) -> String {
-        "\(alert.camera.type.title) ahead"
+        "\(alert.camera.type.plainName) ahead"
     }
 }
