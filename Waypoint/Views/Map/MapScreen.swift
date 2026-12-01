@@ -1773,14 +1773,26 @@ struct MapScreen: View {
         // Each kind only while its switch in Settings is on.
         let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras)
         if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
+            // The camera being warned about (`CameraAlertCenter.shown`) is the indicator: drawn
+            // larger, with the distance to it, and never dropped for a street label. `shown`
+            // changes with the warning only; the countdown (`shownDistance`) is read by that
+            // one marker, so this content isn't rebuilt as it ticks.
+            let ahead = cameraAlerts.shown
             ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
+                let warning = ahead?.cameraID == camera.id ? ahead : nil
                 MapViewAnnotation(coordinate: camera.coordinate) {
-                    CameraMarker(camera: camera, usesMiles: Preferences.usesMiles())
+                    CameraMarker(camera: camera, usesMiles: Preferences.usesMiles(), warning: warning)
                         // A traffic camera opens its live picture; the rest are just markers.
                         .onTapGesture { if camera.liveImageURL != nil { liveTrafficCamera = camera } }
                         .accessibilityAddTraits(camera.liveImageURL != nil ? .isButton : [])
                 }
-                .allowOverlap(false)
+                .allowOverlap(warning != nil)
+                .priority(warning != nil ? 10 : 0)
+                // The drive's camera padding puts the car low on the screen, and Mapbox hides
+                // annotations outside it: the camera being warned about stayed hidden until it
+                // was about 60 m away, too late to be the warning. Only that one ignores it, so
+                // the rest don't crowd the turn banner and the status bar.
+                .ignoreCameraPadding(warning != nil)
             }
         }
         // The streets of the next two turns, named at their junctions.
@@ -3816,18 +3828,6 @@ struct MapScreen: View {
                             if !isStepListExpanded { navBannerHeight = $0 }
                         }
 
-                        // Slides in and out as the shared warning (`CameraAlertCenter`) changes.
-                        VStack(spacing: 0) {
-                            if let cameraAlert = cameraAlerts.current, tripMode == .automobile {
-                                SpeedCameraAlertBar(alert: cameraAlert, usesMiles: Preferences.usesMiles())
-                                    .padding(.top, 6)
-                                    .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .transition(.move(edge: .top).combined(with: .opacity))
-                            }
-                        }
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: cameraAlerts.current)
-
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.
                         // Only the lanes loaded for this trip and step, as the car does: the old
@@ -3868,7 +3868,11 @@ struct MapScreen: View {
 
                         if tripMode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {
                             HStack {
-                                SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit)
+                                // Over a camera's limit, on the run-in or in its zone: the sign goes red,
+                                // but only when it shows that limit. A 25 camera on a 35 road would
+                                // otherwise turn "35" red; the camera's own marker says 25 in red.
+                                SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit,
+                                               isCameraWarning: cameraAlerts.shown.map { $0.isOverLimit && $0.limit == limit.value } ?? false)
                                     .padding(.leading, 16)
                                     .padding(.top, 6)
                                     .transition(.scale.combined(with: .opacity))
