@@ -22,6 +22,29 @@ private func snapshot(_ favorites: [FavoritePlace], _ recents: [RecentSearch] = 
 }
 
 struct SyncMergeTests {
+    /// Two saved addresses with the same street line in different towns stay two.
+    @Test func sameStreetInTwoTownsStaysTwo() {
+        let a = FavoritePlace(id: UUID(), title: "100 Main St", subtitle: "", latitude: 40, longitude: -73,
+                              isAddress: true, address: "100 Main St, Springfield, NJ")
+        let b = FavoritePlace(id: UUID(), title: "100 Main St", subtitle: "", latitude: 41, longitude: -72,
+                              isAddress: true, address: "100 Main St, Springfield, MA")
+        let merged = SyncSnapshot.merged(local: snapshot([a, b]), remote: snapshot([a, b]), base: snapshot([]))
+        #expect(merged.favorites.count == 2)
+    }
+
+    /// An older build's copy, without the address fields, doesn't strip them from this device's.
+    @Test func anOlderBuildsCopyKeepsTheAddress() {
+        let id = UUID()
+        let mine = FavoritePlace(id: id, title: "625 Atlantic Ave", subtitle: "", latitude: 40.68, longitude: -73.97,
+                                 isAddress: true, address: "625 Atlantic Ave, Brooklyn, NY")
+        var old = mine
+        old.isAddress = nil
+        old.address = nil
+        let merged = SyncSnapshot.merged(local: snapshot([mine]), remote: snapshot([old]), base: snapshot([mine]))
+        #expect(merged.favorites.first?.isAddress == true)
+        #expect(merged.favorites.first?.address == "625 Atlantic Ave, Brooklyn, NY")
+    }
+
     /// The bug this exists for: phone B adds a favorite and pushes; phone A then edits its own list
     /// and pushes. Whole-snapshot last-writer-wins dropped B's favorite.
     @Test func addOnAnotherDeviceSurvivesLocalPush() {

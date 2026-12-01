@@ -113,6 +113,60 @@ final class IndoorViewModel {
     private var loadGeneration = 0
     private var venueID: Int64?
     private var venueBoundary: [CLLocationCoordinate2D] = []
+
+    /// The outline of the floor plan on screen, for the venues' tap targets
+    /// (`VenueTapTargets.planShown`); nil with no plan of ours drawn.
+    var shownPlanOutline: [CLLocationCoordinate2D]? {
+        venueID != nil && drawsOwnFloorPlan && venueBoundary.count >= 4 ? venueBoundary : nil
+    }
+
+    /// Whether the floor plan on screen holds `point` at `zoom`: inside any of its outlines (every
+    /// wing, not only the largest), from where its floors take taps. A building tapped there is
+    /// the plan's, between its rooms, and opens nothing.
+    func planHolds(_ point: CLLocationCoordinate2D, zoom: Double) -> Bool {
+        guard zoom >= IndoorPlanLayers.takesTapsFrom, shownPlanOutline != nil else { return false }
+        return Self.holds(point, outlines: Self.planOutlines(features: features, level: selectedLevel, boundary: venueBoundary))
+    }
+
+    /// The outlines a building tap counts as the plan's on `level`: the footprints mapped on it
+    /// (or on every floor), as the footprint's tap layer has them; the venue's boundary only
+    /// when the plan has no footprints at all. Pure, for tests.
+    nonisolated static func planOutlines(features: [IndoorFeature], level: Double?,
+                                         boundary: [CLLocationCoordinate2D]) -> [[CLLocationCoordinate2D]] {
+        let footprints = features.filter { $0.kind == .footprint && $0.coordinates.count >= 3 }
+        guard !footprints.isEmpty else { return boundary.count >= 3 ? [boundary] : [] }
+        guard let level else { return [] }
+        return footprints.filter { $0.levels.isEmpty || $0.levels.contains(level) }.map(\.coordinates)
+    }
+
+    /// The venue's outline and the other outlines that are part of its plan: those overlapping
+    /// it (a wing, a concourse building), not a separate building nearby. Pure, for tests.
+    nonisolated static func planFootprints(of venue: IndoorFeature, among all: [IndoorFeature]) -> [IndoorFeature] {
+        let ring = venue.coordinates
+        let wings = all.filter { other in
+            other.kind == .footprint && other.id != venue.id && other.coordinates.count >= 3
+                // Never one bigger than the venue (a mall's copy of itself): the slab stays the venue's.
+                && area(of: other.coordinates) < area(of: ring)
+                // A point surely inside it lies in the venue: a neighbour sharing a wall has
+                // corners on the venue's edge, where a corner test could go either way.
+                && MapboxTapSelection.interiorPoint(of: [other.coordinates]).map { contains(ring, $0) } == true
+        }
+        return [venue] + wings
+    }
+
+    /// Whether any of `outlines` (with at least a triangle) holds `point`. Pure, for tests.
+    nonisolated static func holds(_ point: CLLocationCoordinate2D, outlines: [[CLLocationCoordinate2D]]) -> Bool {
+        outlines.contains { $0.count >= 3 && contains($0, point) }
+    }
+
+    /// A venue's outline from what is stored for its cell and the ones around it (bundled or
+    /// already on disk; never the network), for its tap target (`VenueTapTargets`).
+    func storedOutline(for venue: KnownVenue) async -> [CLLocationCoordinate2D]? {
+        let cell = IndoorMapService.Cell(venue.center)
+        let cells = [cell] + IndoorMapService.neighbours(of: cell)
+        let features = await service.storedFeatures(in: cells)
+        return await Task.detached(priority: .utility) { VenueTapTargets.outline(for: venue, in: features) }.value
+    }
     private var latestCenter: CLLocationCoordinate2D?
 
     /// True while there's a venue under the camera worth drawing.
@@ -869,7 +923,9 @@ final class IndoorViewModel {
             venueProbePoints = Self.probePoints(in: venue.footprint.coordinates)
         }
         let pierGates = hood.pierGates[venue.footprint.id] ?? []
-        let scoped = [venue.footprint] + venue.contents + pierGates
+        // Every outline of the plan (its wings too), so a building tapped between rooms in any of
+        // them is the plan's (`planHolds`, the footprint's tap layer).
+        let scoped = Self.planFootprints(of: venue.footprint, among: unique) + venue.contents + pierGates
         let values = Self.floorValues(in: venue.contents + pierGates)
         let newLevels = values.map(IndoorLevel.init(value:))
         let previous = selectedLevel

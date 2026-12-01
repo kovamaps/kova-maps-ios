@@ -16,6 +16,12 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     /// Home or Work, the two places Siri, CarPlay and the home sheet can reach without a search.
     /// At most one favorite holds each; `FavoritesStore.setRole` keeps that true.
     var role: Role? = nil
+    /// Saved from a tapped building's address card: reopens as one, with no Google lookup.
+    /// Optional, so favorites saved before it (and other devices' older builds) still decode.
+    var isAddress: Bool? = nil
+    /// A saved address's full address (street, city and the rest): its card's street line when
+    /// it reopens, and what tells "100 Main St" in one city from the same in another.
+    var address: String? = nil
 
     enum Role: String, Codable, CaseIterable, Identifiable {
         case home, work

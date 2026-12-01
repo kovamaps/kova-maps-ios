@@ -195,6 +195,8 @@ struct MapScreen: View {
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
+    /// The venues' own tap targets, from zoom 14 (`VenueTapTargets`).
+    @State private var venueTargets = VenueTapTargets()
     @State private var transit = TransitDirectory()
     @State private var streetPlaces = StreetPlacesViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
@@ -949,6 +951,15 @@ struct MapScreen: View {
                 }
             }
         }
+        // A route preview or a trip beginning cancels a building's address still being looked
+        // up; the check before it opens covers one that lands as the route starts.
+        .onChange(of: navigationViewModel.isActive || directionsViewModel.isActive) { _, routing in
+            if routing { searchViewModel.routeDidStart() }
+        }
+        .task {
+            let navigation = navigationViewModel, directions = directionsViewModel
+            searchViewModel.allowsBuildingSelection = { !navigation.isActive && !directions.isActive }
+        }
         .onChange(of: searchViewModel.selectedResult) { _, newValue in
             // Not mid-trip: the driving camera is the one thing on screen a driver is relying on,
             // and a flight off to a place would take it away from them and then have to fight the
@@ -963,6 +974,8 @@ struct MapScreen: View {
             // `.follow`, and the very next GPS fix drags the camera off the place we just flew
             // to and back onto the blue dot.
             trackingMode = .off
+            // A building or venue tapped on the map is already in view: the camera stays.
+            guard !newValue.keepsCamera else { return }
             // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
@@ -1449,6 +1462,20 @@ struct MapScreen: View {
                 cameraFlightEndsAt = .distantPast
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
+            onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
+            // Moving the map outdates a building's address still being looked up. A tap doesn't:
+            // Mapbox reports it after the tap's own handler has started the lookup.
+            onMapMoveGesture: { searchViewModel.cancelBuildingLookup() },
+            onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
+            venueAt: { venueTargets.venue(at: $0, zoom: $1) },
+            hasOpenCard: searchViewModel.selectedResult != nil,
+            // A near-miss on a result pin would open the building under it and replace the
+            // search with its address; elsewhere a loaded list doesn't block building taps.
+            pinCoordinates: searchViewModel.categoryPins.map { $0.mapItem.location.coordinate },
+            planHolds: { indoor.planHolds($0, zoom: $1) },
+            onEmptyTap: { searchViewModel.cancelBuildingLookup() },
+            allowsBuildingTaps: !navigationViewModel.isActive && !directionsViewModel.isActive,
+            onTeardown: { searchViewModel.cancelBuildingLookup() },
             onBaseMapPlaces: baseMapPlacesReader,
             onStreetCamera: { center, distance in
                 streetPlaces.cameraChanged(center: center, distance: distance, enabled: allowsStreetPlaces)
@@ -1505,6 +1532,13 @@ struct MapScreen: View {
         .task(id: LookInsideInputs(venues: VenueDirectory.shared.venues, structures: mapboxStructures)) {
             lookInsideSpots = IndoorLookInsideLayer.spots(venues: VenueDirectory.shared.venues, structures: mapboxStructures)
         }
+        // The plan on screen (or none): its venue's target takes its outline and, up close,
+        // hands taps to it.
+        .onChange(of: PlanOutlineKey(indoor.shownPlanOutline, name: indoor.knownVenue?.name ?? indoor.venueName,
+                                     venues: VenueDirectory.shared.venues.count),
+                  initial: true) { _, _ in
+            venueTargets.planShown(indoor.shownPlanOutline, name: indoor.knownVenue?.name ?? indoor.venueName, venues: VenueDirectory.shared.venues)
+        }
         .onChange(of: airportIndoor.visibleFloorIDs, initial: true) { _, floorIDs in
             indoor.mapboxFloorsChanged(to: floorIDs)
             if indoor.mapboxStructureCenters != nil { reportMapboxCoverage() }
@@ -1554,15 +1588,10 @@ struct MapScreen: View {
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
         MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark, is3D: is3D)
-        if !navigationViewModel.isActive, !directionsViewModel.isActive {
-            // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
-            IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
-                Haptics.tap()
-                isCameraUserControlled = true
-                trackingMode = .off
-                flyCamera(to: coordinate, distance: 650)
-            }
-        }
+        // The venues' own tap targets, under the plan and its places (hit after them). Empty on
+        // a trip or a route preview, as building taps are.
+        VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
+                                       ? .empty : venueTargets.content)
         // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
         // not drawn): adding and removing layers re-lays every label, and the venue now comes and
         // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
@@ -1572,11 +1601,15 @@ struct MapScreen: View {
         IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
                                       ? indoor.planContent(isDark: dark)
                                       : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D) { id in selectIndoorPlace(id) }
+                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         // A mall, a district, a park: no floor plan, so its places are named on the map.
         IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
                                                    : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
             // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
@@ -1593,7 +1626,21 @@ struct MapScreen: View {
         // way Apple Maps names them around an airport.
         IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
                                                      : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        if !navigationViewModel.isActive, !directionsViewModel.isActive {
+            // Added after the plan layers so it draws, and is hit, above a venue's outline:
+            // a tap on the badge steps inside rather than opening the venue's card.
+            // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
+            IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
+                searchViewModel.cancelBuildingLookup()
+                Haptics.tap()
+                isCameraUserControlled = true
+                trackingMode = .off
+                flyCamera(to: coordinate, distance: 650)
+            }
+        }
         if let streetLayer {
             // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
             // Apple's place search, drawn among them in the same style. Kept on the map while
@@ -1953,6 +2000,11 @@ struct MapScreen: View {
             directoryPick = nil
         }
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
+        let indoorModel = indoor
+        venueTargets.cameraChanged(region: context.region, venues: VenueDirectory.shared.venues,
+                                   enabled: !navigationViewModel.isActive && !directionsViewModel.isActive) {
+            await indoorModel.storedOutline(for: $0)
+        }
         transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
                               enabled: drawsSystemwideTransit)
         streetPlaces.cameraChanged(center: context.region.center, distance: context.camera.distance,
@@ -3288,6 +3340,20 @@ struct MapScreen: View {
                 .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
                 .padding(.bottom, 8)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    /// The plan outline on screen, compared by shape (`VenueTapTargets.planShown`).
+    /// With the venue's name and the directory's size, which pick the venue the plan is of and
+    /// can arrive after it.
+    private struct PlanOutlineKey: Equatable {
+        let values: [Double]?
+        let name: String?
+        let venues: Int
+        init(_ ring: [CLLocationCoordinate2D]?, name: String?, venues: Int) {
+            values = ring.map { points in points.flatMap { [$0.latitude, $0.longitude] } }
+            self.name = name
+            self.venues = venues
         }
     }
 

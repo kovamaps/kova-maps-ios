@@ -63,9 +63,175 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertFalse(GooglePlacesService.resolved(found, matches: "City College of New York", near: tapped))
     }
 
-    func testPlaceWithNoCoordinateIsAccepted() throws {
-        // Nothing to check against; rejecting here would lose a usable card for no reason.
-        let found = try place(named: "Somewhere", at: nil)
-        XCTAssertTrue(GooglePlacesService.resolved(found, matches: "Anything", near: tapped))
+    /// Right there is not enough on its own: the pharmacy next door is not the bank.
+    func testAnUnrelatedNameRightThereIsRejected() throws {
+        let found = try place(named: "Duane Reade", at: north(of: tapped, metres: 40))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Chase Bank", near: tapped))
+    }
+
+    func testASharedWordRightThereMatches() throws {
+        let found = try place(named: "Barclays Center Box Office", at: north(of: tapped, metres: 40))
+        XCTAssertTrue(GooglePlacesService.resolved(found, matches: "Barclays Arena", near: tapped))
+    }
+
+    func testGenericWordsAreNotJustNewYorks() {
+        XCTAssertFalse(GooglePlacesService.shareAWord("Main Street Bank", "Main Street Bakery"))
+        XCTAssertFalse(GooglePlacesService.shareAWord("Chase Bank", "Citi Bank"))
+        XCTAssertFalse(GooglePlacesService.shareAWord("Hotel Central", "Hotel Royal"))
+    }
+
+    func testAcronymsCount() {
+        XCTAssertTrue(GooglePlacesService.shareAWord("BAM Harvey Theater", "BAM"))
+        XCTAssertTrue(GooglePlacesService.shareAWord("MoMA Design Store", "The MoMA"))
+    }
+
+    func testNamesInOtherScriptsCount() throws {
+        XCTAssertTrue(GooglePlacesService.shareAWord("東京タワー メインデッキ", "東京タワー"))
+        XCTAssertTrue(GooglePlacesService.shareAWord("鼎泰 本店", "鼎泰"))
+        let found = try place(named: "東京タワー展望台", at: north(of: tapped, metres: 30))
+        XCTAssertTrue(GooglePlacesService.resolved(found, matches: "東京タワー", near: tapped))
+        let other = try place(named: "増上寺", at: north(of: tapped, metres: 30))
+        XCTAssertFalse(GooglePlacesService.resolved(other, matches: "東京タワー", near: tapped))
+    }
+
+    func testPlaceWithNoCoordinateNeedsItsName() throws {
+        // Nothing to check the spot against: the name has to agree instead.
+        XCTAssertFalse(GooglePlacesService.resolved(try place(named: "Somewhere", at: nil), matches: "Anything", near: tapped))
+        XCTAssertTrue(GooglePlacesService.resolved(try place(named: "Joe's Pizza", at: nil), matches: "Joe's Pizza", near: tapped))
+    }
+
+    func testAPlaceWithNoNameIsRejected() throws {
+        let found = try place(named: "", at: north(of: tapped, metres: 10))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Chase Bank", near: tapped))
+    }
+
+    /// Generic words are no evidence: two places on Union Square share them.
+    func testGenericWordsDoNotMakeAMatch() throws {
+        let found = try place(named: "Union Square Barnes & Noble", at: north(of: tapped, metres: 50))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Union Square Cafe", near: tapped))
+        XCTAssertFalse(GooglePlacesService.shareAWord("Union Square Park", "Union Square Station"))
+    }
+
+    /// "Bar" is a whole word in no part of "Barclays Center".
+    func testAShortNameInsideAWordIsNoMatch() throws {
+        XCTAssertFalse(GooglePlacesService.namesAgree("Bar", "Barclays Center"))
+        let found = try place(named: "Barclays Center", at: north(of: tapped, metres: 30))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Bar", near: tapped))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Cafe Mo", "Cafe Mozart"))
+    }
+
+    func testWholeWordsInOrderAgree() {
+        XCTAssertTrue(GooglePlacesService.namesAgree("Dunkin'", "Dunkin Donuts"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("Joe's Pizza", "Joes Pizza"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("McDonald's", "McDonalds"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("7-Eleven", "7 Eleven"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("Brooklyn Museum", "The Brooklyn Museum"))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Pizza Joe's", "Joe's Pizza"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("一蘭", "一蘭 新宿店"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("一蘭", "一蘭新宿店"))
+    }
+
+    /// With no location, one shared word is no evidence ("Joe's Pizza" is not "Joe's Shanghai").
+    func testALocationlessResultNeedsTheWholeName() throws {
+        XCTAssertFalse(GooglePlacesService.resolved(try place(named: "Joe's Shanghai", at: nil), matches: "Joe's Pizza", near: tapped))
+        XCTAssertTrue(GooglePlacesService.resolved(try place(named: "Joe's Pizza Broadway", at: nil), matches: "Joe's Pizza", near: tapped))
+    }
+
+    func testCompoundSpellingsAgreeWithoutMatchingInsideAWord() {
+        XCTAssertTrue(GooglePlacesService.namesAgree("Wal-Mart", "Walmart Supercenter"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("Fed Ex", "FedEx Office"))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Bar", "Barclays Center"))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Pizza Joe's", "Joe's Pizza"))
+    }
+
+    /// A lookup that found nothing isn't paid for again when the card reopens.
+    func testAMissIsRememberedForADay() async {
+        let key = "test-miss-\(UUID().uuidString)"
+        let now = Date()
+        let before = await GooglePlacesService.knownNoMatch(key, now: now)
+        XCTAssertFalse(before)
+        GooglePlacesService.rememberNoMatch(key, now: now)
+        let within = await GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(3600))
+        XCTAssertTrue(within)
+        let after = await GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(GooglePlacesService.noMatchLifetime + 1))
+        XCTAssertFalse(after)
+    }
+
+    /// On the spot, a name in another script or a short leading brand still matches.
+    func testCrossScriptAndShortBrandsMatchOnTheSpot() {
+        XCTAssertTrue(GooglePlacesService.differentScripts("東京タワー", "Tokyo Tower"))
+        XCTAssertFalse(GooglePlacesService.differentScripts("Joe's", "Joe Allen"))
+        XCTAssertTrue(GooglePlacesService.differentScripts("Musée du Louvre", "ルーヴル美術館"))
+        XCTAssertTrue(GooglePlacesService.shortNameLeads("BP", "BP Gas Station"))
+        XCTAssertTrue(GooglePlacesService.shortNameLeads("76 Gas Station", "76"))
+        XCTAssertFalse(GooglePlacesService.shortNameLeads("TD", "Chase Bank"))
+    }
+
+    /// Details asks in the phone's language, so Google's name is in the map's language.
+    func testDetailsAsksInThePhonesLanguage() {
+        let url = GooglePlacesService.detailsURL(placeID: "abc", language: "es-MX")
+        XCTAssertEqual(url?.absoluteString, "https://places.googleapis.com/v1/places/abc?languageCode=es-MX")
+        XCTAssertEqual(GooglePlacesService.detailsURL(placeID: "abc", language: nil)?.absoluteString,
+                       "https://places.googleapis.com/v1/places/abc")
+    }
+
+    /// A caller that stops waiting no longer counts, so the lookup can skip its paid Details call.
+    func testACancelledCallerLeavesTheSharedLookup() async throws {
+        let lookups = InFlight<Int>()
+        let gate = AsyncGate()
+        let started = AsyncGate()
+        let caller = Task { try await lookups.run("k") { await started.open(); await gate.wait(); return 1 } }
+        await started.wait()
+        let joined = await lookups.callers("k")
+        XCTAssertEqual(joined, 1)
+        caller.cancel()
+        while await lookups.callers("k") > 0 { await Task.yield() }
+        await gate.open()
+        _ = try? await caller.value
+    }
+
+    func testAnApostropheSplitsNoWord() {
+        XCTAssertTrue(GooglePlacesService.shareAWord("Joe's Diner", "Joes Pizza"), "joes is joes either way")
+        XCTAssertFalse(GooglePlacesService.shareAWord("Joe's Diner", "Joe Allen"))
+    }
+
+    /// Two asks for the same place while its lookup is out pay for one.
+    func testConcurrentLookupsOfOnePlaceShareOneRequest() async throws {
+        let lookups = InFlight<Int>()
+        let calls = CallCount()
+        let gate = AsyncGate()
+        async let first = lookups.run("k") { await calls.bump(); await gate.wait(); return 7 }
+        while await calls.value == 0 { await Task.yield() }
+        async let second = lookups.run("k") { await calls.bump(); return 8 }
+        // The second caller has joined before the first finishes.
+        while await lookups.callers("k") < 2 { await Task.yield() }
+        await gate.open()
+        let (a, b) = try await (first, second)
+        XCTAssertEqual(a, 7)
+        XCTAssertEqual(b, 7)
+        let count = await calls.value
+        XCTAssertEqual(count, 1)
+        // Once it's done, a new ask runs again (the cache or the remembered miss answers first).
+        let again = try await lookups.run("k") { await calls.bump(); return 9 }
+        XCTAssertEqual(again, 9)
+    }
+}
+
+private actor CallCount {
+    private(set) var value = 0
+    func bump() { value += 1 }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }

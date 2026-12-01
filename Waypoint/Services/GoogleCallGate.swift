@@ -15,7 +15,8 @@ import Synchronization
 ///   for data calls, `google.daily_photo_budget` for photos, `google.daily_lookup_budget` for the
 ///   free id-only lookups that find a list row's photo — separate, so a day of browsing photos
 ///   can't take place cards or transit away);
-/// - that API (Places or Routes) answered 429 (a Cloud Console quota) within the last hour.
+/// - that API (Places or Routes) answered 429 (a Cloud Console quota) within the last hour, or
+///   refused the key (401/403) twice within five minutes (`keyStrikes`), for 15 minutes.
 ///
 /// A "no" throws `GooglePlacesError.disabled`, which every caller already treats like Google
 /// being unreachable: the shelves, search-along-route and place cards fall back to MapKit, and
@@ -188,8 +189,51 @@ enum GoogleCallGate {
         Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) quota exhausted (429); pausing for an hour")
     }
 
-    private static func isPaused(_ api: API) -> Bool {
-        Date().timeIntervalSince1970 < pausedUntil.withLock { $0[api] ?? 0 }
+    /// Google's answer when the key itself is refused (401, 403): bad, restricted to another
+    /// bundle, or its API switched off. About every request on that API, not the one that got it.
+    static func isKeyError(status: Int) -> Bool { status == 401 || status == 403 }
+
+    /// How long to stay off an API after the key was refused. Shorter than a quota pause: a key
+    /// is fixed in the Cloud Console without the app knowing, so it should pick up soon after.
+    static let keyBackoff: TimeInterval = 900
+
+    /// Key refusals that pause the API, within `keyStrikeWindow`: one 401/403 alone may be a
+    /// single request's (a stale photo name, a header lost in a hand-over), not the key's.
+    static let keyStrikes = 2
+    static let keyStrikeWindow: TimeInterval = 300
+    private static let strikes = Mutex<[API: [Date]]>([:])
+
+    /// One pause for the whole API when the key is refused (`keyStrikes` times): every photo and
+    /// card on screen would otherwise each buy the same refusal.
+    static func reportKeyRejected(_ api: API, now: Date = Date()) {
+        let enough = strikes.withLock { strikes -> Bool in
+            let recent = (strikes[api] ?? []).filter { now.timeIntervalSince($0) < keyStrikeWindow } + [now]
+            strikes[api] = recent.count >= keyStrikes ? [] : recent
+            return recent.count >= keyStrikes
+        }
+        guard enough else { return }
+        let until = now.addingTimeInterval(keyBackoff).timeIntervalSince1970
+        let longer = pausedUntil.withLock { paused -> Bool in
+            // Never shortens a quota pause already running.
+            guard until > (paused[api] ?? 0) else { return false }
+            paused[api] = until
+            return true
+        }
+        guard longer else { return }
+        UserDefaults.standard.set(until, forKey: pauseKey(api))
+        Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) key refused (401/403); pausing for 15 minutes")
+    }
+
+    /// Whether that API is paused (a quota or a refused key). Costs nothing.
+    static func isPaused(_ api: API, now: Date = Date()) -> Bool {
+        now.timeIntervalSince1970 < pausedUntil.withLock { $0[api] ?? 0 }
+    }
+
+    /// Lifts a pause (tests, and nothing else: a pause ends on its own).
+    static func clearPause(_ api: API) {
+        strikes.withLock { $0[api] = nil }
+        pausedUntil.withLock { $0[api] = 0 }
+        UserDefaults.standard.removeObject(forKey: pauseKey(api))
     }
 
     // MARK: - Per-device daily counters
