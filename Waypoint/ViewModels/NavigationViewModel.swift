@@ -504,23 +504,6 @@ final class NavigationViewModel {
     /// on the route after a same-route answer is not on it for guidance.
     var isOnRouteForGuidance: Bool { isActive && isSnapped && offRouteStreak < 2 && untrustedStreak < 2 && heldOnRouteSince == nil }
 
-    /// Measured on the route by a fix within the last five seconds: what may confirm a speed
-    /// limit from the route's table. Dead reckoning and vague fixes never renew the sign; its
-    /// own timer takes it down through an outage.
-    /// Only on the fix that earned the match itself: the one right after it left the route is
-    /// still on it for the lane row (one rejected match is allowed there), not for the sign.
-    var isMeasuredOnRoute: Bool {
-        isOnRouteForGuidance && offRouteStreak == 0 && untrustedStreak == 0 && lastTrustedFixAt != nil && lastTrustedFixAt == lastFixAt
-            && (lastTrustedFixAt.map { clock().timeIntervalSince($0) <= 5 } ?? false)
-    }
-
-    /// Where the last trusted fix measured the car on the route (not carried forward for
-    /// lateness, not dead reckoned): what a speed limit is looked up at.
-    var measuredRouteCoordinate: CLLocationCoordinate2D? {
-        guard isMeasuredOnRoute else { return nil }
-        return geometry.position(atAlong: measuredAlong)?.point.coordinate
-    }
-
     /// The latest fix itself matched the route (not carried by the grace a lane strip gets for
     /// one outlier, a hold, or dead reckoning): what the speed sign may confirm a road's limit
     /// by. A frontage-road fix beside a snapped puck does not renew the highway's limit.
@@ -730,7 +713,6 @@ final class NavigationViewModel {
         vagueMoving = 0
         previousVague = nil
         coastPausedForJam = false
-        lastFixWasUsable = false
         previousFixCourse = nil
         courseChange = 0
         measuredAlong = 0
@@ -1729,7 +1711,10 @@ final class NavigationViewModel {
         // The doubt of the same three seconds' fixes (the worst of them): accuracy improving
         // leaving an underpass faster than the median offset settles is not a growing gap.
         let windowAccuracy = window3.map(\.accuracy).max() ?? accuracy
-        let withinTrust = typicalOffset <= trustRadius
+        // Back inside only well inside: once beyond, the median must come within three
+        // quarters of the radius, so fixes scattering either side of it (a collector just
+        // outside, 20 m fixes) do not keep resetting the clock and earning progress between.
+        let withinTrust = typicalOffset <= (beyondEntrySince == nil ? trustRadius : trustRadius * 0.75)
         if withinTrust {
             beyondEntrySince = nil
             divergedSinceEntry = false
@@ -1927,6 +1912,10 @@ final class NavigationViewModel {
         // last measured on the route (a gap in fixes over an exit): there, a road running
         // alongside is exactly what a missed turn looks like.
         if besideAManeuver(first, last) { return false }
+        // Nor once the run has carried the car past a plain turn: a steady gap after the corner
+        // is the street beside it (the missed turn), not drift. Drift on the approach, before
+        // the corner, still counts as an offset.
+        if last.along > first.along, hasManeuver(between: first.along - 80, and: last.along) { return false }
         isParallelOffset = true
         parallelFromReacquire = first.offset > explained
         parallelSince = last.time
@@ -1959,7 +1948,9 @@ final class NavigationViewModel {
         // some 200-300 m past the fork.
         // Or a run that began within 300 m of a fork with its gap still growing (a shallow
         // split only clearly apart further on than that).
-        hasManeuver(between: min(first.along - 400, measuredAlong) - 1, and: last.along + 50)
+        // Named forks, ramps, keeps and slight exits, or an unnamed bend of 8-45 degrees: a plain
+        // turn is not counted (see above).
+        hasGentleManeuver(between: min(first.along - 400, measuredAlong) - 1, and: last.along + 50)
             || (beyondEntrySince != nil && divergedSinceEntry && last.along - beyondEntryAlong <= 400
                 && hasGentleManeuver(between: beyondEntryAlong - 301, and: last.along + 50))
     }
@@ -2068,7 +2059,11 @@ final class NavigationViewModel {
         // Judged over the latest six seconds: one high early fix must not hold off a settled gap.
         guard let windowStart = outside.first(where: { newest.time.timeIntervalSince($0.time) >= 6 }),
               newest.offset >= windowStart.offset - 3 else { return false }
-        return besideAManeuver(oldest, newest)
+        // Any maneuver here, a plain turn included: a street just beside the route at a turn is
+        // the missed turn itself. (`besideAManeuver`, for the parallel-offset rules, counts
+        // only forks, ramps and gentle exits.)
+        return hasManeuver(between: min(oldest.along - 400, measuredAlong) - 1, and: newest.along + 50)
+            || besideAManeuver(oldest, newest)
     }
 
     /// Dead reckoning: with the car on the route and no usable fix for a moment (a tunnel, an

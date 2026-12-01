@@ -516,7 +516,20 @@ final class LaneGuidanceService {
             // Nothing usable from Mapbox: the lane tile for the junction is fetched now (one file
             // off a CDN, no request gap), so the live lookup answers from memory on the run-in
             // instead of spending its first seconds on the download.
-            if !Task.isCancelled { _ = await LaneTileService.shared.ways(near: junction.coordinate) }
+            guard !Task.isCancelled else { return }
+            let tile = await LaneTileService.shared.ways(near: junction.coordinate)
+            guard !Task.isCancelled else { return }
+            // The tile lights this turn's lanes: the live lookup answers from it in memory.
+            // Overpass is not asked, and nothing goes on disk to outlive a newer tile.
+            if let tile, let raw = Self.osmRow(in: tile, for: junction, allRoads: false),
+               !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty { return }
+            // Where a covered tile shows no paint on the way in at all, the live lookup would
+            // not ask Overpass either (`lookUp`'s `pointless`): nor does the prefetch.
+            if Self.overpassIsPointless(for: junction, tile: tile) { return }
+            // A tile covers the junction: an Overpass row written to disk here would hide the
+            // tile's (and every later tile's) answer for a month. The live lookup asks Overpass
+            // itself if it must.
+            guard tile == nil else { return }
             await warmFromOSM(junction, token: token)
             return
         }
@@ -546,6 +559,15 @@ final class LaneGuidanceService {
         await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
                                    forKey: junction.cacheKey)
         SpeedLimitService.diag("lanes prefetched from osm \(junction.cacheKey) -> \(raw)")
+    }
+
+    /// An unnamed step whose covered tile shows no paint on the way in: Overpass's roads would
+    /// unlock nothing there, so the shared server is not asked.
+    private static func overpassIsPointless(for junction: Junction, tile: [OverpassResponse.Element]?) -> Bool {
+        !osmCanPaint(junction.maneuver) && tile.map {
+            approachLanes(in: $0, at: junction.coordinate, travelling: junction.trace.inBearing,
+                          approach: junction.trace.approach) == nil
+        } == true
     }
 
     /// One junction's lookup, worked out once: where it is, the route around it, the turn.
@@ -660,10 +682,7 @@ final class LaneGuidanceService {
             // has; but where a covered tile shows no paint on the way in at all, there is
             // nothing for those roads to unlock, and the shared server is not asked: the step
             // stands as it did before OSM could answer unnamed steps.
-            let pointless = !Self.osmCanPaint(junction.maneuver) && tile.map {
-                Self.approachLanes(in: $0, at: junction.coordinate, travelling: junction.trace.inBearing,
-                                   approach: junction.trace.approach) == nil
-            } == true
+            let pointless = Self.overpassIsPointless(for: junction, tile: tile)
             if !pointless {
                 await waitForOverpassSlot()
                 // Left the route while waiting for the slot: nothing is sent.

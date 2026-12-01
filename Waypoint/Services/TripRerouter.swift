@@ -69,6 +69,9 @@ final class TripRerouter {
     @ObservationIgnored private var noFixRetries = 0
     /// Longest a route request may take before it counts as failed: the car is moving on.
     nonisolated static let fetchTimeout: TimeInterval = 10
+    /// No-fix answers asked again before the request gives up: each retry is a new route
+    /// request, so a long canyon must not fetch one every five seconds for a minute.
+    nonisolated static let maximumNoFixRetries = 3
     @ObservationIgnored private weak var owner: NavigationViewModel?
     /// The request under way, if any (a queued one runs from inside it when it is done).
     @ObservationIgnored private var runTask: Task<Void, Never>?
@@ -182,9 +185,10 @@ final class TripRerouter {
                 } ?? .adopt
                 if route != nil, verdict == .noFix, reason == .stopAdded || !mayKeep {
                     // No good fix to judge the answer by: asked again in five seconds, not
-                    // counted, for up to a minute; the stop is not dropped for a canyon.
+                    // counted as stale, at most three times (each is a whole new route
+                    // request); the stop is not dropped for a short canyon.
                     self.noFixRetries += 1
-                    if self.noFixRetries > 12 {
+                    if self.noFixRetries > Self.maximumNoFixRetries {
                         self.noFixRetries = 0
                         self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                     } else {
