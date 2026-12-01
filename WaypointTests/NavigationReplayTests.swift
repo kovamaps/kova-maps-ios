@@ -1803,6 +1803,15 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
     // MARK: Review round 11 (Sol)
 
     /// A missed turn onto a street 40 m beside the route, 5 m fixes: outside the snap hold but
+    /// never "clear" by the margin. Beside the maneuver, six seconds of that is leaving.
+    func testMissedTurnOntoAStreetJustBesideTheRouteReroutes() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (790, 0), (800, -40), (3_000, -40)])
+        let fixes = trace(drive, speed: { _ in 15 }, hz: 1, duration: 90, faults: Faults(accuracy: { _ in 5 }))
+        let (outcome, _) = replay(r, fixes, until: 72)
+        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1)
+    }
 
     /// Downtown, a right turn made as routed, then a 30 m canyon bias that appears about 40 m
     /// down the new street and stays: a plain turn behind where the gap began was made, so the
@@ -1829,14 +1838,21 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         let (outcome, _) = replay(r, fixes, until: 120)
         XCTAssertGreaterThanOrEqual(outcome.reroutes, 1, "a steady street beside the route from a missed turn is leaving")
     }
-    /// never "clear" by the margin. Beside the maneuver, six seconds of that is leaving.
-    func testMissedTurnOntoAStreetJustBesideTheRouteReroutes() {
+
+    /// A missed right turn onto a street 40 m beside the route (as above), but one fix about
+    /// three seconds past the corner dips to 34 m, back inside the hold: the run beside the
+    /// route starts again past the corner. The turn is judged from the last on-route fix, so it
+    /// still counts. Rerouted.
+    func testMissedPlainTurnWithOneFixDippingBackStillReroutes() {
         let path = Path([(0, 0), (3_000, 0)])
         let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 3_000, nil)])
         let drive = Path([(0, 0), (790, 0), (800, -40), (3_000, -40)])
-        let fixes = trace(drive, speed: { _ in 15 }, hz: 1, duration: 90, faults: Faults(accuracy: { _ in 5 }))
+        // Left of travel (east) is north, toward the route: 6 m puts that one fix 34 m from it.
+        let corner = 800.0 / 15
+        let fixes = trace(drive, speed: { _ in 15 }, hz: 1, duration: 90, faults: Faults(
+            offset: { t in abs(t - (corner + 3)) < 0.5 ? 6 : 0 }, accuracy: { _ in 5 }))
         let (outcome, _) = replay(r, fixes, until: 72)
-        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1)
+        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1, "one fix back inside the hold doesn't hide the missed turn")
     }
 
     /// Paused by the jam brake (a repeated coordinate reading standstill), then the receiver
