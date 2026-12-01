@@ -1803,6 +1803,32 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
     // MARK: Review round 11 (Sol)
 
     /// A missed turn onto a street 40 m beside the route, 5 m fixes: outside the snap hold but
+
+    /// Downtown, a right turn made as routed, then a 30 m canyon bias that appears about 40 m
+    /// down the new street and stays: a plain turn behind where the gap began was made, so the
+    /// steady gap is GPS beside the road, not a missed turn. No reroute.
+    func testBiasAppearingJustAfterATurnMadeAsRoutedDoesNotReroute() {
+        let path = Path([(0, 0), (800, 0), (800, -1_500)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 2_300, nil)])
+        // Left of travel heading south is east: 30 m once the car is 40 m past the corner.
+        let fixes = trace(path, speed: { _ in 12 }, hz: 1, duration: 140, faults: Faults(
+            offset: { t in t * 12 >= 840 ? 30 : 0 }, accuracy: { _ in 5 }))
+        let (outcome, _) = replay(r, fixes, until: 140)
+        XCTAssertEqual(outcome.reroutes, 0, "a bias after a turn made as routed is not leaving")
+    }
+
+    /// The route jogs right at 800 m and left again 40 m on; the car misses the jog and carries
+    /// straight on, 40 m north of the route the whole way: a steady parallel street from the
+    /// corner. That gap began at the turn, so it is the missed turn. Rerouted.
+    func testSteadyParallelStreetJustPastAMissedPlainTurnReroutes() {
+        let path = Path([(0, 0), (800, 0), (800, -40), (3_000, -40)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"),
+                                    ("Turn left", 840, "TURN_LEFT"), ("Arrive", 3_040, nil)])
+        let drive = Path([(0, 0), (3_000, 0)])
+        let fixes = trace(drive, speed: { _ in 12 }, hz: 1, duration: 120, faults: Faults(accuracy: { _ in 5 }))
+        let (outcome, _) = replay(r, fixes, until: 120)
+        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1, "a steady street beside the route from a missed turn is leaving")
+    }
     /// never "clear" by the margin. Beside the maneuver, six seconds of that is leaving.
     func testMissedTurnOntoAStreetJustBesideTheRouteReroutes() {
         let path = Path([(0, 0), (3_000, 0)])

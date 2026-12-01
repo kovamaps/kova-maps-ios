@@ -1912,10 +1912,10 @@ final class NavigationViewModel {
         // last measured on the route (a gap in fixes over an exit): there, a road running
         // alongside is exactly what a missed turn looks like.
         if besideAManeuver(first, last) { return false }
-        // Nor once the run has carried the car past a plain turn: a steady gap after the corner
-        // is the street beside it (the missed turn), not drift. Drift on the approach, before
-        // the corner, still counts as an offset.
-        if last.along > first.along, hasManeuver(between: first.along - 80, and: last.along) { return false }
+        // Nor where the gap began at a plain turn: a steady gap from the corner on is the street
+        // beside it (the missed turn), not drift. Drift on the approach, or a bias that appears
+        // well after a turn made as routed, still counts as an offset.
+        if gapBeganAtATurn(first.along) { return false }
         isParallelOffset = true
         parallelFromReacquire = first.offset > explained
         parallelSince = last.time
@@ -2059,11 +2059,18 @@ final class NavigationViewModel {
         // Judged over the latest six seconds: one high early fix must not hold off a settled gap.
         guard let windowStart = outside.first(where: { newest.time.timeIntervalSince($0.time) >= 6 }),
               newest.offset >= windowStart.offset - 3 else { return false }
-        // Any maneuver here, a plain turn included: a street just beside the route at a turn is
-        // the missed turn itself. (`besideAManeuver`, for the parallel-offset rules, counts
-        // only forks, ramps and gentle exits.)
-        return hasManeuver(between: min(oldest.along - 400, measuredAlong) - 1, and: newest.along + 50)
-            || besideAManeuver(oldest, newest)
+        // Forks, ramps and gentle exits within 400 m back (`besideAManeuver`); a plain turn only
+        // where the gap began, the missed turn itself. A plain turn further back, made as routed,
+        // with a canyon bias appearing after it, is not leaving.
+        return besideAManeuver(oldest, newest) || gapBeganAtATurn(oldest.along)
+    }
+
+    /// A plain turn right where a gap from the route began: the car went straight on at the
+    /// corner. The first fix to leave lands up to a fix's travel past it (30 m: 1 Hz at city
+    /// speed), and a gap that opened on the approach (10 m ahead) is drift, not the turn. A turn
+    /// 40 m or more behind where the gap began was made as routed, and a bias after it is not it.
+    private func gapBeganAtATurn(_ gapStart: Double) -> Bool {
+        hasManeuver(between: gapStart - 30, and: gapStart + 10)
     }
 
     /// Dead reckoning: with the car on the route and no usable fix for a moment (a tunnel, an

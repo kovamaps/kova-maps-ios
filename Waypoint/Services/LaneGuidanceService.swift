@@ -530,6 +530,9 @@ final class LaneGuidanceService {
             // tile's (and every later tile's) answer for a month. The live lookup asks Overpass
             // itself if it must.
             guard tile == nil else { return }
+            // Covered, but the CDN didn't answer for the tile: the same, so no Overpass row goes
+            // on disk to outlive the tile once it loads.
+            guard await !LaneTileService.shared.covers(junction.coordinate) else { return }
             await warmFromOSM(junction, token: token)
             return
         }
