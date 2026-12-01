@@ -995,8 +995,18 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             let padding = MapOrnamentLayout.fitPadding(top: 80, bottom: bottomCoverage + 30, side: 40,
                                                        leading: leadingCoverage, rightToLeft: rtl,
                                                        size: size)
-            options = map.camera(for: bounds, padding: padding,
-                                 bearing: 0, pitch: 0, maxZoom: 19, offset: nil)
+            // Framed against a camera with no padding of its own: the older `camera(for:padding:)`
+            // also counted the map's current padding, which on a trip is the follow camera's (the
+            // dot held low on the screen), and kept it. "Show whole route" on a short trip then
+            // fitted the route into a sliver and zoomed out over the whole city, low on screen.
+            let corners = [bounds.southwest, bounds.northeast,
+                           CLLocationCoordinate2D(latitude: bounds.southwest.latitude, longitude: bounds.northeast.longitude),
+                           CLLocationCoordinate2D(latitude: bounds.northeast.latitude, longitude: bounds.southwest.longitude)]
+            var fitted = (try? map.camera(for: corners, camera: CameraOptions(padding: .zero, bearing: 0, pitch: 0),
+                                          coordinatesPadding: padding, maxZoom: 19, offset: nil))
+                ?? map.camera(for: bounds, padding: padding, bearing: 0, pitch: 0, maxZoom: 19, offset: nil)
+            fitted.padding = .zero
+            options = fitted
         } else { return }
         if animated { proxy.camera?.ease(to: options, duration: cameraEaseDuration, curve: .linear) }
         else { map.setCamera(to: options) }

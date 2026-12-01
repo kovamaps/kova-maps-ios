@@ -113,8 +113,17 @@ struct IndoorFloorButton: View {
     @Binding var selected: Double?
     /// Told when the list opens and closes, for the floor banner (`IndoorFloorBanner`).
     var onExpandedChange: (Bool) -> Void = { _ in }
+    /// Set by a "Look Inside" tap: the list opens as soon as this button is on screen, and the
+    /// request is cleared.
+    var openRequested: Binding<Bool> = .constant(false)
     @State private var isExpanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func openIfRequested() {
+        guard openRequested.wrappedValue, levels.count > 1 else { return }
+        openRequested.wrappedValue = false
+        isExpanded = true
+    }
 
     private var currentLabel: String { selected.map { IndoorLevel(value: $0).label } ?? "–" }
 
@@ -208,7 +217,12 @@ struct IndoorFloorButton: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isExpanded)
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selected)
         // A different venue, or leaving one, shouldn't reopen on a stale list.
-        .onChange(of: levels) { _, _ in isExpanded = false }
+        .onChange(of: levels) { _, _ in
+            isExpanded = false
+            openIfRequested()
+        }
+        .onAppear { openIfRequested() }
+        .onChange(of: openRequested.wrappedValue) { _, _ in openIfRequested() }
         .onChange(of: isExpanded) { _, open in onExpandedChange(open) }
         // Gone mid-list (zoomed out past the venue): the banner goes with it.
         .onDisappear { if isExpanded { onExpandedChange(false) } }

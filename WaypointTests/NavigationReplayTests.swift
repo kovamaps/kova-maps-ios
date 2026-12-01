@@ -1826,6 +1826,19 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         XCTAssertEqual(outcome.reroutes, 0, "a bias after a turn made as routed is not leaving")
     }
 
+    /// The same turn made as routed, but a 40 m bias (5 m fixes) from about 860 m, 60 m past
+    /// the corner: outside the hold, so the missed-turn rule does judge it. The turn is behind
+    /// the last on-route fix, not where the gap began. No reroute.
+    func testFortyMetreBiasSixtyMetresAfterATurnMadeAsRoutedDoesNotReroute() {
+        let path = Path([(0, 0), (800, 0), (800, -1_500)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 2_300, nil)])
+        // Left of travel heading south is east.
+        let fixes = trace(path, speed: { _ in 12 }, hz: 1, duration: 140, faults: Faults(
+            offset: { t in t * 12 >= 860 ? 40 : 0 }, accuracy: { _ in 5 }))
+        let (outcome, _) = replay(r, fixes, until: 140)
+        XCTAssertEqual(outcome.reroutes, 0, "a bias 60 m after a turn made as routed is not leaving")
+    }
+
     /// The route jogs right at 800 m and left again 40 m on; the car misses the jog and carries
     /// straight on, 40 m north of the route the whole way: a steady parallel street from the
     /// corner. That gap began at the turn, so it is the missed turn. Rerouted.

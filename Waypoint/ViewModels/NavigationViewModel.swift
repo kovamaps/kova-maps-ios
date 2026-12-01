@@ -2068,12 +2068,14 @@ final class NavigationViewModel {
     /// A plain turn right where a gap from the route began: the car went straight on at the
     /// corner. Anchored at the last on-route measurement (`measuredAlong`, which only snapped
     /// fixes move) as well as the gap's own start: one fix dipping back inside the hold restarts
-    /// the run past the corner, and the turn must still count. The first fix to leave lands up to
-    /// a fix's travel past the corner (30 m: 1 Hz at city speed), and a gap that opened on the
-    /// approach (10 m ahead) is drift. A turn 40 m or more behind the last on-route fix was made
-    /// as routed, and a bias after it is not it.
+    /// the run past the corner, and the turn must still count. The anchor reaches back at most
+    /// 60 m before the gap, so a `measuredAlong` left behind by coasting can't widen the window.
+    /// From 30 m before the anchor (the first fix to leave lands up to a fix's travel past the
+    /// corner: 1 Hz at city speed) to 10 m past the gap's start (a gap that opened on the
+    /// approach is drift). A turn more than 30 m behind the last on-route fix was made as routed,
+    /// and a bias after it is not it.
     private func gapBeganAtATurn(_ gapStart: Double) -> Bool {
-        hasManeuver(between: min(gapStart, measuredAlong) - 30, and: gapStart + 10)
+        hasManeuver(between: max(min(gapStart, measuredAlong), gapStart - 60) - 30, and: gapStart + 10)
     }
 
     /// Dead reckoning: with the car on the route and no usable fix for a moment (a tunnel, an

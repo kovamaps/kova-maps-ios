@@ -207,6 +207,8 @@ struct MapScreen: View {
     @State private var lookInsideSpots: [IndoorLookInsideLayer.Spot] = []
     /// The floor list is open: Apple's floor banner shows along the bottom.
     @State private var isFloorListOpen = false
+    /// A "Look Inside" tap asks for the floor list; the floor button opens it once it shows.
+    @State private var floorListOpenRequested = false
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
     @State private var venueFloorFollower = DeviceFloorFollower()
@@ -225,6 +227,14 @@ struct MapScreen: View {
     @AppStorage(Preferences.showsTreesKey) private var showsTreesSetting = true
     @AppStorage(Preferences.shows3DBuildingsKey) private var shows3DBuildings = true
     @AppStorage(Preferences.mapModeKey) private var storedMapMode = MapMode.explore.rawValue
+    /// The mode a `-WaypointDebugMapMode` launch argument opened in, which is not saved.
+    @State private var debugMapModeOverride: MapMode?
+
+    /// Whether a map mode change is the user's to remember: anything but the debug override
+    /// itself. A change away from it is the user's again.
+    nonisolated static func persistsMapMode(_ mode: MapMode, debugOverride: MapMode?) -> Bool {
+        mode != debugOverride
+    }
     // Observed only so the camera markers redraw the moment a switch changes; the filter itself
     // reads them through `Preferences.alerts(for:)`.
     @AppStorage(Preferences.speedCameraAlertsKey) private var observedSpeedCameraAlerts = true
@@ -502,6 +512,7 @@ struct MapScreen: View {
             // `-WaypointDebugMapMode transit` opens in that map mode, for screenshots.
             if let raw = UserDefaults.standard.string(forKey: "WaypointDebugMapMode"),
                let mode = MapMode(rawValue: raw) {
+                debugMapModeOverride = mode
                 mapMode = mode
             }
             // `-WaypointDebugMapLook night` pins the map light, for screenshots.
@@ -514,6 +525,7 @@ struct MapScreen: View {
                let mode = MapMode(rawValue: raw) {
                 Task {
                     try? await Task.sleep(for: .seconds(8))
+                    debugMapModeOverride = mode
                     mapMode = mode
                 }
             }
@@ -999,7 +1011,12 @@ struct MapScreen: View {
             transit.cameraChanged(center: center, distance: distance, enabled: enabled)
         }
         .onChange(of: mapMode) { _, mode in
-            if storedMapMode != mode.rawValue { storedMapMode = mode.rawValue }
+            // A screenshot run's debug mode is for that launch only: saved, it became the mode
+            // every later launch opened in (a fresh-looking install opening in Transit).
+            if MapScreen.persistsMapMode(mode, debugOverride: debugMapModeOverride) {
+                debugMapModeOverride = nil
+                if storedMapMode != mode.rawValue { storedMapMode = mode.rawValue }
+            }
             isImageryUnavailable = false
         }
         // Map Type picked in Settings.
@@ -1638,7 +1655,16 @@ struct MapScreen: View {
                 Haptics.tap()
                 isCameraUserControlled = true
                 trackingMode = .off
-                flyCamera(to: coordinate, distance: 650)
+                // In past where the label fades (`IndoorLookInsideLayer.zoomRange`), so the plan
+                // is drawn: from 650 m a tap near that zoom already showed the same view and
+                // looked like it did nothing. Its floors open as soon as their button shows.
+                floorListOpenRequested = true
+                flyCamera(to: coordinate, distance: 350)
+                // Not left standing for a venue visited later.
+                Task {
+                    try? await Task.sleep(for: .seconds(10))
+                    floorListOpenRequested = false
+                }
             }
         }
         if let streetLayer {
@@ -3157,19 +3183,26 @@ struct MapScreen: View {
                             // The floors of the plan that's drawn: ours when it draws (a terminal
                             // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
                             if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel) { isFloorListOpen = $0 }
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
                             } else if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel) { isFloorListOpen = $0 }
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
                             }
-                            ClearMapButton {
-                                toggle3D()
-                            } label: {
-                                Text(is3D ? "2D" : "3D")
-                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                            // Out of the way while the floor list is open: on a short map (a card
+                            // up) the column outgrew the space and pushed the weather chip up
+                            // over the status bar. The list is the one thing in use then.
+                            if !isFloorListOpen {
+                                ClearMapButton {
+                                    toggle3D()
+                                } label: {
+                                    Text(is3D ? "2D" : "3D")
+                                        .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                                }
+                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                             }
-                            LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                         }
                     }
                     .padding(.bottom, Self.creditsClearance)
@@ -3232,19 +3265,26 @@ struct MapScreen: View {
                             // The floors of the plan that's drawn: ours when it draws (a terminal
                             // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
                             if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel) { isFloorListOpen = $0 }
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
                             } else if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel) { isFloorListOpen = $0 }
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
                             }
-                            ClearMapButton {
-                                toggle3D()
-                            } label: {
-                                Text(is3D ? "2D" : "3D")
-                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                            // Out of the way while the floor list is open: on a short map (a card
+                            // up) the column outgrew the space and pushed the weather chip up
+                            // over the status bar. The list is the one thing in use then.
+                            if !isFloorListOpen {
+                                ClearMapButton {
+                                    toggle3D()
+                                } label: {
+                                    Text(is3D ? "2D" : "3D")
+                                        .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                                }
+                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                             }
-                            LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                         }
                     }
                     // Same clearance as the home screen: the Mapbox wordmark and scale bar ride
