@@ -5,15 +5,12 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
-- Place card photos: only Google's final no (400, 404, a photo that can't be read) is remembered; a server error, a key problem or a timeout rests the photo for two minutes, even if its card reopens. A failing image download keeps the address Google gave and tries again a few times without asking Google. A request that never left the phone gives its budget back.
 - Mapbox map taps: inside a floor plan a tap opens the store under it or nothing; the venue's card opens from its outline outside the plan. A building's address card shows the full address, saved favourites of one reopen as one, and a building tap no longer replaces an open card or opens during a route. Places, landmark icons and buildings near a mall or station win the tap over the venue's area, which opens the venue only with no card up; a tap on the venue's own building opens the venue. A floor plan takes taps from where the venue's own target hands over to it, and a room with no place lets a place label over it take the tap, and a building or venue tap no longer replaces search results on the map. A tap on a building no longer cancels its own address lookup, and a tap on a new floor's shop during a floor change opens it.
-- Google lookups: a lookup that found no place is remembered across relaunches for a day; a server error doesn't use up a photo's tries; a single key refusal no longer pauses all of Places (it takes two within five minutes, and a card doesn't retry one); a cached match that no longer passes the matching rules is dropped.
+- Google lookups: a lookup that found no place is remembered across relaunches for a day; a single key refusal no longer pauses all of Places (it takes two within five minutes, and a card doesn't retry one); a cached match that no longer passes the matching rules is dropped.
 - Google place matching: common words (Square, Park, Bank, Hotel…) no longer make two places the same, and a nameless or unplaced Google result needs its name to agree.
-- Place card photos: a photo is bought from Google at most once per try. A dropped image download is fetched again without asking Google, a refused photo isn't asked for again this session, and nothing is spent while offline.
 - Mapbox map taps: a building's card is its address, from Apple, with no Google lookup; a building with no address opens nothing. Look Inside and store dots win over the venue's outline, which opens the venue's card only when no card is up and leaves the camera where it is. Places and landmark icons get a little slack around them, and building taps are off on a trip.
 - Google place matching: a place right next to the one tapped must also share its name or a word of it.
 - Mapbox map: tapping a landmark icon, a building or a mall or station's outline opens its place card, as on Apple Maps. A building's card is its address.
-- Place card photos: a photo cut short by scrolling or closing the card no longer shows as failed, a photo that failed for want of a connection loads again when the phone is back online, and a photo that can't load shows a photo icon instead of looking like it's still loading.
 - Indoor maps: checked 31 more airports, stations, malls, stadiums and hospitals in the Northeast, Florida and Atlanta for floor plans. None has enough mapped on its floors in open data yet, so none were added; the list is kept in the fetch script.
 - Indoor maps: Denver gate C31 and O'Hare gate L28 now show on the same floor as the gates and shops around them (OpenStreetMap had them one floor off). A new floor check went through every bundled venue; the other gates and stores it flagged were left alone because nothing showed they were wrong.
 - Indoor maps: venue floor plans now come from Kova's own CDN (Cloudflare R2, all 1,249 cells, 43 MB) and are saved on the phone after the first load. The app carries only New York (JFK, LaGuardia, Newark, the Manhattan stations and malls) and Orlando's airport for offline use, so it is about 41 MB smaller. Cells known to be empty are a short list in the app, so they are never looked up again. Older builds keep reading the existing copy.
@@ -34,6 +31,21 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - CarPlay: lane guidance is also sent to the car as lane data, so cars that support it can show lanes on the instrument cluster and head-up display. The CarPlay screen still shows the lane row.
 - Lanes: the lookup tries three Overpass servers with an app name instead of one anonymous server, so a busy or blocking server no longer hides lanes.
 - Release builds no longer include the debug-only demo drive.
+
+## [1.0.0] build 84 - 2026-11-30
+- Directions: a new Ride tab opens Uber or Lyft with your destination filled in (Lyft within the US, Canada and Puerto Rico).
+- Indoor maps: floor plans for venues across the country now download when you first look and are saved on the phone, and a venue opens whole with the areas around it. Denver gate C31 and O'Hare gate L28 are now on the right floor.
+- iPhone Duo, open: place and directions cards, map buttons and the Mapbox credits stay clear of each other, the clock and the keyboard; routes stay framed beside the docked card through folds and rotation; You, Discover and Settings keep a readable column in landscape.
+- Directions: pulling the card down shows the whole route again, and lifting it back keeps the route clear of the card.
+- Photos appear on search, Discover and guide results without a tap. Place card photos still load as you swipe to them, to keep costs down.
+- Explore map: store names fill in as soon as they arrive.
+- Speed cameras: about 1,200 official cameras from Washington DC, Arlington VA, Baltimore, Lakeland, Osceola County FL and Chicago join OpenStreetMap's.
+- GPS: steadier position and speed through tunnels, traffic jams and patchy signal, and fewer false reroutes near forks.
+- Lanes: lane guidance is found more often and sooner, also shows on CarPlay cars' instrument cluster and head-up display, and is cleared on arrival.
+- Settings: camera and toll alerts get their own Lock Screen notification instead of replacing the next turn; turning on background alerts asks for permission; Traffic off also removes traffic colors from the route; one voice mute per trip, shared by the phone and CarPlay.
+- Trip time shows hours and minutes ("1:20") once a trip is over an hour, everywhere it appears.
+- Speed sign, cameras and lanes follow the trip's own travel mode, so a drive started on CarPlay is always treated as a drive.
+- Transit: the Mapbox credits no longer overlap the transit card in landscape.
 
 ## [1.0.0] build 83 - 2026-11-25
 - CarPlay: fixed a crash when typing an address on the car keyboard; search waits for a pause in typing and the Search key previews the top result.

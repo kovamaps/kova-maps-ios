@@ -64,6 +64,46 @@ final class IndoorViewModel {
 
     init(service: IndoorMapService = IndoorMapService()) {
         self.service = service
+        // Each cell is drawn as it lands (a neighbour from R2 while the camera's own cell is still
+        // stalled on Overpass), not when the whole batch is done.
+        Task { [weak self] in
+            await service.onChange { [weak self] in
+                Task { @MainActor [weak self] in self?.cellsChanged() }
+            }
+            // R2's refreshed list answers a cell around the camera differently: load it again.
+            await service.onRetry { [weak self] cells in
+                Task { @MainActor [weak self] in self?.retry(cells) }
+            }
+        }
+    }
+
+    private func retry(_ cells: Set<IndoorMapService.Cell>) {
+        guard let cell = lastCell, let center = latestCenter,
+              !cells.isDisjoint(with: [cell] + IndoorMapService.neighbours(of: cell)) else { return }
+        loadTask?.cancel()
+        loadTask = nil
+        cameraChanged(center: center, distance: cameraDistance)
+    }
+
+    @ObservationIgnored private var redrawScheduled = false
+    /// A same-cell settle's check for a copy gone stale; cancelled when the camera moves on.
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+
+    /// Coalesced: a burst of arrivals is one redraw, of the cells around the camera at that point,
+    /// dropped if the camera moves to another cell (or zooms out) while it is worked out.
+    private func cellsChanged() {
+        guard !redrawScheduled else { return }
+        redrawScheduled = true
+        Task { [weak self, service] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard let self else { return }
+            self.redrawScheduled = false
+            guard let cell = self.lastCell else { return }
+            let generation = self.loadGeneration
+            let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
+            guard generation == self.loadGeneration, cell == self.lastCell, let center = self.latestCenter else { return }
+            self.apply(hood, around: center, distance: self.cameraDistance)
+        }
     }
     private var loadTask: Task<Void, Never>?
     private var lastCell: IndoorMapService.Cell?
@@ -502,6 +542,7 @@ final class IndoorViewModel {
             loadGeneration += 1
             loadTask?.cancel()
             loadTask = nil
+            refreshTask?.cancel()
             lastCell = nil
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
@@ -519,12 +560,17 @@ final class IndoorViewModel {
             loadGeneration += 1
             let generation = loadGeneration
             loadTask?.cancel()
+            refreshTask?.cancel()
             loadTask = Task { [service] in
                 let neighbours = IndoorMapService.neighbours(of: cell)
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
                 // shows straight away, while the network or the airport's surroundings load.
                 await service.loadStoredOnly(cell)
                 for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
+                // Off the bundled core, a venue's other cells come from the CDN (Overpass is asked
+                // for the camera's cell only), a few at a time, alongside the camera's own cell; each
+                // is drawn as it lands (`cellsChanged`).
+                async let cdnNeighbours: Void = service.loadNeighboursFromCDN(neighbours)
                 // Draws whatever is on hand for the cell and its neighbours: over an airport road
                 // whose own cell has nothing (or failed), the bundled terminal next door still shows;
                 // and over open water nothing is on hand, which clears the terminal just left (the
@@ -558,15 +604,29 @@ final class IndoorViewModel {
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 if !loaded { self.loadTask = nil }
                 await show()
+                await cdnNeighbours
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
+                await show()
             }
         } else {
             let generation = loadGeneration
-            Task { [service] in
+            refreshTask?.cancel()
+            refreshTask = Task { [service] in
                 // The same cells as last time: the service hands back the neighbourhood it already
                 // worked out, and only the venue under the camera is picked again.
                 let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
                 guard generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
                 self.apply(hood, around: currentCenter, distance: self.cameraDistance)
+                // Settled in the same cell: a copy that has gone stale, or a recheck that has come
+                // due, is fetched now, for the cell and its neighbours alike (a neighbour can go
+                // stale while the centre is current). `load` joins one already running, so this
+                // never doubles up; a cell that just failed answers at once until its back-off
+                // ends, so a drag (a camera every 0.3 s) asks nothing new meanwhile.
+                if await !service.hasLoaded(cell, includesLandside: landside) {
+                    _ = await service.load(cell, includesLandside: landside)
+                }
+                guard !Task.isCancelled else { return }
+                await service.loadNeighboursFromCDN(IndoorMapService.neighbours(of: cell))
             }
         }
     }

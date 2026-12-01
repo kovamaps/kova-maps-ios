@@ -7,7 +7,7 @@ import Foundation
 /// Apple's indoor maps come from venue owners through its own programme and aren't available to
 /// other apps, so this is built from the open data instead. Coverage is whatever volunteers have
 /// mapped: rich at Grand Central and JFK, thin at LaGuardia.
-struct IndoorFeature: Identifiable {
+struct IndoorFeature: Identifiable, Sendable {
     enum Kind: Equatable {
         case room, corridor, area, shop, amenity, gate, stairs, wall
         /// The terminal or station building itself, drawn under every floor as the venue's base.
@@ -236,6 +236,30 @@ struct OverpassIndoorResponse: Decodable {
         let lat: Double?
         let lon: Double?
         let members: [Member]?
+
+        private enum CodingKeys: String, CodingKey { case type, id, tags, geometry, lat, lon, members }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            type = try c.decode(String.self, forKey: .type)
+            id = try c.decode(Int64.self, forKey: .id)
+            var tags = try c.decodeIfPresent([String: String].self, forKey: .tags)
+            // Live Overpass answers (and cells built before the fix) get the same corrections
+            // the build script applies to the cells it writes.
+            if tags?["level"] != nil, let fixed = Self.levelFixes["\(type)/\(id)"] { tags?["level"] = fixed }
+            self.tags = tags
+            geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
+            lat = try c.decodeIfPresent(Double.self, forKey: .lat)
+            lon = try c.decodeIfPresent(Double.self, forKey: .lon)
+            members = try c.decodeIfPresent([Member].self, forKey: .members)
+        }
+
+        /// Floors OpenStreetMap states wrongly: "type/id" → the right `level`. Keep in step with
+        /// `LEVEL_FIXES` in Scripts/fetch_indoor_venues.py (`AirportIndoorTests` checks).
+        static let levelFixes: [String: String] = [
+            "node/2412802669": "1",   // DEN gate C31
+            "node/13522893199": "1",  // ORD gate L28
+        ]
     }
     let elements: [Element]
     /// True in cells built with the airport (landside) query, written by the bundle script.

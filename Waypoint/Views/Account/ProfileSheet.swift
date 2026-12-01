@@ -42,6 +42,8 @@ struct ProfileSheet: View {
                 }
             }
         }
+        // Settings and every page pushed from it keep a readable column on a wide window.
+        .readableListWidth()
         .presentationDetents([.medium, .large])
     }
 

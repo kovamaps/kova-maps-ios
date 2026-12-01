@@ -99,15 +99,25 @@ private struct ClearsReservedRegions: ViewModifier {
                         // Query UIKit's reserved regions outside SwiftUI's layout pass. During a
                         // rail transition the query can ask SwiftUI for the frame being laid out,
                         // and doing that in an onChange value re-enters layout.
-                        .task(id: isEnabled) {
+                        // Started afresh when the width changes (a fold or rotation), so a new
+                        // layout is read at the fast rate straight away. Not on the height: a
+                        // card growing as it loads restarted the loop and its debounce each time.
+                        .task(id: [isEnabled ? 1 : 0, proxy.size.width]) {
                             guard isEnabled else {
                                 trailingInset = 0
                                 return
                             }
                             var smallerReadings = 0
+                            var emptyReadings = 0
                             await Task.yield()
                             while !Task.isCancelled {
+                                // Every iPhone but the Duo has no reserved regions over this
+                                // view: after a few readings in a row find none, ask every two
+                                // seconds instead of every second. Not never: the Duo's rail can
+                                // come back over the view without the window changing size.
+                                // (Any region over the view gives an inset of at least 8.)
                                 let inset = Self.inset(in: proxy, applied: trailingInset)
+                                if inset > 0 { emptyReadings = 0 } else { emptyReadings += 1 }
                                 if inset > trailingInset + 0.5 {
                                     smallerReadings = 0
                                     trailingInset = inset
@@ -117,7 +127,7 @@ private struct ClearsReservedRegions: ViewModifier {
                                 } else {
                                     smallerReadings = 0
                                 }
-                                try? await Task.sleep(for: .seconds(1))
+                                try? await Task.sleep(for: .seconds(emptyReadings >= 3 && trailingInset == 0 ? 2 : 1))
                             }
                         }
                 }
@@ -233,5 +243,41 @@ enum DuoStatusBar {
         guard !installed else { return }
         installed = true
         replaceGetter(on: UIViewController.self)
+    }
+}
+
+extension View {
+    /// Keeps lists and forms at a readable line length on a wide window (iPhone Duo open, in
+    /// landscape), the way Settings on iPad centres its column. Ordinary iPhones are left alone.
+    /// Put it on the `NavigationStack`: the margin reaches every list pushed inside it.
+    func readableListWidth() -> some View {
+        modifier(ReadableListWidth())
+    }
+}
+
+/// Widest a list's rows run before the rest of the window becomes margin.
+let readableListMaxWidth: CGFloat = 640
+
+/// The side margin that centres a `readableListMaxWidth` column in a window of `size`, or nil
+/// when the window should keep the system's own margins.
+func readableListMargin(for size: CGSize) -> CGFloat? {
+    // Only the unfolded Duo on its side (951x669, about 1.4:1) is wide *and* nearly square.
+    // An ordinary iPhone in landscape (Pro Max 956x440, about 2.2:1) is as wide but short,
+    // and keeps the system margins as every iPhone app does. 700pt leaves the open Duo in
+    // portrait (669pt) on the system margins too.
+    guard size.width > 700, size.height > 0, size.width / size.height < 1.7 else { return nil }
+    return ((size.width - readableListMaxWidth) / 2).rounded()
+}
+
+private struct ReadableListWidth: ViewModifier {
+    @State private var size: CGSize = .zero
+
+    func body(content: Content) -> some View {
+        // One modifier whatever the size, so crossing the cutoff (a rotation) keeps the
+        // list's identity, scroll position and state. Safe-area padding of 0 changes nothing,
+        // and the list keeps its own row margins inside the column.
+        content
+            .safeAreaPadding(.horizontal, readableListMargin(for: size) ?? 0)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
     }
 }
