@@ -14,6 +14,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Photos appear on search, Discover and guide results without a tap. Place card photos still load as you swipe to them, to keep costs down.
 - Explore map: store names fill in as soon as they arrive.
 - Map: tap a landmark icon, a building, or a mall or station's outline to open its card, as in Apple Maps; inside a floor plan a tap opens the store under it.
+- Speed cameras and tolls show as signs on the map instead of a banner; the speed-limit sign turns red if you're over a camera's limit.
 - Speed cameras: about 1,200 official cameras from Washington DC, Arlington VA, Baltimore, Lakeland, Osceola County FL and Chicago join OpenStreetMap's.
 - GPS: steadier position and speed through tunnels, traffic jams and patchy signal, and fewer false reroutes near forks.
 - Lanes: lane guidance is found more often and sooner, also shows on CarPlay cars' instrument cluster and head-up display, and is cleared on arrival.
