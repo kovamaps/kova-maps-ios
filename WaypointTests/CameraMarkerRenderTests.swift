@@ -119,10 +119,15 @@ final class CameraDirectionTests: XCTestCase {
         }
         let northbound = SpeedCamera(id: UUID(), coordinate: RadarGeometry.destination(from: pole, bearingDegrees: 200, distanceMeters: 20),
                                      headingDegrees: 180, beamAngle: 40, rangeMeters: 100, type: .fixedRadar, maxSpeedKph: 40)
-        // The pair: northbound, only the northbound camera (whose cone is behind now) counts.
-        XCTAssertNotEqual(SpeedCameraAlertEvaluator.evaluate(location: fix(course: 0), cameras: [southbound, northbound])?.camera.id,
-                          southbound.id)
+        // The pair: northbound, past the northbound camera (its cone behind), nothing warns.
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: fix(course: 0), cameras: [southbound, northbound]))
         XCTAssertEqual(SpeedCameraAlertEvaluator.evaluate(location: fix(course: 180), cameras: [southbound, northbound])?.camera.id,
+                       southbound.id)
+        // Cameras on crossing approaches of one junction are not a pair: the one whose cone the
+        // car is in keeps warning though the other, beside it, faces the car's way.
+        let westbound = SpeedCamera(id: UUID(), coordinate: RadarGeometry.destination(from: pole, bearingDegrees: 90, distanceMeters: 20),
+                                    headingDegrees: 90, beamAngle: 40, rangeMeters: 100, type: .fixedRadar, maxSpeedKph: 40)
+        XCTAssertEqual(SpeedCameraAlertEvaluator.evaluate(location: fix(course: 0), cameras: [southbound, westbound])?.camera.id,
                        southbound.id)
         // A lone camera keeps warning either way: OSM maps `direction` both ways, and a
         // rear-facing camera watches traffic driving away from it.

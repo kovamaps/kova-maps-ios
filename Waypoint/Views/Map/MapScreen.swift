@@ -1749,7 +1749,8 @@ struct MapScreen: View {
         if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
             // The camera being warned about (`CameraAlertCenter.shown`) is the indicator: drawn
             // larger, with the distance to it, and never dropped for a street label. `shown`
-            // changes when the drawn distance does (every 50 ft), not every fix or frame.
+            // changes with the warning only; the countdown (`shownDistance`) is read by that
+            // one marker, so this content isn't rebuilt as it ticks.
             let ahead = cameraAlerts.shown
             ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
                 let warning = ahead?.cameraID == camera.id ? ahead : nil

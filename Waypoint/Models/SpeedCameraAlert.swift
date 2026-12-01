@@ -94,20 +94,22 @@ enum SpeedCameraAlertEvaluator {
 
         var best: SpeedCameraAlert?
         for camera in cameras where camera.type.alertsDriver && alerting(camera.type) {
-            // A pair of cameras, one per direction (14th St NW's northbound and southbound,
-            // 20 m apart): only the one watching this direction warns. Past the northbound
-            // camera the car sat in the southbound one's cone, behind it, and was told it was in
-            // its zone. A lone camera is left alone: OSM's `direction` is mapped both ways, and
-            // a rear-facing camera watches traffic driving away from it.
-            if let course, !watches(camera, course: course),
-               cameras.contains(where: { other in
-                   other.id != camera.id && other.type == camera.type && !other.isOmnidirectional
-                       && watches(other, course: course)
-                       && RadarGeometry.distance(from: other.coordinate, to: camera.coordinate) <= pairMetres
-               }) { continue }
             let toPole = RadarGeometry.distance(from: position, to: camera.coordinate)
             // Nothing past the lookahead plus the cone's own reach can be entered in time.
             guard toPole <= lookahead + camera.rangeMeters else { continue }
+            // A pair of cameras, one per direction (14th St NW's northbound and southbound,
+            // 20 m apart, pointing opposite ways): only the one watching this direction warns.
+            // Past the northbound camera the car sat in the southbound one's cone, behind it,
+            // and was told it was in its zone. A lone camera is left alone (OSM's `direction` is
+            // mapped both ways, and a rear-facing camera watches traffic driving away from it),
+            // and so are cameras on a junction's other approaches, which don't point opposite.
+            if let course, !watches(camera, course: course),
+               cameras.contains(where: { other in
+                   other.id != camera.id && other.type == camera.type && !other.isOmnidirectional
+                       && abs(RadarGeometry.angularDifference(from: other.headingDegrees, to: camera.headingDegrees)) >= 135
+                       && watches(other, course: course)
+                       && RadarGeometry.distance(from: other.coordinate, to: camera.coordinate) <= pairMetres
+               }) { continue }
 
             let candidate: SpeedCameraAlert?
             if RadarGeometry.isInside(position, coverageOf: camera) {
