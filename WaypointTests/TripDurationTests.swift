@@ -63,4 +63,24 @@ final class TripDurationTests: XCTestCase {
         XCTAssertEqual(navigation.formattedRemainingDuration.value, "1:20")
         XCTAssertEqual(navigation.formattedRemainingDuration.label, "hr")
     }
+
+    /// Planned routes read like the trip bar: the directions card, map bubbles, share text and
+    /// CarPlay's route choice all use `RouteOption`'s durations, rounded the same way.
+    func testRouteDurationsMatchTheTripBar() {
+        func route(_ seconds: TimeInterval) -> RouteOption {
+            RouteOption(coordinates: [], travelTime: seconds, distanceMeters: 0, summary: "", transitSteps: [])
+        }
+        XCTAssertEqual(route(0).shortDuration, "1 min")
+        XCTAssertEqual(route(45 * 60).shortDuration, "45 min")
+        XCTAssertEqual(route(59 * 60 + 40).shortDuration, "1:00 hr")
+        XCTAssertEqual(route(59 * 60 + 40).formattedDuration, "1:00 hr")
+        XCTAssertEqual(route(80 * 60).shortDuration, "1:20 hr")
+        XCTAssertEqual(route(125 * 60).formattedDuration, "2:05 hrs")
+        XCTAssertEqual(route(80 * 60).spokenDuration, "1 hour 20 minutes")
+        for seconds in [30.0, 600, 3_570, 3_600, 4_830, 9_000] {
+            let option = route(seconds)
+            XCTAssertEqual(option.shortDuration, TripDuration.text(minutes: TripDuration.minutes(seconds: seconds)))
+            XCTAssertEqual(option.formattedDuration, option.shortDuration)
+        }
+    }
 }

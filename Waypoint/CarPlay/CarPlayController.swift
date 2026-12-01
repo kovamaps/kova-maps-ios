@@ -578,7 +578,8 @@ final class CarPlayController: NSObject {
     private func follow(_ location: CLLocation) {
         let live = navigation.route.map {
             MapboxLiveRoute(routeID: $0.id, coordinates: $0.coordinates,
-                            spans: RemoteFlags.allows(.trafficColoring)
+                            // Traffic off in Settings → Map, or switched off from Kova Tower: plain.
+                            spans: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring)
                                 ? $0.congestionSpans.map { .init(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
                                 : [])
         }

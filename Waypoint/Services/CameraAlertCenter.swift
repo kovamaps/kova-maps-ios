@@ -57,7 +57,11 @@ final class CameraAlertCenter {
     @ObservationIgnored nonisolated(unsafe) private var flagObserver: NSObjectProtocol?
 
     private func dropTollsIfSwitchedOff() {
-        if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) { self.current = nil }
+        if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) {
+            self.current = nil
+            // Its Lock Screen notification goes with it.
+            endNotification()
+        }
     }
 
     /// Speaks (and, backgrounded, posts) a warning, noting the notification it posted.
@@ -155,6 +159,7 @@ final class CameraAlertCenter {
     /// Takes the banner down without forgetting what was said.
     func hideCurrent() {
         if current != nil { current = nil }
+        endNotification()
     }
 
     /// End of a trip.

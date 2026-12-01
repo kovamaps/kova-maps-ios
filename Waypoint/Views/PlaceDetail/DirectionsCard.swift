@@ -898,7 +898,7 @@ struct DirectionsCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityLabel("\(option.shortDuration), \(viewModel.mode == .transit ? MapboxJourneyTimeline.arrival(for: option) : option.formattedETA)")
+        .accessibilityLabel("\(option.spokenDuration), \(viewModel.mode == .transit ? MapboxJourneyTimeline.arrival(for: option) : option.formattedETA)")
     }
 
     private func alternateRow(_ option: RouteOption) -> some View {

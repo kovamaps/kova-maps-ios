@@ -114,7 +114,6 @@ enum GoogleCallGate {
         allows(environment: environment, config: RemoteConfig.GoogleSpend(), usedToday: 0)
     }
 
-
     /// Pure decision, for tests.
     static func allows(environment: Environment, config: RemoteConfig.GoogleSpend,
                        bucket: Bucket = .data, usedToday: Int) -> Bool {
