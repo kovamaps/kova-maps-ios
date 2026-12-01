@@ -93,6 +93,8 @@ struct GooglePlacesService {
         // kept, it would send every later open (once a miss expires) back to Google.
         if let cached = await DetailsCache.place(forKey: key) {
             if Self.resolved(cached, matches: name, near: coordinate) { return cached }
+            // Offline it's the only copy there is, and nothing could replace it: kept, not trusted.
+            if NetworkMonitor.isOffline { throw GooglePlacesError.noMatch }
             // Its by-id copy too: the fresh lookup's Details would otherwise be served the same
             // stale record, fail again, and be remembered as a miss for a day.
             await DetailsCache.remove(forKey: key, id: cached.id)
@@ -121,6 +123,8 @@ struct GooglePlacesService {
         if let placeID = await Self.matchedIDs.value(forKey: key) {
             return try await finish(placeID: placeID, name: name, coordinate: coordinate, key: key)
         }
+        // Every card that asked has already closed: nothing to buy a Text Search for.
+        guard await Self.lookups.callers(key) > 0 else { throw CancellationError() }
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
@@ -163,6 +167,8 @@ struct GooglePlacesService {
     private func finish(placeID: String, name: String, coordinate: CLLocationCoordinate2D, key: String) async throws -> DetailedPlace {
         let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
+            // Not the place: the kept id would only buy the same answer again.
+            await Self.matchedIDs.remove(forKey: key)
             Self.rememberNoMatch(key)
             await PlaceIDStore.shared.remember(nil, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
             throw GooglePlacesError.noMatch
