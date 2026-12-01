@@ -1,5 +1,4 @@
 import CoreLocation
-import SwiftUI
 
 /// The camera the driver needs to know about right now, and how urgently.
 struct SpeedCameraAlert: Equatable, Sendable {
@@ -10,13 +9,6 @@ struct SpeedCameraAlert: Equatable, Sendable {
         case inZone
 
         static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-
-        var tint: Color {
-            switch self {
-            case .approaching: .orange
-            case .inZone: .red
-            }
-        }
     }
 
     let camera: SpeedCamera
@@ -48,6 +40,27 @@ struct SpeedCameraAlert: Equatable, Sendable {
             return formatted.dropLast(short.count) + long
         }
         return formatted
+    }
+}
+
+/// The warning as the map draws it: which camera, the distance as written ("0.2 mi"), and
+/// whether the car is over its limit. Changes only when what is drawn changes — the distance
+/// ticks every 50 ft rather than every fix — so the camera markers are not rebuilt each second.
+struct ShownCameraWarning: Equatable, Sendable {
+    let cameraID: UUID
+    let level: SpeedCameraAlert.Level
+    let isOverLimit: Bool
+    /// Nil once the car is inside the coverage.
+    let distanceText: String?
+    /// The camera's limit in the driver's units, when known.
+    let limit: Int?
+
+    init(_ alert: SpeedCameraAlert, usesMiles: Bool) {
+        cameraID = alert.camera.id
+        level = alert.level
+        isOverLimit = alert.isOverLimit
+        distanceText = alert.formattedDistance(usesMiles: usesMiles)
+        limit = alert.camera.type == .redLight ? nil : alert.camera.limit(usesMiles: usesMiles)
     }
 }
 
@@ -83,6 +96,10 @@ enum SpeedCameraAlertEvaluator {
 
         var best: SpeedCameraAlert?
         for camera in cameras where camera.type.alertsDriver && alerting(camera.type) {
+            // A camera that points a known way watches the traffic driving at it. Past the
+            // northbound camera on 14th St NW, the car sat in the southbound one's cone across
+            // the road — behind it, driving away — and was told it was in its zone.
+            if let course, !watches(camera, course: course) { continue }
             let toPole = RadarGeometry.distance(from: position, to: camera.coordinate)
             // Nothing past the lookahead plus the cone's own reach can be entered in time.
             guard toPole <= lookahead + camera.rangeMeters else { continue }
@@ -107,6 +124,15 @@ enum SpeedCameraAlertEvaluator {
             }
         }
         return best
+    }
+
+    /// Whether a car on `course` is driving into the camera's view rather than away from it:
+    /// within 90° of the way the watched traffic goes (opposite the way the camera points).
+    /// Every camera watches every way when its direction isn't known.
+    static func watches(_ camera: SpeedCamera, course: Double) -> Bool {
+        if camera.isOmnidirectional { return true }
+        let watchedTraffic = RadarGeometry.normalizedBearing(camera.headingDegrees + 180)
+        return abs(RadarGeometry.angularDifference(from: course, to: watchedTraffic)) <= 90
     }
 
     /// Metres along `course` at which the car first crosses into the camera's coverage, or nil

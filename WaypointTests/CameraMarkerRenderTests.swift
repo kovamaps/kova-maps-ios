@@ -25,15 +25,16 @@ final class CameraMarkerRenderTests: XCTestCase {
             // The camera being warned about: approaching, over the limit, and inside it.
             HStack(alignment: .top, spacing: 18) {
                 let speed = camera(.fixedRadar), red = camera(.redLight), toll = camera(.tollGantry)
-                CameraMarker(camera: speed, warning: SpeedCameraAlert(camera: speed, level: .approaching, distanceMeters: 320, isOverLimit: false))
-                CameraMarker(camera: speed, warning: SpeedCameraAlert(camera: speed, level: .approaching, distanceMeters: 120, isOverLimit: true))
-                CameraMarker(camera: red, warning: SpeedCameraAlert(camera: red, level: .approaching, distanceMeters: 2_000, isOverLimit: false))
-                CameraMarker(camera: speed, warning: SpeedCameraAlert(camera: speed, level: .inZone, distanceMeters: 0, isOverLimit: false))
-                CameraMarker(camera: toll, warning: SpeedCameraAlert(camera: toll, level: .approaching, distanceMeters: 600, isOverLimit: false))
+                CameraMarker(camera: speed, warning: ShownCameraWarning(SpeedCameraAlert(camera: speed, level: .approaching, distanceMeters: 320, isOverLimit: false), usesMiles: true))
+                CameraMarker(camera: speed, warning: ShownCameraWarning(SpeedCameraAlert(camera: speed, level: .approaching, distanceMeters: 120, isOverLimit: true), usesMiles: true))
+                CameraMarker(camera: red, warning: ShownCameraWarning(SpeedCameraAlert(camera: red, level: .approaching, distanceMeters: 2_000, isOverLimit: false), usesMiles: true))
+                CameraMarker(camera: speed, warning: ShownCameraWarning(SpeedCameraAlert(camera: speed, level: .inZone, distanceMeters: 0, isOverLimit: false), usesMiles: true))
+                CameraMarker(camera: toll, warning: ShownCameraWarning(SpeedCameraAlert(camera: toll, level: .approaching, distanceMeters: 600, isOverLimit: false), usesMiles: true))
                 SpeedLimitSign(speedLimit: 25, unitLabel: "mph", isCameraWarning: true).fixedSize()
             }
         }
         .padding(20)
+        .padding(.bottom, 24)
         .background(Color(white: 0.2))
         let renderer = ImageRenderer(content: row)
         renderer.scale = 3
@@ -75,15 +76,52 @@ final class CameraWarningWordingTests: XCTestCase {
         XCTAssertNil(SpeedCameraAlert(camera: camera, level: .inZone, distanceMeters: 0, isOverLimit: false).formattedDistance(usesMiles: true))
     }
 
+    /// The map's copy of the warning changes when what it draws does, not with every metre.
+    func testShownWarningTicksWithTheDrawnDistance() {
+        let camera = SpeedCamera(id: UUID(), coordinate: here, headingDegrees: 0, beamAngle: 360, rangeMeters: 100,
+                                 type: .fixedRadar, maxSpeedKph: 40)
+        func shown(_ metres: Double) -> ShownCameraWarning {
+            ShownCameraWarning(SpeedCameraAlert(camera: camera, level: .approaching, distanceMeters: metres, isOverLimit: false), usesMiles: true)
+        }
+        XCTAssertEqual(shown(100), shown(102))
+        XCTAssertNotEqual(shown(100), shown(130))
+        XCTAssertEqual(shown(100).limit, 25)
+        let red = SpeedCamera(id: UUID(), coordinate: here, headingDegrees: 0, beamAngle: 360, rangeMeters: 60,
+                              type: .redLight, maxSpeedKph: 40)
+        XCTAssertNil(ShownCameraWarning(SpeedCameraAlert(camera: red, level: .approaching, distanceMeters: 50, isOverLimit: false),
+                                        usesMiles: true).limit)
+    }
+
     func testMarkerReadsOutTheWarning() {
         let camera = SpeedCamera(id: UUID(), coordinate: here, headingDegrees: 0, beamAngle: 360, rangeMeters: 100,
                                  type: .fixedRadar, maxSpeedKph: 40)
         let alert = SpeedCameraAlert(camera: camera, level: .approaching, distanceMeters: 322, isOverLimit: false)
-        XCTAssertEqual(CameraMarker(camera: camera, warning: alert).accessibilityText, "Speed camera in 0.2 miles, limit 25")
+        XCTAssertEqual(CameraMarker(camera: camera, warning: ShownCameraWarning(alert, usesMiles: true)).accessibilityText, "Speed camera in 0.2 miles, limit 25")
         let over = SpeedCameraAlert(camera: camera, level: .approaching, distanceMeters: 322, isOverLimit: true)
-        XCTAssertEqual(CameraMarker(camera: camera, warning: over).accessibilityText,
+        XCTAssertEqual(CameraMarker(camera: camera, warning: ShownCameraWarning(over, usesMiles: true)).accessibilityText,
                        "Speed camera in 0.2 miles, limit 25, you're over the limit")
-        XCTAssertEqual(CameraMarker(camera: camera).accessibilityText, "Speed camera, 25 mph")
+        XCTAssertEqual(CameraMarker(camera: camera).accessibilityText, "Speed camera, limit 25 mph")
+    }
+}
+
+final class CameraDirectionTests: XCTestCase {
+    /// 14th St NW: driving north past the northbound camera puts the car in the southbound
+    /// camera's cone (it points north, at southbound traffic). That one is behind, not a warning;
+    /// a southbound car is warned of it.
+    func testCameraBehindWatchingTheOtherWayDoesNotWarn() {
+        let pole = CLLocationCoordinate2D(latitude: 38.91488, longitude: -77.03205)
+        let southbound = SpeedCamera(id: UUID(), coordinate: pole, headingDegrees: 0, beamAngle: 40,
+                                     rangeMeters: 100, type: .fixedRadar, maxSpeedKph: 40)
+        let inCone = RadarGeometry.destination(from: pole, bearingDegrees: 0, distanceMeters: 50)
+        func fix(course: Double) -> CLLocation {
+            CLLocation(coordinate: inCone, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                       course: course, speed: 12, timestamp: Date())
+        }
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: fix(course: 0), cameras: [southbound]))
+        XCTAssertEqual(SpeedCameraAlertEvaluator.evaluate(location: fix(course: 180), cameras: [southbound])?.level, .inZone)
+        // Direction unknown: a disc, which every way of driving can be in.
+        let disc = SpeedCamera(id: UUID(), coordinate: pole, headingDegrees: 0, beamAngle: 360, rangeMeters: 100, type: .fixedRadar)
+        XCTAssertEqual(SpeedCameraAlertEvaluator.evaluate(location: fix(course: 0), cameras: [disc])?.level, .inZone)
     }
 }
 

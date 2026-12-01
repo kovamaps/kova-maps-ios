@@ -12,8 +12,16 @@ import Observation
 final class CameraAlertCenter {
     static let shared = CameraAlertCenter()
 
-    /// What to show right now, if anything.
-    private(set) var current: SpeedCameraAlert?
+    /// The camera being warned about right now, if any. Not observed: it changes with every
+    /// fix on the run-in (the distance), and the map only needs `shown`.
+    @ObservationIgnored private(set) var current: SpeedCameraAlert? {
+        didSet {
+            let next = current.map { ShownCameraWarning($0, usesMiles: Preferences.usesMiles()) }
+            if next != shown { shown = next }
+        }
+    }
+    /// The warning as the map draws it (the marker ahead, the speed-limit sign's tint).
+    private(set) var shown: ShownCameraWarning?
 
     /// Called once when a camera first comes up, keyed by owner, so the car screen can show
     /// its own banner.
@@ -135,7 +143,7 @@ final class CameraAlertCenter {
     }
 
     /// The cameras that may warn now. Tolls only with Tower's switch on, and during a trip
-    /// only on the road the trip takes: within 25 m of the route still ahead. A toll on the
+    /// only on the road the trip takes: within `tollOnRouteMetres` of the route still ahead. A toll on the
     /// expressway under a bridge, or on the parallel road, is not this trip's toll. A merged
     /// toll counts when any of its points is on the route ahead, and is judged from the nearest
     /// such point (its representative may be the other carriageway's booth).
@@ -143,6 +151,8 @@ final class CameraAlertCenter {
     /// A route MapKit says has no tolls warns of none: the Express Toll Lanes' gantries sit
     /// 25-30 m from I-95's free lanes, so the distance alone said "Toll plaza ahead" on one
     /// phone and nothing on another, by a few metres of route line.
+    nonisolated static let tollOnRouteMetres = 15.0
+
     static func alertable(_ cameras: [SpeedCamera], navigation: NavigationViewModel, speed: Double) -> [SpeedCamera] {
         let tollsOn = RemoteFlags.allows(.tollTrafficCameras)
         let lookahead = SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: speed)
@@ -152,7 +162,7 @@ final class CameraAlertCenter {
             guard navigation.isActive, let route = navigation.route else { return camera }
             if route.hasTolls == false { return nil }
             let ahead = camera.points.compactMap { point in
-                navigation.metresAheadOnRoute(to: point, within: 25, lookahead: lookahead + camera.rangeMeters).map { (point, $0) }
+                navigation.metresAheadOnRoute(to: point, within: Self.tollOnRouteMetres, lookahead: lookahead + camera.rangeMeters).map { (point, $0) }
             }
             guard let nearest = ahead.min(by: { $0.1 < $1.1 }) else { return nil }
             let point = nearest.0

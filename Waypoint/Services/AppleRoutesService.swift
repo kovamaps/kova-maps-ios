@@ -197,14 +197,15 @@ struct AppleRoutesService {
         var totalTime: TimeInterval = 0
         var totalDistance: Double = 0
         var anyTraffic = false
-        var anyTolls = false
+        // True when any leg has a toll, nil when a leg didn't say, false only when every leg is free.
+        var tolls: Bool? = false
 
         for (legNumber, options) in legs.enumerated() {
             let choice = options[min(indices[legNumber], options.count - 1)]
             totalTime += choice.travelTime
             totalDistance += choice.distanceMeters
             anyTraffic = anyTraffic || choice.hasTraffic
-            anyTolls = anyTolls || choice.hasTolls == true
+            if choice.hasTolls == true { tolls = true } else if choice.hasTolls == nil, tolls == false { tolls = nil }
 
             // The end of one leg and the start of the next are the same place. Concatenating them
             // raw left a duplicate point at every stop, which reads as a zero-length segment to
@@ -246,7 +247,7 @@ struct AppleRoutesService {
             transitSteps: [],
             steps: steps,
             hasTraffic: anyTraffic,
-            hasTolls: anyTolls,
+            hasTolls: tolls,
             stopIndices: stopIndices
         )
     }

@@ -1747,12 +1747,12 @@ struct MapScreen: View {
         // Each kind only while its switch in Settings is on.
         let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras)
         if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
-            // The camera being warned about (`CameraAlertCenter`) is the indicator: drawn larger,
-            // with the distance to it, and never dropped for a street label. It changes with the
-            // warning, once a fix at most, not with the map's frames.
-            let ahead = cameraAlerts.current
+            // The camera being warned about (`CameraAlertCenter.shown`) is the indicator: drawn
+            // larger, with the distance to it, and never dropped for a street label. `shown`
+            // changes when the drawn distance does (every 50 ft), not every fix or frame.
+            let ahead = cameraAlerts.shown
             ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
-                let warning = ahead?.camera.id == camera.id ? ahead : nil
+                let warning = ahead?.cameraID == camera.id ? ahead : nil
                 MapViewAnnotation(coordinate: camera.coordinate) {
                     CameraMarker(camera: camera, usesMiles: Preferences.usesMiles(), warning: warning)
                         // A traffic camera opens its live picture; the rest are just markers.
@@ -1761,10 +1761,11 @@ struct MapScreen: View {
                 }
                 .allowOverlap(warning != nil)
                 .priority(warning != nil ? 10 : 0)
-                // The drive's camera padding puts the car low on the screen; without this a
-                // camera on the road ahead stayed hidden until it was about 60 m away, too late
-                // to be the warning.
-                .ignoreCameraPadding(true)
+                // The drive's camera padding puts the car low on the screen, and Mapbox hides
+                // annotations outside it: the camera being warned about stayed hidden until it
+                // was about 60 m away, too late to be the warning. Only that one ignores it, so
+                // the rest don't crowd the turn banner and the status bar.
+                .ignoreCameraPadding(warning != nil)
             }
         }
         // The streets of the next two turns, named at their junctions.
@@ -3826,9 +3827,11 @@ struct MapScreen: View {
 
                         if tripMode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {
                             HStack {
-                                // Over a camera's limit on the run-in to it: the sign says so, in red.
+                                // Over a camera's limit, on the run-in or in its zone: the sign goes red,
+                                // but only when it shows that limit. A 25 camera on a 35 road would
+                                // otherwise turn "35" red; the camera's own marker says 25 in red.
                                 SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit,
-                                               isCameraWarning: cameraAlerts.current?.isOverLimit == true)
+                                               isCameraWarning: cameraAlerts.shown.map { $0.isOverLimit && $0.limit == limit.value } ?? false)
                                     .padding(.leading, 16)
                                     .padding(.top, 6)
                                     .transition(.scale.combined(with: .opacity))

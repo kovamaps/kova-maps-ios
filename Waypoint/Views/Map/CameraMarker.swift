@@ -12,41 +12,48 @@ struct CameraMarker: View {
     let camera: SpeedCamera
     var usesMiles = true
     /// The live warning, when this is the camera it is about.
-    var warning: SpeedCameraAlert? = nil
+    var warning: ShownCameraWarning? = nil
 
-    @ScaledMetric(relativeTo: .caption) private var restingSide: CGFloat = 26
+    @ScaledMetric(relativeTo: .caption) private var scaledSide: CGFloat = 26
 
     private var isAhead: Bool { warning != nil }
-    private var side: CGFloat { isAhead ? restingSide * 1.3 : restingSide }
+    /// Grows with the text size, but only so far: `@ScaledMetric` reads the size from outside
+    /// this view, which the cap in `body` does not reach.
+    private var side: CGFloat { min(scaledSide, 34) * (isAhead ? 1.3 : 1) }
     private var ringColor: Color { warning?.isOverLimit == true ? .red : .orange }
 
     var body: some View {
-        VStack(spacing: 3) {
-            sign
-                .padding(isAhead ? 2.5 : 0)
-                .background {
-                    if isAhead {
-                        RoundedRectangle(cornerRadius: corner + 2.5, style: .continuous).fill(ringColor)
-                    }
+        sign
+            .padding(isAhead ? 2.5 : 0)
+            .background {
+                if isAhead {
+                    RoundedRectangle(cornerRadius: corner + 2.5, style: .continuous).fill(ringColor)
                 }
-            if let distance = warning?.formattedDistance(usesMiles: usesMiles) {
-                Text(distance)
-                    .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.78), in: Capsule())
-                    .overlay { Capsule().stroke(ringColor, lineWidth: 1) }
             }
-        }
-        .shadow(color: .black.opacity(0.35), radius: isAhead ? 4 : 2, y: 1)
-        // A sign on the road, not a paragraph: past accessibility1 it would cover the junction.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+            // Hung under the sign rather than stacked with it, so the annotation's centre (the
+            // camera's spot) stays the sign's centre and the sign doesn't jump when it appears.
+            .overlay(alignment: .bottom) {
+                if let distance = warning?.distanceText {
+                    Text(distance)
+                        .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.78), in: Capsule())
+                        .overlay { Capsule().stroke(ringColor, lineWidth: 1) }
+                        .padding(.top, 3)
+                        // A zero-height shelf at the sign's foot that the label hangs down from.
+                        .frame(height: 0, alignment: .top)
+                }
+            }
+            .shadow(color: .black.opacity(0.35), radius: isAhead ? 4 : 2, y: 1)
+            // A sign on the road, not a paragraph: past accessibility1 it would cover the junction.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityText)
     }
 
     private var corner: CGFloat { side * 0.24 }
@@ -131,16 +138,16 @@ struct CameraMarker: View {
 
     /// No limit on a red-light camera's sign even where the data has one: it fines the light.
     private var limitNumber: String? {
-        guard camera.type != .redLight, let kph = camera.maxSpeedKph else { return nil }
-        return usesMiles ? "\(Int((Double(kph) * 0.621371).rounded()))" : "\(kph)"
+        guard camera.type != .redLight else { return nil }
+        return camera.limit(usesMiles: usesMiles).map(String.init)
     }
 
-    /// "Speed camera in 0.2 miles, limit 25", or at rest "Speed camera, K St NW, 25 mph".
+    /// "Speed camera in 0.2 miles, limit 25", or at rest "Speed camera, K St NW, limit 25 mph".
     var accessibilityText: String {
         let unit = usesMiles ? "mph" : "km/h"
         if let warning {
             var text = camera.type.plainName
-            if let distance = warning.formattedDistance(usesMiles: usesMiles) {
+            if let distance = warning.distanceText {
                 text += " in \(SpeedCameraAlert.spoken(distance))"
             } else {
                 text += camera.type.isToll ? ", passing now" : ", in its zone now"
@@ -151,7 +158,7 @@ struct CameraMarker: View {
         }
         var parts = [camera.type.plainName]
         if let name = camera.name { parts.append(name) }
-        if let limit = limitNumber { parts.append("\(limit) \(unit)") }
+        if let limit = limitNumber { parts.append("limit \(limit) \(unit)") }
         return parts.joined(separator: ", ")
     }
 }

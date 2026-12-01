@@ -152,10 +152,13 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
 
     /// "25 mph" / "40 km/h", when the limit is known.
     func formattedLimit(usesMiles: Bool) -> String? {
+        limit(usesMiles: usesMiles).map { usesMiles ? "\($0) mph" : "\($0) km/h" }
+    }
+
+    /// The enforced limit in the driver's units: 40 km/h is 25 mph.
+    func limit(usesMiles: Bool) -> Int? {
         guard let maxSpeedKph else { return nil }
-        return usesMiles
-            ? "\(Int((Double(maxSpeedKph) * 0.621371).rounded())) mph"
-            : "\(maxSpeedKph) km/h"
+        return usesMiles ? Int((Double(maxSpeedKph) * 0.621371).rounded()) : maxSpeedKph
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {

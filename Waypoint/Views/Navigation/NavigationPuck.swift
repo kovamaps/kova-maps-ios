@@ -142,8 +142,8 @@ struct SpeedLimitSign: View {
     let speedLimit: Int
     /// "mph" or "km/h" — drives which sign style is used, matching regional conventions.
     let unitLabel: String
-    /// Over a camera's limit on the run-in to it: a red edge and a slow red glow behind the
-    /// sign. Opacity only, so it costs no layout; still under Reduce Motion.
+    /// Over a camera's limit, on the run-in or inside its zone: a red edge and a slow red glow
+    /// behind the sign. Opacity only, so it costs no layout; still under Reduce Motion.
     var isCameraWarning = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -165,6 +165,8 @@ struct SpeedLimitSign: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(isCameraWarning ? Color.red : .black, lineWidth: isCameraWarning ? 3 : 2)
         )
+        // Before the glow, so the shadow isn't redrawn with every step of its fade.
+        .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
         .background {
             if isCameraWarning {
                 let glow = RoundedRectangle(cornerRadius: 9).fill(Color.red).padding(-4)
@@ -175,7 +177,6 @@ struct SpeedLimitSign: View {
                 }
             }
         }
-        .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
         .accessibilityLabel("Speed limit \(speedLimit) \(unitLabel)" + (isCameraWarning ? ", over the limit at a camera ahead" : ""))
     }
 }
