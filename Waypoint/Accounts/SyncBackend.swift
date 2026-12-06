@@ -26,7 +26,9 @@ protocol AccountBackend: SyncBackend {
     func signInWithApple(idToken: String, nonce: String) async throws -> Account
     func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account
     func signOut() async throws
-    func deleteAccount() async throws
+    /// Deletes the account `userID`, and only that one: refused (`SyncError.accountChanged`)
+    /// when the session the backend holds belongs to anyone else.
+    func deleteAccount(userID: String) async throws
 }
 
 /// The user data worth carrying between devices. Deliberately just the two local stores — nothing
@@ -124,6 +126,11 @@ enum SyncError: LocalizedError {
     case noIdentityToken
     /// The server's copy changed since it was pulled (another device pushed): pull again.
     case conflict
+    /// The session isn't the account the request was made for (signed out, or into another
+    /// account, while it was waiting).
+    case accountChanged
+    /// Another sign-in, sign-out or deletion is still finishing.
+    case busy
 
     var errorDescription: String? {
         switch self {
@@ -133,6 +140,10 @@ enum SyncError: LocalizedError {
             "Sign-in didn't return a usable identity token."
         case .conflict:
             "Your places changed on another device at the same time. Try again."
+        case .accountChanged:
+            "The account changed while this was in progress. Nothing was done."
+        case .busy:
+            "Kova Maps is still finishing the last sign-in or sign-out. Try again in a moment."
         }
     }
 }

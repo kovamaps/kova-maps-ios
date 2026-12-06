@@ -389,7 +389,7 @@ final class CarPlayController: NSObject {
     private var handoffWait: Task<Void, Never>?
 
     private func takeHandoff() {
-        guard let place = CarHandoff.shared.latest, place.sequence > handledHandoff else { return }
+        guard let place = CarHandoff.shared.current, place.sequence > handledHandoff else { return }
         handledHandoff = place.sequence
         // A drive under way is not replaced by a place browsed on the phone. One the phone
         // starts arrives through the shared trip instead (`syncWithTrip`).
@@ -758,18 +758,26 @@ final class CarPlayController: NSObject {
     /// tapped, and rebuild the map's buttons (Home is the new account's, or none). A trip
     /// being driven is the phone's to end.
     private func accountChanged() {
-        guard !isTornDown, navigationSession == nil else { return }
+        guard !isTornDown else { return }
+        // Queued for the outgoing account: a Dashboard tap still waiting, and a place browsed
+        // on the phone that the car hasn't shown yet.
+        CarDashboardShortcut.cancel()
+        handoffWait?.cancel()
+        handoffWait = nil
+        if let latest = CarHandoff.shared.latest { handledHandoff = max(handledHandoff, latest.sequence) }
         dashboardWait?.cancel()
+        // Lists close even mid-drive: the map (and the trip on it) is the root, and stays.
         if interfaceController.templates.count > 1 {
             interfaceController.popToRootTemplate(animated: false, completion: CarPlayTemplateResult.logged("pop on account change"))
         }
+        guard navigationSession == nil else { return }
         cancelPreview()
     }
 
     private func presentFavorites() {
         dashboardWait?.cancel()   // the driver chose something else
         // Rows answer only while the same account's places are on show (see `accountChanged`).
-        let scope = favorites.scope
+        let owner = CarListOwner(scope: favorites.scope)
         let items = favorites.orderedFavorites.map { favorite -> CPListItem in
             let item = CPListItem(text: favorite.displayTitle, detailText: favorite.subtitle)
             if let role = favorite.role {
@@ -777,7 +785,7 @@ final class CarPlayController: NSObject {
                 item.setText("\(role.title) · \(favorite.displayTitle)")
             }
             item.handler = { [weak self] _, completion in
-                if self?.favorites.scope == scope { self?.previewTrip(to: favorite.coordinate, named: favorite.displayTitle) }
+                if let self, owner.isCurrent(scope: self.favorites.scope) { self.previewTrip(to: favorite.coordinate, named: favorite.displayTitle) }
                 completion()
             }
             return item
@@ -787,11 +795,11 @@ final class CarPlayController: NSObject {
 
     private func presentRecents() {
         dashboardWait?.cancel()   // the driver chose something else
-        let scope = recents.scope
+        let owner = CarListOwner(scope: recents.scope)
         let items = recents.recents.map { recent -> CPListItem in
             let item = CPListItem(text: recent.title, detailText: recent.subtitle)
             item.handler = { [weak self] _, completion in
-                if self?.recents.scope == scope { self?.previewTrip(to: recent.coordinate, named: recent.title) }
+                if let self, owner.isCurrent(scope: self.recents.scope) { self.previewTrip(to: recent.coordinate, named: recent.title) }
                 completion()
             }
             return item
@@ -1446,5 +1454,23 @@ enum CarPlayDistance {
         if feet < 1_000 { return Measurement(value: max((feet / 50).rounded() * 50, feet < 25 ? 0 : 50), unit: .feet) }
         let miles = metres / 1_609.344
         return Measurement(value: miles < 10 ? (miles * 10).rounded() / 10 : miles.rounded(), unit: .miles)
+    }
+}
+
+/// Whose places a CarPlay Favorites or Recents list was built from: the stores' scope and the
+/// account session (`AccountSession`). A row answers a tap only while both are still the ones
+/// open, so a list left on the car's screen across a sign-out, a switch, or the same account
+/// signing out and back in can't start a preview to the previous session's place.
+struct CarListOwner: Equatable {
+    let scope: UserDataScope
+    let session: Int
+
+    init(scope: UserDataScope, session: Int = AccountSession.generation) {
+        self.scope = scope
+        self.session = session
+    }
+
+    func isCurrent(scope current: UserDataScope, session now: Int = AccountSession.generation) -> Bool {
+        current == scope && now == session
     }
 }

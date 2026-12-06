@@ -84,15 +84,22 @@ final class SyncCoordinator {
             }
         }
 
+        refreshLegacyPlaces()
         if accountStore.isSignedIn {
-            // The upgrade left the old shared list as guest places (whose they were isn't
-            // known): asked once whether they belong in this account.
-            if baseDefaults.bool(forKey: UserDataVault.legacyImportOfferKey) {
-                offerGuestImport(guestSnapshot())
-                if pendingGuestImport == nil { baseDefaults.removeObject(forKey: UserDataVault.legacyImportOfferKey) }
-            }
             Task { await sync() }
         }
+    }
+
+    // MARK: - Account changes, one at a time
+
+    /// True while a sign-in, sign-out or account deletion is under way. Another one waits its
+    /// turn (refused), so a late reply to one can't act on the account the next one opened.
+    private(set) var isChangingAccount = false
+
+    private func beginAccountChange() -> Bool {
+        guard !isChangingAccount else { return false }
+        isChangingAccount = true
+        return true
     }
 
     // MARK: - Sign-in
@@ -144,6 +151,11 @@ final class SyncCoordinator {
     /// nobody is signed in. A provider identity nobody verified is not an account. Only a build
     /// with no backend at all keeps a local-only identity, which has nothing to reach.
     private func finishSignIn(localAccount: Account, remote: () async throws -> Account) async {
+        guard beginAccountChange() else {
+            status = .error(SyncError.busy.localizedDescription)
+            return
+        }
+        defer { isChangingAccount = false }
         let guest = guestSnapshot()
         guard backend.isConfigured else {
             clearWidget()
@@ -181,6 +193,9 @@ final class SyncCoordinator {
 
     private(set) var pendingGuestImport: GuestImport?
     private var guestToImport: SyncSnapshot?
+    /// Guest places imported into an account, taken off the guest list only once the server
+    /// holds them (see `importGuestData`).
+    private var pendingGuestRemoval: (accountID: String, imported: SyncSnapshot)?
 
     func offerGuestImport(_ guest: SyncSnapshot) {
         guard !guest.favorites.isEmpty || !guest.recents.isEmpty else {
@@ -192,16 +207,33 @@ final class SyncCoordinator {
         pendingGuestImport = GuestImport(favorites: guest.favorites.count, recents: guest.recents.count)
     }
 
-    /// Adds the guest places to the signed-in account (then syncs them), and takes off the
-    /// guest list only the entries the account now holds (the same place, by id or by name and
-    /// address) and that are unchanged since the offer. A recent the account's newer ten
-    /// pushed out, or an entry edited on another device meanwhile, stays a guest place.
+    /// Adds the guest places to the signed-in account, as the guest list holds them now (an
+    /// edit made on another device since the offer is imported as edited), then syncs.
+    ///
+    /// The guest copies stay until the account has really kept them: with a server, after a
+    /// sync the server accepted (a recent the account's newer ten pushed out on the way, or one
+    /// the pass never got to, stays a guest place); with none, once the local list holds them.
+    /// Only entries exactly as imported are taken off: one edited meanwhile stays.
     func importGuestData() {
         defer { endGuestOffer() }
-        guard accountStore.isSignedIn, let guest = guestToImport else { return }
+        guard let account = accountStore.account, guestToImport != nil else { return }
+        let guest = guestSnapshot()
         favoritesStore.importFavorites(guest.favorites)
         recentsStore.importRecents(guest.recents)
-        removeFromGuest(Self.kept(guest, favorites: favoritesStore.favorites, recents: recentsStore.recents))
+        if backend.isConfigured {
+            pendingGuestRemoval = (account.id, guest)
+            Task { await sync() }
+        } else {
+            removeFromGuest(Self.kept(guest, favorites: favoritesStore.favorites, recents: recentsStore.recents))
+        }
+    }
+
+    /// After a pass the server accepted: the imported guest places it now holds come off the
+    /// guest list.
+    private func finishGuestRemoval(for account: Account, agreed: SyncSnapshot) {
+        guard let pending = pendingGuestRemoval, pending.accountID == account.id else { return }
+        pendingGuestRemoval = nil
+        removeFromGuest(Self.kept(pending.imported, favorites: agreed.favorites, recents: agreed.recents))
     }
 
     /// The part of `offered` an account's lists now hold.
@@ -224,8 +256,36 @@ final class SyncCoordinator {
     private func endGuestOffer() {
         pendingGuestImport = nil
         guestToImport = nil
-        // The upgrade's one-time offer of the old shared list has been answered.
-        baseDefaults.removeObject(forKey: UserDataVault.legacyImportOfferKey)
+    }
+
+    // MARK: - Places from an earlier version
+
+    /// The list older builds kept for whoever used the phone, quarantined at the upgrade
+    /// (`UserDataVault.migrateIfNeeded`): its size, or nil when there is none. Profile offers it;
+    /// nothing is imported unless the person chooses to.
+    private(set) var legacyPlaces: GuestImport?
+
+    func refreshLegacyPlaces() {
+        legacyPlaces = UserDataVault.legacySnapshot(flags: baseDefaults).map {
+            GuestImport(favorites: $0.favorites.count, recents: $0.recents.count)
+        }
+    }
+
+    /// Adds the quarantined list to whoever has the phone open (the account, or the guest
+    /// places), because they said these are theirs, and drops the quarantine. Recents past the
+    /// newest ten don't fit and are dropped with it.
+    func importLegacyPlaces() {
+        guard !isChangingAccount, let legacy = UserDataVault.legacySnapshot(flags: baseDefaults) else { return }
+        favoritesStore.importFavorites(legacy.favorites)
+        recentsStore.importRecents(legacy.recents)
+        UserDataVault.discardLegacy(flags: baseDefaults)
+        refreshLegacyPlaces()
+    }
+
+    /// Deletes the quarantined list from this phone.
+    func discardLegacyPlaces() {
+        UserDataVault.discardLegacy(flags: baseDefaults)
+        refreshLegacyPlaces()
     }
 
     // MARK: - Sign-out
@@ -236,6 +296,8 @@ final class SyncCoordinator {
         /// from Tower, or a build with no server), and signing out would delete them. Ask, then
         /// call `signOut(discardingUnsynced: true)`.
         case wouldDiscardUnsynced
+        /// Not signed out: another sign-in, sign-out or deletion is still finishing.
+        case busy
     }
 
     /// Signs out and removes this account's places from this device: its favorites and
@@ -246,6 +308,8 @@ final class SyncCoordinator {
     /// debounce reaches the server. If that can't happen and the device holds places the server
     /// never got, nothing is cleared unless `discardingUnsynced`.
     func signOut(discardingUnsynced: Bool = false) async -> SignOutOutcome {
+        guard beginAccountChange() else { return .busy }
+        defer { isChangingAccount = false }
         pushTask?.cancel()
         if let account = accountStore.account {
             var synced = await syncNow()
@@ -278,18 +342,31 @@ final class SyncCoordinator {
     /// App Review requires that an account created in the app can be deleted in the app. Server
     /// first, so a failure leaves the account signed in with the error shown; then everything
     /// the account left on this device, and the provider session.
+    ///
+    /// Bound to the account open when it starts: the server deletes only that account (the
+    /// backend checks its session is still it), and its places leave this device whatever
+    /// happened meanwhile, but the sign-out and the switch to the guest list only happen while
+    /// it is still the account open. No other sign-in or sign-out can start until it's done.
     func deleteAccount() async throws {
+        guard let account = accountStore.account else { return }
+        guard beginAccountChange() else { throw SyncError.busy }
+        defer { isChangingAccount = false }
         pushTask?.cancel()
         if backend.isConfigured {
             status = .syncing
             do {
-                try await backend.deleteAccount()
+                try await backend.deleteAccount(userID: account.id)
             } catch {
-                status = .error(error.localizedDescription)
+                if accountStore.account?.id == account.id { status = .error(error.localizedDescription) }
                 throw error
             }
         }
-        clearDeviceCopy(of: accountStore.account)
+        guard accountStore.account?.id == account.id else {
+            // Someone else's account is open now: only the deleted one's copy goes.
+            clearAccountData(account.id)
+            return
+        }
+        clearDeviceCopy(of: account)
         GoogleAccountSignIn.signOut()
         status = .idle
     }
@@ -301,6 +378,7 @@ final class SyncCoordinator {
         generation &+= 1
         pendingGuestImport = nil
         guestToImport = nil
+        pendingGuestRemoval = nil
         // The widget first: switching to the guest list below republishes the guest's own Home.
         clearWidget()
         accountStore.signOut()
@@ -367,18 +445,36 @@ final class SyncCoordinator {
                 var merged = SyncSnapshot.merged(local: local, remote: remote, base: base(for: account))
                 // Replaces only the row just pulled (see `SyncBackend.push`).
                 merged.revision = remote.revision
-                if !merged.hasSameContent(as: local) {
-                    favoritesStore.applySynced(merged.favorites)
-                    recentsStore.applySynced(merged.recents)
-                }
                 if !merged.hasSameContent(as: remote) {
+                    // Strictly after the revision it replaces, so a write always moves the
+                    // revision on and another device's conditional write against the old one
+                    // fails (the clock alone could repeat it, or run behind the server's).
+                    merged.updatedAt = Self.writeTime(after: remote.updatedAt)
                     try await backend.push(merged, for: account)
                     // Signed out (or cleared) while the push was in flight: the base is gone on
                     // purpose. Writing it back would make the next sign-in read the server's
                     // places as deleted on this device.
                     guard stillCurrent() else { return false }
                 }
+                // Only now, with the server holding `merged`, does this device take it on: a
+                // push that lost the race leaves nothing applied, so the retry merges the
+                // other device's copy against the same base (a place it deleted meanwhile isn't
+                // read back as an addition made here).
+                guard favoritesStore.scope == scope, recentsStore.scope == scope else { return false }
+                let current = SyncSnapshot(favorites: favoritesStore.favorites, recents: recentsStore.recents, updatedAt: Date())
+                var applied = merged
+                if !current.hasSameContent(as: local) {
+                    // Edited here while the push was out: those edits stay, on top of what the
+                    // server took, and go up in one more pass.
+                    applied = SyncSnapshot.merged(local: current, remote: merged, base: local)
+                    needsAnotherPass = true
+                }
+                if !applied.hasSameContent(as: current) {
+                    favoritesStore.applySynced(applied.favorites)
+                    recentsStore.applySynced(applied.recents)
+                }
                 saveBase(merged, for: account)
+                finishGuestRemoval(for: account, agreed: merged)
                 status = .idle
             } catch SyncError.conflict where conflicts < 3 {
                 // Another device pushed between this pass's pull and push: pull its copy and
@@ -392,6 +488,11 @@ final class SyncCoordinator {
             }
         } while needsAnotherPass
         return true
+    }
+
+    /// A write time strictly after `revision` (and not before now).
+    nonisolated static func writeTime(after revision: Date, now: Date = Date()) -> Date {
+        max(now, revision.addingTimeInterval(0.001))
     }
 
     // MARK: - Merge base

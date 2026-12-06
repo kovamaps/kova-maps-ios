@@ -14,7 +14,7 @@ struct NextDestinationProvider: TimelineProvider {
     func placeholder(in context: Context) -> NextDestinationEntry {
         NextDestinationEntry(
             date: .now,
-            snapshot: .init(destinationName: "Golden Gate Park", arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
+            snapshot: .init(destinationName: "", arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
         )
     }
 
@@ -40,9 +40,12 @@ struct NextDestinationWidgetView: View {
 
     var body: some View {
         if let snapshot = entry.snapshot {
+            // No destination name: WidgetKit keeps a rendered entry until the app's reload
+            // lands, so after a sign-out or account switch it could still be on the home screen
+            // for a moment. The arrival time says nothing about where.
             VStack(alignment: .leading, spacing: 4) {
                 Label {
-                    Text(snapshot.destinationName).font(.headline).lineLimit(1)
+                    Text("Arriving").font(.headline).lineLimit(1)
                 } icon: {
                     Image(systemName: "location.fill").foregroundStyle(.blue)
                 }
@@ -58,22 +61,27 @@ struct NextDestinationWidgetView: View {
             .containerBackground(.fill.tertiary, for: .widget)
             .widgetURL(NavigationWidgetDataStore.openURL)
         } else if NavigationWidgetDataStore.isHomeSaved() {
-            // No trip: one tap to the drive home, as Apple Maps' widget offers in the car.
-            VStack(alignment: .leading, spacing: 4) {
-                Image(systemName: "house.fill")
-                    .font(.title2)
-                    .foregroundStyle(.blue)
-                Spacer(minLength: 4)
-                Text("Drive Home")
-                    .font(.headline)
-                Text("Kova Maps")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            // No trip: one tap to the drive home, as Apple Maps' widget offers in the car. An
+            // App Intent, not a link (see `DriveHomeIntent`).
+            Button(intent: DriveHomeIntent()) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Image(systemName: "house.fill")
+                        .font(.title2)
+                        .foregroundStyle(.blue)
+                    Spacer(minLength: 4)
+                    Text("Drive Home")
+                        .font(.headline)
+                    Text("Kova Maps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
             .padding()
             .containerBackground(.fill.tertiary, for: .widget)
-            .widgetURL(NavigationWidgetDataStore.driveHomeURL)
+            .widgetURL(NavigationWidgetDataStore.openURL)
         } else {
             VStack(spacing: 6) {
                 Image(systemName: "map.fill")

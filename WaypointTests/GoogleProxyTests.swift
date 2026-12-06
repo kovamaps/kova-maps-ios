@@ -147,10 +147,31 @@ final class GoogleProxyTests: XCTestCase {
     }
 
     func testOnlyItsOwnURLsGetCredentials() async {
-        XCTAssertTrue(GoogleProxy.test.owns(URL(string: "https://test-ref.supabase.co/functions/v1/google/places/photo?name=x")!))
-        XCTAssertFalse(GoogleProxy.test.owns(URL(string: "https://places.googleapis.com/v1/places/a/photos/b/media")!))
-        XCTAssertFalse(GoogleProxy.test.owns(URL(string: "http://test-ref.supabase.co/functions/v1/google/places/photo")!))
-        XCTAssertFalse(GoogleProxy.test.owns(URL(string: "https://test-ref.supabase.co/rest/v1/feedback")!))
+        let photo = try? XCTUnwrap(GoogleProxy.test.photoURL(photoName: "places/ChIJabc/photos/AUc7t-x", maxWidth: 400))
+        XCTAssertTrue(photo.map(GoogleProxy.test.owns) ?? false, "the app's own photo URL")
+        let query = "?name=places/ChIJabc/photos/AUc7t-x&maxWidth=400"
+        XCTAssertTrue(GoogleProxy.test.owns(URL(string: "https://TEST-REF.supabase.co:443/functions/v1/google/places/photo" + query)!),
+                      "the default port and host case are the same origin")
+        for refused in [
+            "https://places.googleapis.com/v1/places/a/photos/b/media",
+            "http://test-ref.supabase.co/functions/v1/google/places/photo" + query,
+            "https://test-ref.supabase.co/rest/v1/feedback",
+            // Same host, another port: another server.
+            "https://test-ref.supabase.co:8443/functions/v1/google/places/photo" + query,
+            // A sibling path a plain prefix check would have let through.
+            "https://test-ref.supabase.co/functions/v1/google-admin/places/photo" + query,
+            "https://test-ref.supabase.co/functions/v1/google/places/photo/../../../rest/v1/x" + query,
+            "https://test-ref.supabase.co/functions/v1/google/places/details" + query,
+            // Credentials, a fragment, an extra or bad parameter.
+            "https://user:pw@test-ref.supabase.co/functions/v1/google/places/photo" + query,
+            "https://test-ref.supabase.co/functions/v1/google/places/photo" + query + "#x",
+            "https://test-ref.supabase.co/functions/v1/google/places/photo" + query + "&key=x",
+            "https://test-ref.supabase.co/functions/v1/google/places/photo?name=x&maxWidth=400",
+            "https://test-ref.supabase.co/functions/v1/google/places/photo?name=places/ChIJabc/photos/AUc7t-x&maxWidth=99999",
+            "https://test-ref.supabase.co.evil.example/functions/v1/google/places/photo" + query,
+        ] {
+            XCTAssertFalse(GoogleProxy.test.owns(URL(string: refused)!), refused)
+        }
         do {
             _ = try await GoogleProxy.test.fetch(URL(string: "https://evil.example/functions/v1/google/x")!)
             XCTFail("a foreign URL must not be fetched with Kova's credentials")

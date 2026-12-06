@@ -45,8 +45,14 @@ final class RemoteConfigService {
 
     private let backend: SupabaseBackend
     private let defaults: UserDefaults
+    /// Tower's messages for whoever is signed in (`SupabaseBackend.appMessagesData`; a stub in
+    /// tests).
+    private let fetchMessages: @Sendable () async throws -> Data
     private var lastFetch = Date.distantPast
     private var fetching = false
+    /// Signed in or out while a fetch was out: fetch again for the new account when it ends.
+    private var refetchForNewAccount = false
+    private var scopeObserver: NSObjectProtocol?
 
     private static let configKey = "remoteConfig.v1"
     private static let seenMessagesKey = "remoteConfig.seenMessages"
@@ -55,9 +61,11 @@ final class RemoteConfigService {
     private var reportedThisLaunch = false
     private(set) var dismissedUpdate: String?
 
-    init(backend: SupabaseBackend = .shared, defaults: UserDefaults = .standard) {
+    init(backend: SupabaseBackend = .shared, defaults: UserDefaults = .standard,
+         fetchMessages: (@Sendable () async throws -> Data)? = nil) {
         self.backend = backend
         self.defaults = defaults
+        self.fetchMessages = fetchMessages ?? { try await backend.appMessagesData() }
         if let data = defaults.data(forKey: Self.configKey), let cached = try? JSONDecoder().decode(RemoteConfig.self, from: data) {
             config = cached
         } else {
@@ -66,6 +74,20 @@ final class RemoteConfigService {
         dismissedAnnouncement = defaults.string(forKey: Self.dismissedAnnouncementKey)
         dismissedUpdate = defaults.string(forKey: Self.dismissedUpdateKey)
         RemoteFlags.set(config)
+        scopeObserver = NotificationCenter.default.addObserver(forName: UserDataScope.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.accountChanged() }
+        }
+    }
+
+    /// Signed in, out, or into another account: messages addressed to the outgoing account
+    /// come off the screen, and the new account's are fetched.
+    func accountChanged() {
+        pendingMessages = []
+        if fetching {
+            refetchForNewAccount = true
+        } else {
+            Task { await refreshMessages() }
+        }
     }
 
     var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
@@ -137,8 +159,36 @@ final class RemoteConfigService {
             let os = "iOS \(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).\(ProcessInfo.processInfo.operatingSystemVersion.minorVersion)"
             Task { try? await backend.reportClient(installID: id, version: version, build: build, osVersion: os) }
         }
+        await refreshMessagesLocked()
+        if refetchForNewAccount {
+            refetchForNewAccount = false
+            await refreshMessagesLocked()
+        }
+    }
+
+    /// Fetches the signed-in account's messages now (not throttled).
+    func refreshMessages() async {
+        guard !fetching else {
+            refetchForNewAccount = true
+            return
+        }
+        fetching = true
+        defer { fetching = false }
+        await refreshMessagesLocked()
+        if refetchForNewAccount {
+            refetchForNewAccount = false
+            await refreshMessagesLocked()
+        }
+    }
+
+    /// Messages are per account (Tower can address one person): a reply that arrives after a
+    /// sign-in or sign-out is the outgoing account's, and is dropped.
+    private func refreshMessagesLocked() async {
+        let session = AccountSession.generation
         do {
-            let messages = RemoteMessage.parse(try await backend.appMessagesData())
+            let data = try await fetchMessages()
+            guard AccountSession.generation == session else { return }
+            let messages = RemoteMessage.parse(data)
             let seen = Set(defaults.stringArray(forKey: Self.seenMessagesKey) ?? [])
             pendingMessages = messages.filter { !seen.contains($0.id.uuidString) }
         } catch {

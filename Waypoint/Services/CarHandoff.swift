@@ -19,6 +19,8 @@ final class CarHandoff {
         /// Counts handoffs, so the same place chosen again later is still news.
         let sequence: Int
         let postedAt: Date
+        /// The account session it was chosen in (`AccountSession`).
+        var session = AccountSession.generation
 
         var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
     }
@@ -51,6 +53,12 @@ final class CarHandoff {
                              latitude: coordinate.latitude, longitude: coordinate.longitude,
                              sequence: sequence, postedAt: now)
         return true
+    }
+
+    /// The place still waiting for the car, if it was chosen in the account session open now:
+    /// one browsed before a sign-in or sign-out is never shown on the car.
+    var current: Destination? {
+        latest.flatMap { $0.session == AccountSession.generation ? $0 : nil }
     }
 
     /// For tests.

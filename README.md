@@ -159,7 +159,7 @@ Next: more state feeds and live transit feeds for more cities. Android and web a
 
 - Requirements: Xcode 27, an iOS 26+ simulator or device, and XcodeGen (`brew install xcodegen`).
 - Copy `Secrets.xcconfig.example` to the ignored `Secrets.xcconfig`; use a public `pk.` Mapbox token and a Google key with Places API (New) and Routes API enabled.
-- Optional keys: `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL` (bare host), `SUPABASE_ANON_KEY`, `GOOGLE_IOS_CLIENT_ID`, and `GOOGLE_IOS_URL_SCHEME`.
+- Optional keys: `SUPABASE_URL` (bare host), `SUPABASE_ANON_KEY` (publishable/anon only), `GOOGLE_IOS_CLIENT_ID`, and `GOOGLE_IOS_URL_SCHEME`. No Google or MTA key: those stay on Kova's server, and `Scripts/check-release-secrets.sh` refuses a build that carries one.
 - For accounts, apply [supabase/schema.sql](supabase/schema.sql) and configure Apple/Google sign-in. WeatherKit needs the capability and paid Apple Developer membership.
 - Generate: `xcodegen generate`; then open `Waypoint.xcodeproj`. Existing project and target names still use Waypoint.
 - Build: `xcodebuild build -project Waypoint.xcodeproj -scheme Waypoint -destination 'generic/platform=iOS Simulator'`.

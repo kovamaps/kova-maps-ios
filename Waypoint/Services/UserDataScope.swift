@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// Whose favorites and recents the local stores hold.
 ///
@@ -15,7 +16,9 @@ import Foundation
 ///
 /// Nothing moves between the two on its own. Signing in offers to import the guest places
 /// (`SyncCoordinator.pendingGuestImport`); signing out or deleting the account clears that
-/// account's copy from this device (`UserDataVault.clearAccount`).
+/// account's copy from this device (`UserDataVault.clearAccount`). The list older builds kept
+/// for everyone is quarantined at the upgrade and belongs to nobody until someone imports it
+/// (`UserDataVault.migrateIfNeeded`).
 enum UserDataScope: Equatable, Sendable {
     case guest
     case account(String)
@@ -59,6 +62,25 @@ enum UserDataScope: Equatable, Sendable {
     }
 }
 
+/// Counts account changes on this device (sign-in, sign-out, switching accounts) for as long as
+/// the app runs. Work that was started for one account and finishes later (a Tower fetch, a
+/// tap the car queued, a dashboard button) checks it still holds the number it started with,
+/// and drops its result if not: the next person never gets the previous one's data.
+enum AccountSession {
+    private static let counter = OSAllocatedUnfairLock(initialState: 0)
+
+    static var generation: Int { counter.withLock { $0 } }
+
+    /// Called by `AccountStore` before it announces a new scope.
+    @discardableResult
+    static func advance() -> Int {
+        counter.withLock { state in
+            state &+= 1
+            return state
+        }
+    }
+}
+
 /// Where each scope's data lives.
 struct UserDataLocation {
     /// Guest data (iCloud key-value store in the app).
@@ -89,47 +111,52 @@ enum UserDataVault {
     private static let migrationLock = NSLock()
 
     /// Before per-account data, favorites and recents sat under the original keys whoever was
-    /// signed in. Someone signed in when this build first runs keeps them in that account's
-    /// copy; someone signed out keeps them as guest places. The original keys are only read,
-    /// never removed: they're shared through iCloud with this person's other devices, which may
-    /// not have migrated yet (or run an older build). Runs once per device; safe to call often.
+    /// signed in, and older builds kept them across sign-outs: whose they are isn't known. So
+    /// the upgrade gives them to nobody. They're copied, untouched, into a quarantine on this
+    /// device (`legacyQuarantineKey`, never iCloud), and nothing reads them from there except
+    /// an import the person asks for (`importLegacy`), or a discard (`discardLegacy`). Until
+    /// then they're not in Favorites, Recents, Spotlight, CarPlay or the widget, for a guest or
+    /// for any account; an account's own places come back from the server.
     ///
-    /// Whose the old list was isn't known: older builds kept it across sign-outs, so it can hold
-    /// a previous account's places. So it's never assigned to anyone. It becomes the guest list
-    /// (what the old build showed signed out anyway), and someone signed in is asked once
-    /// whether to add it to their account (`legacyImportOfferKey`, `SyncCoordinator`); their
-    /// own places come back from the server.
+    /// The original keys are only read, never removed: they're shared through iCloud with this
+    /// person's other devices, which may still run an older build. Runs once per device; safe to
+    /// call often.
     static func migrateIfNeeded(location: UserDataLocation = .live, flags: UserDefaults = .standard) {
         migrationLock.lock()
         defer { migrationLock.unlock() }
         guard !flags.bool(forKey: migrationFlag) else { return }
-        let copied = copyLegacy(into: .guest, location: location)
+        let legacy = SyncSnapshot(favorites: decode(location.guest.data(forKey: favoritesKey)),
+                                  recents: decode(location.guest.data(forKey: recentsKey)),
+                                  updatedAt: Date())
+        if !legacy.favorites.isEmpty || !legacy.recents.isEmpty, let data = try? JSONEncoder().encode(legacy) {
+            flags.set(data, forKey: legacyQuarantineKey)
+        }
         if let account = AccountStore.persistedAccount(in: flags) {
             // The account's copy starts empty. With no base, the first sync is a plain union:
             // nothing on the server is taken for a deletion made on this device.
             flags.removeObject(forKey: syncBaseKey(for: account.id))
-            if copied { flags.set(true, forKey: legacyImportOfferKey) }
         }
         flags.set(true, forKey: migrationFlag)
     }
 
-    /// Set by the upgrade for someone signed in: offer the old list as an import once.
-    static let legacyImportOfferKey = "userData.legacyImportOffer.v1"
+    /// The upgrade's quarantine of the old shared list (see `migrateIfNeeded`), on this device.
+    static let legacyQuarantineKey = "userData.legacyQuarantine.v1"
 
-    /// Copies the original keys into `scope`'s keys wherever that scope has nothing yet.
-    /// True when anything was copied.
-    @discardableResult
-    private static func copyLegacy(into scope: UserDataScope, location: UserDataLocation) -> Bool {
-        let target = location.store(for: scope)
-        var copied = false
-        for base in dataKeys {
-            if target.data(forKey: scope.key(base)) == nil, let legacy = location.guest.data(forKey: base) {
-                target.set(legacy, forKey: scope.key(base))
-                copied = true
-            }
-        }
-        (target as? NSUbiquitousKeyValueStore)?.synchronize()
-        return copied
+    /// The quarantined list, if any is left.
+    static func legacySnapshot(flags: UserDefaults = .standard) -> SyncSnapshot? {
+        guard let data = flags.data(forKey: legacyQuarantineKey),
+              let snapshot = try? JSONDecoder().decode(SyncSnapshot.self, from: data),
+              !snapshot.favorites.isEmpty || !snapshot.recents.isEmpty else { return nil }
+        return snapshot
+    }
+
+    /// Drops the quarantined list from this device without importing it.
+    static func discardLegacy(flags: UserDefaults = .standard) {
+        flags.removeObject(forKey: legacyQuarantineKey)
+    }
+
+    private static func decode<Item: Decodable>(_ data: Data?) -> [Item] {
+        data.flatMap { try? JSONDecoder().decode([Item].self, from: $0) } ?? []
     }
 
     /// The guest places on this device, for the import offer.

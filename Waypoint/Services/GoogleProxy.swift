@@ -25,6 +25,21 @@ struct GoogleProxy: Sendable {
     /// The signed-in user's access token, or nil signed out.
     let accessToken: @Sendable () async -> String?
     let installID: @Sendable () -> String
+    /// The signed-in session's token and user id together (`SupabaseBackend.caller`). Without
+    /// one, the id is read from the token's `sub` (tests).
+    var session: (@Sendable () async -> Caller?)? = nil
+
+    /// Who a call goes as: the token it carries and the account that token is for.
+    struct Caller: Sendable, Equatable {
+        let token: String
+        let userID: String
+    }
+
+    /// The caller for the next request, nil signed out.
+    func caller() async -> Caller? {
+        if let session { return await session() }
+        return await accessToken().map { Caller(token: $0, userID: Self.caller(of: $0)) }
+    }
 
     static let platform = "ios"
 
@@ -37,7 +52,8 @@ struct GoogleProxy: Sendable {
             baseURL: functionURL(project: project),
             anonKey: anon,
             accessToken: { await SupabaseBackend.shared.accessToken() },
-            installID: { InstallIdentity.id.uuidString.lowercased() }
+            installID: { InstallIdentity.id.uuidString.lowercased() },
+            session: { await SupabaseBackend.shared.caller() }
         )
     }()
 
@@ -164,10 +180,32 @@ struct GoogleProxy: Sendable {
         request.setValue(Self.platform, forHTTPHeaderField: "x-kova-platform")
     }
 
-    /// Whether a URL is this proxy's (photo URLs in the cache are checked before credentials
-    /// are put on a request for them).
+    /// Whether a URL is this proxy's photo endpoint, exactly: the proxy's own https origin
+    /// (scheme, host and port), no credentials or fragment, the path `<function>/places/photo`
+    /// and nothing else, and only the `name` and `maxWidth` the app sends. Photo URLs come out
+    /// of a cache, so this is checked before credentials go on a request for one.
     func owns(_ url: URL) -> Bool {
-        url.scheme == "https" && url.host() == baseURL.host() && url.path().hasPrefix(baseURL.path())
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              Self.sameOrigin(url, baseURL), c.user == nil, c.password == nil, c.fragment == nil,
+              c.percentEncodedPath == baseURL.appending(path: "places/photo").path(percentEncoded: true),
+              let items = c.queryItems, items.count == 2,
+              let name = items.first(where: { $0.name == "name" })?.value, Self.isPhotoName(name),
+              let width = items.first(where: { $0.name == Self.photoWidthParameter })?.value,
+              let pixels = Int(width), (1...4800).contains(pixels)
+        else { return false }
+        return true
+    }
+
+    /// Same scheme (https), host and port (an absent port is the scheme's default).
+    static func sameOrigin(_ a: URL, _ b: URL) -> Bool {
+        guard a.scheme?.lowercased() == "https", b.scheme?.lowercased() == "https",
+              let hostA = a.host()?.lowercased(), let hostB = b.host()?.lowercased(), hostA == hostB else { return false }
+        return (a.port ?? 443) == (b.port ?? 443)
+    }
+
+    /// Whether a reply came from this proxy (not from where it redirected to).
+    func isProxyResponse(_ http: HTTPURLResponse) -> Bool {
+        http.url.map { Self.sameOrigin($0, baseURL) } ?? false
     }
 
     private func post(_ path: String, _ body: [String: Any]) throws -> URLRequest {
@@ -207,10 +245,10 @@ struct GoogleProxy: Sendable {
     /// remains pauses that API for the server's `Retry-After` (see `GoogleCallGate`) and
     /// throws `.disabled`, which every caller already treats as "use the free fallback".
     func send(_ route: Route, kind: GoogleCallGate.Kind, gated: Bool = true, session: URLSession = .shared) async throws -> Data {
-        let token = await accessToken()
-        var user = token.map(Self.caller(of:))
+        let caller = await caller()
+        var user = caller?.userID
         if gated { try GoogleCallGate.spend(kind, user: user) }
-        var (data, http) = try await perform(try request(for: route, bearer: token), session: session)
+        var (data, http) = try await perform(try request(for: route, bearer: caller?.token), session: session)
         if http.statusCode == 401, user != nil {
             // The session lapsed: try again signed out, unless the signed-out allowance is
             // itself paused.
@@ -219,6 +257,24 @@ struct GoogleProxy: Sendable {
             user = nil
         }
         try Self.check(http, api: route.api, kind: kind, user: user, body: data)
+        return data
+    }
+
+    // MARK: - MTA Bus Time
+
+    /// `POST /mta/bus-arrivals`: live arrivals for one route at one stop, from MTA Bus Time
+    /// through the proxy, which holds the MTA key (the app has none). Not a Google call: no
+    /// budget is spent and no Google pause is set; anything but a 200 is just "no live times".
+    func busArrivalsRequest(line: String, stopID: String, bearer: String?) throws -> URLRequest {
+        var request = try post("mta/bus-arrivals", ["line": line, "stopId": stopID, "maxVisits": 4])
+        authorize(&request, bearer: bearer)
+        return request
+    }
+
+    func busArrivals(line: String, stopID: String, session: URLSession = .shared) async throws -> Data {
+        let (data, http) = try await perform(try busArrivalsRequest(line: line, stopID: stopID, bearer: await caller()?.token),
+                                             session: session)
+        guard http.statusCode == 200, isProxyResponse(http) else { throw GooglePlacesError.requestFailed(http.statusCode) }
         return data
     }
 
@@ -243,16 +299,22 @@ struct GoogleProxy: Sendable {
     /// Fetches a proxy URL (a photo) with the contract's headers. Same degradation as `send`.
     func fetch(_ url: URL, session: URLSession = .shared) async throws -> Data {
         guard owns(url) else { throw URLError(.badURL) }
-        let token = await accessToken()
-        var user = token.map(Self.caller(of:))
+        let caller = await caller()
+        var user = caller?.userID
         var request = URLRequest(url: url)
-        authorize(&request, bearer: token)
+        authorize(&request, bearer: caller?.token)
         var (data, http) = try await perform(request, session: session)
-        if http.statusCode == 401, user != nil {
+        if http.statusCode == 401, user != nil, isProxyResponse(http) {
             try Self.mayRetrySignedOut(.photo)
             authorize(&request, bearer: nil)
             (data, http) = try await perform(request, session: session)
             user = nil
+        }
+        // The image itself comes from wherever the proxy redirected (Google's image host): a
+        // refusal there says nothing about Kova's budgets, so it fails this photo only.
+        guard isProxyResponse(http) else {
+            guard (200..<300).contains(http.statusCode) else { throw GooglePlacesError.requestFailed(http.statusCode) }
+            return data
         }
         try Self.check(http, api: .places, kind: .photo, user: user, body: data)
         return data
@@ -319,11 +381,12 @@ final class RedirectCredentialStripper: NSObject, URLSessionTaskDelegate, Sendab
         Self.redirect(request, from: task.originalRequest?.url)
     }
 
-    /// The redirected request, without credentials when it leaves the original host, and
-    /// refused outright when it would drop to plain http.
+    /// The redirected request, without credentials unless it stays on the original origin
+    /// (scheme, host and port: the same host on another port is another server), and refused
+    /// outright when it would drop to plain http.
     static func redirect(_ request: URLRequest, from original: URL?) -> URLRequest? {
-        guard request.url?.scheme == "https" else { return nil }
-        guard request.url?.host() != original?.host() else { return request }
+        guard let target = request.url, target.scheme?.lowercased() == "https" else { return nil }
+        if let original, GoogleProxy.sameOrigin(target, original) { return request }
         var stripped = request
         for header in strippedHeaders { stripped.setValue(nil, forHTTPHeaderField: header) }
         return stripped
