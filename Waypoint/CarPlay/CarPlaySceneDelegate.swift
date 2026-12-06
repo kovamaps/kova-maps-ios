@@ -75,10 +75,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     /// `kovamaps://home` from the widget's "Drive Home": the trip home, as the Dashboard card's
-    /// Home button gives. `kovamaps://carplay` only brings this screen up.
+    /// Home button gives. `kovamaps://carplay` only brings this screen up. Only the widget's own
+    /// link (with the App Group token) starts a trip: there is no confirming on a car screen, so
+    /// a link from anywhere else is ignored.
     @MainActor
     static func handle(_ url: URL) {
-        guard url.scheme == "kovamaps", url.host == "home",
+        guard NavigationWidgetDataStore.isTrustedDriveHome(url),
               let home = FavoritesStore().favorite(with: .home) else { return }
         CarDashboardShortcut.post(.place(home.coordinate, name: "Home"))
     }

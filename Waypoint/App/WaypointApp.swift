@@ -12,8 +12,18 @@ struct WaypointApp: App {
     private let crashReporting = CrashReportingService.shared
     private let network = NetworkMonitor.shared
 
+    /// A `kovamaps://home` link that didn't come from Kova's own widget, waiting for a yes.
+    @State private var confirmsDriveHome = false
+
     init() {
         Preferences.migrate()
+        // Before any favorites or recents store opens: moves a signed-in person's places to
+        // their own copy (see `UserDataScope`).
+        UserDataVault.migrateIfNeeded()
+        // The token Kova's widget puts on its Drive Home link (see `NavigationWidgetDataStore`).
+        NavigationWidgetDataStore.ensureLinkToken()
+        // Location-bearing files are kept encrypted until the phone's first unlock.
+        FileProtection.protectAppDirectories()
         // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about
         // one borough at street zoom, so panning back to a neighbourhood from yesterday
         // re-downloaded it and drew blank tiles first. 500 MB keeps a city's worth warm across
@@ -37,8 +47,16 @@ struct WaypointApp: App {
                     // Kova's own links. "home" (the widget's Drive Home, tapped on the phone)
                     // opens directions home, as the Siri shortcut does; the rest only bring
                     // the car's screen forward and mean nothing here.
-                    if url.scheme == "kovamaps" {
-                        if url.host == "home" { PendingIntent.shared.request = .shortcut(.home) }
+                    if url.scheme?.lowercased() == "kovamaps" {
+                        if url.host?.lowercased() == "home" {
+                            // Any app can open this link; only Kova's widget knows the token.
+                            // Without it, ask before routing anywhere.
+                            if NavigationWidgetDataStore.isTrustedDriveHome(url) {
+                                PendingIntent.shared.request = .shortcut(.home)
+                            } else {
+                                confirmsDriveHome = true
+                            }
+                        }
                         return
                     }
                     GIDSignIn.sharedInstance.handle(url)
@@ -51,6 +69,12 @@ struct WaypointApp: App {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .feedbackShake)) { note in
                     if let window = note.object as? UIWindow { ShakeToReport.present(from: window) }
+                }
+                .alert("Get directions home?", isPresented: $confirmsDriveHome) {
+                    Button("Directions") { PendingIntent.shared.request = .shortcut(.home) }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("A link asked Kova Maps to start directions to your Home.")
                 }
         }
         .onChange(of: scenePhase) { _, newPhase in
