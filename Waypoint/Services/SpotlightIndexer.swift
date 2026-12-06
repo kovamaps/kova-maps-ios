@@ -3,6 +3,7 @@ import CoreSpotlight
 import Foundation
 import MapKit
 import OSLog
+import os
 
 /// Publishes saved places to system search.
 ///
@@ -12,7 +13,16 @@ import OSLog
 enum SpotlightIndexer {
     private static let domain = "com.danielguzman.waypoint.favorites"
 
+    /// Bumped by every replacement. A replacement whose clear finishes after a newer one was
+    /// asked for indexes nothing, so signing out can't be followed by the outgoing account's
+    /// places landing in system search after the guest's list.
+    private static let generation = OSAllocatedUnfairLock(initialState: 0)
+
     static func index(_ favorites: [FavoritePlace]) {
+        let mine = generation.withLock { state -> Int in
+            state += 1
+            return state
+        }
         let items = favorites.map { favorite -> CSSearchableItem in
             let attributes = CSSearchableItemAttributeSet(contentType: .content)
             attributes.title = favorite.displayTitle
@@ -37,7 +47,7 @@ enum SpotlightIndexer {
                 Logger.places.error("Spotlight clear failed: \(error.localizedDescription)")
                 return
             }
-            guard !items.isEmpty else { return }
+            guard !items.isEmpty, generation.withLock({ $0 }) == mine else { return }
             CSSearchableIndex.default().indexSearchableItems(items) { error in
                 if let error {
                     Logger.places.error("Spotlight index failed: \(error.localizedDescription)")

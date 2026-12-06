@@ -14,9 +14,19 @@ enum FileProtection {
     /// For `Data.write(to:options:)`.
     static let writeOptions: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
 
-    /// Writes `data` atomically with the protection class.
+    /// Writes `data` atomically with the protection class, or with the stronger class the file
+    /// it replaces already has: a rewrite never weakens a file's protection.
     static func write(_ data: Data, to url: URL) throws {
-        try data.write(to: url, options: writeOptions)
+        try data.write(to: url, options: options(replacing: protection(of: url)))
+    }
+
+    /// The write options that keep `existing` if it's stronger than `level`.
+    static func options(replacing existing: FileProtectionType?) -> Data.WritingOptions {
+        switch existing {
+        case .complete?: [.atomic, .completeFileProtection]
+        case .completeUnlessOpen?: [.atomic, .completeFileProtectionUnlessOpen]
+        default: writeOptions
+        }
     }
 
     /// Gives an existing file or directory the protection class, unless it already has one at
@@ -37,7 +47,8 @@ enum FileProtection {
 
     /// Once per install: the app's Caches, Application Support and Documents directories and
     /// everything under them, so files from older builds (written before the explicit class)
-    /// get it too. Off the main thread.
+    /// get it too. Off the main thread. Marked done only when every item took the class; one
+    /// that didn't (busy, or locked at the time) is tried again next launch.
     static func protectAppDirectories(flags: UserDefaults = .standard) {
         guard !flags.bool(forKey: migrationFlag) else { return }
         // UserDefaults is thread-safe; it just isn't marked Sendable.
@@ -46,22 +57,28 @@ enum FileProtection {
             let fm = FileManager.default
             let roots = [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory, .documentDirectory]
                 .compactMap { fm.urls(for: $0, in: .userDomainMask).first }
-            protectTree(at: roots)
-            flags.set(true, forKey: migrationFlag)
+            if protectTree(at: roots) { flags.set(true, forKey: migrationFlag) }
         }
     }
 
     /// Each root and everything beneath it (symlinks aren't followed), upgraded per `protect`.
-    static func protectTree(at roots: [URL]) {
+    /// True when every item has a class now.
+    @discardableResult
+    static func protectTree(at roots: [URL]) -> Bool {
         let fm = FileManager.default
+        var allProtected = true
         for root in roots where fm.fileExists(atPath: root.path) {
-            protect(root)
-            guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { continue }
+            if !protect(root) { allProtected = false }
+            guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey]) else {
+                allProtected = false
+                continue
+            }
             for case let url as URL in walker {
                 if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { continue }
-                protect(url)
+                if !protect(url) { allProtected = false }
             }
         }
+        return allProtected
     }
 
     /// The class actually set on a file (tests).

@@ -17,11 +17,35 @@ enum NavigationWidgetDataStore {
         let destinationName: String
         let arrivalDate: Date
         let remainingMinutes: Int
+        /// Whose trip it is (`owner` when it was published). Shown only while that is still who
+        /// the app has open; a trip from before owners were recorded is not shown at all.
+        var owner: String?
     }
 
-    static func publish(_ snapshot: TripSnapshot) {
-        guard let defaults = UserDefaults(suiteName: appGroupID),
-              let data = try? JSONEncoder().encode(snapshot) else { return }
+    // MARK: - Owner
+
+    private static let ownerKey = "com.danielguzman.waypoint.widget.owner"
+    private static let homeOwnerKey = "com.danielguzman.waypoint.widget.homeOwner"
+
+    /// Whose places the app has open: `"guest"`, or `"account.<id>"` (`UserDataScope.widgetOwner`).
+    /// The app sets it at launch and before every sign-in or sign-out takes effect, so whatever
+    /// the widget still holds for someone else stops showing at once, even if clearing it never
+    /// ran (the app killed mid sign-out, a trip left over from before signing in).
+    static func setOwner(_ owner: String, defaults: UserDefaults? = UserDefaults(suiteName: appGroupID)) {
+        guard let defaults, defaults.string(forKey: ownerKey) != owner else { return }
+        defaults.set(owner, forKey: ownerKey)
+        WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+    }
+
+    static func owner(in defaults: UserDefaults? = UserDefaults(suiteName: appGroupID)) -> String? {
+        defaults?.string(forKey: ownerKey)
+    }
+
+    static func publish(_ snapshot: TripSnapshot, defaults: UserDefaults? = UserDefaults(suiteName: appGroupID)) {
+        guard let defaults, let owner = owner(in: defaults) else { return }
+        var owned = snapshot
+        owned.owner = owner
+        guard let data = try? JSONEncoder().encode(owned) else { return }
         defaults.set(data, forKey: storageKey)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
@@ -34,13 +58,20 @@ enum NavigationWidgetDataStore {
     private static let homeKey = "com.danielguzman.waypoint.widget.homeSaved"
 
     /// Whether a Home is saved, for the widget's "Drive Home" when there's no trip.
-    static func setHomeSaved(_ saved: Bool) {
-        guard let defaults = UserDefaults(suiteName: appGroupID), defaults.bool(forKey: homeKey) != saved else { return }
+    static func setHomeSaved(_ saved: Bool, defaults: UserDefaults? = UserDefaults(suiteName: appGroupID)) {
+        guard let defaults else { return }
+        let owner = owner(in: defaults)
+        guard defaults.bool(forKey: homeKey) != saved || defaults.string(forKey: homeOwnerKey) != owner else { return }
         defaults.set(saved, forKey: homeKey)
+        defaults.set(owner, forKey: homeOwnerKey)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
-    static var isHomeSaved: Bool { UserDefaults(suiteName: appGroupID)?.bool(forKey: homeKey) ?? false }
+    /// Only the Home of whoever the app has open (see `setOwner`).
+    static func isHomeSaved(defaults: UserDefaults? = UserDefaults(suiteName: appGroupID)) -> Bool {
+        guard let defaults, let owner = owner(in: defaults) else { return false }
+        return defaults.bool(forKey: homeKey) && defaults.string(forKey: homeOwnerKey) == owner
+    }
 
     /// Everything the widget shows for whoever is signed in: the trip and the Drive Home flag.
     /// Cleared on sign-out and account deletion, so the next person (or the guest) doesn't see
@@ -49,6 +80,7 @@ enum NavigationWidgetDataStore {
         guard let defaults = UserDefaults(suiteName: appGroupID) else { return }
         defaults.removeObject(forKey: storageKey)
         defaults.removeObject(forKey: homeKey)
+        defaults.removeObject(forKey: homeOwnerKey)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
@@ -101,10 +133,12 @@ enum NavigationWidgetDataStore {
     /// How long past its arrival time a trip still shows (traffic, a last stop, parking).
     static let staleAfterArrival: TimeInterval = 30 * 60
 
-    static func currentSnapshot() -> TripSnapshot? {
-        guard let defaults = UserDefaults(suiteName: appGroupID),
+    static func currentSnapshot(defaults: UserDefaults? = UserDefaults(suiteName: appGroupID)) -> TripSnapshot? {
+        guard let defaults,
               let data = defaults.data(forKey: storageKey),
               let snapshot = try? JSONDecoder().decode(TripSnapshot.self, from: data) else { return nil }
+        // Someone else's trip: signed out, or into another account, since it was published.
+        guard let owner = owner(in: defaults), snapshot.owner == owner else { return nil }
         // A trip whose app was killed or crashed never calls `clear()`, so the widget would show
         // its destination forever. Long past its arrival time, it's over.
         guard snapshot.arrivalDate > Date.now.addingTimeInterval(-staleAfterArrival) else { return nil }

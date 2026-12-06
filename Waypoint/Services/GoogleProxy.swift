@@ -208,31 +208,53 @@ struct GoogleProxy: Sendable {
     /// throws `.disabled`, which every caller already treats as "use the free fallback".
     func send(_ route: Route, kind: GoogleCallGate.Kind, gated: Bool = true, session: URLSession = .shared) async throws -> Data {
         let token = await accessToken()
-        if gated { try GoogleCallGate.spend(kind, signedIn: token != nil) }
+        var user = token.map(Self.caller(of:))
+        if gated { try GoogleCallGate.spend(kind, user: user) }
         var (data, http) = try await perform(try request(for: route, bearer: token), session: session)
-        var signedIn = token != nil
-        if http.statusCode == 401, signedIn {
+        if http.statusCode == 401, user != nil {
+            // The session lapsed: try again signed out, unless the signed-out allowance is
+            // itself paused.
+            try Self.mayRetrySignedOut(kind)
             (data, http) = try await perform(try request(for: route, bearer: nil), session: session)
-            signedIn = false
+            user = nil
         }
-        try Self.check(http, api: route.api, kind: kind, signedIn: signedIn, body: data)
+        try Self.check(http, api: route.api, kind: kind, user: user, body: data)
         return data
+    }
+
+    /// Throws `.disabled` when a signed-out retry would go against a pause the proxy set.
+    static func mayRetrySignedOut(_ kind: GoogleCallGate.Kind) throws {
+        if GoogleCallGate.isPaused(kind, user: nil) { throw GooglePlacesError.disabled }
+    }
+
+    /// Who a token is for, as the proxy budgets it: its `sub` (the account id). A token that
+    /// can't be read still counts as signed in, under one shared name.
+    static func caller(of token: String) -> String {
+        let parts = token.split(separator: ".")
+        guard parts.count == 3 else { return "unknown" }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sub = claims["sub"] as? String, !sub.isEmpty else { return "unknown" }
+        return sub.lowercased()
     }
 
     /// Fetches a proxy URL (a photo) with the contract's headers. Same degradation as `send`.
     func fetch(_ url: URL, session: URLSession = .shared) async throws -> Data {
         guard owns(url) else { throw URLError(.badURL) }
         let token = await accessToken()
+        var user = token.map(Self.caller(of:))
         var request = URLRequest(url: url)
         authorize(&request, bearer: token)
         var (data, http) = try await perform(request, session: session)
-        var signedIn = token != nil
-        if http.statusCode == 401, signedIn {
+        if http.statusCode == 401, user != nil {
+            try Self.mayRetrySignedOut(.photo)
             authorize(&request, bearer: nil)
             (data, http) = try await perform(request, session: session)
-            signedIn = false
+            user = nil
         }
-        try Self.check(http, api: .places, kind: .photo, signedIn: signedIn, body: data)
+        try Self.check(http, api: .places, kind: .photo, user: user, body: data)
         return data
     }
 
@@ -243,10 +265,11 @@ struct GoogleProxy: Sendable {
     }
 
     /// Maps the proxy's refusals onto the app's degradation path.
-    /// `kind` and `signedIn` describe the call that got this answer, so a refusal of the
-    /// anonymous budgets pauses only signed-out calls (and `anonx` only that kind of call).
+    /// `kind` and `user` describe the call that got this answer (`user` nil: signed out), so a
+    /// refusal of the anonymous budgets pauses only signed-out calls (and `anonx` only that kind
+    /// of call), and a refusal of one account's budget only that account.
     static func check(_ http: HTTPURLResponse, api: GoogleCallGate.API, kind: GoogleCallGate.Kind? = nil,
-                      signedIn: Bool = false, body: Data) throws {
+                      user: String? = nil, body: Data) throws {
         let status = http.statusCode
         if (200..<300).contains(status) { return }
         let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
@@ -254,10 +277,10 @@ struct GoogleProxy: Sendable {
         case 401:
             // Not accepted even signed out: a stale anon key in this build, or the server
             // refusing this install. Back off rather than ask on every card.
-            GoogleCallGate.pause(api, scope: signedIn ? .signedIn : .everyone, for: 10 * 60, reason: "401")
+            GoogleCallGate.pause(api, scope: user.map { .user($0) } ?? .everyone, for: 10 * 60, reason: "401")
             throw GooglePlacesError.disabled
         case 429:
-            GoogleCallGate.reportQuotaExceeded(api, kind: kind, limit: limitName(in: body), retryAfter: retryAfter)
+            GoogleCallGate.reportQuotaExceeded(api, kind: kind, limit: limitName(in: body), user: user, retryAfter: retryAfter)
             throw GooglePlacesError.disabled
         case 503:
             GoogleCallGate.pause(api, for: retryAfter ?? 60, reason: "503")

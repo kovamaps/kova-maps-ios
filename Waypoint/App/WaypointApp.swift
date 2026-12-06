@@ -20,6 +20,8 @@ struct WaypointApp: App {
         // Before any favorites or recents store opens: moves a signed-in person's places to
         // their own copy (see `UserDataScope`).
         UserDataVault.migrateIfNeeded()
+        // Whose trip and Home the widget may show (see `NavigationWidgetDataStore.setOwner`).
+        NavigationWidgetDataStore.setOwner(UserDataScope.current.widgetOwner)
         // The token Kova's widget puts on its Drive Home link (see `NavigationWidgetDataStore`).
         NavigationWidgetDataStore.ensureLinkToken()
         // Location-bearing files are kept encrypted until the phone's first unlock.

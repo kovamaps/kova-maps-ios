@@ -267,15 +267,24 @@ final class SupabaseBackend: AccountBackend, Sendable {
 
     func pull(for account: Account) async throws -> SyncSnapshot {
         guard let client else { throw SyncError.notConfigured }
-        let rows: [SyncRow] = try await client
+        let rows: [PulledSyncRow] = try await client
             .from("sync_snapshots")
-            .select()
+            .select("favorites,recents,updated_at")
             .eq("user_id", value: account.id)
             .limit(1)
             .execute()
             .value
         guard let row = rows.first else { return .empty }
-        return SyncSnapshot(favorites: row.favorites, recents: row.recents, updatedAt: row.updatedAt)
+        return SyncSnapshot(favorites: row.favorites, recents: row.recents,
+                            updatedAt: Formatters.iso8601FractionalSeconds.date(from: row.updatedAt) ?? Formatters.iso8601.date(from: row.updatedAt) ?? Date(),
+                            revision: Self.revision(row.updatedAt))
+    }
+
+    /// The row's `updated_at` exactly as the server wrote it, in the form a filter can carry
+    /// (`Z`, not `+00:00`, whose `+` a query string would read as a space). Compared as
+    /// Postgres's own timestamp, so no precision is lost on the way through a `Date`.
+    static func revision(_ updatedAt: String) -> String {
+        updatedAt.hasSuffix("+00:00") ? String(updatedAt.dropLast(6)) + "Z" : updatedAt
     }
 
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
@@ -286,10 +295,27 @@ final class SupabaseBackend: AccountBackend, Sendable {
             recents: snapshot.recents,
             updatedAt: snapshot.updatedAt
         )
-        try await client
-            .from("sync_snapshots")
-            .upsert(row, onConflict: "user_id")
-            .execute()
+        // A conditional write, so two devices syncing at once can't overwrite each other's
+        // additions: only the row this device pulled is replaced. Lost the race: pull and
+        // merge again (`SyncCoordinator`).
+        if let revision = snapshot.revision {
+            let replaced: [SyncRowID] = try await client
+                .from("sync_snapshots")
+                .update(row)
+                .eq("user_id", value: account.id)
+                .eq("updated_at", value: revision)
+                .select("user_id")
+                .execute()
+                .value
+            if replaced.isEmpty { throw SyncError.conflict }
+        } else {
+            do {
+                try await client.from("sync_snapshots").insert(row).execute()
+            } catch let error as PostgrestError where error.code == "23505" {
+                // Another device made the row first.
+                throw SyncError.conflict
+            }
+        }
     }
 }
 
@@ -358,6 +384,24 @@ private struct FeedbackRow: Encodable {
         case userID = "user_id"
         case kind, message, contact, diagnostics
         case screenshotPath = "screenshot_path"
+    }
+}
+
+private struct SyncRowID: Decodable {
+    let userID: String
+    enum CodingKeys: String, CodingKey { case userID = "user_id" }
+}
+
+/// A pulled row, `updated_at` kept as the server's text (see `SupabaseBackend.revision`).
+private struct PulledSyncRow: Decodable {
+    let favorites: [FavoritePlace]
+    let recents: [RecentSearch]
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case favorites
+        case recents
+        case updatedAt = "updated_at"
     }
 }
 

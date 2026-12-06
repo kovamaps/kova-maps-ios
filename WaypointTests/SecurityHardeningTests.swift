@@ -24,23 +24,37 @@ private func encode<T: Encodable>(_ value: T) -> Data { try! JSONEncoder().encod
 
 private func guestKey(_ base: String) -> String { UserDataScope.guest.key(base) }
 
-/// An account server in memory. `holdPush` parks each push until `releasePush()`.
+/// An account server in memory, with the real one's conditional write: a push replaces only
+/// the revision it was pulled at. `holdPush` parks each push until `releasePush()`;
+/// `interfere` runs once inside the next push, as another device writing first.
 private final class StubBackend: AccountBackend, @unchecked Sendable {
     let isConfigured: Bool
     var server = SyncSnapshot.empty
+    /// nil: no row yet.
+    var revision: Int?
     var failPush = false
     var holdPush = false
     var pushStarted = false
+    var pushes = 0
+    var interfere: (() -> Void)?
     private var held: CheckedContinuation<Void, Never>?
 
     init(configured: Bool = true) { isConfigured = configured }
 
-    func pull(for account: Account) async throws -> SyncSnapshot { server }
+    func pull(for account: Account) async throws -> SyncSnapshot {
+        var pulled = server
+        pulled.revision = revision.map(String.init)
+        return pulled
+    }
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
         pushStarted = true
         if holdPush { await withCheckedContinuation { held = $0 } }
         if failPush { throw URLError(.notConnectedToInternet) }
+        if let interfere { self.interfere = nil; interfere() }
+        guard snapshot.revision == revision.map(String.init) else { throw SyncError.conflict }
+        pushes += 1
         server = snapshot
+        revision = (revision ?? 0) + 1
     }
     func releasePush() { held?.resume(); held = nil }
     func signInWithApple(idToken: String, nonce: String) async throws -> Account { Account(id: "x", provider: .apple) }
@@ -97,35 +111,48 @@ final class UserDataScopeTests: XCTestCase {
         XCTAssertFalse(odd.contains("/"))
     }
 
-    func testASignedInPersonKeepsTheirPlacesAndTheGuestListStartsEmpty() throws {
+    @MainActor
+    func testASignedInPersonIsAskedAboutTheOldListNeverGivenIt() throws {
         let guest = MemoryKV(), accounts = MemoryKV()
         let location = UserDataLocation(guest: guest, accounts: accounts)
         let account = Account(id: "6f1c0a2e-1111-4222-8333-444455556666", provider: .apple)
         flags.set(encode(account), forKey: AccountStore.storageKey)
         flags.set(encode(SyncSnapshot.empty), forKey: UserDataVault.syncBaseKey(for: account.id))
-        let favorites = [favorite("Home", role: .home), favorite("Gym")]
-        let recents = [recent("Cafe", minutesAgo: 5)]
-        guest.set(encode(favorites), forKey: UserDataVault.favoritesKey)
-        guest.set(encode(recents), forKey: UserDataVault.recentsKey)
+        // Older builds kept one list across sign-outs: it may be a previous account's.
+        let old = [favorite("Home", role: .home), favorite("Gym")]
+        let oldRecents = [recent("Cafe", minutesAgo: 5)]
+        guest.set(encode(old), forKey: UserDataVault.favoritesKey)
+        guest.set(encode(oldRecents), forKey: UserDataVault.recentsKey)
 
         UserDataVault.migrateIfNeeded(location: location, flags: flags)
 
         let scope = UserDataScope.account(account.id)
-        XCTAssertEqual(try JSONDecoder().decode([FavoritePlace].self, from: XCTUnwrap(accounts.data(forKey: scope.key(UserDataVault.favoritesKey)))), favorites)
-        XCTAssertEqual(try JSONDecoder().decode([RecentSearch].self, from: XCTUnwrap(accounts.data(forKey: scope.key(UserDataVault.recentsKey)))), recents)
-        XCTAssertNil(guest.data(forKey: guestKey(UserDataVault.favoritesKey)), "signed out, the account's places don't show")
-        XCTAssertNil(guest.data(forKey: guestKey(UserDataVault.recentsKey)))
+        XCTAssertNil(accounts.data(forKey: scope.key(UserDataVault.favoritesKey)), "never assigned to whoever is signed in")
+        XCTAssertEqual(UserDataVault.guestSnapshot(location: location).favorites, old, "kept, as the guest list")
+        XCTAssertEqual(UserDataVault.guestSnapshot(location: location).recents, oldRecents)
         XCTAssertNotNil(guest.data(forKey: UserDataVault.favoritesKey),
                         "the original keys stay: iCloud shares them with this person's devices that haven't migrated")
-        XCTAssertNotNil(guest.data(forKey: UserDataVault.recentsKey))
         XCTAssertNil(flags.data(forKey: UserDataVault.syncBaseKey(for: account.id)),
-                     "no base: the first sync is a union, nothing is taken for a deletion")
+                     "no base: the first sync is a union, nothing on the server is taken for a deletion")
+        XCTAssertTrue(flags.bool(forKey: UserDataVault.legacyImportOfferKey))
         XCTAssertTrue(flags.bool(forKey: UserDataVault.migrationFlag))
+
+        // The coordinator asks once.
+        let accountStore = AccountStore(store: MemoryKV())
+        accountStore.signIn(account)
+        let favorites = FavoritesStore(location: location, scope: scope, followsAccount: false)
+        let recents = RecentSearchesStore(location: location, scope: scope, followsAccount: false)
+        let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
+                                          backend: StubBackend(configured: false), baseDefaults: flags, location: location, clearWidget: {})
+        XCTAssertEqual(coordinator.pendingGuestImport, .init(favorites: 2, recents: 1))
+        coordinator.declineGuestImport()
+        XCTAssertFalse(flags.bool(forKey: UserDataVault.legacyImportOfferKey), "answered: not asked again")
+        XCTAssertTrue(favorites.favorites.isEmpty)
 
         // Once only: guest places made later stay guest places.
         guest.set(encode([favorite("Later")]), forKey: guestKey(UserDataVault.favoritesKey))
         UserDataVault.migrateIfNeeded(location: location, flags: flags)
-        XCTAssertNotNil(guest.data(forKey: guestKey(UserDataVault.favoritesKey)))
+        XCTAssertEqual(UserDataVault.guestSnapshot(location: location).favorites.map(\.title), ["Later"])
     }
 
     func testMigrationNeverOverwritesAnAccountCopy() throws {
@@ -356,6 +383,100 @@ extension UserDataScopeTests {
         XCTAssertEqual(UserDataVault.guestSnapshot(location: location).favorites, [later])
     }
 
+    @MainActor
+    func testImportLeavesWhatTheAccountDidNotKeep() throws {
+        let guest = MemoryKV(), accounts = MemoryKV()
+        let location = UserDataLocation(guest: guest, accounts: accounts)
+        let account = Account(id: "44444444-aaaa-4bbb-8ccc-555555555555", provider: .apple)
+        let scope = UserDataScope.account(account.id)
+        let accountStore = AccountStore(store: MemoryKV())
+        accountStore.signIn(account)
+        let favorites = FavoritesStore(location: location, scope: scope, followsAccount: false)
+        let recents = RecentSearchesStore(location: location, scope: scope, followsAccount: false)
+        // Ten newer recents: an older guest recent doesn't make the cut.
+        recents.applySynced((0..<RecentSearchesStore.maxCount).map { recent("New \($0)", minutesAgo: Double($0)) })
+        let oldRecent = recent("Old search", minutesAgo: 600)
+        var edited = favorite("Bakery")
+        guest.set(encode([edited]), forKey: guestKey(UserDataVault.favoritesKey))
+        guest.set(encode([oldRecent]), forKey: guestKey(UserDataVault.recentsKey))
+        let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
+                                          backend: StubBackend(configured: false), baseDefaults: flags, location: location, clearWidget: {})
+        coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: location))
+        // Renamed on another device while the question was up.
+        edited.customTitle = "Best bakery"
+        guest.set(encode([edited]), forKey: guestKey(UserDataVault.favoritesKey))
+        coordinator.importGuestData()
+
+        XCTAssertEqual(favorites.favorites.map(\.title), ["Bakery"])
+        XCTAssertFalse(recents.recents.contains { $0.title == "Old search" })
+        let left = UserDataVault.guestSnapshot(location: location)
+        XCTAssertEqual(left.recents, [oldRecent], "trimmed out of the account: kept as a guest place")
+        XCTAssertEqual(left.favorites, [edited], "changed since the offer: the newer version stays")
+    }
+
+    @MainActor
+    func testAnEditDuringTheFinalPushIsSyncedOrAskedAbout() async throws {
+        for secondPushFails in [false, true] {
+            let backend = StubBackend()
+            let mine = favorite("Mine")
+            let (coordinator, favorites, account, accounts) = signedIn(backend: backend, places: [mine])
+            await settle(coordinator)
+            favorites.applySynced([mine, favorite("Before sign-out")])
+            backend.holdPush = true
+            backend.pushStarted = false
+            let signingOut = Task { await coordinator.signOut() }
+            for _ in 0..<1000 where !backend.pushStarted { await Task.yield() }
+            XCTAssertTrue(backend.pushStarted)
+            // Saved while sign-out's push is with the server.
+            favorites.applySynced(favorites.favorites + [favorite("Late edit")])
+            backend.holdPush = false
+            backend.failPush = secondPushFails
+            backend.releasePush()
+            // The held push resumes into `failPush` too when the second one is meant to fail;
+            // either way the late edit must not be wiped without asking.
+            let outcome = await signingOut.value
+            if secondPushFails {
+                XCTAssertEqual(outcome, .wouldDiscardUnsynced)
+                XCTAssertTrue(coordinator.isSignedIn)
+                XCTAssertNotNil(accounts.data(forKey: UserDataScope.account(account.id).key(UserDataVault.favoritesKey)))
+                _ = await coordinator.signOut(discardingUnsynced: true)
+            } else {
+                XCTAssertEqual(outcome, .signedOut)
+                XCTAssertTrue(backend.server.favorites.contains { $0.title == "Late edit" }, "a second pass carried it to the server")
+            }
+        }
+    }
+
+    @MainActor
+    func testTwoDevicesSyncingAtOnceKeepBothAdditions() async throws {
+        let backend = StubBackend()
+        let mine = favorite("Mine")
+        let (coordinator, favorites, _, _) = signedIn(backend: backend, places: [mine])
+        await settle(coordinator)
+        let fromPhone = favorite("Added on this phone")
+        let fromTablet = favorite("Added on the iPad")
+        favorites.applySynced([mine, fromPhone])
+        // The iPad pushes between this phone's pull and push.
+        backend.interfere = {
+            backend.server.favorites.append(fromTablet)
+            backend.revision = (backend.revision ?? 0) + 1
+        }
+        await settle(coordinator)
+        XCTAssertEqual(Set(backend.server.favorites.map(\.title)), ["Mine", "Added on this phone", "Added on the iPad"],
+                       "the losing push merged the winner's copy instead of overwriting it")
+        XCTAssertEqual(Set(favorites.favorites.map(\.title)), ["Mine", "Added on this phone", "Added on the iPad"])
+    }
+
+    func testKeptIsWhatTheAccountHolds() {
+        let a = favorite("A"), b = favorite("B")
+        let r1 = recent("R1", minutesAgo: 1), r2 = recent("R2", minutesAgo: 2)
+        let sameDifferentID = favorite("B")
+        let kept = SyncCoordinator.kept(SyncSnapshot(favorites: [a, b], recents: [r1, r2], updatedAt: Date()),
+                                        favorites: [sameDifferentID], recents: [r1])
+        XCTAssertEqual(kept.favorites, [b], "the same place under another id counts as kept")
+        XCTAssertEqual(kept.recents, [r1])
+    }
+
     func testAnotherStoreOnTheSameListSeesASyncedChange() {
         let location = UserDataLocation(guest: MemoryKV(), accounts: MemoryKV())
         let phone = FavoritesStore(location: location, scope: .account("a"), followsAccount: false)
@@ -364,6 +485,35 @@ extension UserDataScopeTests {
         phone.applySynced([favorite("From the server")])
         XCTAssertEqual(car.favorites.map(\.title), ["From the server"], "the car's list follows a sync applied on the phone")
         XCTAssertTrue(otherAccount.favorites.isEmpty)
+    }
+}
+
+// MARK: - Widget owner
+
+final class WidgetOwnerTests: XCTestCase {
+    func testTheWidgetShowsOnlyTheOpenPersonsTripAndHome() throws {
+        let suite = "WidgetOwnerTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let trip = NavigationWidgetDataStore.TripSnapshot(destinationName: "Office", arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
+
+        NavigationWidgetDataStore.publish(trip, defaults: defaults)
+        XCTAssertNil(NavigationWidgetDataStore.currentSnapshot(defaults: defaults), "nobody set as owner yet: nothing published")
+
+        NavigationWidgetDataStore.setOwner(UserDataScope.guest.widgetOwner, defaults: defaults)
+        NavigationWidgetDataStore.publish(trip, defaults: defaults)
+        NavigationWidgetDataStore.setHomeSaved(true, defaults: defaults)
+        XCTAssertEqual(NavigationWidgetDataStore.currentSnapshot(defaults: defaults)?.destinationName, "Office")
+        XCTAssertTrue(NavigationWidgetDataStore.isHomeSaved(defaults: defaults))
+
+        // Signed in: the guest's trip and Home stop showing at once, cleared or not.
+        let account = UserDataScope.account("AAAAAAAA-1111-4222-8333-444455556666")
+        NavigationWidgetDataStore.setOwner(account.widgetOwner, defaults: defaults)
+        XCTAssertNil(NavigationWidgetDataStore.currentSnapshot(defaults: defaults))
+        XCTAssertFalse(NavigationWidgetDataStore.isHomeSaved(defaults: defaults))
+        NavigationWidgetDataStore.setHomeSaved(true, defaults: defaults)
+        XCTAssertTrue(NavigationWidgetDataStore.isHomeSaved(defaults: defaults), "the account's own Home")
+        XCTAssertNotEqual(account.widgetOwner, UserDataScope.account("bbbbbbbb-1111-4222-8333-444455556666").widgetOwner)
     }
 }
 
@@ -454,6 +604,14 @@ final class FileProtectionTests: XCTestCase {
             XCTAssertTrue(level == .completeUntilFirstUserAuthentication || level == .complete, "\(level)")
         }
         XCTAssertTrue(FileProtection.protect(url))
+    }
+
+    func testARewriteKeepsAStrongerClass() {
+        XCTAssertEqual(FileProtection.options(replacing: .complete), [.atomic, .completeFileProtection])
+        XCTAssertEqual(FileProtection.options(replacing: .completeUnlessOpen), [.atomic, .completeFileProtectionUnlessOpen])
+        XCTAssertEqual(FileProtection.options(replacing: nil), FileProtection.writeOptions)
+        XCTAssertEqual(FileProtection.options(replacing: FileProtectionType.none), FileProtection.writeOptions)
+        XCTAssertEqual(FileProtection.options(replacing: .completeUntilFirstUserAuthentication), FileProtection.writeOptions)
     }
 
     func testOlderFilesAreUpgradedThroughoutButNeverDowngraded() throws {

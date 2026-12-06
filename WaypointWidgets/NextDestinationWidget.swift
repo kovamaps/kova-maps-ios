@@ -57,7 +57,7 @@ struct NextDestinationWidgetView: View {
             .padding()
             .containerBackground(.fill.tertiary, for: .widget)
             .widgetURL(NavigationWidgetDataStore.openURL)
-        } else if NavigationWidgetDataStore.isHomeSaved {
+        } else if NavigationWidgetDataStore.isHomeSaved() {
             // No trip: one tap to the drive home, as Apple Maps' widget offers in the car.
             VStack(alignment: .leading, spacing: 4) {
                 Image(systemName: "house.fill")

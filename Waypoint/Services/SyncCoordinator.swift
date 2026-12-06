@@ -85,6 +85,12 @@ final class SyncCoordinator {
         }
 
         if accountStore.isSignedIn {
+            // The upgrade left the old shared list as guest places (whose they were isn't
+            // known): asked once whether they belong in this account.
+            if baseDefaults.bool(forKey: UserDataVault.legacyImportOfferKey) {
+                offerGuestImport(guestSnapshot())
+                if pendingGuestImport == nil { baseDefaults.removeObject(forKey: UserDataVault.legacyImportOfferKey) }
+            }
             Task { await sync() }
         }
     }
@@ -140,6 +146,7 @@ final class SyncCoordinator {
     private func finishSignIn(localAccount: Account, remote: () async throws -> Account) async {
         let guest = guestSnapshot()
         guard backend.isConfigured else {
+            clearWidget()
             accountStore.signIn(localAccount)
             offerGuestImport(guest)
             return
@@ -151,10 +158,10 @@ final class SyncCoordinator {
             // nothing — name only ever comes down on the very first authorization, straight from
             // the credential, so the locally-mapped account is the more complete one to keep.
             account.displayName = localAccount.displayName
+            // A trip left from signed-out use (the widget's copy and the resumable one) is not
+            // the account's.
+            clearWidget()
             accountStore.signIn(account)
-            // A signed-out budget (the proxy's `anon`/`anonx` limits) paused Google until the
-            // day's reset; signing in lifts those, so try again now.
-            GoogleCallGate.liftSignedOutPauses()
             offerGuestImport(guest)
             await sync()
         } catch {
@@ -185,21 +192,40 @@ final class SyncCoordinator {
         pendingGuestImport = GuestImport(favorites: guest.favorites.count, recents: guest.recents.count)
     }
 
-    /// Adds the guest places to the signed-in account (then syncs them), and takes exactly
-    /// those places off the guest list so they aren't offered again. Anything added to the guest
-    /// list since the offer (on another device, through iCloud) stays there.
+    /// Adds the guest places to the signed-in account (then syncs them), and takes off the
+    /// guest list only the entries the account now holds (the same place, by id or by name and
+    /// address) and that are unchanged since the offer. A recent the account's newer ten
+    /// pushed out, or an entry edited on another device meanwhile, stays a guest place.
     func importGuestData() {
-        defer { pendingGuestImport = nil; guestToImport = nil }
+        defer { endGuestOffer() }
         guard accountStore.isSignedIn, let guest = guestToImport else { return }
         favoritesStore.importFavorites(guest.favorites)
         recentsStore.importRecents(guest.recents)
-        removeFromGuest(guest)
+        removeFromGuest(Self.kept(guest, favorites: favoritesStore.favorites, recents: recentsStore.recents))
+    }
+
+    /// The part of `offered` an account's lists now hold.
+    nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
+        func place(_ title: String, _ subtitle: String) -> String { "\(title)\u{1}\(subtitle)" }
+        let favoriteIDs = Set(favorites.map(\.id)), favoritePlaces = Set(favorites.map { place($0.title, $0.subtitle) })
+        let recentIDs = Set(recents.map(\.id)), recentPlaces = Set(recents.map { place($0.title, $0.subtitle) })
+        return SyncSnapshot(
+            favorites: offered.favorites.filter { favoriteIDs.contains($0.id) || favoritePlaces.contains(place($0.title, $0.subtitle)) },
+            recents: offered.recents.filter { recentIDs.contains($0.id) || recentPlaces.contains(place($0.title, $0.subtitle)) },
+            updatedAt: Date()
+        )
     }
 
     /// Leaves the guest places where they are: on this device, signed out.
     func declineGuestImport() {
+        endGuestOffer()
+    }
+
+    private func endGuestOffer() {
         pendingGuestImport = nil
         guestToImport = nil
+        // The upgrade's one-time offer of the old shared list has been answered.
+        baseDefaults.removeObject(forKey: UserDataVault.legacyImportOfferKey)
     }
 
     // MARK: - Sign-out
@@ -222,9 +248,16 @@ final class SyncCoordinator {
     func signOut(discardingUnsynced: Bool = false) async -> SignOutOutcome {
         pushTask?.cancel()
         if let account = accountStore.account {
-            let synced = await syncNow()
+            var synced = await syncNow()
+            // An edit made while that pass was talking to the server is still only here: one
+            // more pass for it.
+            if synced, accountStore.account?.id == account.id, hasUnsyncedChanges(for: account) {
+                synced = await syncNow()
+            }
             guard accountStore.account?.id == account.id else { return .signedOut }
-            if !synced, !discardingUnsynced, hasUnsyncedChanges(for: account) { return .wouldDiscardUnsynced }
+            // Checked whatever the passes said: only what matches the last agreed copy is safe
+            // to remove from this phone.
+            if !discardingUnsynced, hasUnsyncedChanges(for: account) { return .wouldDiscardUnsynced }
         }
         clearDeviceCopy(of: accountStore.account)
         status = .idle
@@ -315,6 +348,7 @@ final class SyncCoordinator {
         /// Still the same account, and nothing cleared since this pass began.
         func stillCurrent() -> Bool { generation == startedIn && accountStore.account?.id == account.id }
 
+        var conflicts = 0
         repeat {
             needsAnotherPass = false
             status = .syncing
@@ -330,7 +364,9 @@ final class SyncCoordinator {
                     recents: recentsStore.recents,
                     updatedAt: Date()
                 )
-                let merged = SyncSnapshot.merged(local: local, remote: remote, base: base(for: account))
+                var merged = SyncSnapshot.merged(local: local, remote: remote, base: base(for: account))
+                // Replaces only the row just pulled (see `SyncBackend.push`).
+                merged.revision = remote.revision
                 if !merged.hasSameContent(as: local) {
                     favoritesStore.applySynced(merged.favorites)
                     recentsStore.applySynced(merged.recents)
@@ -344,6 +380,12 @@ final class SyncCoordinator {
                 }
                 saveBase(merged, for: account)
                 status = .idle
+            } catch SyncError.conflict where conflicts < 3 {
+                // Another device pushed between this pass's pull and push: pull its copy and
+                // merge again rather than overwrite it.
+                conflicts += 1
+                guard stillCurrent() else { return false }
+                needsAnotherPass = true
             } catch {
                 if stillCurrent() { status = .error(error.localizedDescription) }
                 return false

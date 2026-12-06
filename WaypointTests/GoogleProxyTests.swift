@@ -238,48 +238,59 @@ final class GoogleProxyTests: XCTestCase {
     }
 
     func testAnonymousBudgetsPauseOnlySignedOutCalls() throws {
-        func refuse(_ limit: String?, kind: GoogleCallGate.Kind, signedIn: Bool = false) {
+        let alice = "aaaaaaaa-1111-4222-8333-444455556666", bob = "bbbbbbbb-1111-4222-8333-444455556666"
+        func refuse(_ limit: String?, kind: GoogleCallGate.Kind, user: String? = nil) {
             GoogleCallGate.resetPauses()
             let http = HTTPURLResponse(url: GoogleProxy.test.baseURL, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "600"])!
             let body = limit.map { Data(#"{"error":"daily budget","limit":"\#($0)"}"#.utf8) } ?? Data()
-            XCTAssertThrowsError(try GoogleProxy.check(http, api: kind.api, kind: kind, signedIn: signedIn, body: body))
+            XCTAssertThrowsError(try GoogleProxy.check(http, api: kind.api, kind: kind, user: user, body: body))
         }
 
-        // anonx: just that kind of call, just signed out; signing in lifts it.
+        // anonx: just that kind of call, just signed out; a signed-in call still goes.
         refuse("anonx", kind: .details)
-        XCTAssertTrue(GoogleCallGate.isPaused(.details, signedIn: false))
-        XCTAssertFalse(GoogleCallGate.isPaused(.nearby, signedIn: false), "cheap calls carry on")
-        XCTAssertFalse(GoogleCallGate.isPaused(.photo, signedIn: false))
-        XCTAssertFalse(GoogleCallGate.isPaused(.details, signedIn: true))
+        XCTAssertTrue(GoogleCallGate.isPaused(.details, user: nil))
+        XCTAssertFalse(GoogleCallGate.isPaused(.nearby, user: nil), "cheap calls carry on")
+        XCTAssertFalse(GoogleCallGate.isPaused(.photo, user: nil))
+        XCTAssertFalse(GoogleCallGate.isPaused(.details, user: alice))
         XCTAssertFalse(GoogleCallGate.isPaused(.places))
         XCTAssertTrue(GoogleCallGate.signingInWouldLift(.details))
-        GoogleCallGate.liftSignedOutPauses()
-        XCTAssertFalse(GoogleCallGate.isPaused(.details, signedIn: false))
 
         // anon: every signed-out call to that API.
         refuse("anon", kind: .photo)
-        XCTAssertTrue(GoogleCallGate.isPaused(.details, signedIn: false))
-        XCTAssertTrue(GoogleCallGate.isPaused(.nearby, signedIn: false))
-        XCTAssertFalse(GoogleCallGate.isPaused(.transitRoute, signedIn: false), "Routes is its own API")
-        XCTAssertFalse(GoogleCallGate.isPaused(.nearby, signedIn: true))
+        XCTAssertTrue(GoogleCallGate.isPaused(.details, user: nil))
+        XCTAssertTrue(GoogleCallGate.isPaused(.nearby, user: nil))
+        XCTAssertFalse(GoogleCallGate.isPaused(.transitRoute, user: nil), "Routes is its own API")
+        XCTAssertFalse(GoogleCallGate.isPaused(.nearby, user: alice))
 
-        // user: the account's own budget; signed out (anonymous share) still goes.
-        refuse("user", kind: .details, signedIn: true)
-        XCTAssertTrue(GoogleCallGate.isPaused(.nearby, signedIn: true))
-        XCTAssertFalse(GoogleCallGate.isPaused(.nearby, signedIn: false))
+        // user: that account's own budget; another account and signed out still go.
+        refuse("user", kind: .details, user: alice)
+        XCTAssertTrue(GoogleCallGate.isPaused(.nearby, user: alice))
+        XCTAssertFalse(GoogleCallGate.isPaused(.nearby, user: bob), "one account's budget doesn't hold back another")
+        XCTAssertFalse(GoogleCallGate.isPaused(.nearby, user: nil))
         XCTAssertFalse(GoogleCallGate.signingInWouldLift(.nearby))
-        GoogleCallGate.liftSignedOutPauses()
-        XCTAssertTrue(GoogleCallGate.isPaused(.nearby, signedIn: true), "signing in doesn't lift the user's own budget")
 
         // global, ip, install and per-minute caps: everyone.
         for limit in ["global", "ip", "install", nil] {
             refuse(limit, kind: .details)
             XCTAssertTrue(GoogleCallGate.isPaused(.places), limit ?? "rate")
-            XCTAssertTrue(GoogleCallGate.isPaused(.nearby, signedIn: true), limit ?? "rate")
+            XCTAssertTrue(GoogleCallGate.isPaused(.nearby, user: alice), limit ?? "rate")
             XCTAssertFalse(GoogleCallGate.signingInWouldLift(.nearby))
         }
         XCTAssertEqual(GoogleProxy.limitName(in: Data(#"{"limit":"anonx"}"#.utf8)), "anonx")
         XCTAssertNil(GoogleProxy.limitName(in: Data("not json".utf8)))
+    }
+
+    func testTheCallerIsTheTokensSubject() {
+        func jwt(_ claims: String) -> String {
+            let payload = Data(claims.utf8).base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            return "eyJhbGciOiJIUzI1NiJ9.\(payload).c2ln"
+        }
+        XCTAssertEqual(GoogleProxy.caller(of: jwt(#"{"sub":"AAAAAAAA-1111-4222-8333-444455556666","role":"authenticated"}"#)),
+                       "aaaaaaaa-1111-4222-8333-444455556666")
+        XCTAssertEqual(GoogleProxy.caller(of: "not-a-jwt"), "unknown")
+        XCTAssertEqual(GoogleProxy.caller(of: jwt(#"{"role":"anon"}"#)), "unknown")
     }
 
     func testAnExpiredSessionsRefusalCountsAsSignedOut() async throws {
@@ -293,8 +304,24 @@ final class GoogleProxyTests: XCTestCase {
                                                                   gated: false, session: stubbedSession())
             XCTFail("expected .disabled")
         } catch GooglePlacesError.disabled {}
-        XCTAssertTrue(GoogleCallGate.isPaused(.details, signedIn: false), "the retry went anonymous, so the anonymous allowance ran out")
-        XCTAssertFalse(GoogleCallGate.isPaused(.details, signedIn: true))
+        XCTAssertTrue(GoogleCallGate.isPaused(.details, user: nil), "the retry went anonymous, so the anonymous allowance ran out")
+        XCTAssertFalse(GoogleCallGate.isPaused(.details, user: "unknown"))
+    }
+
+    func testAnExpiredSessionIsNotRetriedIntoAPausedAllowance() async throws {
+        GoogleCallGate.reportQuotaExceeded(.places, kind: .details, limit: "anonx", retryAfter: 600)
+        var anonymous = 0
+        StubbedURLProtocol.handler = { request in
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer stale.jwt" { return (401, Data()) }
+            anonymous += 1
+            return (200, Data("{}".utf8))
+        }
+        do {
+            _ = try await GoogleProxy.signedIn("stale.jwt").send(.placeDetails(id: "ChIJabcdefghij", fieldMask: "id"), kind: .details,
+                                                                  gated: false, session: stubbedSession())
+            XCTFail("expected .disabled")
+        } catch GooglePlacesError.disabled {}
+        XCTAssertEqual(anonymous, 0, "the signed-out allowance is paused: no anonymous retry")
     }
 
     func testRetryAfterIsClamped() {

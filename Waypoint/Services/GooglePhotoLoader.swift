@@ -26,8 +26,8 @@ enum GooglePhotoLoader {
         return try? await inFlight.run(url.absoluteString) {
             if let cached = await cached(url) { return cached }
             guard let proxy = GoogleProxy.shared, proxy.owns(url) else { return nil }
-            let signedIn = await proxy.accessToken() != nil
-            guard (try? GoogleCallGate.spend(.photo, signedIn: signedIn)) != nil else { return nil }
+            let user = await proxy.accessToken().map(GoogleProxy.caller(of:))
+            guard (try? GoogleCallGate.spend(.photo, user: user)) != nil else { return nil }
             // Taken before the download, so a photo fetched across a Clear Cache is shown but
             // not stored: the clear would otherwise be undone by requests already on the way.
             let generation = await PhotoCache.shared.generation

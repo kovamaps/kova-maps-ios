@@ -97,6 +97,9 @@ final class CarPlayController: NSObject {
     private var isTornDown = false
     private var dashboardObserver: NSObjectProtocol?
     private var flagObserver: NSObjectProtocol?
+    /// Signing in or out (`UserDataScope.didChange`): lists and previews of the outgoing
+    /// account's places come down.
+    private var scopeObserver: NSObjectProtocol?
     /// The toll banner on screen, if one is: taken down if Tower turns tolls off under it.
     private var presentedTollBanner: CPNavigationAlert?
     private var limitGeneration = 0
@@ -298,6 +301,11 @@ final class CarPlayController: NSObject {
         if flagObserver == nil {
             flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { self?.dismissTollBannerIfSwitchedOff() }
+            }
+        }
+        if scopeObserver == nil {
+            scopeObserver = NotificationCenter.default.addObserver(forName: UserDataScope.didChange, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.accountChanged() }
             }
         }
         dashboardObserver = NotificationCenter.default.addObserver(forName: CarDashboardShortcut.notification, object: nil,
@@ -592,6 +600,8 @@ final class CarPlayController: NSObject {
         if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
         if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
         flagObserver = nil
+        if let scopeObserver { NotificationCenter.default.removeObserver(scopeObserver) }
+        scopeObserver = nil
         presentedTollBanner = nil
         previewAsk += 1
         CarScreen.shared.speedLimit = nil
@@ -743,8 +753,23 @@ final class CarPlayController: NSObject {
 
     // MARK: - Destination lists
 
+    /// The account on the phone changed. An open Favorites or Recents list (and a preview
+    /// started from one) belongs to the outgoing account: close it, so no row of theirs can be
+    /// tapped, and rebuild the map's buttons (Home is the new account's, or none). A trip
+    /// being driven is the phone's to end.
+    private func accountChanged() {
+        guard !isTornDown, navigationSession == nil else { return }
+        dashboardWait?.cancel()
+        if interfaceController.templates.count > 1 {
+            interfaceController.popToRootTemplate(animated: false, completion: CarPlayTemplateResult.logged("pop on account change"))
+        }
+        cancelPreview()
+    }
+
     private func presentFavorites() {
         dashboardWait?.cancel()   // the driver chose something else
+        // Rows answer only while the same account's places are on show (see `accountChanged`).
+        let scope = favorites.scope
         let items = favorites.orderedFavorites.map { favorite -> CPListItem in
             let item = CPListItem(text: favorite.displayTitle, detailText: favorite.subtitle)
             if let role = favorite.role {
@@ -752,7 +777,7 @@ final class CarPlayController: NSObject {
                 item.setText("\(role.title) · \(favorite.displayTitle)")
             }
             item.handler = { [weak self] _, completion in
-                self?.previewTrip(to: favorite.coordinate, named: favorite.displayTitle)
+                if self?.favorites.scope == scope { self?.previewTrip(to: favorite.coordinate, named: favorite.displayTitle) }
                 completion()
             }
             return item
@@ -762,10 +787,11 @@ final class CarPlayController: NSObject {
 
     private func presentRecents() {
         dashboardWait?.cancel()   // the driver chose something else
+        let scope = recents.scope
         let items = recents.recents.map { recent -> CPListItem in
             let item = CPListItem(text: recent.title, detailText: recent.subtitle)
             item.handler = { [weak self] _, completion in
-                self?.previewTrip(to: recent.coordinate, named: recent.title)
+                if self?.recents.scope == scope { self?.previewTrip(to: recent.coordinate, named: recent.title) }
                 completion()
             }
             return item

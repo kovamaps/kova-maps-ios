@@ -52,7 +52,11 @@ final class AccountStore {
     }
 
     private func announceScope() {
-        NotificationCenter.default.post(name: UserDataScope.didChange, object: UserDataScope.scope(for: account))
+        let scope = UserDataScope.scope(for: account)
+        // The app's own account first tells the widget whose entries it may show, before the
+        // stores switch and publish the new person's Home.
+        if self === Self.shared { NavigationWidgetDataStore.setOwner(scope.widgetOwner) }
+        NotificationCenter.default.post(name: UserDataScope.didChange, object: scope)
     }
 
     private func load() {
