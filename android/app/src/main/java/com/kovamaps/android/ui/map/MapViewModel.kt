@@ -913,7 +913,35 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** `geo:` and `google.navigation:` URIs from Gemini, Assistant, other apps and shared text. */
-    fun handleExternal(query: String?, coordinate: LatLng?, navigate: Boolean) {
+    /**
+     * A drive another app asked for (`google.navigation:`), waiting for the person to confirm it.
+     * Another app never starts navigation by itself: the destination is shown first, with who
+     * asked when Android says, and nothing starts until "Start" is tapped.
+     */
+    data class ExternalNavigation(val place: Place, val requestedBy: String?)
+
+    private val _externalNavigation = MutableStateFlow<ExternalNavigation?>(null)
+    val externalNavigation: StateFlow<ExternalNavigation?> = _externalNavigation
+
+    fun confirmExternalNavigation() {
+        val request = _externalNavigation.value ?: return
+        _externalNavigation.value = null
+        viewModelScope.launch {
+            if (userLatLng == null) { _location.first { it != null } }
+            directions(request.place, TravelMode.DRIVE)
+            val d = _sheet.first { (it as? Sheet.Directions)?.loading == false } as? Sheet.Directions
+            d?.selected?.let { begin(request.place, TravelMode.DRIVE, it, 0) }
+        }
+    }
+
+    /** Declined: the place is shown instead, so the person can still look at it. */
+    fun declineExternalNavigation(showPlace: Boolean = false) {
+        val request = _externalNavigation.value ?: return
+        _externalNavigation.value = null
+        if (showPlace) showPlace(request.place)
+    }
+
+    fun handleExternal(query: String?, coordinate: LatLng?, navigate: Boolean, requestedBy: String? = null) {
         viewModelScope.launch {
             if (!store.loaded.value) store.loaded.first { it }
             val place: Place? = when {
@@ -925,10 +953,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             if (place == null) { _toast.tryEmit("Couldn't find “${query.orEmpty()}”"); return@launch }
             val full = if (place.id.startsWith("local:")) place else runCatching { places.details(place.id) }.getOrDefault(place)
             if (navigate) {
-                if (userLatLng == null) { _location.first { it != null } }
-                directions(full, TravelMode.DRIVE)
-                val d = _sheet.first { (it as? Sheet.Directions)?.loading == false } as? Sheet.Directions
-                d?.selected?.let { begin(full, TravelMode.DRIVE, it, 0) }
+                _externalNavigation.value = ExternalNavigation(full, requestedBy)
             } else {
                 showPlace(full)
             }

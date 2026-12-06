@@ -126,10 +126,22 @@ class MainActivity : ComponentActivity() {
                 val params = raw.split('&').mapNotNull { it.split('=', limit = 2).takeIf { p -> p.size == 2 }?.let { p -> p[0] to Uri.decode(p[1]) } }.toMap()
                 val q = params["q"]
                 val coordinate = q?.let { parseLatLng(it) }
-                viewModel.handleExternal(if (coordinate == null) q else null, coordinate, navigate = true)
+                // Another app asked for a drive; the map asks the person before starting it.
+                viewModel.handleExternal(if (coordinate == null) q else null, coordinate, navigate = true, requestedBy = callerLabel())
             }
         }
     }
+
+    /**
+     * The app that sent the current intent, by its label, when Android says. Shown in the
+     * confirmation only; nothing is decided on it, since a referrer can be claimed.
+     */
+    private fun callerLabel(): String? = runCatching {
+        val pkg = referrer?.takeIf { it.scheme == "android-app" }?.host ?: callingPackage ?: return null
+        if (pkg == packageName) return null
+        val info = packageManager.getApplicationInfo(pkg, 0)
+        packageManager.getApplicationLabel(info).toString().takeIf { it.isNotBlank() } ?: pkg
+    }.getOrNull()
 
     companion object {
         /** `geo:40.7,-74?q=pizza` / `geo:0,0?q=40.7,-74(Label)` / `geo:0,0?q=Empire+State` */

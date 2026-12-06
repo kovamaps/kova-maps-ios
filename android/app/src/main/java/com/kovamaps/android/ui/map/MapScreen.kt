@@ -124,6 +124,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     val trafficSignals by viewModel.trafficSignals.collectAsStateWithLifecycle()
     val cameraAlert by viewModel.cameraAlert.collectAsStateWithLifecycle()
     val prefs by viewModel.settingsRepo.settings.collectAsStateWithLifecycle()
+    val externalNavigation by viewModel.externalNavigation.collectAsStateWithLifecycle()
     /** The traffic camera whose live picture is open. */
     var liveCamera by remember { mutableStateOf<com.kovamaps.android.data.cameras.SpeedCamera?>(null) }
     val dark = isSystemInDarkTheme()
@@ -484,6 +485,31 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
 
     liveCamera?.let { camera ->
         ModalBottomSheet(onDismissRequest = { liveCamera = null }) { TrafficCameraSheet(camera, onDone = { liveCamera = null }) }
+    }
+    // Another app asked Kova to start a drive: nothing starts until the person says so.
+    externalNavigation?.let { request ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.declineExternalNavigation() },
+            title = { Text("Start navigation?") },
+            text = {
+                Column {
+                    Text(request.place.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    (request.place.shortFormattedAddress ?: request.place.formattedAddress)?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        request.requestedBy?.let { "Requested by $it." } ?: "Another app asked Kova to start this drive.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmExternalNavigation() }) { Text("Start") } },
+            dismissButton = {
+                Row {
+                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(showPlace = true) }) { Text("Show place") }
+                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation() }) { Text("Cancel") }
+                }
+            },
+        )
     }
     if (showAssistant) {
         ModalBottomSheet(onDismissRequest = { showAssistant = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
