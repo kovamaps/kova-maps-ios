@@ -6,6 +6,8 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+- Update the README with the web and Android editions and the location of the parked MapKit edition.
+
 ## [1.0.0] build 79 - 2026-11-23
 
 - Place card: the close, favorite and share buttons over the photo work again, and the photo viewer's close button closes it.

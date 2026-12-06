@@ -153,7 +153,7 @@ Maps, place search, and directions work nationwide where providers have coverage
 
 Road-work coverage starts with Minnesota, New Jersey, Washington, and Arizona's Maricopa region. These feeds cover work zones, not every crash or closure nationwide. The [feed inventory](docs/INCIDENT_FEEDS.md) separates working sources from candidates still being checked.
 
-Next: more state feeds and live transit feeds for more cities. Android and web are longer-term plans. See [CHANGELOG.md](CHANGELOG.md) for shipped changes.
+The [web edition](https://app.kovamaps.com/) shares accounts and saved places with iPhone. The [Android edition](https://github.com/xDaniel1/waypoint-ios/pull/32) is in development. See [CHANGELOG.md](CHANGELOG.md) for shipped changes.
 
 ## For developers
 
@@ -168,4 +168,4 @@ Next: more state feeds and live transit feeds for more cities. Android and web a
 - [Scripts/archive.sh](Scripts/archive.sh) creates and exports a Release archive; it does not upload it. See [TESTFLIGHT.md](TESTFLIGHT.md) for signing and distribution.
 - `Scripts/remote-install.sh` lives in the sibling `Waypoint iOS` checkout, not this one; it builds Release by default and serves private device installs over Tailscale.
 - [fetch_indoor_venues.py](Scripts/fetch_indoor_venues.py) refreshes bundled indoor data; [imdf_to_indoor.py](Scripts/imdf_to_indoor.py) converts IMDF archives.
-- Sibling repositories: [waypoint-ios](https://github.com/xDaniel1/waypoint-ios) holds the MapKit edition; [waypoint-site](https://github.com/xDaniel1/waypoint-site) publishes the public site and nightly indoor plans.
+- The [`main` branch](https://github.com/xDaniel1/waypoint-ios/tree/main) holds the parked MapKit edition. [kova-web](https://github.com/xDaniel1/kova-web) hosts the web app source, and [waypoint-site](https://github.com/xDaniel1/waypoint-site) publishes the public site and nightly indoor plans.
