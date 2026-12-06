@@ -110,6 +110,13 @@ open class SupabaseBackend(
     /** The signed-in user's bearer token for plain REST calls, or null when signed out. */
     open fun accessToken(): String? = client?.auth?.currentAccessTokenOrNull()
 
+    /** After a server refused the token: a refreshed session's token, or null (signed out, or the refresh failed). */
+    open suspend fun refreshAccessToken(): String? {
+        val auth = client?.auth ?: return null
+        if (auth.currentSessionOrNull() == null) return null
+        return runCatching { auth.refreshCurrentSession(); auth.currentAccessTokenOrNull() }.getOrNull()
+    }
+
     private fun UserInfo.toAccount(): Account {
         val meta = userMetadata
         return Account(

@@ -33,15 +33,22 @@ class AppGraph(context: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     /** The per-device daily limit on billed place photos, and Tower's switch for them. */
     val photoGate by lazy { com.kovamaps.android.data.net.GooglePhotoGate(com.kovamaps.android.data.net.GooglePhotoGate.PrefsStore(context)) }
-    val http by lazy { Http(context, photoGate) }
+    val http: Http by lazy { Http(context, photoGate, proxy = { googleProxy }) }
     val config = AppConfig(
-        mapsApiKey = BuildConfig.MAPS_API_KEY,
-        geminiApiKey = BuildConfig.GEMINI_API_KEY,
         supabaseUrl = BuildConfig.SUPABASE_URL,
         supabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
     )
-    val places by lazy { PlacesService(http, config.mapsApiKey, java.io.File(context.cacheDir, "places")) }
-    val routes by lazy { RoutesService(http, config.mapsApiKey) }
+    /** Places, Routes and Gemini, through the Supabase `google` function; the app holds no Google key. */
+    val googleProxy: com.kovamaps.android.data.net.GoogleProxy by lazy {
+        com.kovamaps.android.data.net.GoogleProxy(
+            http, config.supabaseUrl, config.supabaseAnonKey,
+            accessToken = { if (config.hasSupabase) backend.accessToken() else null },
+            refreshToken = { if (config.hasSupabase) backend.refreshAccessToken() else null },
+            installId = { remote.installId() },
+        )
+    }
+    val places by lazy { PlacesService(http, googleProxy, java.io.File(context.cacheDir, "places")) }
+    val routes by lazy { RoutesService(http, googleProxy) }
     val weather by lazy { WeatherService(http) }
     val location by lazy { LocationRepository(context) }
     val store by lazy { LocalStore(context, appScope) }
@@ -71,7 +78,7 @@ class AppGraph(context: Context) {
             elapsedMillis = android.os.SystemClock::elapsedRealtime,
         )
     }
-    val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
+    val gemini by lazy { GeminiClient(http, googleProxy) }
     val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
 
     /** Kova's published lane tiles, one copy in memory for the phone's trip and the car's. */
@@ -127,13 +134,14 @@ class AppGraph(context: Context) {
     val indoor by lazy { com.kovamaps.android.data.indoor.IndoorServices(context, http, config, places, allowed = { RemoteFlags.allows(RemoteConfig.Feature.INDOOR_MAPS) }, switchChanges = RemoteFlags.changes) }
 }
 
+/**
+ * The build's public settings. Only the Supabase project and its public anon key: the Maps SDK
+ * key lives in the manifest (restricted to this package and Maps SDK for Android), and no Google
+ * REST or Gemini key is in the app at all.
+ */
 data class AppConfig(
-    val mapsApiKey: String,
-    val geminiApiKey: String,
     val supabaseUrl: String,
     val supabaseAnonKey: String,
 ) {
-    val hasMaps get() = mapsApiKey.isNotBlank()
-    val hasGemini get() = geminiApiKey.isNotBlank()
     val hasSupabase get() = SupabaseBackend.projectUrl(supabaseUrl) != null && supabaseAnonKey.isNotBlank()
 }

@@ -56,7 +56,7 @@ class GuidanceIntegrationTests {
         ]}]}]}"""
 
     private fun route(): Route =
-        RoutesService(Http(ApplicationProvider.getApplicationContext()), "key").parse(reply(), TravelMode.DRIVE).single()
+        RoutesService(Http(ApplicationProvider.getApplicationContext()), com.kovamaps.android.data.net.GoogleProxy(NoHttp, "", "")).parse(reply(), TravelMode.DRIVE).single()
 
     @Test fun aStepStartsAtTheCornerItTurnsAtNotThePointAfter() {
         val route = route()

@@ -1,5 +1,6 @@
 package com.kovamaps.android.data.gemini
 
+import com.kovamaps.android.data.net.GoogleProxy
 import com.kovamaps.android.data.net.Http
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -12,15 +13,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-class GeminiNotConfigured : Exception("Gemini is not configured (GEMINI_API_KEY).")
+class GeminiNotConfigured : Exception("Kova Assistant is not configured in this build (SUPABASE_URL / SUPABASE_ANON_KEY).")
 
 /**
- * Thin client for the Gemini API's `generateContent` with function calling. Plain REST rather
- * than an SDK: the request is small, the response is two JSON shapes, and it keeps the key in
- * one place the Android package headers already cover.
+ * Thin client for Gemini's `generateContent` with function calling, through Kova's Google proxy
+ * (`POST /gemini`, signed-in users only; see [GoogleProxy]). The app holds no Gemini key. Plain
+ * JSON rather than an SDK: the request is small and the response is two shapes.
  */
-class GeminiClient(private val http: Http, private val apiKey: String, val models: List<String> = DEFAULT_MODELS) {
-    val isConfigured: Boolean get() = apiKey.isNotBlank()
+class GeminiClient(private val http: Http, private val proxy: GoogleProxy, val models: List<String> = DEFAULT_MODELS) {
+    val isConfigured: Boolean get() = proxy.isConfigured
 
     /** One declared tool the model may call. [parameters] is a JSON-schema object. */
     data class Tool(val name: String, val description: String, val parameters: JsonObject)
@@ -40,7 +41,8 @@ class GeminiClient(private val http: Http, private val apiKey: String, val model
 
     suspend fun generate(systemInstruction: String, contents: List<Content>, tools: List<Tool>): Reply {
         if (!isConfigured) throw GeminiNotConfigured()
-        val body = buildJsonObject {
+        fun body(model: String) = buildJsonObject {
+            put("model", model)
             put("system_instruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", systemInstruction) }) }) })
             put("contents", buildJsonArray { contents.forEach { add(encode(it)) } })
             if (tools.isNotEmpty()) {
@@ -69,14 +71,14 @@ class GeminiClient(private val http: Http, private val apiKey: String, val model
         for ((index, model) in models.withIndex()) {
             repeat(2) { attempt ->
                 try {
-                    val text = http.postJson(
-                        "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
-                        body.toString(),
-                        mapOf("x-goog-api-key" to apiKey),
-                    )
+                    val text = proxy.post("gemini", body(model), timeoutMs = 60_000)
                     return parseReply(http.json.parseToJsonElement(text).jsonObject)
                 } catch (e: com.kovamaps.android.data.net.HttpException) {
                     last = e
+                    // Signed out, or a daily budget spent: no other model will answer either.
+                    if (e is com.kovamaps.android.data.net.GoogleProxyException && e.isFinalForToday) {
+                        throw IllegalStateException(if (e.signInRequired) "Sign in to use Kova Assistant." else e.message, e)
+                    }
                     val transient = e.code == 429 || e.code >= 500 || (e.code == 404 && e.body.isBlank())
                     if (!transient) throw IllegalStateException(errorMessage(e))
                 } catch (e: java.io.IOException) {
@@ -88,9 +90,10 @@ class GeminiClient(private val http: Http, private val apiKey: String, val model
         throw IllegalStateException("Gemini is busy right now. Try again in a moment.", last)
     }
 
+    /** Gemini's own error message when the proxy passed one through, else the proxy's. */
     private fun errorMessage(e: com.kovamaps.android.data.net.HttpException): String =
         runCatching { http.json.parseToJsonElement(e.body).jsonObject["error"]!!.jsonObject["message"]!!.jsonPrimitive.content }
-            .getOrDefault("Gemini request failed (${e.code})")
+            .getOrElse { (e as? com.kovamaps.android.data.net.GoogleProxyException)?.message ?: "Gemini request failed (${e.code})" }
 
     private fun encode(content: Content): JsonObject = buildJsonObject {
         put("role", content.role)

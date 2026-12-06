@@ -2,6 +2,7 @@ package com.kovamaps.android.data.places
 
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Place
+import com.kovamaps.android.data.net.GoogleProxy
 import com.kovamaps.android.data.net.Http
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -11,23 +12,19 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import java.util.concurrent.ConcurrentHashMap
 
-class PlacesNotConfigured : Exception("Google Places is not configured (MAPS_API_KEY).")
+class PlacesNotConfigured : Exception("Google Places is not configured (SUPABASE_URL / SUPABASE_ANON_KEY).")
 
 /**
- * Google Places API (New) over REST. Mirrors `GooglePlacesService.swift`: autocomplete while
- * typing, Text Search for a query, Nearby Search for the discovery shelves, Details for the
- * place card. Field masks are kept tight because Google bills by field tier.
+ * Google Places API (New), through Kova's Google proxy ([GoogleProxy]; no key in the app).
+ * Mirrors `GooglePlacesService.swift`: autocomplete while typing, Text Search for a query,
+ * Nearby Search for the discovery shelves, Details for the place card. Field masks are kept
+ * tight because Google bills by field tier, and every field is on the proxy's allowlist.
  */
-class PlacesService(private val http: Http, private val apiKey: String, private val cacheDir: java.io.File? = null) {
-    val isConfigured: Boolean get() = apiKey.isNotBlank()
+class PlacesService(private val http: Http, private val proxy: GoogleProxy, private val cacheDir: java.io.File? = null) {
+    val isConfigured: Boolean get() = proxy.isConfigured
 
     private val detailsCache = ConcurrentHashMap<String, Pair<Long, Place>>()
     private val searchCache = ConcurrentHashMap<String, Pair<Long, List<Place>>>()
-
-    private fun headers(fieldMask: String) = mapOf(
-        "X-Goog-Api-Key" to apiKey,
-        "X-Goog-FieldMask" to fieldMask,
-    )
 
     @Serializable
     data class Suggestion(
@@ -52,13 +49,10 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
                 putJsonObject("origin") { put("latitude", it.latitude); put("longitude", it.longitude) }
             }
-            sessionToken?.let { put("sessionToken", it) }
+            sessionToken?.takeIf { SESSION_TOKEN.matches(it) }?.let { put("sessionToken", it) }
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
         }
-        val text = http.postJson(
-            "https://places.googleapis.com/v1/places:autocomplete",
-            body.toString(),
-            mapOf("X-Goog-Api-Key" to apiKey),
-        )
+        val text = proxy.post("places/autocomplete", body)
         val response = http.json.decodeFromString<AutocompleteResponse>(text)
         return response.suggestions.orEmpty().mapNotNull { s ->
             val p = s.placePrediction ?: return@mapNotNull null
@@ -77,8 +71,10 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         val key = "text|${query.lowercase().trim()}|${near?.rounded(2)}|$maxResults"
         cached(searchCache, key, TWO_HOURS)?.let { return it }
         val body = buildJsonObject {
-            put("textQuery", query)
+            put("textQuery", query.trim().take(300))
+            put("fieldMask", LIST_FIELDS)
             put("maxResultCount", maxResults.coerceIn(1, 20))
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
             near?.let {
                 putJsonObject("locationBias") {
                     putJsonObject("circle") {
@@ -88,11 +84,7 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
             }
         }
-        val text = http.postJson(
-            "https://places.googleapis.com/v1/places:searchText",
-            body.toString(),
-            headers(LIST_FIELDS),
-        )
+        val text = proxy.post("places/textsearch", body)
         val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
         searchCache[key] = System.currentTimeMillis() to places
         return places
@@ -109,8 +101,10 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         val key = "nearby|${includedTypes.joinToString(",")}|${near.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$primaryTypesOnly"
         cached(searchCache, key, TWO_HOURS)?.let { return it }
         val body = buildJsonObject {
-            put(if (primaryTypesOnly) "includedPrimaryTypes" else "includedTypes", buildJsonArray { includedTypes.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put(if (primaryTypesOnly) "includedPrimaryTypes" else "includedTypes", buildJsonArray { includedTypes.take(10).forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put("fieldMask", LIST_FIELDS)
             put("maxResultCount", maxResults.coerceIn(1, 20))
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
             put("rankPreference", "POPULARITY")
             putJsonObject("locationRestriction") {
                 putJsonObject("circle") {
@@ -119,11 +113,7 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
             }
         }
-        val text = http.postJson(
-            "https://places.googleapis.com/v1/places:searchNearby",
-            body.toString(),
-            headers(LIST_FIELDS),
-        )
+        val text = proxy.post("places/nearbysearch", body)
         val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
         searchCache[key] = System.currentTimeMillis() to places
         return places
@@ -138,7 +128,11 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
             runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
         }
         val text = try {
-            http.get("https://places.googleapis.com/v1/places/$placeId", headers(DETAIL_FIELDS))
+            proxy.post("places/details", buildJsonObject {
+                put("placeId", placeId)
+                put("fieldMask", DETAIL_FIELDS)
+                GoogleProxy.languageCode()?.let { put("languageCode", it) }
+            })
         } catch (e: java.io.IOException) {
             disk?.takeIf { it.exists() }?.let { f -> runCatching { return http.json.decodeFromString<Place>(f.readText()) } }
             throw e
@@ -169,11 +163,8 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         return "match-$n-${Math.round(c.latitude * 500)}-${Math.round(c.longitude * 500)}.txt"
     }
 
-    /** Photo address; the Android key headers are added by the shared OkHttp client at fetch time. */
-    fun photoUrl(photoName: String, maxWidthPx: Int = 800): String? {
-        if (!isConfigured) return null
-        return "https://places.googleapis.com/v1/$photoName/media?maxWidthPx=$maxWidthPx&key=$apiKey"
-    }
+    /** The proxy's photo address; its headers are added by the shared OkHttp client at fetch time. */
+    fun photoUrl(photoName: String, maxWidthPx: Int = 800): String? = proxy.photoUrl(photoName, maxWidthPx)
 
     private fun <T> cached(cache: ConcurrentHashMap<String, Pair<Long, T>>, key: String, ttl: Long): T? {
         val entry = cache[key] ?: return null
@@ -215,6 +206,7 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
 
     companion object {
         private const val TWO_HOURS = 2 * 3_600_000L
+        private val SESSION_TOKEN = Regex("^[A-Za-z0-9_-]{1,64}$")
         private const val SIX_HOURS = 6 * 3_600_000L
 
         private val LIST_FIELDS = listOf(

@@ -38,9 +38,12 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        // The Maps SDK for Android key, and the only Google key in the app: the manifest's
+        // com.google.android.geo.API_KEY. Anything in an APK can be read, so in Cloud Console it
+        // must be restricted to this package + signing SHA-1s and to Maps SDK for Android only
+        // (docs/android-app-links.md). Places, Routes and Gemini go through the Supabase
+        // `google` function and need no key here.
         manifestPlaceholders["MAPS_API_KEY"] = secret("MAPS_API_KEY")
-        buildConfigField("String", "MAPS_API_KEY", "\"${secret("MAPS_API_KEY")}\"")
-        buildConfigField("String", "GEMINI_API_KEY", "\"${secret("GEMINI_API_KEY")}\"")
         buildConfigField("String", "SUPABASE_URL", "\"${secret("SUPABASE_URL")}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secret("SUPABASE_ANON_KEY")}\"")
         // Mapbox web services only (lanes and matched speed limits); the map itself is Google's.

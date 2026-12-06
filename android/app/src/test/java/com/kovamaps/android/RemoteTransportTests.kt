@@ -37,7 +37,7 @@ class RemoteTransportTests {
     }
 
     /** Nobody signed in until [userId] and [token] are set. No Supabase client is built for a blank config. */
-    private class FakeBackend : SupabaseBackend(AppConfig("", "", "", "")) {
+    private class FakeBackend : SupabaseBackend(AppConfig("", "")) {
         var userId: String? = null
         var token: String? = null
         override fun currentAccount(): Account? = userId?.let { Account(it, null, null, null) }
@@ -47,7 +47,7 @@ class RemoteTransportTests {
     private val http = FakeHttp()
     private val backend = FakeBackend()
     private val base = "https://project.supabase.co/rest/v1"
-    private val transport = SupabaseRemoteTransport({ http }, { backend }, AppConfig("", "", "project.supabase.co", "anon-key"))
+    private val transport = SupabaseRemoteTransport({ http }, { backend }, AppConfig("project.supabase.co", "anon-key"))
 
     private fun signIn(id: String = "user-1", token: String = "user-token") {
         backend.userId = id
@@ -92,8 +92,8 @@ class RemoteTransportTests {
         assertNull(MessageCursor.of("2026-11-09T10:00:00Z", "x),or(id.neq.1"))
         assertNull(MessageCursor.of(null, "0e1c2b3a-0000-4000-8000-000000000002"))
 
-        assertFalse("no Supabase keys, no requests", SupabaseRemoteTransport({ http }, { backend }, AppConfig("", "", "", "")).isConfigured)
-        assertFalse(SupabaseRemoteTransport({ http }, { backend }, AppConfig("", "", "project.supabase.co", " ")).isConfigured)
+        assertFalse("no Supabase keys, no requests", SupabaseRemoteTransport({ http }, { backend }, AppConfig("", "")).isConfigured)
+        assertFalse(SupabaseRemoteTransport({ http }, { backend }, AppConfig("project.supabase.co", " ")).isConfigured)
     }
 
     @Test fun aRejectedSessionIsRetriedOnceWithTheAnonKey() = runTest {

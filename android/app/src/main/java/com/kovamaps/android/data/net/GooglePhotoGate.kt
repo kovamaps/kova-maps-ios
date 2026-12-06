@@ -104,8 +104,12 @@ class GooglePhotoGate(
          */
         const val QUOTA_PAUSE_MS = 3_600_000L
 
-        /** `https://places.googleapis.com/v1/places/<id>/photos/<ref>/media`: the billed photo request. */
+        /**
+         * A billed photo request: Kova's proxy route (`…/functions/v1/google/places/photo`), or
+         * Google's own `places.googleapis.com/v1/places/<id>/photos/<ref>/media`.
+         */
         fun isPhoto(url: HttpUrl): Boolean =
-            url.host == "places.googleapis.com" && url.encodedPath.endsWith("/media") && "/photos/" in url.encodedPath
+            url.encodedPath.endsWith("/functions/v1/google/places/photo") ||
+                (url.host == "places.googleapis.com" && url.encodedPath.endsWith("/media") && "/photos/" in url.encodedPath)
     }
 }

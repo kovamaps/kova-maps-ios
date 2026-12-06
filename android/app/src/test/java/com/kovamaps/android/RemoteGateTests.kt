@@ -61,7 +61,7 @@ class RemoteGateTests {
     private val maintenance = RemoteConfig(globalMaintenance = RemoteConfig.Maintenance(enabled = true))
 
     /** A signed-in server that counts what reaches it and can hold a request in the air. */
-    private class FakeBackend : SupabaseBackend(AppConfig("", "", "", "")) {
+    private class FakeBackend : SupabaseBackend(AppConfig("", "")) {
         @Volatile var deletes = 0
         override suspend fun deleteAccount() { deletes++ }
         override val isConfigured: Boolean get() = true

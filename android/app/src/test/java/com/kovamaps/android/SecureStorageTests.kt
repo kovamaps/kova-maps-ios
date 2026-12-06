@@ -181,7 +181,7 @@ class SecureStorageTests {
     }
 
     @Test fun deletingAnAccountWithoutABackendFailsLoudly() = runTest {
-        val backend = com.kovamaps.android.data.sync.SupabaseBackend(com.kovamaps.android.data.AppConfig("", "", "", ""))
+        val backend = com.kovamaps.android.data.sync.SupabaseBackend(com.kovamaps.android.data.AppConfig("", ""))
         try {
             backend.deleteAccount()
             org.junit.Assert.fail("expected an error")

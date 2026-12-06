@@ -10,6 +10,7 @@ import com.kovamaps.android.data.model.RouteLeg
 import com.kovamaps.android.data.model.RouteStep
 import com.kovamaps.android.data.model.TransitDetails
 import com.kovamaps.android.data.model.TravelMode
+import com.kovamaps.android.data.net.GoogleProxy
 import com.kovamaps.android.data.net.Http
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,15 +24,16 @@ import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 
-class RoutesNotConfigured : Exception("Google Routes is not configured (MAPS_API_KEY).")
+class RoutesNotConfigured : Exception("Google Routes is not configured (SUPABASE_URL / SUPABASE_ANON_KEY).")
 
 /**
  * Google Routes API v2 for every mode. iOS splits this between MapKit (drive/walk) and Google
  * (transit/bike); on Android Google is the natural choice for all four and the traffic-on-
- * polyline data gives the route line the same coloured congestion stretches.
+ * polyline data gives the route line the same coloured congestion stretches. Called through
+ * Kova's Google proxy ([GoogleProxy]); the app holds no Routes key.
  */
-class RoutesService(private val http: Http, private val apiKey: String) {
-    val isConfigured: Boolean get() = apiKey.isNotBlank()
+class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
+    val isConfigured: Boolean get() = proxy.isConfigured
 
     suspend fun compute(
         origin: LatLng,
@@ -55,8 +57,9 @@ class RoutesService(private val http: Http, private val apiKey: String) {
                 }
             }
             put("travelMode", mode.apiValue)
+            put("fieldMask", FIELD_MASK)
             put("computeAlternativeRoutes", alternatives && intermediates.isEmpty())
-            put("languageCode", Locale.getDefault().toLanguageTag())
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
             put("units", if (com.kovamaps.android.ui.common.Format.usesMetric()) "METRIC" else "IMPERIAL")
             if ((mode == TravelMode.DRIVE) && (avoidTolls || avoidHighways || avoidFerries)) {
                 putJsonObject("routeModifiers") {
@@ -70,18 +73,15 @@ class RoutesService(private val http: Http, private val apiKey: String) {
                     departureTime?.let { put("departureTime", it.toString()) }
                 }
                 TravelMode.TRANSIT -> {
-                    departureTime?.let { put("departureTime", it.toString()) }
-                    arrivalTime?.let { put("arrivalTime", it.toString()) }
+                    // One or the other: an arrival time wins.
+                    if (arrivalTime != null) put("arrivalTime", arrivalTime.toString())
+                    else departureTime?.let { put("departureTime", it.toString()) }
                     putJsonObject("transitPreferences") { put("routingPreference", "FEWER_TRANSFERS") }
                 }
                 else -> {}
             }
         }
-        val text = http.postJson(
-            "https://routes.googleapis.com/directions/v2:computeRoutes",
-            body.toString(),
-            mapOf("X-Goog-Api-Key" to apiKey, "X-Goog-FieldMask" to FIELD_MASK),
-        )
+        val text = proxy.post("routes", body)
         val built = parse(text, mode)
         // Google lists transit by its own preference; riders want the soonest arrival first.
         return if (mode == TravelMode.TRANSIT) built.sortedBy { it.durationSeconds } else built

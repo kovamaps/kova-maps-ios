@@ -961,8 +961,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun friendly(e: Throwable): String = when {
-        e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured -> "Add MAPS_API_KEY to android/local.properties to enable Google data"
-        e is com.kovamaps.android.data.net.HttpException && e.code == 403 -> "Google rejected the API key (403). Check the key's app and API restrictions."
+        e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured ||
+            e is com.kovamaps.android.data.net.GoogleNotConfigured -> "Add SUPABASE_URL and SUPABASE_ANON_KEY to android/local.properties to enable Google data"
+        // The proxy's reason, already in words to show (a daily limit, sign in for more, busy).
+        e is com.kovamaps.android.data.net.GoogleProxyException -> e.message
         e is com.kovamaps.android.data.net.HttpException -> "Request failed (${e.code})"
         e is java.io.IOException -> "You're offline"
         else -> e.message ?: "Something went wrong"
