@@ -19,6 +19,15 @@ final class FeedbackScreenshotTests: XCTestCase {
         ), .retry)
     }
 
+    func testGatewayRefusalsWithoutStorageJSONPreserveText() throws {
+        let url = try XCTUnwrap(URL(string: "https://storage.example.test/screenshot"))
+        for status in [403, 413, 429, 503] {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            let error = HTTPError(data: Data("Gateway response".utf8), response: response)
+            XCTAssertEqual(SupabaseBackend.screenshotUploadFailure(error), status == 503 ? .retry : .sendText)
+        }
+    }
+
     func testAnonymousUploadProofSurvivesQueueRetries() throws {
         var report = FeedbackReport(kind: .bug, message: "Example", screenshot: Data([1]))
         report.screenshotProof = try XCTUnwrap(UUID(uuidString: "10203040-5060-4070-8090-a0b0c0d0e0f0"))

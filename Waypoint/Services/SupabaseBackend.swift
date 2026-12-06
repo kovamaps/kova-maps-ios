@@ -196,7 +196,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
                 try await client.storage.from("feedback-screenshots")
                     .upload(path, data: screenshot, options: FileOptions(contentType: "image/jpeg", metadata: metadata))
                 screenshotPath = path
-            } catch let error as StorageError {
+            } catch {
                 switch Self.screenshotUploadFailure(error) {
                 case .alreadyUploaded:
                     screenshotPath = path
@@ -234,12 +234,25 @@ final class SupabaseBackend: AccountBackend, Sendable {
         case retry
     }
 
-    nonisolated static func screenshotUploadFailure(_ error: StorageError) -> ScreenshotUploadFailure {
-        let message = error.message.lowercased()
-        if error.statusCode == "409" || error.error == "Duplicate" || message.contains("already exists") {
+    nonisolated static func screenshotUploadFailure(_ error: any Error) -> ScreenshotUploadFailure {
+        let status: Int?
+        let message: String
+        if let storage = error as? StorageError {
+            status = storage.statusCode.flatMap(Int.init)
+            message = storage.message.lowercased()
+            if storage.error == "Duplicate" {
+                return .alreadyUploaded
+            }
+        } else if let http = error as? HTTPError {
+            status = http.response.statusCode
+            message = String(decoding: http.data.prefix(1024), as: UTF8.self).lowercased()
+        } else {
+            return .retry
+        }
+        if status == 409 || (status == 400 && message.contains("already exists")) {
             return .alreadyUploaded
         }
-        if let status = error.statusCode, ["400", "403", "413", "415", "422", "429"].contains(status) {
+        if let status, [400, 403, 413, 415, 422, 429].contains(status) {
             return .sendText
         }
         if message.contains("screenshot upload limit reached") || message.contains("screenshot upload is closed") {
