@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Supabase
 
@@ -186,21 +187,28 @@ final class SupabaseBackend: AccountBackend, Sendable {
     func sendFeedback(_ report: FeedbackReport) async throws {
         guard let client else { throw SyncError.notConfigured }
         let userID = try? await client.auth.session.user.id.uuidString
+        let proof = userID == nil ? report.screenshotProof.map(Self.screenshotProofHeader) : nil
         var screenshotPath: String?
-        if let screenshot = report.screenshot {
+        if let screenshot = report.screenshot, userID != nil || proof != nil {
             let path = Self.screenshotPath(for: report.id)
+            let metadata: [String: AnyJSON]? = proof.map { ["kova_feedback_proof": .string(Self.screenshotProofDigest($0))] }
             do {
-                try await client.storage
-                    .from("feedback-screenshots")
-                    .upload(path, data: screenshot, options: FileOptions(contentType: "image/jpeg", upsert: false))
-            } catch let error as StorageError where error.statusCode == "409" || error.message.contains("exists") {
-                // Uploaded on an earlier attempt.
+                try await client.storage.from("feedback-screenshots")
+                    .upload(path, data: screenshot, options: FileOptions(contentType: "image/jpeg", metadata: metadata))
+                screenshotPath = path
+            } catch let error as StorageError {
+                switch Self.screenshotUploadFailure(error) {
+                case .alreadyUploaded:
+                    screenshotPath = path
+                case .sendText:
+                    break
+                case .retry:
+                    throw error
+                }
             }
-            screenshotPath = path
         }
         do {
-            try await client
-                .from("feedback")
+            let insert = try client.from("feedback")
                 .insert(FeedbackRow(
                     id: report.id,
                     createdAt: report.createdAt,
@@ -211,10 +219,41 @@ final class SupabaseBackend: AccountBackend, Sendable {
                     diagnostics: report.diagnostics,
                     screenshotPath: screenshotPath
                 ), returning: .minimal)
-                .execute()
+            if let proof, screenshotPath != nil {
+                insert.setHeader(name: "x-kova-screenshot-proof", value: proof)
+            }
+            try await insert.execute()
         } catch let error as PostgrestError where error.code == "23505" {
             return
         }
+    }
+
+    enum ScreenshotUploadFailure {
+        case alreadyUploaded
+        case sendText
+        case retry
+    }
+
+    nonisolated static func screenshotUploadFailure(_ error: StorageError) -> ScreenshotUploadFailure {
+        let message = error.message.lowercased()
+        if error.statusCode == "409" || error.error == "Duplicate" || message.contains("already exists") {
+            return .alreadyUploaded
+        }
+        if let status = error.statusCode, ["400", "403", "413", "415", "422", "429"].contains(status) {
+            return .sendText
+        }
+        if message.contains("screenshot upload limit reached") || message.contains("screenshot upload is closed") {
+            return .sendText
+        }
+        return .retry
+    }
+
+    nonisolated static func screenshotProofHeader(_ id: UUID) -> String {
+        id.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    nonisolated static func screenshotProofDigest(_ proof: String) -> String {
+        SHA256.hash(data: Data(proof.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The storage object for a report's screenshot: `<feedback id, lower case>.jpg`. The bucket

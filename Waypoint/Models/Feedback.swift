@@ -159,5 +159,7 @@ struct FeedbackReport: Codable, Equatable, Identifiable, Sendable {
     var diagnostics: FeedbackDiagnostics?
     /// JPEG bytes, kept only until upload; the row stores the Storage path instead.
     var screenshot: Data?
+    /// Random and stable across retries. Older queued reports decode this as nil.
+    var screenshotProof: UUID? = UUID()
     var attempts: Int = 0
 }

@@ -99,6 +99,9 @@ create policy "Users delete their own reports"
 -- ---------------------------------------------------------------------------
 -- Feedback: the Profile sheet's "Send Feedback" form (and shake-to-report).
 -- See Waypoint/Services/FeedbackService.swift and SupabaseBackend.sendFeedback.
+-- For the hosted project's screenshot limits and ownership checks, use Tower migration 0027.
+-- Signed-out iOS uploads send the SHA-256 proof digest as Storage user metadata and the
+-- one-use proof in the feedback request header. No proof column is needed in this schema.
 --
 -- Write-only from the app. Anyone, signed in or not, can insert a row; nobody can read, change
 -- or delete one through the API. Read reports in the dashboard (Table Editor) or with the

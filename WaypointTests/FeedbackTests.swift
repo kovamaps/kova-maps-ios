@@ -1,5 +1,38 @@
+import Supabase
 import XCTest
 @testable import Waypoint
+
+final class FeedbackScreenshotTests: XCTestCase {
+    func testUploadRefusalsPreserveFeedbackText() {
+        for status in ["400", "403", "413", "415", "422", "429"] {
+            let error = StorageError(statusCode: status, message: "Refused")
+            XCTAssertEqual(SupabaseBackend.screenshotUploadFailure(error), .sendText)
+        }
+        XCTAssertEqual(SupabaseBackend.screenshotUploadFailure(
+            StorageError(statusCode: "500", message: "Screenshot upload limit reached")
+        ), .sendText)
+        XCTAssertEqual(SupabaseBackend.screenshotUploadFailure(
+            StorageError(statusCode: "400", message: "The resource already exists")
+        ), .alreadyUploaded)
+        XCTAssertEqual(SupabaseBackend.screenshotUploadFailure(
+            StorageError(statusCode: "503", message: "Unavailable")
+        ), .retry)
+    }
+
+    func testAnonymousUploadProofSurvivesQueueRetries() throws {
+        var report = FeedbackReport(kind: .bug, message: "Example", screenshot: Data([1]))
+        report.screenshotProof = try XCTUnwrap(UUID(uuidString: "10203040-5060-4070-8090-a0b0c0d0e0f0"))
+        let queued = try JSONEncoder().encode(report)
+        let decoded = try JSONDecoder().decode(FeedbackReport.self, from: queued)
+        let proof = SupabaseBackend.screenshotProofHeader(try XCTUnwrap(decoded.screenshotProof))
+        XCTAssertEqual(proof, "10203040506040708090a0b0c0d0e0f0")
+        XCTAssertEqual(SupabaseBackend.screenshotProofDigest(proof),
+                       "ba22e934a67c81d7981f3acf83720c8daa18c42ca0e0111b7b4a72fa53aec004")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: queued) as? [String: Any])
+        let legacy = try JSONSerialization.data(withJSONObject: json.filter { $0.key != "screenshotProof" })
+        XCTAssertNil(try JSONDecoder().decode(FeedbackReport.self, from: legacy).screenshotProof)
+    }
+}
 
 final class FeedbackDiagnosticsTests: XCTestCase {
     private let info: [String: Any] = ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "45"]
