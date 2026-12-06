@@ -214,8 +214,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val searchCenter: LatLng? get() = userLatLng ?: mapCenter
 
     init {
-        // Keep the home-screen widget in step with favorites.
-        viewModelScope.launch { store.favorites.drop(1).debounce(1_000).collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(getApplication()) } } }
+        // The home-screen widget follows favorites from the app's own scope (AppGraph.sync).
         viewModelScope.launch {
             settingsRepo.settings.collect {
                 com.kovamaps.android.data.store.SettingsRepository.units = it.units; _trafficLayer.value = it.showTraffic
@@ -224,6 +223,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         sync.start()
+        // An autocomplete session belongs to whoever was typing: a new session starts a new one.
+        viewModelScope.launch { sync.account.collect { sessionToken = null } }
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
         observeQuery()
@@ -329,6 +330,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeQuery() {
         viewModelScope.launch {
             _query.debounce(220).distinctUntilChanged().collectLatest { text ->
+                // The name a picked suggestion puts in the field is not a new search.
+                if (text == pickedText) { pickedText = null; return@collectLatest }
                 if (text.length < 2) { _suggestions.value = emptyList(); return@collectLatest }
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
                 runCatching { places.autocomplete(text, searchCenter, sessionToken) }
@@ -338,9 +341,15 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** What [open] put in the search field from a picked suggestion, so it does not search again. */
+    @Volatile private var pickedText: String? = null
+
     fun setQuery(text: String) {
+        pickedText = null
         _query.value = text
         if (text.isBlank()) {
+            // The search was abandoned: its autocomplete session ends with it.
+            sessionToken = null
             _suggestions.value = emptyList()
             if (_activeCategory.value == null) { _results.value = emptyList(); _searchError.value = null }
         }
@@ -429,6 +438,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val session = sessionToken
         sessionToken = null
         _suggestions.value = emptyList()
+        pickedText = suggestion.primaryText
         _query.value = suggestion.primaryText
         openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText), sessionToken = session)
     }
@@ -919,6 +929,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     // MARK: - Assistant and intents
 
     private fun handleAssistantAction(action: KovaAssistant.Action) {
+        // From a conversation that has since ended (signed out, someone else, cleared): ignored.
+        if (!assistant.isCurrent(action.conversation)) return
         when (action) {
             is KovaAssistant.Action.ShowPlaces -> {
                 _activeCategory.value = null

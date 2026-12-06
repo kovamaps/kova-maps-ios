@@ -63,7 +63,19 @@ class RemoteGateTests {
     /** A signed-in server that counts what reaches it and can hold a request in the air. */
     private class FakeBackend : SupabaseBackend(AppConfig("", "")) {
         @Volatile var deletes = 0
-        override suspend fun deleteAccount() { deletes++ }
+        override suspend fun deleteAccount(confirmed: AuthSession, beforeLocalSignOut: suspend () -> Unit) {
+            if (held != confirmed) throw StaleSession()
+            deletes++
+            beforeLocalSignOut()
+        }
+        /** The account the session kept on disk names; by default the one held. */
+        @Volatile var stored: String? = null
+        override suspend fun storedAccountId(): String? = stored ?: held?.account?.id
+        @Volatile var signOuts = 0
+        /** Whether [signOut] ends the session as the SDK would (off by default: most tests end it themselves). */
+        @Volatile var endOnSignOut = false
+        @Volatile var onSignOut: (suspend () -> Unit)? = null
+        override suspend fun signOut() { onSignOut?.invoke(); signOuts++; if (endOnSignOut) { stored = null; endSession() } }
         override val isConfigured: Boolean get() = true
         val session = MutableStateFlow<SessionStatus>(signedIn("t"))
         override val sessionStatus: Flow<SessionStatus> = session
@@ -115,7 +127,10 @@ class RemoteGateTests {
             pushGate?.await()
             pushes++
             pushedFor += accountId
+            if (keepPushes) pullResult = snapshot
         }
+        /** Whether the server keeps what is pushed, so the next pull returns it. */
+        @Volatile var keepPushes = false
 
         companion object {
             fun signedIn(token: String) =
@@ -131,7 +146,14 @@ class RemoteGateTests {
             fetchGate?.await()
             return listOf(TrafficReportRow("r-1", "Hazard", 40.7, -74.0, "2026-11-22T12:00:00Z"), TrafficReportRow("r-2", "Accident", 40.7, -74.0, "2026-11-22T12:00:00Z"))
         }
-        override suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String): String? { calls += "post"; return "r-1" }
+        var postGate: CompletableDeferred<Unit>? = null
+        var postStarted = CompletableDeferred<Unit>()
+        override suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String): String? {
+            calls += "post"
+            postStarted.complete(Unit)
+            postGate?.await()
+            return "r-1"
+        }
         override suspend fun deleteTrafficReport(id: String) { calls += "delete" }
         override suspend fun flagTrafficReport(id: String) { calls += "flag" }
     }
@@ -547,6 +569,7 @@ class RemoteGateTests {
         val mine = store.favorites.value
         store.guestLists()
         backend.held = null
+        backend.stored = "user-1" // kept on disk, not refreshed
         backend.session.value = SessionStatus.RefreshFailure(io.github.jan.supabase.auth.status.RefreshFailureCause.NetworkError(java.io.IOException("offline")))
         val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
         SyncCoordinator(again, backend, backgroundScope).start()
@@ -864,7 +887,88 @@ class RemoteGateTests {
         assertEquals(1, backend.pushes)
     }
 
+    @Test fun aSignOutCutShortIsFinishedAtTheNextLaunch() = runTest {
+        val backend = FakeBackend().apply { endOnSignOut = true }
+        coordinator(backend)
+        val mine = store.favorites.value
+        // The app died after the sign-out was noted and before anything else happened.
+        store.markForRemoval("user-1")
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val sync = SyncCoordinator(again, backend, backgroundScope)
+        val removed = java.util.concurrent.CopyOnWriteArrayList<String>()
+        sync.onAccountRemoved { removed += it.id }
+        sync.start()
+        again.loaded.first { it }
+        eventually("the session to be heard gone") { sync.account.value == null }
+        assertEquals("the kept session left", 1, backend.signOuts)
+        assertEquals(null, again.owner.value)
+        val saved = disk.data.first().asMap().values.joinToString()
+        assertTrue("the account's places are gone from disk", mine.none { saved.contains(it.id) })
+        assertTrue(again.pendingRemovals().isEmpty())
+        assertEquals(listOf("user-1"), removed.toList())
+        // The same person signing in again later is a new sign-in, not the one that was leaving.
+        backend.signIn("user-1")
+        eventually("the new sign-in") { sync.account.value?.id == "user-1" }
+        assertEquals(1, backend.signOuts)
+    }
+
+    @Test fun aSignOutNotesTheRemovalBeforeTheSessionLeaves() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        var notedFirst = false
+        backend.onSignOut = { notedFirst = "user-1" in store.pendingRemovals() }
+        sync.signOut(discardUnsynced = true)
+        assertTrue("noted before the session left", notedFirst)
+        assertTrue("and taken off once done", store.pendingRemovals().isEmpty())
+    }
+
+    @Test fun anEditMadeWhileAPassReadsItsBaseIsKeptAndPushed() = runTest {
+        val backend = FakeBackend().apply { keepPushes = true }
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        // The next pass's base is read; an edit lands right then, after the pass took its look.
+        disk.beforeRead = { store.toggleFavorite("Added mid-merge", "9 Z St", LatLng(40.7, -74.0)) }
+        sync.requestSync()
+        eventually("the edit is pushed") { backend.pushes >= 2 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertTrue("still on screen: ${store.favorites.value.map { it.title }}", store.favorites.value.any { it.title == "Added mid-merge" })
+        assertTrue("and on disk", disk.data.first().asMap().values.joinToString().contains("Added mid-merge"))
+        assertTrue("and on the server", backend.pullResult.favorites.any { it.title == "Added mid-merge" })
+    }
+
+    @Test fun aDeletionWhoseSessionChangedInsideTheBackendDeletesNothing() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        val confirmed = sync.confirmationTarget()!!
+        // Replaced in the SDK, not heard by the coordinator yet: the backend's own check refuses.
+        backend.replaceSessionUnheard("user-1")
+        val thrown = runCatching { sync.deleteAccount(confirmed) }.exceptionOrNull()
+        assertTrue("refused: $thrown", thrown is SyncCoordinator.StaleConfirmation)
+        assertEquals(0, backend.deletes)
+    }
+
     // MARK: - Traffic reports
+
+    @Test fun aReportThatLandsAfterSignOutLeavesNoRecordBehind() = runTest {
+        val backend = FakeBackend().apply { postGate = CompletableDeferred() }
+        val filed = com.kovamaps.android.data.reports.FiledReports.InMemory()
+        val reports = TrafficReportsRepository(backend, filed)
+        val sent = async { reports.report(IncidentKind.HAZARD, here) }
+        backend.postStarted.await()
+        // Signed out while the report is in the air.
+        backend.endSession()
+        reports.forget("user-1")
+        backend.postGate!!.complete(Unit)
+        sent.await()
+        assertTrue("nothing written back for the account that left", filed.ids("user-1").isEmpty())
+    }
 
     private val here = LatLng(40.7, -74.0)
 

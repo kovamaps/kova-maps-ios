@@ -114,6 +114,9 @@ class SyncCoordinator(
             return
         }
         scope.launch {
+            // Before anything is heard of the session: a sign-out or deletion cut short last
+            // time is finished, so the account it was for does not come back.
+            accountLock.withLock { finishPendingRemovals() }
             backend.sessionStatus.collect { status ->
                 when (status) {
                     is SessionStatus.Authenticated -> {
@@ -131,7 +134,9 @@ class SyncCoordinator(
                     // the lists last shown come back, unconfirmed, so the phone is usable offline.
                     // Nothing syncs until the session is confirmed.
                     is SessionStatus.RefreshFailure -> accountLock.withLock {
-                        if (!store.loaded.value) store.switchTo(store.savedOwner(), settle = false)
+                        // Whose lists: the account the kept session itself names, not what the
+                        // store last showed, so the two can never be out of step.
+                        if (!store.loaded.value) store.switchTo(backend.storedAccountId(), settle = false)
                     }
                     else -> Unit
                 }
@@ -225,9 +230,13 @@ class SyncCoordinator(
                 val unsynced = store.unsyncedChanges(leaving.id)
                 if (unsynced > 0) return@withContext SignOutResult.Unsynced(unsynced)
             }
+            // In this order, so no failure or crash part-way can leave the session behind: the
+            // removal is noted first, then the session leaves (always, even offline), then the
+            // lists. A launch after a crash in between finishes the removal.
+            leaving?.let { store.markForRemoval(it.id) }
+            backend.signOut()
             changeAccount(null)
             leaving?.let { store.clearAccount(it.id) }
-            backend.signOut()
             onAccountLeft(leaving)
         }
         _status.value = Status.Idle
@@ -244,6 +253,31 @@ class SyncCoordinator(
             } else {
                 delay(50)
             }
+        }
+    }
+
+    /**
+     * Finishes what a sign-out or deletion noted ([LocalStore.markForRemoval]) and did not get to
+     * finish because the app died part-way: the session, if it is still kept and is that
+     * account's, leaves the phone, then the account's lists and what else it left here. Runs
+     * once, at launch, with [accountLock] held, before the session is listened to; a sign-in made
+     * later is never mistaken for the one that was leaving.
+     */
+    private suspend fun finishPendingRemovals() {
+        val pending = runCatching { store.pendingRemovals() }.getOrDefault(emptySet())
+        if (pending.isEmpty()) return
+        // The SDK reads the kept session in at start; signed out before it has, it could put
+        // that session back once its read lands. So it is waited for (not forever).
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(SESSION_LOAD_MILLIS) { backend.sessionStatus.first { it !is SessionStatus.Initializing } }
+        } catch (e: NoSuchElementException) {
+            // No status at all (accounts not configured): nothing to wait for.
+        }
+        val kept = backend.storedAccountId() ?: backend.currentSession()?.account?.id
+        if (kept != null && kept in pending) runCatching { backend.signOut() }
+        pending.forEach { id ->
+            runCatching { store.clearAccount(id) }
+            onAccountLeft(Account(id, email = null, displayName = null, provider = null))
         }
     }
 
@@ -300,7 +334,11 @@ class SyncCoordinator(
         accountLock.withLock {
             val now = backend.currentSession()
             if (now == null || now != confirmed || signIn.account?.id != confirmed.account.id) throw StaleConfirmation()
-            backend.deleteAccount()
+            try {
+                backend.deleteAccount(confirmed) { store.markForRemoval(confirmed.account.id) }
+            } catch (e: SupabaseBackend.StaleSession) {
+                throw StaleConfirmation()
+            }
             changeAccount(null)
             store.clearAccount(confirmed.account.id)
             onAccountLeft(confirmed.account)
@@ -430,14 +468,26 @@ class SyncCoordinator(
                 // The switch may have gone off while the base was being read. Nothing has
                 // been written yet, so the pass stops whole: no merge into the lists either.
                 if (!allowed) return paused()
-                // Read after the last wait, so the merge is of the lists as they are now.
-                val local = SyncSnapshot(store.favorites.value, store.recents.value, LocalStore.isoNow())
-                val merged = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
-                // The merged lists are on disk before anything else happens (a failed write
-                // throws), so the base saved below is never newer than the lists it describes:
-                // a pass cut short by the process dying cannot mistake a pulled place for one
-                // deleted here.
-                if (!merged.hasSameContent(local) && !store.applySynced(account.id, merged.favorites, merged.recents)) return paused()
+                // Read after the last wait, in one go, so the merge is of the lists as they are
+                // now. An edit made while it is worked out (edits do not take this lock) is not
+                // overwritten: the lists' revision has moved, and the merge is made again.
+                var merged: SyncSnapshot? = null
+                for (attempt in 0 until MERGE_ATTEMPTS) {
+                    val now = store.snapshot()?.takeIf { it.owner == account.id } ?: return paused()
+                    val local = SyncSnapshot(now.favorites, now.recents, LocalStore.isoNow())
+                    val candidate = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
+                    // On disk before anything else happens, even when it matches the screen (an
+                    // earlier write may have failed; a failed write throws here), so the base
+                    // saved below is never newer than the lists on disk: a pass cut short by the
+                    // process dying cannot mistake a pulled place for one deleted here.
+                    when (store.applySynced(account.id, now.revision, candidate.favorites, candidate.recents)) {
+                        LocalStore.Applied.DONE -> { merged = candidate; break }
+                        LocalStore.Applied.STALE -> continue
+                        LocalStore.Applied.NOT_ON_SCREEN -> return paused()
+                    }
+                }
+                // Edits kept arriving: this pass stands down; the edits' own pass follows.
+                merged ?: return paused()
                 if (!merged.hasSameContent(remote)) backend.push(merged, account.id)
                 // Still this sign-in, the lock having been held through the push: a sign-out
                 // made meanwhile clears the base after this save, never before it. Saved only
@@ -473,6 +523,10 @@ class SyncCoordinator(
         const val RETRY_BACKOFF_MILLIS = 15_000L
         /** How long signing out waits for a last push of unsynced edits. */
         const val SIGN_OUT_PUSH_MILLIS = 5_000L
+        /** How many times a pass merges again when edits land while it merges. */
+        const val MERGE_ATTEMPTS = 3
+        /** How long launch waits for the SDK to read the kept session before finishing a removal. */
+        const val SESSION_LOAD_MILLIS = 5_000L
     }
 
     /** A pass that stops part-way is not an error and must not leave "Syncing" on screen. */

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kovamaps.android.data.model.FavoritePlace
 import com.kovamaps.android.data.model.LatLng
@@ -53,6 +54,12 @@ class LocalStore(
     private val scope: CoroutineScope,
     /** The app's one store by default; a test hands in its own so it shares no file or thread with another. */
     private val dataStore: DataStore<Preferences> = context.dataStore,
+    /**
+     * Whether an earlier build ever started a sign-in on this phone (it left the SDK's plain
+     * settings file behind). Read once, at the update, to tell a shared list that may hold a
+     * signed-out account's places from one only a guest ever used.
+     */
+    private val signedInBefore: () -> Boolean = { false },
 ) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
 
@@ -66,11 +73,21 @@ class LocalStore(
         val favorites: List<FavoritePlace>,
         val recents: List<RecentSearch>,
         val ready: Boolean,
+        /** Goes up with every change of the lists or their owner. */
+        val revision: Long = 0,
     )
+
+    /** The lists on screen, read in one go, with the [revision] they were read at. */
+    data class Snapshot(val owner: String?, val favorites: List<FavoritePlace>, val recents: List<RecentSearch>, val revision: Long)
 
     private val lock = Any()
     /** Guarded by [lock]. */
     private var lists = Lists(null, emptyList(), emptyList(), ready = false)
+    /** Guarded by [lock]; never goes back, across switches too. */
+    private var revisions = 0L
+
+    /** Owner and lists as they are now, consistent with each other; null before the first switch. */
+    fun snapshot(): Snapshot? = synchronized(lock) { lists.takeIf { it.ready }?.let { Snapshot(it.owner, it.favorites, it.recents, it.revision) } }
 
     private val _favorites = MutableStateFlow<List<FavoritePlace>>(emptyList())
     val favorites: StateFlow<List<FavoritePlace>> = _favorites
@@ -170,7 +187,7 @@ class LocalStore(
         val changed = synchronized(lock) {
             val now = lists
             if (!now.ready) return@synchronized false
-            val next = change(now)?.takeIf { it != now } ?: return@synchronized false
+            val next = change(now)?.takeIf { it != now }?.copy(revision = ++revisions) ?: return@synchronized false
             lists = next
             publish(next)
             queue(persistWrite(next))
@@ -179,23 +196,32 @@ class LocalStore(
         if (changed) _changes.tryEmit(Unit)
     }
 
+    enum class Applied { DONE, STALE, NOT_ON_SCREEN }
+
     /**
-     * Data that just came from the server for [accountId]: stored, not re-announced as a local
-     * change. Returns once it is on disk (throws if the write failed), so a sync base saved after
-     * it can never be newer than the lists it describes. Returns false, writing nothing, when
-     * [accountId]'s lists are no longer the ones on screen.
+     * A merge with the server, made from the lists at [revision], for [accountId]: stored, not
+     * re-announced as a local change. Written even when it matches what is on screen, and
+     * returns once it is on disk (throws if the write failed), so a sync base saved after it is
+     * never newer than the lists on disk, whatever an earlier write did.
+     *
+     * [Applied.STALE], writing nothing, when the lists changed since [revision] (an edit made
+     * while the merge was worked out, which must not be overwritten: merge again);
+     * [Applied.NOT_ON_SCREEN] when [accountId]'s lists are not the ones on screen.
      */
-    suspend fun applySynced(accountId: String, favorites: List<FavoritePlace>, recents: List<RecentSearch>): Boolean {
+    suspend fun applySynced(accountId: String, revision: Long, favorites: List<FavoritePlace>, recents: List<RecentSearch>): Applied {
         val done = synchronized(lock) {
             val now = lists
-            if (!now.ready || now.owner != accountId) return false
+            if (!now.ready || now.owner != accountId) return Applied.NOT_ON_SCREEN
+            if (now.revision != revision) return Applied.STALE
             val next = now.copy(favorites = favorites, recents = recents.take(MAX_RECENTS))
-            lists = next
-            publish(next)
+            if (next != now) {
+                lists = next.copy(revision = ++revisions)
+                publish(lists)
+            }
             queueAwaitable(persistWrite(next))
         }
         done.await()
-        return true
+        return Applied.DONE
     }
 
     /** Puts [next] on screen. Call with [lock] held. */
@@ -203,7 +229,7 @@ class LocalStore(
         _owner.value = next.owner
         _favorites.value = next.favorites
         _recents.value = next.recents
-        if (next.owner == null) _guestCount.value = next.favorites.size + next.recents.size
+        if (next.owner == null) _guestCount.value = if (guestHeld) 0 else next.favorites.size + next.recents.size
     }
 
     /** Saves [snapshot]'s lists as their owner's: the owner captured with them, not read later. */
@@ -261,11 +287,28 @@ class LocalStore(
                 dataStore.edit { prefs ->
                     if (prefs[MIGRATED] != true && (owner != null || settle)) {
                         prefs[MIGRATED] = true
-                        if (owner != null && !prefs.contains(favoritesKey(owner))) {
-                            prefs[favoritesKey(owner)] = prefs[favoritesKey(null)] ?: "[]"
-                            prefs[recentsKey(owner)] = prefs[recentsKey(null)] ?: "[]"
+                        // The one shared list an earlier build kept belongs to an account: the
+                        // one signing in now, whose session survived the update; or, signed out,
+                        // the account that last synced on this phone (it was that account's and
+                        // stayed behind after it left), hidden like any account's. Only a list
+                        // no account ever synced is the guest's.
+                        val heir = owner ?: prefs.asMap().keys.mapNotNull { k -> k.name.takeIf { it.startsWith("syncBase.") } }
+                            .maxByOrNull { k -> runCatching { json.decodeFromString(SyncSnapshot.serializer(), prefs[stringPreferencesKey(k)]!!).updatedAt }.getOrDefault("") }
+                            ?.removePrefix("syncBase.")
+                        val hasLegacy = prefs.contains(favoritesKey(null)) || prefs.contains(recentsKey(null))
+                        if (heir != null && hasLegacy && !prefs.contains(favoritesKey(heir))) {
+                            prefs[favoritesKey(heir)] = prefs[favoritesKey(null)] ?: "[]"
+                            prefs[recentsKey(heir)] = prefs[recentsKey(null)] ?: "[]"
                             prefs.remove(favoritesKey(null))
                             prefs.remove(recentsKey(null))
+                        } else if (heir == null && hasLegacy && signedInBefore()) {
+                            // No account to hand it to, but someone signed in on this phone
+                            // before: the list may hold that account's places, left behind when
+                            // it signed out. It stays where it was (signed out, the phone shows
+                            // what it showed before the update) but is never offered to an
+                            // account through [importGuest], so nobody signing in next takes
+                            // in another person's places.
+                            prefs[GUEST_HELD] = true
                         }
                     }
                     if (owner != null && removeOtherAccounts) {
@@ -282,10 +325,11 @@ class LocalStore(
     /** Reads [owner]'s lists from disk and puts them on screen, editable. Call with [ownerLock] held. */
     private suspend fun show(owner: String?) {
         val prefs = dataStore.data.first()
-        val next = Lists(owner, decode(prefs[favoritesKey(owner)], FavoritePlace.serializer()), decode(prefs[recentsKey(owner)], RecentSearch.serializer()), ready = true)
         synchronized(lock) {
+            val next = Lists(owner, decode(prefs[favoritesKey(owner)], FavoritePlace.serializer()), decode(prefs[recentsKey(owner)], RecentSearch.serializer()), ready = true, revision = ++revisions)
             lists = next
             publish(next)
+            guestHeld = prefs[GUEST_HELD] == true
             _guestCount.value = guestCountIn(prefs)
         }
         _loaded.value = true
@@ -302,15 +346,32 @@ class LocalStore(
             if (wasOnScreen) hold()
             writeInOrder {
                 dataStore.edit {
-                    it.remove(favoritesKey(accountId))
-                    it.remove(recentsKey(accountId))
-                    it.remove(syncBaseKey(accountId))
+                    removeAccountKeys(it, accountId)
+                    it[PENDING_REMOVAL]?.let { p -> it[PENDING_REMOVAL] = p - accountId }
                     if (it[OWNER] == accountId) it.remove(OWNER)
                 }
             }
             if (wasOnScreen) show(null)
         }
     }
+
+    private fun removeAccountKeys(prefs: androidx.datastore.preferences.core.MutablePreferences, accountId: String) {
+        prefs.remove(favoritesKey(accountId))
+        prefs.remove(recentsKey(accountId))
+        prefs.remove(syncBaseKey(accountId))
+    }
+
+    /**
+     * Notes on disk that [accountId]'s lists must leave the phone, before its session does: if the
+     * app dies before [clearAccount] has run, the next launch finishes the job
+     * ([SyncCoordinator.start], before it listens to the session). [clearAccount] takes the note off.
+     */
+    suspend fun markForRemoval(accountId: String) {
+        writeInOrder { dataStore.edit { it[PENDING_REMOVAL] = it[PENDING_REMOVAL].orEmpty() + accountId } }
+    }
+
+    /** Accounts whose removal was asked for and has not finished. */
+    suspend fun pendingRemovals(): Set<String> = dataStore.data.first()[PENDING_REMOVAL].orEmpty()
 
     /** The guest's lists as saved, whoever is on screen. */
     suspend fun guestLists(): Pair<List<FavoritePlace>, List<RecentSearch>> {
@@ -326,24 +387,43 @@ class LocalStore(
      */
     suspend fun importGuest(): Int = ownerLock.withLock {
         val account = synchronized(lock) { lists.owner?.takeIf { lists.ready } } ?: return@withLock 0
+        if (dataStore.data.first()[GUEST_HELD] == true) return@withLock 0
         val (guestFavorites, guestRecents) = guestLists()
-        var added = 0
-        edit { now ->
-            if (now.owner != account) return@edit null
+        // The account's new lists and the guest's removal are one write: either both land or
+        // neither does, so the guest's places are never emptied without having moved.
+        val done = synchronized(lock) {
+            val now = lists
+            if (!now.ready || now.owner != account) return@withLock 0
             val newFavorites = guestFavorites.filter { g -> now.favorites.none { it.title == g.title && it.subtitle == g.subtitle } }
             val newRecents = guestRecents.filter { g -> now.recents.none { it.title == g.title && it.subtitle == g.subtitle } }
-            added = newFavorites.size + newRecents.size
-            now.copy(
+            val next = now.copy(
                 favorites = now.favorites + newFavorites,
                 recents = (now.recents + newRecents).sortedByDescending { it.date }.take(MAX_RECENTS),
+                revision = ++revisions,
             )
+            lists = next
+            publish(next)
+            val favorites = json.encodeToString(ListSerializer(FavoritePlace.serializer()), next.favorites)
+            val recents = json.encodeToString(ListSerializer(RecentSearch.serializer()), next.recents)
+            newFavorites.size + newRecents.size to queueAwaitable {
+                dataStore.edit {
+                    it[favoritesKey(account)] = favorites
+                    it[recentsKey(account)] = recents
+                    it.remove(favoritesKey(null))
+                    it.remove(recentsKey(null))
+                }
+            }
         }
-        writeInOrder { dataStore.edit { it.remove(favoritesKey(null)); it.remove(recentsKey(null)) } }
+        done.second.await()
+        if (done.first > 0) _changes.tryEmit(Unit)
         _guestCount.value = 0
-        added
+        done.first
     }
 
-    private fun guestCountIn(prefs: Preferences): Int =
+    /** The guest's lists came from an earlier build that had a sign-in, and are not importable ([switchTo]). */
+    @Volatile private var guestHeld = false
+
+    private fun guestCountIn(prefs: Preferences): Int = if (prefs[GUEST_HELD] == true) 0 else
         decode(prefs[favoritesKey(null)], FavoritePlace.serializer()).size + decode(prefs[recentsKey(null)], RecentSearch.serializer()).size
 
     // MARK: - Sync base (what this device last agreed on with the server)
@@ -397,6 +477,8 @@ class LocalStore(
             else -> null
         }
         private val MIGRATED = booleanPreferencesKey("owners.v1")
+        private val PENDING_REMOVAL = stringSetPreferencesKey("owners.pendingRemoval")
+        private val GUEST_HELD = booleanPreferencesKey("owners.legacyGuestHeld")
 
         private val iso: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
         fun isoNow(): String = iso.format(Instant.now())

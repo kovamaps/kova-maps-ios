@@ -98,8 +98,25 @@ class TrafficReportsRepository(
 ) {
     val isAvailable: Boolean get() = backend.isConfigured
 
+    /** Guards [generation] and every write to [filed] that follows a request. */
+    private val lock = Any()
+    /** Goes up each time an account's record is forgotten. Guarded by [lock]. */
+    private var generation = 0L
+
     /** An account signed out or deleted here takes its record of filed reports with it. */
-    fun forget(accountId: String) = filed.forget(accountId)
+    fun forget(accountId: String) = synchronized(lock) {
+        generation++
+        filed.forget(accountId)
+    }
+
+    /**
+     * Records [id] for the session a request was made in, only if that session is still the one
+     * held and no account was forgotten while the request was in the air: a reply that lands
+     * after a sign-out does not write the signed-out account's record back.
+     */
+    private fun recordIfStill(session: com.kovamaps.android.data.sync.AuthSession, startedAt: Long, write: (String) -> Unit) = synchronized(lock) {
+        if (generation == startedAt && backend.currentSession() == session) write(session.account.id)
+    }
 
     suspend fun recent(around: LatLng, radiusDegrees: Double = 0.15): List<ReportedIncident> {
         if (!backend.isConfigured || !allowed) return emptyList()
@@ -128,15 +145,18 @@ class TrafficReportsRepository(
 
     suspend fun report(kind: IncidentKind, at: LatLng) {
         requireAllowed()
-        val account = backend.currentAccount()?.id
+        val session = backend.currentSession()
+        val startedAt = synchronized(lock) { generation }
         val id = backend.postTrafficReport(kind.rawValue, at.latitude, at.longitude, LocalStore.isoNow())
-        if (account != null && id != null) filed.add(account, id)
+        if (session != null && id != null) recordIfStill(session, startedAt) { account -> filed.add(account, id) }
     }
 
     suspend fun delete(id: String) {
         requireAllowed()
+        val session = backend.currentSession()
+        val startedAt = synchronized(lock) { generation }
         backend.deleteTrafficReport(id)
-        backend.currentAccount()?.id?.let { filed.remove(it, id) }
+        if (session != null) recordIfStill(session, startedAt) { account -> filed.remove(account, id) }
     }
 
     suspend fun flag(id: String) {

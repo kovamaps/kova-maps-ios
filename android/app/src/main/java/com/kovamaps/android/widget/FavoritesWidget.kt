@@ -36,15 +36,22 @@ import androidx.glance.unit.ColorProvider
 import com.kovamaps.android.KovaApp
 import com.kovamaps.android.MainActivity
 import com.kovamaps.android.data.model.FavoritePlace
-import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 
 /** Home-screen widget: up to four favorites (tap for directions) and an Ask Kova button. */
 class FavoritesWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val store = (context.applicationContext as KovaApp).graph.store
-        store.loaded.first { it }
-        val favorites = store.favorites.value.take(4)
-        provideContent { GlanceTheme { Content(context, favorites) } }
+        // Read inside the composition, not captured once: Glance keeps a running session and
+        // recomposes it rather than calling this again, so a list captured here would stay on
+        // the home screen after its account signed out. Until the app knows whose session it
+        // holds, nothing is shown.
+        provideContent {
+            val loaded by store.loaded.collectAsState()
+            val favorites by store.favorites.collectAsState()
+            GlanceTheme { Content(context, if (loaded) favorites.take(4) else emptyList()) }
+        }
     }
 
     @Composable

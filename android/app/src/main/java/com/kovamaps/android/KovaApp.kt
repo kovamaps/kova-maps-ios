@@ -23,9 +23,10 @@ class KovaApp : Application(), ImageLoaderFactory {
 
     /**
      * Coil shares the app's OkHttp client so photo requests to Kova's proxy carry its headers.
-     * Cache headers are respected: the proxy's photo redirect is cacheable for a day (so a
-     * scroll back is not billed again) and Google's image host says how long its bytes may be
-     * kept, which is Google's call under its terms, not the app's.
+     * That client has no HTTP cache, so the proxy's redirect to Google's image host is never
+     * stored on the phone, whatever its headers say; Coil keeps the image itself only as long as
+     * Google's image host allows (cache headers respected), which is Google's call under its
+     * terms, not the app's.
      */
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)

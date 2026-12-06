@@ -22,11 +22,15 @@ import com.kovamaps.android.data.weather.WeatherService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 
 /**
  * Hand-wired dependency graph. The app is small enough that a DI framework would be more
  * ceremony than code; everything long-lived is built once here and handed down.
  */
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 class AppGraph(context: Context) {
     // Services are built on first use so app start only pays for what the first screen needs.
     private val context = context.applicationContext
@@ -54,7 +58,14 @@ class AppGraph(context: Context) {
     val routes: RoutesService get() = routesOverride ?: defaultRoutes
     val weather by lazy { WeatherService(http) }
     val location by lazy { LocationRepository(context) }
-    private val localStore by lazy { LocalStore(context, appScope) }
+    private val localStore by lazy {
+        LocalStore(context, appScope, signedInBefore = {
+            // supabase-kt wrote the PKCE verifier (and the session) to this file in builds
+            // before sealed storage; it exists only if a sign-in was ever started here.
+            val name = com.kovamaps.android.data.secure.SecureSessionManager.legacyFile(context.packageName)
+            java.io.File(context.applicationInfo.dataDir, "shared_prefs/$name.xml").exists()
+        })
+    }
     /**
      * Favorites and recents. Reading them starts the sync coordinator if nothing has yet (a
      * widget or the car can be first): it alone says whose lists may be shown, and until it has,
@@ -74,7 +85,16 @@ class AppGraph(context: Context) {
         SyncCoordinator(localStore, backend, appScope).also { s ->
             // What one account leaves on the phone goes when it is signed out or deleted here.
             s.onAccountRemoved { account -> reports.forget(account.id) }
+            // Places responses held for the screen are not carried from one session to the next.
+            s.onSessionChange { places.forgetResponses() }
             s.start()
+            // The home-screen widget follows the lists on screen, whoever's they are, from the
+            // app's own scope: a widget-only or car-only process has no map to do it.
+            appScope.launch {
+                kotlinx.coroutines.flow.combine(localStore.loaded, localStore.owner, localStore.favorites) { l, o, f -> Triple(l, o, f) }
+                    .drop(1).debounce(500)
+                    .collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(context) } }
+            }
         }
     }
     val reports by lazy {

@@ -36,12 +36,17 @@ class KovaAssistant(
 
     data class Message(val id: Long, val fromUser: Boolean, val text: String, val places: List<Place> = emptyList(), val pending: Boolean = false)
 
+    /** What the map should do. [conversation] says which one asked: the map ignores an action whose conversation has ended ([isCurrent]). */
     sealed interface Action {
-        data class ShowPlaces(val places: List<Place>) : Action
-        data class ShowPlace(val place: Place) : Action
-        data class ShowRoute(val destination: Place, val mode: TravelMode, val routes: List<Route>) : Action
-        data class StartNavigation(val destination: Place, val mode: TravelMode, val route: Route) : Action
+        val conversation: Long
+        data class ShowPlaces(val places: List<Place>, override val conversation: Long) : Action
+        data class ShowPlace(val place: Place, override val conversation: Long) : Action
+        data class ShowRoute(val destination: Place, val mode: TravelMode, val routes: List<Route>, override val conversation: Long) : Action
+        data class StartNavigation(val destination: Place, val mode: TravelMode, val route: Route, override val conversation: Long) : Action
     }
+
+    /** Whether [conversation] is still the one on screen (no session change or reset since). */
+    fun isCurrent(conversation: Long): Boolean = conversation == this.conversation
 
     /** Where the user is, supplied by the map so the assistant can say "near you" truthfully. */
     var userLocation: () -> LatLng? = { null }
@@ -66,6 +71,8 @@ class KovaAssistant(
      */
     private val conversationCounter = java.util.concurrent.atomic.AtomicLong()
     private val conversation: Long get() = conversationCounter.get()
+    /** The running turn, cancelled by [reset]. */
+    @Volatile private var turn: kotlinx.coroutines.Job? = null
 
     /** Thrown inside a turn whose conversation was reset under it. */
     private class Superseded : Exception()
@@ -77,6 +84,8 @@ class KovaAssistant(
      */
     fun reset() {
         conversationCounter.incrementAndGet()
+        // The turn in the air stops now, at whatever it is waiting on.
+        turn?.cancel()
         val clear = {
             history.clear()
             knownPlaces.clear()
@@ -91,6 +100,7 @@ class KovaAssistant(
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _busy.value) return
         val mine = conversation
+        turn = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         _busy.value = true
         _messages.value += Message(nextId++, fromUser = true, text = trimmed)
         val placeholderId = nextId++
@@ -123,6 +133,9 @@ class KovaAssistant(
             replace(placeholderId, Message(placeholderId, fromUser = false, text = answer, places = surfaced))
         } catch (e: Superseded) {
             // The conversation was reset under this turn: nothing of it is kept or shown.
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (conversation == mine) { while (history.size > mark) history.removeAt(history.size - 1) }
+            throw e
         } catch (e: Exception) {
             if (conversation == mine) {
                 while (history.size > mark) history.removeAt(history.size - 1)
@@ -130,6 +143,7 @@ class KovaAssistant(
             }
         } finally {
             if (conversation == mine) _busy.value = false
+            if (turn === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) turn = null
         }
     }
 
@@ -156,14 +170,17 @@ class KovaAssistant(
     /** Runs one tool for conversation [mine]; the person's own places are read or written only while it is still the conversation. */
     private suspend fun execute(name: String, args: JsonObject, mine: Long): Pair<JsonObject, List<Place>> {
         fun stillMine() { if (conversation != mine) throw Superseded() }
+        // Checked after every wait: nothing of an ended conversation reaches its state or the map.
+        fun act(action: Action) { stillMine(); _actions.tryEmit(action) }
+        fun know(place: Place) { stillMine(); knownPlaces[place.id] = place }
         return try {
             when (name) {
                 "search_places" -> {
                     val query = args.str("query").orEmpty()
                     val near = userLocation()
                     val results = places.searchText(query, near, radiusMeters = 4_000.0, maxResults = 6)
-                    results.forEach { knownPlaces[it.id] = it }
-                    if (results.isNotEmpty()) _actions.tryEmit(Action.ShowPlaces(results))
+                    results.forEach(::know)
+                    if (results.isNotEmpty()) act(Action.ShowPlaces(results, mine))
                     buildJsonObject {
                         put("results", JsonArray(results.map { placeJson(it, near) }))
                     } to results
@@ -171,8 +188,8 @@ class KovaAssistant(
                 "get_place_details" -> {
                     val id = args.str("place_id") ?: return error("place_id is required")
                     val place = places.details(id)
-                    knownPlaces[place.id] = place
-                    _actions.tryEmit(Action.ShowPlace(place))
+                    know(place)
+                    act(Action.ShowPlace(place, mine))
                     buildJsonObject {
                         put("place", placeJson(place, userLocation()))
                         place.currentOpeningHours?.weekdayDescriptions?.let { put("hours", JsonArray(it.map { d -> kotlinx.serialization.json.JsonPrimitive(d) })) }
@@ -190,8 +207,8 @@ class KovaAssistant(
                     val found = routes.compute(origin, coordinate, mode)
                     if (found.isEmpty()) return error("No ${mode.label.lowercase()} route was found.")
                     val best = found.first()
-                    if (name == "start_navigation") _actions.tryEmit(Action.StartNavigation(destination, mode, best))
-                    else _actions.tryEmit(Action.ShowRoute(destination, mode, found))
+                    if (name == "start_navigation") act(Action.StartNavigation(destination, mode, best, mine))
+                    else act(Action.ShowRoute(destination, mode, found, mine))
                     buildJsonObject {
                         put("destination", destination.name)
                         put("mode", mode.label)
@@ -236,7 +253,8 @@ class KovaAssistant(
 
     /** A place by id from this conversation, or by name through a fresh search. */
     private suspend fun resolvePlace(args: JsonObject, mine: Long): Place? {
-        args.str("place_id")?.let { id -> knownPlaces[id]?.let { return it }; runCatching { places.details(id) }.getOrNull()?.let { knownPlaces[it.id] = it; return it } }
+        fun know(place: Place) { if (conversation != mine) throw Superseded(); knownPlaces[place.id] = place }
+        args.str("place_id")?.let { id -> knownPlaces[id]?.let { return it }; runCatching { places.details(id) }.getOrNull()?.let { know(it); return it } }
         val lat = args.num("latitude"); val lng = args.num("longitude")
         val name = args.str("name") ?: args.str("query")
         if (lat != null && lng != null) return Place.bare(name ?: "Dropped pin", null, LatLng(lat, lng))
@@ -246,7 +264,7 @@ class KovaAssistant(
                 return Place.bare(f.displayTitle, f.subtitle, f.coordinate)
             }
             val hit = places.searchText(name, userLocation(), radiusMeters = 30_000.0, maxResults = 1).firstOrNull() ?: return null
-            knownPlaces[hit.id] = hit
+            know(hit)
             return hit
         }
         return null

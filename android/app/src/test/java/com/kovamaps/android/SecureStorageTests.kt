@@ -221,7 +221,7 @@ class SecureStorageTests {
     @Test fun deletingAnAccountWithoutABackendFailsLoudly() = runTest {
         val backend = com.kovamaps.android.data.sync.SupabaseBackend(com.kovamaps.android.data.AppConfig("", ""))
         try {
-            backend.deleteAccount()
+            backend.deleteAccount(com.kovamaps.android.data.sync.AuthSession(com.kovamaps.android.data.sync.Account("user-1", null, null, null), "k"))
             org.junit.Assert.fail("expected an error")
         } catch (e: com.kovamaps.android.data.sync.SyncNotConfigured) {
             // The sheet shows it and the person stays signed in.

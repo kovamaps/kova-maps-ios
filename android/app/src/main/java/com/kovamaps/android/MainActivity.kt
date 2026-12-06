@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val graph = (application as KovaApp).graph
+        intentCaller = launchCaller()
         handleIntent(intent)
         setContent {
             KovaTheme {
@@ -57,9 +58,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The app that sent the intent being handled, when Android vouches for that intent itself.
+     * Set per intent: this activity is `singleTask`, so who first launched it says nothing about
+     * a later intent delivered to it.
+     */
+    private var intentCaller: String? = null
+
+    /** Who launched this activity with the intent it was created for, as far as Android vouches. */
+    private fun launchCaller(): String? = runCatching {
+        when {
+            Build.VERSION.SDK_INT >= 35 -> initialCaller.`package`
+            Build.VERSION.SDK_INT >= 34 -> launchedFromPackage
+            else -> callingPackage
+        }
+    }.getOrNull()
+
+    /** Android 15+: the caller of this very intent. */
+    @androidx.annotation.RequiresApi(35)
+    override fun onNewIntent(intent: Intent, caller: android.app.ComponentCaller) {
+        newIntentCaller = runCatching { caller.`package` }.getOrNull()
+        newIntentCallerKnown = true
+        super.onNewIntent(intent, caller)
+    }
+    private var newIntentCaller: String? = null
+    private var newIntentCallerKnown = false
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // Before Android 15 a reused activity is not told who sent a new intent: no name.
+        intentCaller = if (newIntentCallerKnown) newIntentCaller else null
+        newIntentCallerKnown = false
+        newIntentCaller = null
         handleIntent(intent)
     }
 
@@ -139,7 +170,7 @@ class MainActivity : ComponentActivity() {
      * confirmation only; nothing is decided on it.
      */
     private fun callerLabel(): String? = runCatching {
-        val pkg = (if (android.os.Build.VERSION.SDK_INT >= 34) launchedFromPackage else null) ?: callingPackage ?: return null
+        val pkg = intentCaller ?: return null
         if (pkg == packageName) return null
         val info = packageManager.getApplicationInfo(pkg, 0)
         packageManager.getApplicationLabel(info).toString().takeIf { it.isNotBlank() } ?: pkg

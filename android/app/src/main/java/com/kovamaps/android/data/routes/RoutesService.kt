@@ -94,6 +94,11 @@ class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
             // a route without live traffic is not on that allowance, and a driver off route
             // still gets one.
             if (mode != TravelMode.DRIVE || e.limit != "anonx") throw e
+            // Avoiding tolls, highways or ferries is billed on the same spent allowance, so a
+            // retry would fail too; the setting is not dropped behind the driver's back.
+            if (avoidTolls || avoidHighways || avoidFerries) {
+                throw GoogleProxyException(e.code, e.body, AVOIDANCE_UNAVAILABLE, e.limit, e.signInRequired)
+            }
             proxy.post("routes", body(liveTraffic = false))
         }
         val built = parse(text, mode)
@@ -325,6 +330,7 @@ class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
     @Serializable private data class ApiMoney(val currencyCode: String? = null, val units: String? = null, val nanos: Int? = null)
 
     companion object {
+        const val AVOIDANCE_UNAVAILABLE = "Routes that avoid tolls, highways or ferries need an account once today's free lookups are used. Sign in, or turn the avoid settings off."
         /** The proxy takes at most 10 intermediate stops. */
         const val MAX_STOPS = 10
         private val FIELD_MASK = listOf(

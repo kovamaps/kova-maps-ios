@@ -151,6 +151,42 @@ class HardeningTests {
         assertEquals(1, bodies.size)
     }
 
+    @Test fun aSignedOutDriverAvoidingTollsIsToldWhyInsteadOfRetried() = runTest {
+        val bodies = mutableListOf<String>()
+        val fake = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = error("GET")
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                bodies += body; throw HttpException(429, """{"error":"limit","limit":"anonx"}""")
+            }
+        }
+        val routes = RoutesService(Http(context), GoogleProxy(fake, "project.supabase.co", "anon"))
+        val thrown = runCatching { routes.compute(LatLng(40.77, -73.97), LatLng(40.78, -73.96), TravelMode.DRIVE, avoidTolls = true) }.exceptionOrNull()
+        assertTrue("$thrown", thrown is GoogleProxyException)
+        assertEquals(RoutesService.AVOIDANCE_UNAVAILABLE, thrown!!.message)
+        assertEquals("the avoid setting is not dropped for a retry", 1, bodies.size)
+    }
+
+    @Test fun placesResponsesAreHeldForMinutesNotHours() {
+        assertTrue(PlacesService.IN_USE_MILLIS <= 10 * 60_000L)
+        assertTrue(PlacesService.IN_USE_ENTRIES <= 100)
+    }
+
+    @Test fun anAssistantActionFromAnEndedConversationIsNotCurrent() = runTest {
+        val fake = FakeGemini()
+        val a = assistant(fake)
+        val seen = java.util.concurrent.CopyOnWriteArrayList<KovaAssistant.Action>()
+        val collecting = launch(kotlinx.coroutines.Dispatchers.Unconfined) { a.actions.collect { seen += it } }
+        val place = com.kovamaps.android.data.model.Place.bare("Somewhere", null, LatLng(40.7, -74.0))
+        // Built for the conversation that was current, then the session changed.
+        val current = (0L..1_000L).first { a.isCurrent(it) }
+        val old = KovaAssistant.Action.ShowPlace(place, current)
+        a.reset()
+        assertFalse("ended with the reset", a.isCurrent(old.conversation))
+        assertTrue(a.isCurrent(current + 1))
+        collecting.cancel()
+        assertTrue(seen.isEmpty())
+    }
+
     @Test fun aRouteWithMoreStopsThanTheProxyTakesIsRefusedBeforeItIsSent() = runTest {
         val routes = RoutesService(Http(context), GoogleProxy(object : HttpFetcher {
             override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = error("GET")

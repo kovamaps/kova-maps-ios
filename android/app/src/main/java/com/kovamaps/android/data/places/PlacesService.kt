@@ -71,7 +71,7 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
     suspend fun searchText(query: String, near: LatLng?, radiusMeters: Double = 20_000.0, maxResults: Int = 12): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
         val key = "text|${query.lowercase().trim()}|${near?.rounded(2)}|$maxResults"
-        cached(searchCache, key, TWO_HOURS)?.let { return it }
+        cached(searchCache, key, IN_USE_MILLIS)?.let { return it }
         val body = buildJsonObject {
             put("textQuery", query.trim().take(300))
             put("fieldMask", LIST_FIELDS)
@@ -88,7 +88,7 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
         }
         val text = proxy.post("places/textsearch", body)
         val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        searchCache[key] = System.currentTimeMillis() to places
+        hold(searchCache, key, places)
         return places
     }
 
@@ -101,7 +101,7 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
     ): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
         val key = "nearby|${includedTypes.joinToString(",")}|${near.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$primaryTypesOnly"
-        cached(searchCache, key, TWO_HOURS)?.let { return it }
+        cached(searchCache, key, IN_USE_MILLIS)?.let { return it }
         val body = buildJsonObject {
             put(if (primaryTypesOnly) "includedPrimaryTypes" else "includedTypes", buildJsonArray { includedTypes.take(10).forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
             put("fieldMask", LIST_FIELDS)
@@ -117,12 +117,12 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
         }
         val text = proxy.post("places/nearbysearch", body)
         val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        searchCache[key] = System.currentTimeMillis() to places
+        hold(searchCache, key, places)
         return places
     }
 
     /**
-     * The place card's full record. Kept in memory for a few hours only: Google's terms let an
+     * The place card's full record. Kept in memory for minutes only ([IN_USE_MILLIS]): Google's terms let an
      * app keep place ids indefinitely and coordinates for 30 days, and nothing else, so the full
      * record (name, hours, reviews, phone...) never goes to disk. What does go to disk is the
      * small index [cachedPlaceId] reads: a hash of a saved name and pin, pointing at a place id.
@@ -131,7 +131,7 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
      */
     suspend fun details(placeId: String, sessionToken: String? = null): Place {
         if (!isConfigured) throw PlacesNotConfigured()
-        cached(detailsCache, placeId, SIX_HOURS)?.let { return it }
+        cached(detailsCache, placeId, IN_USE_MILLIS)?.let { return it }
         val text = proxy.post("places/details", buildJsonObject {
             put("placeId", placeId)
             put("fieldMask", DETAIL_FIELDS)
@@ -139,7 +139,7 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
             sessionToken?.takeIf { SESSION_TOKEN.matches(it) }?.let { put("sessionToken", it) }
         })
         val place = http.json.decodeFromString<Place>(text)
-        detailsCache[placeId] = System.currentTimeMillis() to place
+        hold(detailsCache, placeId, place)
         index(place)
         return place
     }
@@ -154,7 +154,7 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
     }
 
     /** The in-memory record for [placeId], if one is still fresh. */
-    fun cachedDetails(placeId: String): Place? = cached(detailsCache, placeId, SIX_HOURS)
+    fun cachedDetails(placeId: String): Place? = cached(detailsCache, placeId, IN_USE_MILLIS)
 
     private suspend fun index(place: Place) {
         val c = place.coordinate ?: return
@@ -186,6 +186,23 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
 
     /** The proxy's photo address; its headers are added by the shared OkHttp client at fetch time. */
     fun photoUrl(photoName: String, maxWidthPx: Int = 800): String? = proxy.photoUrl(photoName, maxWidthPx)
+
+    /** Keeps [value] for [IN_USE_MILLIS], dropping expired entries and, past [IN_USE_ENTRIES], the oldest. */
+    private fun <T> hold(cache: ConcurrentHashMap<String, Pair<Long, T>>, key: String, value: T) {
+        val now = System.currentTimeMillis()
+        cache.entries.removeIf { now - it.value.first > IN_USE_MILLIS }
+        cache[key] = now to value
+        while (cache.size > IN_USE_ENTRIES) {
+            val oldest = cache.entries.minByOrNull { it.value.first } ?: break
+            cache.remove(oldest.key, oldest.value)
+        }
+    }
+
+    /** Forgets every held response at once (sign-out, account change, memory pressure). */
+    fun forgetResponses() {
+        detailsCache.clear()
+        searchCache.clear()
+    }
 
     private fun <T> cached(cache: ConcurrentHashMap<String, Pair<Long, T>>, key: String, ttl: Long): T? {
         val entry = cache[key] ?: return null
@@ -226,12 +243,19 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
     private fun JsonObject.noop() = Unit
 
     companion object {
-        private const val TWO_HOURS = 2 * 3_600_000L
+        /**
+         * How long a full Places response stays in memory: long enough to go back to a list or
+         * reopen a card just closed without paying twice, no longer. Google's terms give names,
+         * hours and the rest no caching allowance (the proxy marks them `no-store`), so this is
+         * screen state that outlives the screen by minutes, never a cache.
+         */
+        const val IN_USE_MILLIS = 5 * 60_000L
+        /** At most this many responses of each kind are held at once. */
+        const val IN_USE_ENTRIES = 40
         private val SESSION_TOKEN = Regex("^[A-Za-z0-9_-]{1,64}$")
         private val PLACE_ID = Regex("^[A-Za-z0-9_-]{1,300}$")
         /** Version 2 of the index (hashed names); anything else in the folder is from before. */
         private const val INDEX_PREFIX = "match2-"
-        private const val SIX_HOURS = 6 * 3_600_000L
 
         private val LIST_FIELDS = listOf(
             "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",

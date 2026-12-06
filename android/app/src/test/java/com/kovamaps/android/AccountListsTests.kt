@@ -141,10 +141,86 @@ class AccountListsTests {
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         val store = store(file, ds, owner = "user-1")
         val pulled = com.kovamaps.android.data.model.FavoritePlace(id = "P1", title = "Pulled", subtitle = "x", latitude = 40.7, longitude = -74.0)
-        assertTrue(store.applySynced("user-1", listOf(pulled), emptyList()))
+        val at = store.snapshot()!!.revision
+        assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", at, listOf(pulled), emptyList()))
         assertTrue("written, not just queued", ds.data.first()[stringPreferencesKey("favorites@user-1")].orEmpty().contains("P1"))
-        assertFalse("another account's sync is refused", store.applySynced("user-2", emptyList(), emptyList()))
+        assertEquals("another account's sync is refused", LocalStore.Applied.NOT_ON_SCREEN, store.applySynced("user-2", store.snapshot()!!.revision, emptyList(), emptyList()))
         assertEquals(listOf("Pulled"), store.titles())
+    }
+
+    @Test fun aMergeMadeBeforeAnEditIsRefusedAndTheEditKept() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = store(file, ds, owner = "user-1")
+        val seen = store.snapshot()!!
+        // An edit lands while the pass works out its merge from what it saw.
+        store.toggleFavorite("Edited meanwhile", "4 D St", here)
+        val pulled = com.kovamaps.android.data.model.FavoritePlace(id = "P2", title = "Pulled", subtitle = "x", latitude = 40.7, longitude = -74.0)
+        assertEquals(LocalStore.Applied.STALE, store.applySynced("user-1", seen.revision, seen.favorites + pulled, seen.recents))
+        assertEquals(listOf("Edited meanwhile"), store.titles())
+        // Merged again from the lists as they are now, it goes through.
+        val now = store.snapshot()!!
+        assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", now.revision, now.favorites + pulled, now.recents))
+        assertEquals(listOf("Edited meanwhile", "Pulled"), store.titles())
+    }
+
+    @Test fun aMergeEqualToTheScreenIsStillWrittenToDisk() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = store(file, ds, owner = "user-1")
+        store.toggleFavorite("Kept", "1 A St", here)
+        store.guestLists() // the edit is on disk
+        ds.edit { it.remove(stringPreferencesKey("favorites@user-1")) } // as if that write had failed
+        val now = store.snapshot()!!
+        assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", now.revision, now.favorites, now.recents))
+        assertTrue(ds.data.first()[stringPreferencesKey("favorites@user-1")].orEmpty().contains("Kept"))
+    }
+
+    private val legacyJson = kotlinx.serialization.json.Json { encodeDefaults = true }
+    private fun legacyList(vararg titles: String) = legacyJson.encodeToString(
+        kotlinx.serialization.builtins.ListSerializer(com.kovamaps.android.data.model.FavoritePlace.serializer()),
+        titles.mapIndexed { i, t -> com.kovamaps.android.data.model.FavoritePlace(id = "L$i", title = t, subtitle = "x", latitude = 40.7, longitude = -74.0) },
+    )
+
+    @Test fun anEarlierBuildsListGoesToTheAccountThatLastSyncedItWhenSignedOut() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        ds.edit {
+            it[stringPreferencesKey("favorites")] = legacyList("Their home")
+            it[stringPreferencesKey("syncBase.user-9")] = legacyJson.encodeToString(SyncSnapshot.serializer(), SyncSnapshot(emptyList(), emptyList(), "2026-11-01T00:00:00.000Z"))
+        }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        store.switchTo(null)
+        assertTrue("signed out, the account's list is not shown", store.titles().isEmpty())
+        assertEquals(0, store.guestCount.value)
+        assertTrue(ds.data.first()[stringPreferencesKey("favorites@user-9")].orEmpty().contains("Their home"))
+    }
+
+    @Test fun anEarlierBuildsListIsNeverImportedWhenSomeoneHadSignedInHere() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        ds.edit { it[stringPreferencesKey("favorites")] = legacyList("Maybe someone else's") }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, signedInBefore = { true })
+        store.switchTo(null)
+        assertEquals("shown signed out, as before the update", listOf("Maybe someone else's"), store.titles())
+        assertEquals("not offered to an account", 0, store.guestCount.value)
+        store.switchTo("user-1")
+        assertEquals(0, store.importGuest())
+        assertTrue(store.titles().isEmpty())
+    }
+
+    @Test fun anEarlierBuildsListIsTheGuestsWhenNobodyEverSignedInHere() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        ds.edit { it[stringPreferencesKey("favorites")] = legacyList("My cafe") }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, signedInBefore = { false })
+        store.switchTo(null)
+        assertEquals(1, store.guestCount.value)
+        store.switchTo("user-1")
+        assertEquals(1, store.importGuest())
+        assertEquals(listOf("My cafe"), store.titles())
+        val saved = ds.data.first()
+        assertNull("moved in the same write", saved[stringPreferencesKey("favorites")])
     }
 
     @Test fun unsyncedChangesCountWhatTheServerHasNotGot() = runTest {
