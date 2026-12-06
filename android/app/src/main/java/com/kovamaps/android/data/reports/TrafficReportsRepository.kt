@@ -4,6 +4,7 @@ import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.remote.FeaturePaused
 import com.kovamaps.android.data.remote.RemoteConfig
 import com.kovamaps.android.data.remote.RemoteFlags
+import com.kovamaps.android.data.secure.SecureStore
 import com.kovamaps.android.data.store.LocalStore
 import com.kovamaps.android.data.sync.SupabaseBackend
 import java.time.Instant
@@ -29,14 +30,67 @@ data class ReportedIncident(
     val isMine: Boolean,
 )
 
+/**
+ * Which reports this person filed, by id, per account. The map needs to know only that (to offer
+ * "remove" instead of "flag"), and knowing it from its own record means it never needs anyone's
+ * account id from the server.
+ */
+interface FiledReports {
+    fun ids(accountId: String): Set<String>
+    fun add(accountId: String, id: String)
+    fun remove(accountId: String, id: String)
+
+    /** For tests, and when no sealed storage is at hand. */
+    class InMemory : FiledReports {
+        private val byAccount = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+        override fun ids(accountId: String): Set<String> = byAccount[accountId].orEmpty().toSet()
+        override fun add(accountId: String, id: String) { byAccount.getOrPut(accountId) { java.util.concurrent.ConcurrentHashMap.newKeySet() } += id }
+        override fun remove(accountId: String, id: String) { byAccount[accountId]?.remove(id) }
+    }
+
+    /**
+     * Kept sealed ([SecureStore]) so a report stays removable after the app restarts. Reports
+     * are shown for two hours; ids older than a day are dropped, and at most [MAX] are kept.
+     */
+    class Sealed(private val store: SecureStore, private val now: () -> Long = System::currentTimeMillis) : FiledReports {
+        private fun key(accountId: String) = "reports.filed.$accountId"
+
+        private fun read(accountId: String): Map<String, Long> =
+            store.get(key(accountId)).orEmpty().split(',').mapNotNull { entry ->
+                val (id, at) = entry.split('@', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
+                at.toLongOrNull()?.let { id to it }
+            }.toMap().filterValues { now() - it < DAY }
+
+        private fun write(accountId: String, entries: Map<String, Long>) {
+            val kept = entries.entries.sortedByDescending { it.value }.take(MAX)
+            store.put(key(accountId), kept.joinToString(",") { "${it.key}@${it.value}" }.ifEmpty { null })
+        }
+
+        @Synchronized override fun ids(accountId: String): Set<String> = read(accountId).keys
+        @Synchronized override fun add(accountId: String, id: String) {
+            if (id.any { it == ',' || it == '@' }) return
+            write(accountId, read(accountId) + (id to now()))
+        }
+        @Synchronized override fun remove(accountId: String, id: String) = write(accountId, read(accountId) - id)
+
+        private companion object {
+            const val DAY = 24 * 3_600_000L
+            const val MAX = 100
+        }
+    }
+}
+
 /** The incident layer shared with the iPhone app through the `traffic_reports` table. */
-class TrafficReportsRepository(private val backend: SupabaseBackend) {
+class TrafficReportsRepository(
+    private val backend: SupabaseBackend,
+    private val filed: FiledReports = FiledReports.InMemory(),
+) {
     val isAvailable: Boolean get() = backend.isConfigured
 
     suspend fun recent(around: LatLng, radiusDegrees: Double = 0.15): List<ReportedIncident> {
         if (!backend.isConfigured || !allowed) return emptyList()
         val since = DateTimeFormatter.ISO_INSTANT.format(Instant.now().minusSeconds(2 * 3600))
-        val me = backend.currentAccount()?.id
+        val mine = backend.currentAccount()?.id?.let(filed::ids).orEmpty()
         val rows = backend.trafficReports(
             minLat = around.latitude - radiusDegrees,
             maxLat = around.latitude + radiusDegrees,
@@ -47,24 +101,28 @@ class TrafficReportsRepository(private val backend: SupabaseBackend) {
         // Switched off while the request was in the air: its reports are not put on the map.
         if (!allowed) return emptyList()
         return rows.mapNotNull { row ->
+            val id = row.id ?: return@mapNotNull null
             ReportedIncident(
-                id = row.id ?: return@mapNotNull null,
+                id = id,
                 kind = IncidentKind.from(row.kind),
                 coordinate = LatLng(row.latitude, row.longitude),
                 createdAt = row.createdAt,
-                isMine = row.userId == me,
+                isMine = id in mine,
             )
         }
     }
 
     suspend fun report(kind: IncidentKind, at: LatLng) {
         requireAllowed()
-        backend.postTrafficReport(kind.rawValue, at.latitude, at.longitude, LocalStore.isoNow())
+        val account = backend.currentAccount()?.id
+        val id = backend.postTrafficReport(kind.rawValue, at.latitude, at.longitude, LocalStore.isoNow())
+        if (account != null && id != null) filed.add(account, id)
     }
 
     suspend fun delete(id: String) {
         requireAllowed()
         backend.deleteTrafficReport(id)
+        backend.currentAccount()?.id?.let { filed.remove(it, id) }
     }
 
     suspend fun flag(id: String) {

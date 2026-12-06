@@ -141,6 +141,33 @@ class SecureStorageTests {
         assertNull(cache.loadCodeVerifier())
     }
 
+    // MARK: - Traffic reports
+
+    @Test fun reportsAreReadWithoutAnyonesAccountId() {
+        assertFalse(com.kovamaps.android.data.sync.SupabaseBackend.REPORT_COLUMNS.contains("user_id"))
+        val row = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(
+            com.kovamaps.android.data.sync.SupabaseBackend.TrafficReportRow.serializer(),
+            """{"id":"r-1","user_id":"someone-else","kind":"Hazard","latitude":40.7,"longitude":-74.0,"created_at":"2026-11-22T12:00:00Z"}""",
+        )
+        assertFalse("the row type has nowhere to keep it", row.toString().contains("someone-else"))
+    }
+
+    @Test fun filedReportsAreSealedPerAccountAndExpire() {
+        val file = prefs("secure-reports")
+        var now = 1_000_000_000L
+        val box = SoftwareBox()
+        val filed = com.kovamaps.android.data.reports.FiledReports.Sealed(SecureStore(file, box)) { now }
+        filed.add("user-1", "r-1")
+        filed.add("user-2", "r-2")
+        assertEquals(setOf("r-1"), filed.ids("user-1"))
+        assertFalse(file.all.values.joinToString().contains("r-1"))
+        assertEquals("kept across launches", setOf("r-1"), com.kovamaps.android.data.reports.FiledReports.Sealed(SecureStore(file, box)) { now }.ids("user-1"))
+        filed.remove("user-1", "r-1")
+        assertTrue(filed.ids("user-1").isEmpty())
+        now += 25 * 3_600_000L
+        assertTrue("a day later it is forgotten", filed.ids("user-2").isEmpty())
+    }
+
     // MARK: - Sign-in callbacks
 
     @Test fun bothCallbacksAreAcceptedWithACode() {

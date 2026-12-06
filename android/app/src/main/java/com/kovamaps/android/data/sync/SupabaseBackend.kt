@@ -180,9 +180,22 @@ open class SupabaseBackend(
 
     // MARK: - Traffic reports
 
+    /**
+     * A report as the map reads it. Who filed it is not asked for: the app never needs another
+     * person's account id, so it does not fetch one (the server can withhold the column
+     * altogether). Whether a report is this person's own is known from the ids it filed.
+     */
     @Serializable
     data class TrafficReportRow(
         val id: String? = null,
+        val kind: String,
+        val latitude: Double,
+        val longitude: Double,
+        @SerialName("created_at") val createdAt: String,
+    )
+
+    @Serializable
+    private data class NewTrafficReport(
         @SerialName("user_id") val userId: String,
         val kind: String,
         val latitude: Double,
@@ -190,9 +203,12 @@ open class SupabaseBackend(
         @SerialName("created_at") val createdAt: String,
     )
 
+    @Serializable
+    private data class IdRow(val id: String)
+
     open suspend fun trafficReports(minLat: Double, maxLat: Double, minLng: Double, maxLng: Double, sinceIso: String): List<TrafficReportRow> {
         val client = client ?: throw SyncNotConfigured()
-        return client.from("traffic_reports").select {
+        return client.from("traffic_reports").select(Columns.list(*REPORT_COLUMNS)) {
             filter {
                 gte("latitude", minLat); lte("latitude", maxLat)
                 gte("longitude", minLng); lte("longitude", maxLng)
@@ -203,10 +219,15 @@ open class SupabaseBackend(
         }.decodeList()
     }
 
-    open suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String) {
+    /** Files a report as the signed-in person and returns its id (null if the server did not say). */
+    open suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String): String? {
         val client = client ?: throw SyncNotConfigured()
         val userId = client.auth.currentUserOrNull()?.id ?: throw IllegalStateException("Sign in to report")
-        client.from("traffic_reports").insert(TrafficReportRow(userId = userId, kind = kind, latitude = latitude, longitude = longitude, createdAt = createdAtIso))
+        return client.from("traffic_reports")
+            .insert(NewTrafficReport(userId = userId, kind = kind, latitude = latitude, longitude = longitude, createdAt = createdAtIso)) {
+                select(Columns.list("id"))
+            }
+            .decodeSingleOrNull<IdRow>()?.id
     }
 
     open suspend fun deleteTrafficReport(id: String) {
@@ -232,6 +253,9 @@ open class SupabaseBackend(
     private fun JsonObject.noop() = Unit
 
     companion object {
+        /** The columns the map reads; never `user_id`. */
+        val REPORT_COLUMNS = arrayOf("id", "kind", "latitude", "longitude", "created_at")
+
         /**
          * What names one sign-in. Supabase puts the session's own id in every access token it
          * issues for it (the `session_id` claim), refreshed tokens included. A token without

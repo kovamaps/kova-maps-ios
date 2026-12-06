@@ -129,9 +129,9 @@ class RemoteGateTests {
             calls += "fetch"
             fetchStarted.complete(Unit)
             fetchGate?.await()
-            return listOf(TrafficReportRow("r-1", "user-1", "Hazard", 40.7, -74.0, "2026-11-22T12:00:00Z"), TrafficReportRow("r-2", "user-2", "Accident", 40.7, -74.0, "2026-11-22T12:00:00Z"))
+            return listOf(TrafficReportRow("r-1", "Hazard", 40.7, -74.0, "2026-11-22T12:00:00Z"), TrafficReportRow("r-2", "Accident", 40.7, -74.0, "2026-11-22T12:00:00Z"))
         }
-        override suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String) { calls += "post" }
+        override suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String): String? { calls += "post"; return "r-1" }
         override suspend fun deleteTrafficReport(id: String) { calls += "delete" }
         override suspend fun flagTrafficReport(id: String) { calls += "flag" }
     }
@@ -782,11 +782,12 @@ class RemoteGateTests {
         val backend = FakeBackend()
         val reports = TrafficReportsRepository(backend)
         assertEquals(listOf("r-1", "r-2"), reports.recent(here).map { it.id })
-        assertEquals(listOf(true, false), reports.recent(here).map { it.isMine })
+        assertEquals("nothing filed yet", listOf(false, false), reports.recent(here).map { it.isMine })
         reports.report(IncidentKind.HAZARD, here)
+        assertEquals("known as mine from the id it was filed under", listOf(true, false), reports.recent(here).map { it.isMine })
         reports.delete("r-1")
         reports.flag("r-2")
-        assertEquals(listOf("fetch", "fetch", "post", "delete", "flag"), backend.calls)
+        assertEquals(listOf("fetch", "fetch", "post", "fetch", "delete", "flag"), backend.calls)
 
         for (paused in listOf(off("traffic_reports"), maintenance)) {
             RemoteFlags.set(paused)

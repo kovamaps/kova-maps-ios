@@ -55,7 +55,9 @@ class AppGraph(context: Context) {
         )
     }
     val sync by lazy { SyncCoordinator(store, backend, appScope) }
-    val reports by lazy { TrafficReportsRepository(backend) }
+    val reports by lazy {
+        TrafficReportsRepository(backend, com.kovamaps.android.data.reports.FiledReports.Sealed(com.kovamaps.android.data.secure.SecureStore.of(context)))
+    }
     /** Kova Tower's app controls. Created at app start so the cached switches apply before anything runs. */
     val remote by lazy {
         RemoteConfigService(
