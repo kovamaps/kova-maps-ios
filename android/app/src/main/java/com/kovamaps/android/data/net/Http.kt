@@ -53,6 +53,8 @@ class Http(
         .readTimeout(30, TimeUnit.SECONDS)
         // The proxy's headers on its photo route (the image loader can't set them itself).
         .addInterceptor(Interceptor { chain -> proxy()?.interceptor?.intercept(chain) ?: chain.proceed(chain.request()) })
+        // ...and keeps them off every hop to another origin (the photo redirect).
+        .addNetworkInterceptor(Interceptor { chain -> proxy()?.networkInterceptor?.intercept(chain) ?: chain.proceed(chain.request()) })
         // Place photos are billed one by one: each asks the gate before it goes out.
         .apply { photoGate?.let { addInterceptor(it.interceptor) } }
         .build()

@@ -21,6 +21,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -130,6 +135,68 @@ class GoogleProxyTests {
         assertTrue("the photo gate counts proxy photos", GooglePhotoGate.isPhoto(url))
         assertFalse(p.isPhoto("$base/places/details".toHttpUrl()))
         assertFalse(p.isPhoto("https://evil.example/functions/v1/google/places/photo".toHttpUrl()))
+    }
+
+    /** One hop through an interceptor; [answer] plays the next step of the chain. */
+    private class Hop(private val request: Request, private val answer: (Request) -> Int) : Interceptor.Chain {
+        val seen = mutableListOf<Request>()
+        override fun request() = request
+        override fun proceed(request: Request): Response {
+            seen += request
+            return Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(answer(request)).message("")
+                .body("".toResponseBody(null)).build()
+        }
+        override fun connection() = null
+        override fun call() = error("unused")
+        override fun connectTimeoutMillis() = 0
+        override fun withConnectTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+        override fun readTimeoutMillis() = 0
+        override fun withReadTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+        override fun writeTimeoutMillis() = 0
+        override fun withWriteTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
+    }
+
+    @Test fun photoRequestsCarryTheHeadersAndFallBackToSignedOutOnARefusedToken() {
+        val p = proxy(NoHttp, token = "user-jwt")
+        val hop = Hop(Request.Builder().url(p.photoUrl("places/ChIJ1/photos/AbC", 400)!!).build()) { r ->
+            if (r.header("Authorization") == "Bearer user-jwt") 401 else 200
+        }
+        val response = p.interceptor.intercept(hop)
+        assertEquals(200, response.code)
+        assertEquals(listOf("Bearer user-jwt", "Bearer anon-key"), hop.seen.map { it.header("Authorization") })
+        hop.seen.forEach {
+            assertEquals("anon-key", it.header("apikey"))
+            assertEquals(install, it.header("x-kova-install"))
+            assertEquals("android", it.header("x-kova-platform"))
+        }
+    }
+
+    @Test fun otherRequestsGetNoProxyHeaders() {
+        val p = proxy(NoHttp, token = "user-jwt")
+        for (url in listOf("https://places.googleapis.com/v1/places/x/photos/y/media", "$base/places/details", "https://project.supabase.co:8443/functions/v1/google/places/photo")) {
+            val hop = Hop(Request.Builder().url(url).build()) { 200 }
+            p.interceptor.intercept(hop)
+            assertNull(url, hop.seen.single().header("apikey"))
+            assertNull(url, hop.seen.single().header("Authorization"))
+        }
+    }
+
+    @Test fun theProxysHeadersDoNotFollowARedirectToAnotherOrigin() {
+        val p = proxy(NoHttp, token = "user-jwt")
+        // What OkHttp's redirect follow-up keeps (it drops only Authorization): the rest must go too.
+        val redirected = Request.Builder().url("https://lh3.googleusercontent.com/places/abc=s400")
+            .header("apikey", "anon-key").header("Authorization", "Bearer user-jwt")
+            .header("x-kova-install", install).header("x-kova-platform", "android").header("Accept", "image/*").build()
+        val hop = Hop(redirected) { 200 }
+        p.networkInterceptor.intercept(hop)
+        val sent = hop.seen.single()
+        for (h in listOf("apikey", "Authorization", "x-kova-install", "x-kova-platform")) assertNull(h, sent.header(h))
+        assertEquals("other headers are kept", "image/*", sent.header("Accept"))
+
+        val own = Request.Builder().url(p.photoUrl("places/ChIJ1/photos/AbC", 400)!!).header("apikey", "anon-key").build()
+        val ownHop = Hop(own) { 200 }
+        p.networkInterceptor.intercept(ownHop)
+        assertEquals("the proxy itself still gets them", "anon-key", ownHop.seen.single().header("apikey"))
     }
 
     @Test fun languageCodesFitTheProxysPattern() {

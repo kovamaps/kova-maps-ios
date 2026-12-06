@@ -90,18 +90,39 @@ class GoogleProxy(
     }
 
     /** Whether [url] is this proxy's photo route. */
-    fun isPhoto(url: HttpUrl): Boolean {
+    fun isPhoto(url: HttpUrl): Boolean = isProxyOrigin(url) && url.encodedPath == baseUrl!!.encodedPath + "/places/photo"
+
+    /** Same scheme, host and port as the proxy. */
+    fun isProxyOrigin(url: HttpUrl): Boolean {
         val base = baseUrl ?: return false
-        return url.scheme == "https" && url.host == base.host && url.encodedPath == base.encodedPath + "/places/photo"
+        return url.scheme == base.scheme && url.host == base.host && url.port == base.port
     }
 
-    /** For the shared OkHttp client: puts the proxy's headers on photo requests (the image loader can't). */
+    /**
+     * For the shared OkHttp client (an application interceptor): puts the proxy's headers on
+     * photo requests, which the image loader can't, and like [post] retries once signed out when
+     * the user's token is refused.
+     */
     val interceptor = Interceptor { chain ->
         val request = chain.request()
         if (!isPhoto(request.url) || request.header("apikey") != null) return@Interceptor chain.proceed(request)
-        val builder = request.newBuilder()
-        headers(runCatching { accessToken() }.getOrNull()).forEach { (k, v) -> builder.header(k, v) }
-        chain.proceed(builder.build())
+        fun with(token: String?) = request.newBuilder().apply { headers(token).forEach { (k, v) -> header(k, v) } }.build()
+        val token = runCatching { accessToken() }.getOrNull()
+        val response = chain.proceed(with(token))
+        if (response.code != 401 || token == null) return@Interceptor response
+        response.close()
+        chain.proceed(with(null))
+    }
+
+    /**
+     * For the shared OkHttp client (a network interceptor, so it sees every hop): the proxy's
+     * headers never leave for another origin. The photo route answers with a redirect to
+     * Google's image host, and OkHttp would otherwise carry the anon key and install id there.
+     */
+    val networkInterceptor = Interceptor { chain ->
+        val request = chain.request()
+        if (isProxyOrigin(request.url) || PROXY_HEADERS.none { request.header(it) != null }) return@Interceptor chain.proceed(request)
+        chain.proceed(request.newBuilder().apply { PROXY_HEADERS.forEach { removeHeader(it) } }.build())
     }
 
     /** A rejected call, with the proxy's reason in words a person can act on. */
@@ -126,6 +147,7 @@ class GoogleProxy(
 
     companion object {
         const val PLATFORM = "android"
+        private val PROXY_HEADERS = listOf("apikey", "Authorization", "x-kova-install", "x-kova-platform")
         private const val JSON = "application/json; charset=utf-8"
         val PHOTO_WIDTHS = listOf(400, 800, 1600)
         private val INSTALL_ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
