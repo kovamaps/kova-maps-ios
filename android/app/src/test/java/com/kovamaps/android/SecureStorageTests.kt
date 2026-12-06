@@ -116,19 +116,57 @@ class SecureStorageTests {
         val legacy = prefs("legacy-session")
         val session = UserSession(accessToken = "header.payload.sig", refreshToken = "refresh-SECRET", expiresIn = 3600, tokenType = "bearer", user = null)
         val json = kotlinx.serialization.json.Json { encodeDefaults = true }
-        legacy.edit().putString(SecureSessionManager.LEGACY_SESSION_KEY, json.encodeToString(UserSession.serializer(), session))
-            .putString(SecureSessionManager.LEGACY_VERIFIER_KEY, "verifier").putString("unrelated", "kept").commit()
+        // Where supabase-kt 3.0.3 wrote it: sb-<client url, '/' and '.' as '-'>-session.
+        val sdkKey = SecureSessionManager.sdkSessionKey("https://project.supabase.co")
+        assertEquals("sb-https:--project-supabase-co-session", sdkKey)
+        legacy.edit().putString(sdkKey, json.encodeToString(UserSession.serializer(), session))
+            .putString("sb-https:--project-supabase-co-supabase_code_verifier", "verifier")
+            .putString(SecureSessionManager.LEGACY_SESSION_KEY, "older-unscoped").putString("unrelated", "kept").commit()
         val file = prefs("secure-h")
         val store = SecureStore(file, SoftwareBox())
         val manager = SecureSessionManager(store, legacy)
         val loaded = manager.loadSession()
         assertEquals("refresh-SECRET", loaded?.refreshToken)
+        assertFalse(legacy.contains(sdkKey))
+        assertFalse(legacy.contains("sb-https:--project-supabase-co-supabase_code_verifier"))
         assertFalse(legacy.contains(SecureSessionManager.LEGACY_SESSION_KEY))
-        assertFalse(legacy.contains(SecureSessionManager.LEGACY_VERIFIER_KEY))
         assertTrue("other keys in the shared file are left alone", legacy.contains("unrelated"))
         assertFalse(file.all.values.joinToString().contains("refresh-SECRET"))
         manager.deleteSession()
         assertNull(manager.loadSession())
+    }
+
+    @Test fun withoutAKeystoreTheOldSessionLastsThisRunButLeavesThePlainFile() = runTest {
+        val legacy = prefs("legacy-session-2")
+        val session = UserSession(accessToken = "a.b.c", refreshToken = "refresh-SECRET", expiresIn = 3600, tokenType = "bearer", user = null)
+        legacy.edit().putString(SecureSessionManager.sdkSessionKey("https://p.supabase.co"), kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(UserSession.serializer(), session)).commit()
+        val manager = SecureSessionManager(SecureStore(prefs("secure-j"), BrokenBox()), legacy)
+        assertEquals("refresh-SECRET", manager.loadSession()?.refreshToken)
+        assertTrue("never kept in the clear", legacy.all.isEmpty())
+    }
+
+    @Test fun aFailedDiskWriteKeepsThePlainCopyForNextTime() = runTest {
+        val legacy = prefs("legacy-session-3")
+        val session = UserSession(accessToken = "a.b.c", refreshToken = "r", expiresIn = 3600, tokenType = "bearer", user = null)
+        val key = SecureSessionManager.sdkSessionKey("https://p.supabase.co")
+        legacy.edit().putString(key, kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(UserSession.serializer(), session)).commit()
+        // A disk that refuses every commit.
+        val failing = object : android.content.SharedPreferences by prefs("secure-k") {
+            override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
+                override fun putString(key: String?, value: String?) = this
+                override fun putStringSet(key: String?, values: MutableSet<String>?) = this
+                override fun putInt(key: String?, value: Int) = this
+                override fun putLong(key: String?, value: Long) = this
+                override fun putFloat(key: String?, value: Float) = this
+                override fun putBoolean(key: String?, value: Boolean) = this
+                override fun remove(key: String?) = this
+                override fun clear() = this
+                override fun commit(): Boolean = false
+                override fun apply() = Unit
+            }
+        }
+        SecureSessionManager(SecureStore(failing, SoftwareBox()), legacy).loadSession()
+        assertTrue("not deleted before the sealed copy is safe", legacy.contains(key))
     }
 
     @Test fun theVerifierIsSealedAndSpentOnDelete() = runTest {
@@ -214,6 +252,7 @@ class SecureStorageTests {
             "https://app.kovamaps.com/auth/android?$code#access_token=x",
             "com.kovamaps.android://other?$code",
             "com.kovamaps.android://login-callback/extra?$code",
+            "com.kovamaps.android://login-callback/?$code",
             "kova://login-callback?$code",
             "geo:0,0?q=x",
         ).forEach { assertNull(it, AuthCallback.parse(it)) }

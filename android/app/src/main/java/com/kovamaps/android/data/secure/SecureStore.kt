@@ -97,23 +97,28 @@ class SecureStore(private val prefs: SharedPreferences, private val box: SecretB
             }
     }
 
-    /** Null removes the key. Returns false when the value could not be sealed, and so lasts only until the app closes. */
-    fun put(key: String, value: String?): Boolean {
+    /**
+     * Null removes the key. Returns false when the value could not be sealed (it then lasts only
+     * until the app closes) or, with [durable], could not be written to disk before returning.
+     */
+    fun put(key: String, value: String?, durable: Boolean = false): Boolean {
+        fun SharedPreferences.Editor.save(): Boolean = if (durable) commit() else { apply(); true }
         if (value == null) {
             memory[key] = REMOVED
-            prefs.edit().remove(key).apply()
-            return true
+            return prefs.edit().remove(key).save()
         }
         memory[key] = value
         val sealed = runCatching { box.seal(value.toByteArray(Charsets.UTF_8), key) }.getOrNull()
         if (sealed == null) {
             // Never leave an older value on disk for a key whose new value could not be kept.
-            prefs.edit().remove(key).apply()
+            prefs.edit().remove(key).save()
             return false
         }
-        prefs.edit().putString(key, Base64.getEncoder().encodeToString(sealed)).apply()
-        return true
+        return prefs.edit().putString(key, Base64.getEncoder().encodeToString(sealed)).save()
     }
+
+    /** Whether values can be sealed at all here (false: no usable Keystore). */
+    fun canSeal(): Boolean = runCatching { box.seal(byteArrayOf(0), "probe") }.isSuccess
 
     companion object {
         /** The SharedPreferences file the sealed values live in; excluded from backups. */

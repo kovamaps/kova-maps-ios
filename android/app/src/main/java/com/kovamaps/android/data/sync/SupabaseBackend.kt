@@ -142,11 +142,9 @@ open class SupabaseBackend(
         val client = client ?: return true
         when (callback) {
             is AuthCallback.Result.Code -> client.auth.exchangeCodeForSession(callback.code)
-            is AuthCallback.Result.Failed -> {
-                // The browser said no (cancelled, denied): the waiting verifier is spent.
-                runCatching { client.auth.config.codeVerifierCache?.deleteCodeVerifier() }
-                throw IllegalStateException(callback.message)
-            }
+            // Anyone can send this activity a link, so a failure is only reported: the verifier
+            // stays, and the real answer from the browser can still finish the sign-in.
+            is AuthCallback.Result.Failed -> throw IllegalStateException(callback.message)
         }
         return true
     }

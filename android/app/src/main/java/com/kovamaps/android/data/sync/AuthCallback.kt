@@ -53,7 +53,7 @@ object AuthCallback {
         val host = uri.host?.lowercase() ?: return false
         val path = uri.rawPath.orEmpty()
         return when (scheme) {
-            SCHEME -> host == HOST && (path.isEmpty() || path == "/")
+            SCHEME -> host == HOST && path.isEmpty()
             "https" -> host == APP_LINK_HOST && path == APP_LINK_PATH
             else -> false
         }
