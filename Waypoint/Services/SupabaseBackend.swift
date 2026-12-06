@@ -81,19 +81,21 @@ final class SupabaseBackend: SyncBackend, Sendable {
 
     /// Exchanges Apple's identity token for a Supabase session. Supabase verifies the token against
     /// Apple's public keys server-side, so this app never has to hold that logic itself.
-    func signInWithApple(idToken: String) async throws -> Account {
+    /// `nonce` is the raw value whose SHA-256 went on the Apple request: Supabase hashes it and
+    /// requires the token's `nonce` claim to match, so a replayed token is refused.
+    func signInWithApple(idToken: String, nonce: String) async throws -> Account {
         guard let client else { throw SyncError.notConfigured }
         let session = try await client.auth.signInWithIdToken(
-            credentials: OpenIDConnectCredentials(provider: .apple, idToken: idToken)
+            credentials: OpenIDConnectCredentials(provider: .apple, idToken: idToken, nonce: nonce)
         )
         return Account(id: session.user.id.uuidString, provider: .apple, displayName: nil, email: session.user.email)
     }
 
     /// Same idea as `signInWithApple(idToken:)`, for Google's identity token instead.
-    func signInWithGoogle(idToken: String) async throws -> Account {
+    func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account {
         guard let client else { throw SyncError.notConfigured }
         let session = try await client.auth.signInWithIdToken(
-            credentials: OpenIDConnectCredentials(provider: .google, idToken: idToken)
+            credentials: OpenIDConnectCredentials(provider: .google, idToken: idToken, accessToken: accessToken, nonce: nonce)
         )
         return Account(id: session.user.id.uuidString, provider: .google, displayName: nil, email: session.user.email)
     }
@@ -121,15 +123,16 @@ final class SupabaseBackend: SyncBackend, Sendable {
     func postTrafficReport(kind: String, latitude: Double, longitude: Double) async throws {
         guard let client else { throw SyncError.notConfigured }
         let userID = try await client.auth.session.user.id
+        // The id and the time are the server's (an INSERT trigger sets them); `user_id` is sent
+        // only because the table's insert policy still checks it before the hardening migration.
         try await client
             .from("traffic_reports")
-            .insert(TrafficReportRow(
-                userID: userID.uuidString,
+            .insert(NewTrafficReport(
+                userID: userID.uuidString.lowercased(),
                 kind: kind,
                 latitude: latitude,
-                longitude: longitude,
-                createdAt: Date()
-            ))
+                longitude: longitude
+            ), returning: .minimal)
             .execute()
     }
 
@@ -144,11 +147,11 @@ final class SupabaseBackend: SyncBackend, Sendable {
         minLongitude: Double,
         maxLongitude: Double,
         since: Date
-    ) async throws -> [(id: UUID, kind: String, latitude: Double, longitude: Double, createdAt: Date, userID: String)] {
+    ) async throws -> [(id: UUID, kind: String, latitude: Double, longitude: Double, createdAt: Date, isMine: Bool)] {
         guard let client else { throw SyncError.notConfigured }
         let rows: [TrafficReportRow] = try await client
             .from("traffic_reports")
-            .select()
+            .select("id,user_id,kind,latitude,longitude,created_at")
             .gte("latitude", value: minLatitude)
             .lte("latitude", value: maxLatitude)
             .gte("longitude", value: minLongitude)
@@ -157,18 +160,22 @@ final class SupabaseBackend: SyncBackend, Sendable {
             .limit(200)
             .execute()
             .value
-        return rows.compactMap { row in
-            guard let id = row.id else { return nil }
-            return (id, row.kind, row.latitude, row.longitude, row.createdAt, row.userID)
+        let me = try? await client.auth.session.user.id
+        return rows.map { row in
+            (row.id, row.kind, row.latitude, row.longitude, row.createdAt, Self.isMine(reporter: row.userID, me: me))
         }
     }
 
-    /// The signed-in user's id, or nil when nobody is signed in — used to tell your own reports
-    /// apart from everyone else's.
-    func currentUserID() async -> String? {
-        guard let client else { return nil }
-        return try? await client.auth.session.user.id.uuidString
+    /// Other people's reports come back with the reporter masked to the all-zero UUID (the
+    /// `traffic_reports` view), so the only thing the app can tell, and the only thing it asks,
+    /// is whether a row is the caller's own. The zero UUID is never anyone's, and a missing or
+    /// unreadable reporter isn't either.
+    nonisolated static func isMine(reporter: String?, me: UUID?) -> Bool {
+        guard let me, let reporter, let id = UUID(uuidString: reporter), id != maskedReporter else { return false }
+        return id == me
     }
+
+    nonisolated static let maskedReporter = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
 
     // MARK: - Feedback
 
@@ -181,7 +188,7 @@ final class SupabaseBackend: SyncBackend, Sendable {
         let userID = try? await client.auth.session.user.id.uuidString
         var screenshotPath: String?
         if let screenshot = report.screenshot {
-            let path = "\(report.id.uuidString.lowercased()).jpg"
+            let path = Self.screenshotPath(for: report.id)
             do {
                 try await client.storage
                     .from("feedback-screenshots")
@@ -208,6 +215,13 @@ final class SupabaseBackend: SyncBackend, Sendable {
         } catch let error as PostgrestError where error.code == "23505" {
             return
         }
+    }
+
+    /// The storage object for a report's screenshot: `<feedback id, lower case>.jpg`. The bucket
+    /// accepts only that name (`^[0-9a-f-]{36}\.jpg$`), and the feedback row's `screenshot_path`
+    /// must be exactly it.
+    nonisolated static func screenshotPath(for id: UUID) -> String {
+        "\(id.uuidString.lowercased()).jpg"
     }
 
     // MARK: - Kova Tower controls
@@ -294,10 +308,11 @@ private struct ClientReport: Encodable, Sendable {
     }
 }
 
-private struct TrafficReportRow: Codable {
-    /// Assigned by Postgres, so it's absent on the way up and present on the way down.
-    var id: UUID?
-    let userID: String
+/// A report as read back. `userID` is the caller's own id on their reports and the zero UUID on
+/// everyone else's; it is only ever compared, never shown or kept.
+private struct TrafficReportRow: Decodable {
+    let id: UUID
+    let userID: String?
     let kind: String
     let latitude: Double
     let longitude: Double
@@ -310,6 +325,18 @@ private struct TrafficReportRow: Codable {
         case latitude
         case longitude
         case createdAt = "created_at"
+    }
+}
+
+private struct NewTrafficReport: Encodable {
+    let userID: String
+    let kind: String
+    let latitude: Double
+    let longitude: Double
+
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id"
+        case kind, latitude, longitude
     }
 }
 

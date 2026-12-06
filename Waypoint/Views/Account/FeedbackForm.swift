@@ -230,8 +230,15 @@ struct FeedbackForm: View {
         let resized = UIGraphicsImageRenderer(size: size, format: format).image { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
-        return resized.jpegData(compressionQuality: 0.7)
+        // The bucket takes JPEGs up to 5 MB; a busy 1600 px screenshot is far below that, but a
+        // refused upload would lose the report's picture, so step the quality down if needed.
+        for quality in [0.7, 0.5, 0.3] {
+            if let data = resized.jpegData(compressionQuality: quality), data.count <= maxScreenshotBytes { return data }
+        }
+        return nil
     }
+
+    static let maxScreenshotBytes = 5 * 1024 * 1024
 }
 
 // MARK: - Shake to report

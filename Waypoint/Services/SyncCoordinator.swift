@@ -41,18 +41,30 @@ final class SyncCoordinator {
     private let baseDefaults: UserDefaults
     private var foregroundObserver: NSObjectProtocol?
 
+    /// Device storage the account flows touch, injectable for tests.
+    private let guestSnapshot: () -> SyncSnapshot
+    private let clearGuest: () -> Void
+    private let clearAccountData: (String) -> Void
+    private let clearWidget: () -> Void
+
     init(
         favoritesStore: FavoritesStore,
         recentsStore: RecentSearchesStore,
         accountStore: AccountStore = .shared,
         backend: SupabaseBackend = .shared,
-        baseDefaults: UserDefaults = .standard
+        baseDefaults: UserDefaults = .standard,
+        location: UserDataLocation = .live,
+        clearWidget: @escaping () -> Void = { NavigationWidgetDataStore.clearAll() }
     ) {
         self.favoritesStore = favoritesStore
         self.recentsStore = recentsStore
         self.accountStore = accountStore
         self.backend = backend
         self.baseDefaults = baseDefaults
+        self.guestSnapshot = { UserDataVault.guestSnapshot(location: location) }
+        self.clearGuest = { UserDataVault.clearGuest(location: location) }
+        self.clearAccountData = { UserDataVault.clearAccount($0, location: location, flags: baseDefaults) }
+        self.clearWidget = clearWidget
 
         favoritesStore.onChange = { [weak self] in self?.schedulePush() }
         recentsStore.onChange = { [weak self] in self?.schedulePush() }
@@ -73,8 +85,25 @@ final class SyncCoordinator {
         }
     }
 
+    // MARK: - Sign-in
+
+    /// The nonce for the Sign in with Apple request in flight (see `SignInNonce`).
+    private var appleNonce: SignInNonce?
+
+    /// Sets up a Sign in with Apple request: scopes, and the SHA-256 of a fresh nonce that Apple
+    /// signs into the identity token. Call from `SignInWithAppleButton`'s request closure.
+    func prepare(_ request: ASAuthorizationAppleIDRequest) {
+        let nonce = SignInNonce.make()
+        appleNonce = nonce
+        request.requestedScopes = [.fullName, .email]
+        request.nonce = nonce.hashed
+    }
+
     func signIn(with authorization: ASAuthorization) async {
+        let nonce = appleNonce
+        appleNonce = nil
         guard
+            let nonce,
             let localAccount = AppleSignIn.account(from: authorization),
             let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
             let tokenData = credential.identityToken,
@@ -84,28 +113,31 @@ final class SyncCoordinator {
             return
         }
         await finishSignIn(localAccount: localAccount) {
-            try await self.backend.signInWithApple(idToken: idToken)
+            try await self.backend.signInWithApple(idToken: idToken, nonce: nonce.raw)
         }
     }
 
     func signInWithGoogle(presenting viewController: UIViewController) async {
+        let nonce = SignInNonce.make()
         do {
-            let (idToken, localAccount) = try await GoogleAccountSignIn.signIn(presenting: viewController)
+            let (idToken, accessToken, localAccount) = try await GoogleAccountSignIn.signIn(presenting: viewController, nonce: nonce)
             await finishSignIn(localAccount: localAccount) {
-                try await self.backend.signInWithGoogle(idToken: idToken)
+                try await self.backend.signInWithGoogle(idToken: idToken, accessToken: accessToken, nonce: nonce.raw)
             }
         } catch {
             status = .error(error.localizedDescription)
         }
     }
 
-    /// Shared tail end of both sign-in flows: exchange the provider's token for a Supabase
-    /// session if a backend is configured, falling back to a local-only identity either way — no
-    /// server yet, or the server rejected/was unreachable — so sign-in never hard-fails just
-    /// because sync can't happen.
+    /// Shared tail end of both sign-in flows. With a backend, the provider's token must turn
+    /// into a Supabase session (Supabase checks the signature and the nonce); if it doesn't,
+    /// nobody is signed in. A provider identity nobody verified is not an account. Only a build
+    /// with no backend at all keeps a local-only identity, which has nothing to reach.
     private func finishSignIn(localAccount: Account, remote: () async throws -> Account) async {
+        let guest = guestSnapshot()
         guard backend.isConfigured else {
             accountStore.signIn(localAccount)
+            offerGuestImport(guest)
             return
         }
         status = .syncing
@@ -116,27 +148,73 @@ final class SyncCoordinator {
             // the credential, so the locally-mapped account is the more complete one to keep.
             account.displayName = localAccount.displayName
             accountStore.signIn(account)
+            offerGuestImport(guest)
             await sync()
         } catch {
-            accountStore.signIn(localAccount)
+            GoogleAccountSignIn.signOut()
             status = .error(error.localizedDescription)
         }
     }
 
-    func signOut() {
-        pushTask?.cancel()
-        if let account = accountStore.account {
-            baseDefaults.removeObject(forKey: baseKey(for: account))
+    // MARK: - Guest places
+
+    /// Guest favorites and recents on this device, offered once at sign-in. Nothing is merged
+    /// into an account unless the person says so (`importGuestData()`).
+    struct GuestImport: Equatable {
+        let favorites: Int
+        let recents: Int
+    }
+
+    private(set) var pendingGuestImport: GuestImport?
+    private var guestToImport: SyncSnapshot?
+
+    func offerGuestImport(_ guest: SyncSnapshot) {
+        guard !guest.favorites.isEmpty || !guest.recents.isEmpty else {
+            pendingGuestImport = nil
+            guestToImport = nil
+            return
         }
-        accountStore.signOut()
+        guestToImport = guest
+        pendingGuestImport = GuestImport(favorites: guest.favorites.count, recents: guest.recents.count)
+    }
+
+    /// Adds the guest places to the signed-in account (then syncs them), and empties the guest
+    /// list so they aren't offered again.
+    func importGuestData() {
+        defer { pendingGuestImport = nil; guestToImport = nil }
+        guard accountStore.isSignedIn, let guest = guestToImport else { return }
+        favoritesStore.importFavorites(guest.favorites)
+        recentsStore.importRecents(guest.recents)
+        clearGuest()
+    }
+
+    /// Leaves the guest places where they are: on this device, signed out.
+    func declineGuestImport() {
+        pendingGuestImport = nil
+        guestToImport = nil
+    }
+
+    // MARK: - Sign-out
+
+    /// Signs out and removes this account's places from this device: its favorites and
+    /// recents, its sync base, and the widget's trip and Drive Home. The server keeps them;
+    /// signing in again brings them back. The guest places (if any) show again.
+    ///
+    /// One last sync first, so an edit made in the last couple of seconds (still waiting on the
+    /// push debounce) reaches the server before the device copy goes.
+    func signOut() async {
+        pushTask?.cancel()
+        if backend.isConfigured { await sync() }
+        let account = accountStore.account
+        clearDeviceCopy(of: account)
         status = .idle
         GoogleAccountSignIn.signOut()
-        Task { try? await backend.signOut() }
+        try? await backend.signOut()
     }
 
     /// App Review requires that an account created in the app can be deleted in the app. Server
-    /// first, so a failure leaves the account signed in with the error shown; then the local
-    /// identity, the sync base, and the provider session go.
+    /// first, so a failure leaves the account signed in with the error shown; then everything
+    /// the account left on this device, and the provider session.
     func deleteAccount() async throws {
         pushTask?.cancel()
         if backend.isConfigured {
@@ -148,12 +226,18 @@ final class SyncCoordinator {
                 throw error
             }
         }
-        if let account = accountStore.account {
-            baseDefaults.removeObject(forKey: baseKey(for: account))
-        }
-        accountStore.signOut()
+        clearDeviceCopy(of: accountStore.account)
         GoogleAccountSignIn.signOut()
         status = .idle
+    }
+
+    func clearDeviceCopy(of account: Account?) {
+        pendingGuestImport = nil
+        guestToImport = nil
+        // The widget first: switching to the guest list below republishes the guest's own Home.
+        clearWidget()
+        accountStore.signOut()
+        if let account { clearAccountData(account.id) }
     }
 
     private func schedulePush() {
@@ -185,6 +269,9 @@ final class SyncCoordinator {
                 let remote = try await backend.pull(for: account)
                 // The account can change while awaiting; never merge one user's data into another's.
                 guard accountStore.account?.id == account.id else { return }
+                // Only ever the account's own copy: never the guest places, never another account's.
+                let scope = UserDataScope.account(account.id)
+                guard favoritesStore.scope == scope, recentsStore.scope == scope else { return }
                 let local = SyncSnapshot(
                     favorites: favoritesStore.favorites,
                     recents: recentsStore.recents,
@@ -210,7 +297,7 @@ final class SyncCoordinator {
     // MARK: - Merge base
 
     private func baseKey(for account: Account) -> String {
-        "com.danielguzman.waypoint.syncBase.\(account.id)"
+        UserDataVault.syncBaseKey(for: account.id)
     }
 
     /// What this device last agreed on with the server. Empty on a device's first sync, which

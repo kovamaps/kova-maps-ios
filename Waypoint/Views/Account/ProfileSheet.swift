@@ -16,6 +16,7 @@ struct ProfileSheet: View {
     @State private var isConfirmingDelete = false
     @State private var isDeletingAccount = false
     @State private var deleteError: String?
+    @State private var isConfirmingSignOut = false
 
     var body: some View {
         NavigationStack {
@@ -43,6 +44,22 @@ struct ProfileSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .alert("Add this phone's places to your account?",
+               isPresented: Binding(get: { coordinator.pendingGuestImport != nil },
+                                    set: { if !$0 && coordinator.pendingGuestImport != nil { coordinator.declineGuestImport() } })) {
+            Button("Add to Account") { coordinator.importGuestData() }
+            Button("Not Now", role: .cancel) { coordinator.declineGuestImport() }
+        } message: {
+            Text(Self.guestImportMessage(coordinator.pendingGuestImport))
+        }
+    }
+
+    static func guestImportMessage(_ offer: SyncCoordinator.GuestImport?) -> String {
+        guard let offer else { return "" }
+        var parts: [String] = []
+        if offer.favorites > 0 { parts.append(offer.favorites == 1 ? "1 favorite" : "\(offer.favorites) favorites") }
+        if offer.recents > 0 { parts.append(offer.recents == 1 ? "1 recent search" : "\(offer.recents) recent searches") }
+        return "\(parts.joined(separator: " and ")) saved while signed out. Not now keeps them on this phone for when you're signed out."
     }
 
     static let privacyPolicyURL = URL(string: "https://kovamaps.com/privacy")!
@@ -69,7 +86,14 @@ struct ProfileSheet: View {
 
                 syncStatusRow
 
-                Button("Sign Out", role: .destructive) { coordinator.signOut() }
+                Button("Sign Out", role: .destructive) { isConfirmingSignOut = true }
+                .confirmationDialog("Sign out?", isPresented: $isConfirmingSignOut, titleVisibility: .visible) {
+                    Button("Sign Out", role: .destructive) { Task { await coordinator.signOut() } }
+                } message: {
+                    Text(coordinator.isBackendConfigured
+                         ? "This account's Favorites and Recents are removed from this phone. They stay in your account and come back when you sign in again."
+                         : "This account's Favorites and Recents are removed from this phone, and this build has no server to keep a copy.")
+                }
                 Button(role: .destructive) { isConfirmingDelete = true } label: {
                     HStack {
                         Text("Delete Account")
@@ -86,7 +110,7 @@ struct ProfileSheet: View {
                         }
                     }
                 } message: {
-                    Text("This removes your account and the Favorites and Recents backed up to it. Saved places stay on this phone and in your iCloud.")
+                    Text("This removes your account and the Favorites and Recents saved to it, on the server and on this phone.")
                 }
                 .alert("Couldn't delete account", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
                     Button("OK", role: .cancel) {}
@@ -95,7 +119,7 @@ struct ProfileSheet: View {
                 }
             } footer: {
                 if !coordinator.isBackendConfigured {
-                    Text("Signed in on this device only — Kova Maps has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")
+                    Text("Signed in on this device only — Kova Maps has no server configured yet, so this account's Favorites and Recents stay on this phone.")
                 }
             }
         } else {
@@ -106,13 +130,13 @@ struct ProfileSheet: View {
                         .foregroundStyle(.secondary)
                     Text("Sign in to sync")
                         .font(.headline)
-                    Text("Favorites and Recents already sync across your own Apple devices via iCloud. Signing in additionally backs them up to your account.")
+                    Text("Signed out, Favorites and Recents sync across your own Apple devices via iCloud. Signed in, your account keeps its own and syncs them to every device you sign in on.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
                     SignInWithAppleButton(.signIn) { request in
-                        request.requestedScopes = [.fullName, .email]
+                        coordinator.prepare(request)
                     } onCompletion: { result in
                         switch result {
                         case .success(let authorization):

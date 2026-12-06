@@ -15,6 +15,15 @@ the table + RLS policy.
 - `SyncCoordinator` (in `Services/`) — owns both sign-in flows, and debounced push / one-shot
   pull. `SearchViewModel.syncCoordinator` is the instance the app uses; `Views/Account/ProfileSheet`
   is the UI.
+- `SignInNonce` — both sign-ins send the SHA-256 of a fresh nonce to the provider and the raw
+  nonce to Supabase's `signInWithIdToken`, so a replayed or borrowed ID token is refused.
+- `UserDataScope` / `UserDataVault` (in `Services/`) — whose Favorites and Recents the stores hold.
+  Signed out: the guest list in iCloud's key-value store. Signed in: that account's own copy in
+  this device's `UserDefaults`, synced through the server. Signing in offers to import the guest
+  places (never merged automatically); signing out or deleting the account removes that account's
+  copy, its sync base and the widget's trip/Drive Home keys from the device. People signed in when
+  the per-account build first runs keep their places (a one-time migration moves them to their
+  account's copy and drops the sync base, so the first sync is a union).
 
 ## Still needed before this actually syncs anything
 
@@ -41,12 +50,13 @@ Nothing left in code — these are one-time setup steps outside the repo:
 6. **Enable the Google provider**: Supabase dashboard → Authentication → Providers → Google → add
    that same iOS client ID under "Client IDs".
 
-Until all of these are done, sign-in still works locally (`AccountStore` persists an `Account`
-from the on-device credential) — it just doesn't sync anywhere, and `ProfileSheet` says so.
+In a build with no Supabase credentials, sign-in works locally (`AccountStore` persists an
+`Account` from the on-device credential) — it just doesn't sync anywhere, and `ProfileSheet` says
+so. With credentials, a provider token Supabase refuses signs nobody in.
 
 ## Why a server at all
 
-Favorites and recents already sync between the user's own Apple devices via
+Signed out, favorites and recents sync between the user's own Apple devices via
 `NSUbiquitousKeyValueStore` — no account needed for that. An account's job is to reach past that:
 Android, the web, or just a backup that survives losing every Apple device at once. That's the
 whole justification for Postgres existing here. The server still holds one whole snapshot per
