@@ -948,7 +948,8 @@ class RemoteGateTests {
         val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
         val sync = SyncCoordinator(again, backend, backgroundScope)
         sync.start()
-        eventually("the first credential removal") { attempts == 1 }
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        assertEquals(1, attempts)
         assertFalse(again.loaded.value)
         assertEquals(setOf("user-1"), again.pendingRemovals())
         testScheduler.advanceTimeBy(1_001)
