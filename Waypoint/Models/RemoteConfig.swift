@@ -322,7 +322,8 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     }
 
     /// Where the update buttons go: the configured App Store link, or the known listing.
-    var storeURL: URL { latestVersion.storeURL ?? URL(string: "https://apps.apple.com/app/id6827830148")! }
+    var storeURL: URL { latestVersion.storeURL ?? Self.defaultStoreURL }
+    static let defaultStoreURL = URL(string: "https://apps.apple.com/app/id6827830148")!
 
     static func isVersion(_ current: String, below target: String) -> Bool {
         guard let t = versionParts(target), let c = versionParts(current) else { return false }
@@ -367,9 +368,29 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         Formatters.iso8601FractionalSeconds.date(from: s) ?? Formatters.iso8601.date(from: s)
     }
 
+    /// A link from Tower (announcement, message, store URL) the app may open: https only, on
+    /// Kova's own hosts or Apple's App Store/TestFlight, with no credentials or odd port. Anything
+    /// else is dropped when the config is read, so a mistyped or hijacked switch can't send people
+    /// to a phishing page, a plain-http one or another app's URL scheme.
     static func webURL(_ s: String) -> URL? {
-        guard let url = URL(string: s), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              components.user == nil, components.password == nil,
+              components.port == nil || components.port == 443,
+              let host = components.host?.lowercased(), isAllowedLinkHost(host),
+              let url = components.url
+        else { return nil }
         return url
+    }
+
+    static let allowedLinkHosts = ["apps.apple.com", "testflight.apple.com"]
+    static let allowedLinkDomains = ["kovamaps.com"]
+
+    static func isAllowedLinkHost(_ host: String) -> Bool {
+        let host = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if allowedLinkHosts.contains(host) { return true }
+        return allowedLinkDomains.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 }
 
