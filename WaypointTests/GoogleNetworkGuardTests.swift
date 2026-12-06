@@ -10,6 +10,10 @@ final class GoogleNetworkGuardTests: XCTestCase {
         _ = try? await URLSession.shared.data(from: url)
         _ = try? await URLSession(configuration: .ephemeral).data(from: url)
         XCTAssertEqual(BlockGoogleURLProtocol.probes - before, 2, "both requests stopped in-process")
+        // Kova's proxy bills the same key, so it is guarded too.
+        let proxied = URL(string: "https://test-ref.supabase.co/functions/v1/google/guard-probe")!
+        _ = try? await URLSession.shared.data(from: proxied)
+        XCTAssertEqual(BlockGoogleURLProtocol.probes - before, 3, "the proxy is stopped in-process too")
     }
 
     func testCustomProtocolListsKeepTheGuard() throws {
@@ -28,8 +32,8 @@ final class GoogleNetworkGuardTests: XCTestCase {
 
     func testAppGateRefusesInTests() async {
         XCTAssertThrowsError(try GoogleCallGate.spend(.details))
-        // Through the real service with a key set: must fail before any request is made.
-        let service = GooglePlacesService(apiKey: "test-key")
+        // Through the real service with a proxy set: must fail before any request is made.
+        let service = GooglePlacesService(proxy: .test)
         do {
             _ = try await service.details(placeID: "never-cached-\(UUID().uuidString)")
             XCTFail("expected the gate to refuse")
@@ -100,26 +104,17 @@ final class GoogleCallGateTests: XCTestCase {
         XCTAssertEqual(decoded.googleSpendOrDefault, .init())
     }
 
-    func testNearbyMaskStaysOnTheProSKU() {
-        let enterprise = ["rating", "userRatingCount", "priceLevel", "priceRange", "OpeningHours",
-                          "websiteUri", "PhoneNumber", "reviews", "editorialSummary"]
-        for field in enterprise {
-            XCTAssertFalse(GooglePlacesService.nearbyFields.contains(field), "\(field) bills Nearby as Enterprise")
-        }
-        XCTAssertTrue(GooglePlacesService.nearbyFields.contains("places.photos"))
-    }
-
     func testQuotaErrorIsRecognised() {
         XCTAssertTrue(GoogleCallGate.isQuotaError(status: 429))
         XCTAssertFalse(GoogleCallGate.isQuotaError(status: 403))
     }
 
     func testLargerCachedPhotoServesSmallerRequest() {
-        let service = GooglePlacesService(apiKey: "k")
+        let service = GooglePlacesService(proxy: .test)
         let small = service.photoURL(photoName: "places/a/photos/b", maxWidthPx: 200)!
         XCTAssertEqual(GooglePhotoLoader.largerVariants(of: small).map(\.absoluteString), [
-            "https://places.googleapis.com/v1/places/a/photos/b/media?maxWidthPx=800",
-            "https://places.googleapis.com/v1/places/a/photos/b/media?maxWidthPx=1600",
+            "https://test-ref.supabase.co/functions/v1/google/places/photo?name=places/a/photos/b&maxWidth=800",
+            "https://test-ref.supabase.co/functions/v1/google/places/photo?name=places/a/photos/b&maxWidth=1600",
         ])
         let big = service.photoURL(photoName: "places/a/photos/b", maxWidthPx: 1600)!
         XCTAssertTrue(GooglePhotoLoader.largerVariants(of: big).isEmpty)

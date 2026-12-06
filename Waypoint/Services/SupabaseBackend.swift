@@ -18,16 +18,31 @@ final class SupabaseBackend: SyncBackend, Sendable {
     var isConfigured: Bool { client != nil }
 
     private init() {
-        guard
-            let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-            let url = Self.projectURL(from: rawURL),
-            let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-            !anonKey.trimmingCharacters(in: .whitespaces).isEmpty
-        else {
+        guard let url = Self.configuredProjectURL, let anonKey = Self.configuredAnonKey else {
             client = nil
             return
         }
         client = SupabaseClient(supabaseURL: url, supabaseKey: anonKey)
+    }
+
+    /// The project URL from the build settings, or nil when unset or a placeholder.
+    static var configuredProjectURL: URL? {
+        (Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String).flatMap(projectURL(from:))
+    }
+
+    /// The public anon key from the build settings, or nil when unset or a placeholder.
+    static var configuredAnonKey: String? {
+        guard let key = (Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String)?
+            .trimmingCharacters(in: .whitespaces),
+            !key.isEmpty, !key.contains("$"), !key.hasPrefix("YOUR_") else { return nil }
+        return key
+    }
+
+    /// The signed-in user's access token (refreshed by the SDK when it has expired), or nil
+    /// signed out. Sent to Kova's Google proxy so its budgets can be per user.
+    func accessToken() async -> String? {
+        guard let client else { return nil }
+        return try? await client.auth.session.accessToken
     }
 
     /// Turns whatever the build settings actually produced into a project URL, or nothing.

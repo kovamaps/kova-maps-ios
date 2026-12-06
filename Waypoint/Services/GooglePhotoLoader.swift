@@ -25,18 +25,15 @@ enum GooglePhotoLoader {
         if let cached = await cached(url) { return cached }
         return try? await inFlight.run(url.absoluteString) {
             if let cached = await cached(url) { return cached }
-            guard (try? GoogleCallGate.spend(.photo)) != nil else { return nil }
+            guard GoogleProxy.shared?.owns(url) == true, (try? GoogleCallGate.spend(.photo)) != nil else { return nil }
             // Taken before the download, so a photo fetched across a Clear Cache is shown but
             // not stored: the clear would otherwise be undone by requests already on the way.
             let generation = await PhotoCache.shared.generation
-            var request = URLRequest(url: url)
-            GoogleAPIRequest.authorize(&request)
-            guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
-            if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-                if GoogleCallGate.isQuotaError(status: status) { GoogleCallGate.reportQuotaExceeded(.places) }
-                return nil
-            }
-            guard let image = UIImage(data: data) else { return nil }
+            // Only Kova's proxy gets the credentials, and only for its own URLs: a photo URL
+            // from an older build's cache (Google's own host) is not fetched at all.
+            guard let proxy = GoogleProxy.shared, proxy.owns(url),
+                  let data = try? await proxy.fetch(url),
+                  let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.
             let ready = await PhotoCache.shared.store(data, image: image, for: url, startedAt: generation)
@@ -48,11 +45,11 @@ enum GooglePhotoLoader {
     /// The same photo at the bucket widths above this one (see `GooglePlacesService.photoWidth`).
     static func largerVariants(of url: URL) -> [URL] {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let width = components.queryItems?.first(where: { $0.name == "maxWidthPx" })?.value.flatMap(Int.init)
+              let width = components.queryItems?.first(where: { $0.name == GoogleProxy.photoWidthParameter })?.value.flatMap(Int.init)
         else { return [] }
         return GooglePlacesService.photoWidths.filter { $0 > width }.compactMap { larger in
             components.queryItems = components.queryItems?.map {
-                $0.name == "maxWidthPx" ? URLQueryItem(name: "maxWidthPx", value: String(larger)) : $0
+                $0.name == GoogleProxy.photoWidthParameter ? URLQueryItem(name: $0.name, value: String(larger)) : $0
             }
             return components.url
         }

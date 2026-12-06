@@ -26,7 +26,7 @@ final class PlaceDetailViewModel {
         isLoading = false
         place = known
         // A shelf or along-route result comes off the Pro-tier Nearby Search, which carries no
-        // rating, hours, phone or Maps link (`GooglePlacesService.nearbyFields`). Show it at
+        // rating, hours, phone or Maps link (the proxy's Pro-tier Nearby mask). Show it at
         // once, then fill those in with the same single Details call a searched card makes.
         guard known.isFromGoogle, known.googleMapsUri == nil else { return }
         detailsTask?.cancel()

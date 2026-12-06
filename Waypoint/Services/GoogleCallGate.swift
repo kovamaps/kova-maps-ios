@@ -121,16 +121,39 @@ enum GoogleCallGate {
     ])
 
     /// Pauses only the API that ran out: a Routes quota leaves place cards alone, and vice versa.
-    static func reportQuotaExceeded(_ api: API, now: Date = Date()) {
-        let until = now.addingTimeInterval(quotaBackoff).timeIntervalSince1970
-        pausedUntil.withLock { $0[api] = until }
-        UserDefaults.standard.set(until, forKey: pauseKey(api))
-        Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) quota exhausted (429); pausing for an hour")
+    /// `retryAfter` is the server's `Retry-After` (Kova's proxy sends the seconds until its
+    /// budget resets); without one, an hour.
+    static func reportQuotaExceeded(_ api: API, retryAfter: TimeInterval? = nil, now: Date = Date()) {
+        pause(api, for: retryAfter ?? quotaBackoff, reason: "429", now: now)
     }
 
-    private static func isPaused(_ api: API) -> Bool {
-        Date().timeIntervalSince1970 < pausedUntil.withLock { $0[api] ?? 0 }
+    /// Stays off one API for a while (clamped to a minute … a day), after the proxy refused it.
+    static func pause(_ api: API, for seconds: TimeInterval, reason: String, now: Date = Date()) {
+        let clamped = pauseDuration(seconds)
+        let until = now.addingTimeInterval(clamped).timeIntervalSince1970
+        pausedUntil.withLock { $0[api] = max($0[api] ?? 0, until) }
+        UserDefaults.standard.set(until, forKey: pauseKey(api))
+        Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) refused (\(reason, privacy: .public)); pausing for \(Int(clamped), privacy: .public) s")
     }
+
+    /// A server's Retry-After, kept within a minute and a day: never a retry storm, never an
+    /// API switched off for good by one bad header.
+    static func pauseDuration(_ seconds: TimeInterval) -> TimeInterval {
+        guard seconds.isFinite else { return quotaBackoff }
+        return min(24 * 3600, max(60, seconds))
+    }
+
+    /// Whether an API is paused right now (for tests and diagnostics).
+    static func isPaused(_ api: API, now: Date = Date()) -> Bool {
+        now.timeIntervalSince1970 < pausedUntil.withLock { $0[api] ?? 0 }
+    }
+
+    /// Lifts every pause (tests).
+    static func resetPauses() {
+        pausedUntil.withLock { $0 = [:] }
+        for api in [API.places, .routes] { UserDefaults.standard.removeObject(forKey: pauseKey(api)) }
+    }
+
 
     // MARK: - Per-device daily counters
 

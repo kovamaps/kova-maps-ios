@@ -20,33 +20,27 @@ enum GooglePlacesError: Error {
 /// in-memory cache on repeat opens — which is what keeps this far cheaper than the original
 /// all-Google setup, where autocomplete and routing were the real spend.
 struct GooglePlacesService {
-    /// Requested in one shot because Google bills the Details call by field tier, not per field:
-    /// splitting these across two calls would cost more, not less.
-    /// The dining and payment fields (`takeout`, `restroom`, `paymentOptions` and the like) already
-    /// put this call in Google's top-priced tier, the same one `reviews` and `editorialSummary`
-    /// are in. So those two ride along here for nothing, where they used to be a second call at
-    /// that same top price on nearly every card opened.
-    private static let detailFields = [
-        "id", "displayName", "primaryTypeDisplayName", "formattedAddress",
-        "internationalPhoneNumber", "websiteUri", "rating", "userRatingCount",
-        "businessStatus", "currentOpeningHours", "photos",
-        "location", "priceLevel", "priceRange", "googleMapsUri", "paymentOptions", "goodForChildren",
-        "restroom", "outdoorSeating", "servesVegetarianFood", "takeout", "delivery", "dineIn",
-        "reviews", "editorialSummary",
-    ].joined(separator: ",")
+    /// The server picks the field masks (kova-web `supabase/functions/google`): Details is one
+    /// call carrying reviews and Google's blurb, Nearby is the Pro tier only (no rating, price or
+    /// hours, which would move every shelf call to Enterprise; the card fetches those in its one
+    /// Details call when a place is actually opened).
+    private let proxy: GoogleProxy?
+    private let session: URLSession
+    /// False only for tests that answer from a stubbed `URLProtocol` fixture.
+    private let gated: Bool
 
-    private static let reviewFields = "id,reviews,editorialSummary"
+    init(proxy: GoogleProxy? = GoogleProxy.shared, session: URLSession = .shared, gated: Bool = true) {
+        self.proxy = proxy
+        self.session = session
+        self.gated = gated
+    }
 
-    /// Nearby Search on the Pro SKU only. Rating, rating count, price level and opening hours
-    /// are Enterprise fields: asking for any one of them moved every shelf call to Enterprise
-    /// ($35/1k, 1k free a month) — November's bill was 4,085 of those. Pro is $32/1k with 5k
-    /// free. The shelves show the stars and hours they get (none, now) and the card fetches
-    /// them in its one Details call when a place is actually opened. Google's own POPULARITY
-    /// ranking still orders the results.
-    static let nearbyFields = [
-        "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
-        "places.photos", "places.formattedAddress", "places.location",
-    ].joined(separator: ",")
+    var isConfigured: Bool { proxy != nil }
+
+    private func send(_ route: GoogleProxy.Route, _ kind: GoogleCallGate.Kind) async throws -> Data {
+        guard let proxy else { throw GooglePlacesError.missingAPIKey }
+        return try await proxy.send(route, kind: kind, gated: gated, session: session)
+    }
 
     /// Reviews and Google's blurb for a place that came without them: one cached by an older
     /// build, or a nearby-search result. A place from `details(placeID:)` already has them, and
@@ -54,14 +48,8 @@ struct GooglePlacesService {
     func reviews(for place: DetailedPlace) async throws -> DetailedPlace {
         guard isConfigured, place.isFromGoogle else { return place }
         if place.reviews != nil || place.editorialSummary != nil { return place }
-        guard let url = URL(string: "https://places.googleapis.com/v1/places/\(place.id)") else { return place }
-        var request = URLRequest(url: url)
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue(Self.reviewFields, forHTTPHeaderField: "X-Goog-FieldMask")
-        try GoogleCallGate.spend(.reviews)
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response)
+        guard GoogleProxy.isPlaceID(place.id) else { return place }
+        let data = try await send(.placeDetails(id: place.id), .reviews)
         struct Extra: Decodable { let reviews: [DetailedPlace.Review]?; let editorialSummary: DetailedPlace.LocalizedText? }
         let extra = try JSONDecoder().decode(Extra.self, from: data)
         var merged = place
@@ -72,53 +60,22 @@ struct GooglePlacesService {
         return merged
     }
 
-    private let apiKey: String
-    private let session: URLSession
-
-    init(apiKey: String? = nil, session: URLSession = .shared) {
-        self.apiKey = apiKey ?? Bundle.main.object(forInfoDictionaryKey: "GOOGLE_PLACES_API_KEY") as? String ?? ""
-        self.session = session
-    }
-
-    var isConfigured: Bool { !apiKey.isEmpty }
-
-    /// Resolves a MapKit search result to Google's richer record: a cheap id-only Text Search to
-    /// match the place, then one Details call for the content MapKit can't provide.
+    /// Resolves a MapKit search result to Google's richer record. The proxy's place search does
+    /// the free id-only Text Search and the one billed Details call in a single round trip.
     func details(name: String, coordinate: CLLocationCoordinate2D) async throws -> DetailedPlace {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
 
         let key = DetailsCache.lookupKey(name: name, coordinate: coordinate)
         if let cached = await DetailsCache.place(forKey: key) { return cached }
 
-        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        // id only: this call exists purely to turn a name+coordinate into a place ID, so asking
-        // for any other field here would be billed for nothing.
-        request.setValue("places.id", forHTTPHeaderField: "X-Goog-FieldMask")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "textQuery": name,
-            "locationBias": [
-                "circle": [
-                    "center": ["latitude": coordinate.latitude, "longitude": coordinate.longitude],
-                    "radius": 200,
-                ]
-            ],
-        ])
-
-        try GoogleCallGate.spend(.textSearch)
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response)
-        guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
+        let data = try await send(.placeSearch(query: name, near: coordinate), .details)
+        guard var place = try JSONDecoder().decode(SearchResponse.self, from: data).places?.first else {
             throw GooglePlacesError.noMatch
         }
-
-        let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
             throw GooglePlacesError.noMatch
         }
+        place.reviews = place.reviews ?? []
         await DetailsCache.store(place, forKey: key)
         return place
     }
@@ -170,22 +127,13 @@ struct GooglePlacesService {
     func details(placeID: String) async throws -> DetailedPlace {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
         if let cached = await DetailsCache.place(forID: placeID) { return cached }
-
-        guard let url = URL(string: "https://places.googleapis.com/v1/places/\(placeID)") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue(Self.detailFields, forHTTPHeaderField: "X-Goog-FieldMask")
+        guard GoogleProxy.isPlaceID(placeID) else { throw URLError(.badURL) }
 
         // Two views asking for the same place at the same moment share one billed request.
-        return try await Self.detailsInFlight.run(placeID) { [session, request] in
-            try GoogleCallGate.spend(.details)
-            let (data, response) = try await session.data(for: request)
-            try Self.validate(response)
-            // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the API
-            // response decodes straight into the model the place card is built against.
+        return try await Self.detailsInFlight.run(placeID) { [self] in
+            let data = try await send(.placeDetails(id: placeID), .details)
+            // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the
+            // reply decodes straight into the model the place card is built against.
             var place = try JSONDecoder().decode(DetailedPlace.self, from: data)
             // An empty array, not nil, so a place with no reviews isn't asked for them again.
             place.reviews = place.reviews ?? []
@@ -199,10 +147,10 @@ struct GooglePlacesService {
 
     /// Nearby Search (New) for the discovery shelves, ranked by Google's own popularity signal.
     /// This is the one call that makes those shelves look like Apple's — it's the only source of
-    /// photos, ratings, price and open/closed state for places the user hasn't opened yet.
+    /// photos for places the user hasn't opened yet.
     ///
     /// Kept deliberately cheap: it only fires when the search sheet is opened (never per
-    /// keystroke), asks for a single page, and is cached for 10 minutes per rounded location.
+    /// keystroke), asks for a single page, and is cached per rounded location.
     /// - Parameter primaryTypesOnly: `includedTypes` matches any place that merely *carries* one
     ///   of the types, which is why a "cafe" search returns bookshops and clothing stores that
     ///   happen to have a coffee counter. `includedPrimaryTypes` restricts to places whose main
@@ -228,45 +176,24 @@ struct GooglePlacesService {
         )
         if let cached = await NearbyCache.places(forKey: key, longLived: longLived) { return cached }
 
-        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchNearby")!)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue(Self.nearbyFields, forHTTPHeaderField: "X-Goog-FieldMask")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            (primaryTypesOnly ? "includedPrimaryTypes" : "includedTypes"): includedTypes,
-            "maxResultCount": maxResults,
-            "rankPreference": "POPULARITY",
-            "locationRestriction": [
-                "circle": [
-                    "center": ["latitude": coordinate.latitude, "longitude": coordinate.longitude],
-                    "radius": radius,
-                ]
-            ],
-        ])
-
+        let route = GoogleProxy.Route.nearby(types: includedTypes, center: coordinate, radius: radius,
+                                             maxResults: maxResults, primaryTypesOnly: primaryTypesOnly)
         // A shelf asked to load twice before its first answer is back (the search sheet and the
         // home screen both ask) shares that one billed search.
-        return try await Self.nearbyInFlight.run("\(key)|\(longLived)") { [session, request] in
-            try GoogleCallGate.spend(.nearby)
-            let (data, response) = try await session.data(for: request)
-            try Self.validate(response)
-            let places = try JSONDecoder().decode(NearbyResponse.self, from: data).places ?? []
+        return try await Self.nearbyInFlight.run("\(key)|\(longLived)") { [self] in
+            let data = try await send(route, .nearby)
+            let places = try JSONDecoder().decode(SearchResponse.self, from: data).places ?? []
             await NearbyCache.store(places, forKey: key, longLived: longLived)
             return places
         }
     }
 
-    /// Deliberately unauthenticated: this returns the photo's address, not a request for it.
-    /// The key and bundle-ID headers go on at fetch time in `GooglePhotoImage`, because a URL
+    /// Deliberately unauthenticated: this returns the photo's address on Kova's proxy, not a
+    /// request for it. The headers go on at fetch time in `GooglePhotoLoader`, because a URL
     /// built here gets passed through view models, cached by absolute string, and generally
     /// handled like a plain identifier — none of which a credential should be along for.
     func photoURL(photoName: String, maxWidthPx: Int = 800) -> URL? {
-        guard isConfigured else { return nil }
-        var components = URLComponents(string: "https://places.googleapis.com/v1/\(photoName)/media")
-        components?.queryItems = [URLQueryItem(name: "maxWidthPx", value: String(Self.photoWidth(for: maxWidthPx)))]
-        return components?.url
+        proxy?.photoURL(photoName: photoName, maxWidth: Self.photoWidth(for: maxWidthPx))
     }
 
     /// The width actually asked of Google. Every distinct width is a separately billed photo and a
@@ -279,25 +206,8 @@ struct GooglePlacesService {
 
     static let photoWidths = [400, 800, 1600]
 
-    private static func validate(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse else { return }
-        guard (200..<300).contains(http.statusCode) else {
-            if GoogleCallGate.isQuotaError(status: http.statusCode) {
-                // Console quota hit (429 / RESOURCE_EXHAUSTED): stop asking for a while and
-                // let the MapKit fallbacks answer, instead of retrying into the same wall.
-                GoogleCallGate.reportQuotaExceeded(.places)
-                throw GooglePlacesError.disabled
-            }
-            throw GooglePlacesError.requestFailed(http.statusCode)
-        }
-    }
-
-    private struct TextSearchResponse: Decodable {
-        struct Place: Decodable { let id: String }
-        let places: [Place]?
-    }
-
-    private struct NearbyResponse: Decodable {
+    /// The proxy's search and nearby replies: Google's `{ places: [...] }`.
+    private struct SearchResponse: Decodable {
         let places: [DetailedPlace]?
     }
 }

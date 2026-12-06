@@ -77,8 +77,11 @@ final class BlockGoogleURLProtocol: URLProtocol, @unchecked Sendable {
     static var unexpectedTotal: Int { lock.lock(); defer { lock.unlock() }; return _unexpected }
     static func addUnexpected(_ n: Int) { lock.lock(); _unexpected += n; lock.unlock() }
 
+    /// Google itself, or Kova's Google proxy (`/functions/v1/google` on any Supabase host),
+    /// which bills the same key server-side.
     static func isGoogle(_ url: URL?) -> Bool {
         guard let host = url?.host?.lowercased() else { return false }
+        if url?.path.lowercased().hasPrefix("/functions/v1/google") == true { return true }
         return host.hasSuffix("googleapis.com") || host == "maps.google.com" || host == "maps.googleapis.com"
     }
 

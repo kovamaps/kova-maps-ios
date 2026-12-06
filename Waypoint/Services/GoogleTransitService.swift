@@ -15,8 +15,18 @@ import OSLog
 /// line names and colors, vehicle type (subway/bus/rail), boarding and arrival stops, stop
 /// counts, headsigns, and real departure/arrival times.
 struct GoogleTransitService {
-    private let apiKey = Bundle.main.object(forInfoDictionaryKey: "GOOGLE_PLACES_API_KEY") as? String ?? ""
-    private var isConfigured: Bool { !apiKey.isEmpty }
+    /// Through Kova's proxy, which holds the key and the field mask (see `GoogleProxy`).
+    private let proxy: GoogleProxy?
+    private let session: URLSession
+    private let gated: Bool
+
+    init(proxy: GoogleProxy? = GoogleProxy.shared, session: URLSession = .shared, gated: Bool = true) {
+        self.proxy = proxy
+        self.session = session
+        self.gated = gated
+    }
+
+    private var isConfigured: Bool { proxy != nil }
 
     /// Transit results are time-sensitive — a cached departure time goes wrong fast — so this is
     /// a much shorter TTL than the place caches. It still collapses the repeat calls you get from
@@ -42,51 +52,14 @@ struct GoogleTransitService {
             return cached.routes.map(\.routeOption)
         }
 
-        var request = URLRequest(url: URL(string: "https://routes.googleapis.com/directions/v2:computeRoutes")!)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(
-            [
-                "routes.duration", "routes.distanceMeters", "routes.polyline.encodedPolyline",
-                "routes.description", "routes.legs.steps.transitDetails",
-                "routes.legs.steps.travelMode", "routes.legs.steps.staticDuration",
-                // Per-step geometry, so each ride can be drawn in its own line's colour rather
-                // than the whole trip taking the first ride's. This doesn't move the request to
-                // a pricier SKU — `routes.legs.steps.transitDetails` above already puts it in
-                // the advanced tier, and step polylines ride along in the same one.
-                "routes.legs.steps.polyline.encodedPolyline",
-                "routes.travelAdvisory.transitFare",
-            ].joined(separator: ","),
-            forHTTPHeaderField: "X-Goog-FieldMask"
+        guard let proxy else { throw GooglePlacesError.missingAPIKey }
+        // Only a time still ahead is sent: Google refuses a departure in the past.
+        let arrival = arrivalDate.flatMap { $0 > Date() ? $0 : nil }
+        let departure = departureDate.flatMap { $0 > Date() ? $0 : nil }
+        let data = try await proxy.send(
+            .transit(origin: origin, destination: destination, departure: departure, arrival: arrival),
+            kind: .transitRoute, gated: gated, session: session
         )
-
-        var body: [String: Any] = [
-            "origin": ["location": ["latLng": ["latitude": origin.latitude, "longitude": origin.longitude]]],
-            "destination": ["location": ["latLng": ["latitude": destination.latitude, "longitude": destination.longitude]]],
-            "travelMode": "TRANSIT",
-            "computeAlternativeRoutes": true,
-        ]
-        if let arrivalDate, arrivalDate > Date() {
-            body["arrivalTime"] = Formatters.iso8601.string(from: arrivalDate)
-        } else if let departureDate, departureDate > Date() {
-            body["departureTime"] = Formatters.iso8601.string(from: departureDate)
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        try GoogleCallGate.spend(.transitRoute)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-        if GoogleCallGate.isQuotaError(status: status) {
-            GoogleCallGate.reportQuotaExceeded(.routes)
-            throw GooglePlacesError.disabled
-        }
-        guard (200..<300).contains(status) else {
-            let detail = String(data: data, encoding: .utf8)?.prefix(300) ?? ""
-            Logger.navigation.error("Transit routing failed (\(status)): \(detail)")
-            throw GooglePlacesError.requestFailed(status)
-        }
 
         let decoded = try JSONDecoder().decode(RoutesResponse.self, from: data)
         let parsed = (decoded.routes ?? []).map(ParsedRoute.init)

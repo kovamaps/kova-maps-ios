@@ -52,7 +52,6 @@ final class RemoteConfigService {
     private static let seenMessagesKey = "remoteConfig.seenMessages"
     private static let dismissedAnnouncementKey = "remoteConfig.dismissedAnnouncement"
     private static let dismissedUpdateKey = "remoteConfig.dismissedUpdate"
-    private static let installIDKey = "remoteConfig.installID"
     private var reportedThisLaunch = false
     private(set) var dismissedUpdate: String?
 
@@ -105,12 +104,7 @@ final class RemoteConfigService {
     }
 
     /// A random id for this install, kept across launches, so Tower can count installs per version.
-    var installID: UUID {
-        if let s = defaults.string(forKey: Self.installIDKey), let id = UUID(uuidString: s) { return id }
-        let id = UUID()
-        defaults.set(id.uuidString, forKey: Self.installIDKey)
-        return id
-    }
+    var installID: UUID { InstallIdentity.id(in: defaults) }
 
     var liveAnnouncement: RemoteConfig.Announcement? {
         let a = config.announcement

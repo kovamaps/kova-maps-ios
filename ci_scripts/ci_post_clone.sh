@@ -27,7 +27,7 @@ umask 077
 : > Secrets.xcconfig
 # Break literal // with an empty xcconfig expansion so HTTPS URLs aren't comments.
 # Always write optional settings too: missing values must expand to empty strings.
-for name in GOOGLE_PLACES_API_KEY MAPBOX_ACCESS_TOKEN MTA_BUS_TIME_API_KEY SUPABASE_URL SUPABASE_ANON_KEY GOOGLE_IOS_CLIENT_ID GOOGLE_IOS_URL_SCHEME; do
+for name in MAPBOX_ACCESS_TOKEN MTA_BUS_TIME_API_KEY SUPABASE_URL SUPABASE_ANON_KEY GOOGLE_IOS_CLIENT_ID GOOGLE_IOS_URL_SCHEME; do
     value=$(printenv "$name" || true)
     escaped=$(printf '%s' "$value" | sed 's@//@/$()/@g')
     printf '%s = %s\n' "$name" "$escaped" >> Secrets.xcconfig
