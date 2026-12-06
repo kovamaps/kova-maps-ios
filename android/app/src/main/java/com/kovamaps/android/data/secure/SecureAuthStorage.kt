@@ -45,7 +45,8 @@ class SecureSessionManager(
 
     fun clearDurably(): Boolean {
         val sessionCleared = store.put(KEY, null, durable = true)
-        val verifierCleared = store.put(SecureCodeVerifierCache.KEY, null, durable = true)
+        val verifierCleared = store.put(SecureCodeVerifierCache.KEY, null, durable = true) &&
+            store.put(SecureCodeVerifierCache.SAVED_AT, null, durable = true)
         val legacyCleared = legacy?.let { old ->
             val keys = legacyKeys(old)
             old.edit().apply { keys.forEach(::remove) }.commit()
@@ -90,18 +91,39 @@ class SecureSessionManager(
  * It has to survive the app being killed while the person is in the browser, so it is stored,
  * and since whoever holds it can redeem an intercepted code, it is stored sealed.
  */
-class SecureCodeVerifierCache(private val store: SecureStore) : CodeVerifierCache {
+class SecureCodeVerifierCache(
+    private val store: SecureStore,
+    private val now: () -> Long = System::currentTimeMillis,
+) : CodeVerifierCache {
     override suspend fun saveCodeVerifier(codeVerifier: String) {
+        store.put(SAVED_AT, now().toString(), durable = true)
         store.put(KEY, codeVerifier, durable = true)
     }
 
-    override suspend fun loadCodeVerifier(): String? = store.get(KEY)
+    /**
+     * The verifier while the sign-in it belongs to is fresh ([MAX_AGE_MS]). An abandoned one (the
+     * person never came back from the browser) is removed instead of waiting for any code that
+     * turns up later; one with no time or a time from the future counts as abandoned.
+     */
+    override suspend fun loadCodeVerifier(): String? {
+        val verifier = store.get(KEY) ?: return null
+        val savedAt = store.get(SAVED_AT)?.toLongOrNull()
+        val age = savedAt?.let { now() - it }
+        if (age == null || age !in 0..MAX_AGE_MS) {
+            deleteCodeVerifier()
+            return null
+        }
+        return verifier
+    }
 
     override suspend fun deleteCodeVerifier() {
         store.put(KEY, null)
+        store.put(SAVED_AT, null)
     }
 
     companion object {
         const val KEY = "auth.pkce_verifier"
+        const val SAVED_AT = "auth.pkce_verifier_at"
+        const val MAX_AGE_MS = 10 * 60_000L
     }
 }

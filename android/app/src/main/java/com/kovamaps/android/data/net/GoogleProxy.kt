@@ -174,7 +174,7 @@ class GoogleProxy(
     }
 }
 
-class GoogleNotConfigured : java.io.IOException("Kova's map service is not configured in this build (SUPABASE_URL / SUPABASE_ANON_KEY).")
+class GoogleNotConfigured : java.io.IOException("Kova's map service is not configured in this build (SUPABASE_URL / SUPABASE_ANON_KEY)."), ShownToPerson
 
 /** The proxy said no. [message] is fit to show; [limit] names a daily budget when that was the reason. */
 class GoogleProxyException(
@@ -183,7 +183,7 @@ class GoogleProxyException(
     override val message: String,
     val limit: String?,
     val signInRequired: Boolean,
-) : HttpException(code, body) {
+) : HttpException(code, body), ShownToPerson {
     /** A daily budget (or sign-in) will not change by asking again soon. */
     val isFinalForToday: Boolean get() = limit != null || signInRequired
 }

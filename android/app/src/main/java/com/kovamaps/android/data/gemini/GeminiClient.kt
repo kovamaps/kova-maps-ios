@@ -13,7 +13,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-class GeminiNotConfigured : Exception("Kova Assistant is not configured in this build (SUPABASE_URL / SUPABASE_ANON_KEY).")
+class GeminiNotConfigured : Exception("Kova Assistant is not configured in this build (SUPABASE_URL / SUPABASE_ANON_KEY)."), com.kovamaps.android.data.net.ShownToPerson
+
+/** Why the assistant could not answer, in Kova's words or the proxy's. */
+class AssistantUnavailable(message: String, cause: Throwable? = null) : Exception(message, cause), com.kovamaps.android.data.net.ShownToPerson
 
 /**
  * Thin client for Gemini's `generateContent` with function calling, through Kova's Google proxy
@@ -77,17 +80,17 @@ class GeminiClient(private val http: Http, private val proxy: GoogleProxy, val m
                     last = e
                     // Signed out, or a daily budget spent: no other model will answer either.
                     if (e is com.kovamaps.android.data.net.GoogleProxyException && e.isFinalForToday) {
-                        throw IllegalStateException(if (e.signInRequired) "Sign in to use Kova Assistant." else e.message, e)
+                        throw AssistantUnavailable(if (e.signInRequired) "Sign in to use Kova Assistant." else e.message, e)
                     }
                     val transient = e.code == 429 || e.code >= 500 || (e.code == 404 && e.body.isBlank())
-                    if (!transient) throw IllegalStateException(errorMessage(e))
+                    if (!transient) throw AssistantUnavailable(errorMessage(e))
                 } catch (e: java.io.IOException) {
                     last = e
                 }
                 kotlinx.coroutines.delay(400L * (attempt + 1) * (index + 1))
             }
         }
-        throw IllegalStateException("Gemini is busy right now. Try again in a moment.", last)
+        throw AssistantUnavailable("Gemini is busy right now. Try again in a moment.", last)
     }
 
     /** Gemini's own error message when the proxy passed one through, else the proxy's. */

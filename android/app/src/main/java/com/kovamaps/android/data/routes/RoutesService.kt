@@ -25,7 +25,7 @@ import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 
-class RoutesNotConfigured : Exception("Google Routes is not configured (SUPABASE_URL / SUPABASE_ANON_KEY).")
+class RoutesNotConfigured : Exception("Google Routes is not configured (SUPABASE_URL / SUPABASE_ANON_KEY)."), com.kovamaps.android.data.net.ShownToPerson
 
 /**
  * Google Routes API v2 for every mode. iOS splits this between MapKit (drive/walk) and Google

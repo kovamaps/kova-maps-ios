@@ -85,7 +85,12 @@ class AppGraph(context: Context) {
     val sync by lazy {
         SyncCoordinator(localStore, backend, appScope).also { s ->
             // What one account leaves on the phone goes when it is signed out or deleted here.
-            s.onAccountRemoved { account -> reports.forget(account.id) }
+            s.onAccountRemoved { account ->
+                reports.forget(account.id)
+                // Where the account went and what it looked at leave with it.
+                places.forgetDisk()
+                context.getSharedPreferences(com.kovamaps.android.data.navigation.SavedTrip.PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+            }
             s.start()
             // The home-screen widget follows the lists on screen, whoever's they are, from the
             // app's own scope: a widget-only or car-only process has no map to do it.

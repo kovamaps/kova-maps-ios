@@ -323,7 +323,7 @@ class SyncCoordinator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _status.value = Status.Error(e.message ?: "Sign-in failed")
+            _status.value = Status.Error(failure(e, "Sign-in failed"))
         }
     }
 
@@ -342,8 +342,14 @@ class SyncCoordinator(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _status.value = Status.Error(e.message ?: "Sign-in failed")
+            _status.value = Status.Error(failure(e, "Sign-in failed"))
         }
+    }
+
+    /** Fixed wording for the status; the SDK's own message carries the request's headers. */
+    private fun failure(e: Exception, fallback: String): String {
+        android.util.Log.w("KovaSync", "$fallback: ${e.javaClass.simpleName} ${com.kovamaps.android.data.net.SafeErrors.scrub(e.message.orEmpty()).take(200)}")
+        return com.kovamaps.android.data.net.SafeErrors.text(e, fallback)
     }
 
     @ConsistentCopyVisibility
@@ -505,7 +511,8 @@ class SyncCoordinator(
     fun confirmationTarget(): AuthSession? = backend.currentSession()?.takeIf { it.account.id == signIn.account?.id }
 
     /** The session changed between the confirmation and the deletion; nothing was deleted. */
-    class StaleConfirmation : Exception("You're signed in to a different session now. Nothing was deleted.")
+    class StaleConfirmation : Exception("You're signed in to a different session now. Nothing was deleted."), com.kovamaps.android.data.net.ShownToPerson
+    class DeletionUnconfirmed : java.io.IOException("Kova signed out on this phone. The server did not confirm deletion."), com.kovamaps.android.data.net.ShownToPerson
 
     /**
      * Deletes the account the person confirmed ([confirmed], from [confirmationTarget]) and
@@ -555,7 +562,7 @@ class SyncCoordinator(
             if (!credentialsKept) store.unmarkRemoval(id)
         }
         _status.value = if (credentialsKept) Status.Error(SupabaseBackend.CredentialsKept().message.orEmpty()) else Status.Idle
-        if (outcomeUnknown) throw java.io.IOException("Kova signed out on this phone. The server did not confirm deletion.")
+        if (outcomeUnknown) throw DeletionUnconfirmed()
     }
 
     /**
@@ -718,7 +725,7 @@ class SyncCoordinator(
             // (or been replaced in the backend, unheard as yet) shows no error to whoever is here.
             return accountLock.withLock {
                 if (isCurrent(started) && backendHolds(started)) {
-                    _status.value = Status.Error(e.message ?: "Sync failed")
+                    _status.value = Status.Error(failure(e, "Sync failed"))
                     PassEnd.FAILED
                 } else {
                     paused()

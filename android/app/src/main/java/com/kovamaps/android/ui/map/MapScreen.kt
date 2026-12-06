@@ -486,8 +486,47 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     liveCamera?.let { camera ->
         ModalBottomSheet(onDismissRequest = { liveCamera = null }) { TrafficCameraSheet(camera, onDone = { liveCamera = null }) }
     }
+    // Ask Kova proposed a drive or a favorite: nothing starts or is saved until the person says so.
+    val assistantProposal by viewModel.assistantProposal.collectAsStateWithLifecycle()
+    assistantProposal?.let { proposal ->
+        val (title, name, confirm) = when (proposal) {
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.StartNavigation ->
+                Triple("Start navigation?", proposal.destination.name, "Start")
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.ConfirmFavorite ->
+                Triple("Add to favorites?", proposal.title, "Add")
+            else -> Triple("", "", "")
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.declineAssistantProposal(proposal) },
+            title = { Text(title) },
+            text = {
+                Column {
+                    Text(name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Suggested by Ask Kova.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmAssistantProposal(proposal) }) { Text(confirm) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.declineAssistantProposal(proposal) }) { Text("Cancel") } },
+        )
+    }
     // Another app asked Kova to start a drive: nothing starts until the person says so.
-    externalNavigation?.let { request ->
+    externalNavigation?.takeIf { it.lookupOnly }?.let { request ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
+            title = { Text("Look up this place?") },
+            text = {
+                Column {
+                    Text(request.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(request.requestedBy?.let { "Shared by $it." } ?: "Another app shared this with Kova.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.showExternalPlace(request.id) }) { Text("Search") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(id = request.id) }) { Text("Cancel") } },
+        )
+    }
+    externalNavigation?.takeIf { !it.lookupOnly }?.let { request ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
             title = { Text(if (request.startDrive) "Start navigation?" else "Get directions?") },

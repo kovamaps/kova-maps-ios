@@ -1,4 +1,3 @@
-import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -26,19 +25,9 @@ val kovaVersionCode: Int = versionProps.getProperty("build").toInt().also { requ
 fun secret(name: String): String =
     (localProperties.getProperty(name) ?: System.getenv(name) ?: "").trim()
 
-// Everything below ends up readable in the APK, so only client-safe values may go in. A server
-// key put in local.properties by mistake stops the build instead of shipping.
-fun clientSafe(name: String): String = secret(name).also { value ->
-    require(!value.startsWith("sb_secret_")) { "$name is a Supabase secret key; the app takes the publishable (anon) key" }
-    require(!value.startsWith("sk.")) { "$name is a Mapbox secret token; the app takes a public (pk.) token" }
-    // A legacy Supabase key is a JWT: refuse the service_role one.
-    val payload = value.split('.').takeIf { it.size == 3 }?.get(1)
-    val role = payload?.let { runCatching { String(Base64.getUrlDecoder().decode(it.trimEnd('='))) }.getOrNull() }
-    require(role == null || !Regex("\"role\"\\s*:\\s*\"service_role\"").containsMatchIn(role)) {
-        "$name is a Supabase service_role key; the app takes the anon key"
-    }
-    if (name == "SUPABASE_URL") require(value.isEmpty() || value.startsWith("https://")) { "SUPABASE_URL must be https" }
-}
+// Everything below ends up readable in the APK: ClientKeys (buildSrc, with its own tests)
+// stops the build if a server credential is put where a client key goes.
+fun clientSafe(name: String): String = ClientKeys.check(name, secret(name))
 
 android {
     namespace = "com.kovamaps.android"
@@ -157,6 +146,7 @@ dependencies {
     testImplementation(libs.androidx.car.app.testing)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
+    testImplementation(libs.ktor.client.mock)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

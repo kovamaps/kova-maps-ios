@@ -2,7 +2,6 @@ package com.kovamaps.android
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,12 +12,10 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.ui.map.MapScreen
 import com.kovamaps.android.ui.map.MapViewModel
 import com.kovamaps.android.ui.remote.RemoteControlsHost
 import com.kovamaps.android.ui.theme.KovaTheme
-import com.kovamaps.android.data.sync.AuthCallback
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -35,7 +32,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val graph = (application as KovaApp).graph
         intentCaller = launchCaller()
-        handleIntent(intent)
+        // A recreated activity (rotation, process restore) gets its old intent again: handled once.
+        if (savedInstanceState == null) handleIntent(intent)
         setContent {
             KovaTheme {
                 val navigation by viewModel.navigation.collectAsStateWithLifecycle()
@@ -111,65 +109,32 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * `geo:lat,lng?q=...`, `google.navigation:q=...`, shared text and the app's own shortcuts.
-     * This is how "navigate to the Met with Kova" from Gemini or Assistant lands in the app.
+     * `geo:lat,lng?q=...`, `google.navigation:q=...`, shared text and the app's own shortcuts
+     * ([IncomingIntent.route]). This is how "navigate to the Met with Kova" from Gemini or
+     * Assistant lands in the app; nothing from another app starts a drive or a billed lookup
+     * without the person's tap.
      */
     private fun handleIntent(intent: Intent?) {
         intent ?: return
-        val data = intent.data
-        when {
-            com.kovamaps.android.widget.WidgetDirectionsActivity.isForwarded(intent) -> {
-                val id = data?.getQueryParameter("id")
-                if (id != null) viewModel.openWidgetDirections(id, data.getQueryParameter("owner"))
-            }
-            // A sign-in coming back from the browser: exactly one of the two callback addresses.
-            data != null && AuthCallback.parse(data.toString()) != null -> {
-                val link = data.toString()
+        when (val route = IncomingIntent.route(intent)) {
+            is IncomingIntent.WidgetDirections -> viewModel.openWidgetDirections(route.id, route.owner)
+            is IncomingIntent.SignInCallback -> {
                 val sync = (application as KovaApp).graph.sync
-                lifecycleScope.launch { sync.completeSignIn(link) }
+                lifecycleScope.launch { sync.completeSignIn(route.link) }
             }
-            intent.action == Intent.ACTION_SEND && intent.type == "text/plain" -> {
-                intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { text ->
-                    val parsed = Uri.parse(text.trim())
-                    if (parsed.scheme == "geo" || parsed.scheme == "google.navigation") handleUri(parsed)
-                    else viewModel.handleExternal(text.lineSequence().firstOrNull()?.take(200), null, navigate = false)
-                }
-            }
-            data != null -> handleUri(data)
+            is IncomingIntent.Panel -> viewModel.requestedPanel.value = route.name
+            is IncomingIntent.External -> viewModel.handleExternal(
+                route.query,
+                route.coordinate,
+                navigate = route.navigate,
+                requestedBy = callerLabel(),
+                previewDirections = route.previewDirections,
+            )
+            null -> Unit
         }
         // Consumed: a rotation must not replay the deep link.
         intent.data = null
         intent.action = Intent.ACTION_MAIN
-    }
-
-    private fun handleUri(uri: Uri) {
-        when (uri.scheme) {
-            "kova" -> when (uri.host) {
-                "directions", "place" -> {
-                    val coordinate = parseLatLng("${uri.getQueryParameter("lat")},${uri.getQueryParameter("lng")}") ?: return
-                    viewModel.handleExternal(
-                        uri.getQueryParameter("name"),
-                        coordinate,
-                        navigate = false,
-                        requestedBy = callerLabel(),
-                        previewDirections = uri.host == "directions",
-                    )
-                }
-                else -> viewModel.requestedPanel.value = uri.host
-            }
-            "geo" -> {
-                val parsed = parseGeo(uri)
-                viewModel.handleExternal(parsed.first, parsed.second, navigate = false)
-            }
-            "google.navigation" -> {
-                val raw = uri.schemeSpecificPart.removePrefix("//")
-                val params = raw.split('&').mapNotNull { it.split('=', limit = 2).takeIf { p -> p.size == 2 }?.let { p -> p[0] to Uri.decode(p[1]) } }.toMap()
-                val q = params["q"]
-                val coordinate = q?.let { parseLatLng(it) }
-                // Another app asked for a drive; the map asks the person before starting it.
-                viewModel.handleExternal(if (coordinate == null) q else null, coordinate, navigate = true, requestedBy = callerLabel())
-            }
-        }
     }
 
     /**
@@ -184,31 +149,4 @@ class MainActivity : ComponentActivity() {
         val info = packageManager.getApplicationInfo(pkg, 0)
         packageManager.getApplicationLabel(info).toString().takeIf { it.isNotBlank() } ?: pkg
     }.getOrNull()
-
-    companion object {
-        /** `geo:40.7,-74?q=pizza` / `geo:0,0?q=40.7,-74(Label)` / `geo:0,0?q=Empire+State` */
-        fun parseGeo(uri: Uri): Pair<String?, LatLng?> {
-            val ssp = uri.schemeSpecificPart.removePrefix("//")
-            val (coordsPart, queryPart) = ssp.split('?', limit = 2).let { it[0] to it.getOrNull(1) }
-            val q = queryPart?.split('&')?.firstOrNull { it.startsWith("q=") }?.removePrefix("q=")?.let { Uri.decode(it) }
-            var coordinate = parseLatLng(coordsPart.substringBefore(';'))
-            if (coordinate != null && coordinate.latitude == 0.0 && coordinate.longitude == 0.0) coordinate = null
-            var query = q
-            if (q != null) {
-                val label = Regex("""\((.*)\)""").find(q)?.groupValues?.get(1)
-                val qCoordinate = parseLatLng(q.substringBefore('('))
-                if (qCoordinate != null) { coordinate = qCoordinate; query = label }
-            }
-            return query?.takeIf { it.isNotBlank() } to coordinate
-        }
-
-        fun parseLatLng(text: String): LatLng? {
-            val parts = text.trim().split(',')
-            if (parts.size < 2) return null
-            val lat = parts[0].trim().toDoubleOrNull() ?: return null
-            val lng = parts[1].trim().substringBefore('(').trim().toDoubleOrNull() ?: return null
-            if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
-            return LatLng(lat, lng)
-        }
-    }
 }

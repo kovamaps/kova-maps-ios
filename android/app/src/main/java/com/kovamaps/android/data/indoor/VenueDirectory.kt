@@ -77,7 +77,7 @@ class VenueDirectory(
             throw e
         } catch (e: Exception) {
             lastFailure = now()
-            Log.w(TAG, "Venue list fetch failed: ${e.message}")
+            Log.w(TAG, "Venue list fetch failed: ${com.kovamaps.android.data.net.SafeErrors.scrub(e.message.orEmpty())}")
         }
     }
 

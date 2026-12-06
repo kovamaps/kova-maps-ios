@@ -101,7 +101,7 @@ class OkHttpIndoorNetwork(client: OkHttpClient) : IndoorCellNetwork {
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    Log.w(TAG, "Indoor fetch failed: ${e.message}")
+                    Log.w(TAG, "Indoor fetch failed: ${com.kovamaps.android.data.net.SafeErrors.scrub(e.message.orEmpty())}")
                     if (continuation.isActive) continuation.resume(null)
                 }
 

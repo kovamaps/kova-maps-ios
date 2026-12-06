@@ -9,7 +9,13 @@ sdk.dir=/Users/you/Library/Android/sdk
 # which holds the server key: no Places, Routes or Gemini key belongs here.
 MAPS_API_KEY=
 
-# Same Supabase project as the iOS and web apps. Bare host or full URL both work. Also powers
+# Same Supabase project as the iOS and web apps. A bare host (made https://) or a full https://
+# URL; http:// stops the build, as does a secret or service_role key in SUPABASE_ANON_KEY. Also powers
 # places, routes and the assistant (through the project's `google` edge function).
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
+
+# Mapbox web services only (lane data and matched speed limits); the map itself is Google's.
+# A public token (pk.), never a secret (sk.) one: the build stops on sk. Give it only the
+# public scopes these calls need and rotate it as docs/security-hardening.md describes.
+MAPBOX_ACCESS_TOKEN=

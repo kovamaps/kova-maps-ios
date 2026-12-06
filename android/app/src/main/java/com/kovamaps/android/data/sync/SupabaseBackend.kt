@@ -39,7 +39,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-class SyncNotConfigured : Exception("Accounts are off: SUPABASE_URL / SUPABASE_ANON_KEY are not set.")
+class SyncNotConfigured : Exception("Accounts are off: SUPABASE_URL / SUPABASE_ANON_KEY are not set."), com.kovamaps.android.data.net.ShownToPerson
 
 data class Account(val id: String, val email: String?, val displayName: String?, val provider: String?)
 
@@ -74,6 +74,8 @@ open class SupabaseBackend(
     /** Which way back from the browser this install can use right now. */
     private val redirectUrl: () -> String = { AuthCallback.CUSTOM_SCHEME_URL },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    /** Tests only: answers the SDK's requests instead of the network. */
+    httpEngine: io.ktor.client.engine.HttpClientEngine? = null,
 ) {
     /** Where the session is kept; read and cleared by this class itself, not only through the SDK. */
     private val sessions: io.github.jan.supabase.auth.SessionManager =
@@ -83,6 +85,7 @@ open class SupabaseBackend(
     val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url -> runCatching {
         createSupabaseClient(url, config.supabaseAnonKey) {
             if (!com.kovamaps.android.BuildConfig.DEBUG) defaultLogLevel = io.github.jan.supabase.logging.LogLevel.NONE
+            httpEngine?.let { this.httpEngine = it }
             defaultSerializer = io.github.jan.supabase.serializer.KotlinXSerializer(Json {
                 ignoreUnknownKeys = true
                 explicitNulls = false
@@ -215,7 +218,7 @@ open class SupabaseBackend(
     }
 
     /** The session could not be removed from this phone's storage. */
-    class CredentialsKept : java.io.IOException("The session could not be removed from this phone. Try again.")
+    class CredentialsKept : java.io.IOException("The session could not be removed from this phone. Try again."), com.kovamaps.android.data.net.ShownToPerson
 
     /** The signed-in user's bearer token for plain REST calls, or null when signed out. */
     open fun accessToken(): String? = client?.auth?.currentAccessTokenOrNull()
@@ -352,10 +355,10 @@ open class SupabaseBackend(
         }
     }
 
-    class DeletionRefused(code: Int) : IllegalStateException("The server refused the account deletion ($code).")
+    class DeletionRefused(code: Int) : IllegalStateException("The server refused the account deletion ($code)."), com.kovamaps.android.data.net.ShownToPerson
 
     /** The session is no longer the one a confirmation was given for. */
-    class StaleSession : IllegalStateException("You're signed in to a different session now. Nothing was deleted.")
+    class StaleSession : IllegalStateException("You're signed in to a different session now. Nothing was deleted."), com.kovamaps.android.data.net.ShownToPerson
 
     /** `POST /rest/v1/rpc/delete_my_account` with exactly [bearer]; throws unless the server says it did it. */
     private suspend fun callDeleteMyAccount(base: String, bearer: String) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

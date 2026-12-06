@@ -107,7 +107,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                     signingOut = true
                     scope.launch {
                         val result = try { sync.signOut(target) } catch (e: Exception) {
-                            deleteError = e.message
+                            deleteError = com.kovamaps.android.data.net.SafeErrors.text(e, "Couldn't sign out. Try again.")
                             return@launch
                         } finally { signingOut = false }
                         when (result) {
@@ -189,7 +189,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                     signingOut = true
                     scope.launch {
                         val result = try { sync.signOut(asked.target, discardUnsynced = true) } catch (e: Exception) {
-                            deleteError = e.message
+                            deleteError = com.kovamaps.android.data.net.SafeErrors.text(e, "Couldn't sign out. Try again.")
                             return@launch
                         } finally { signingOut = false }
                         when (result) {
@@ -216,7 +216,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                     scope.launch {
                         runCatching { sync.deleteAccount(target) }
                             .onSuccess { onDone() }
-                            .onFailure { deleteError = "Couldn't delete the account: ${it.message ?: "try again"}" }
+                            .onFailure { deleteError = "Couldn't delete the account: ${com.kovamaps.android.data.net.SafeErrors.text(it, "try again")}" }
                     }
                 }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
             },

@@ -223,6 +223,21 @@ class RemoteGateTests {
         sync.status.first { it !is SyncCoordinator.Status.Syncing }
     }
 
+    @Test fun aServerRefusalNeverPutsTheAccessTokenInTheStatus() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        // supabase-kt puts the request's URL and headers in its message.
+        val leak = "URL: https://p.supabase.co/rest/v1/x\nHeaders: [Authorization=[Bearer eyJhbGciOi.eyJzdWIi.c2ln], apikey=[sb_publishable_k]]"
+        backend.pullError = io.github.jan.supabase.exceptions.RestException("invalid_jwt", leak, 500, leak)
+        sync.requestSync()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertFalse(shown, shown.contains("Bearer") || shown.contains("eyJ") || shown.contains("sb_publishable"))
+        assertEquals("Kova's server is having trouble. Try again shortly.", shown)
+    }
+
     @Test fun aFullPassPullsAndPushes() = runTest {
         val backend = FakeBackend()
         passWith(backend) { }

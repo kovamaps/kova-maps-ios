@@ -984,8 +984,30 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 _sheet.value = Sheet.Directions(action.destination, action.mode, action.routes, action.routes.firstOrNull()?.id, loading = false)
                 action.routes.firstOrNull()?.let { r -> _camera.tryEmit(CameraRequest.Fit(r.coordinates + listOfNotNull(userLatLng), 160)) }
             }
-            is KovaAssistant.Action.StartNavigation -> begin(action.destination, action.mode, action.route, 0)
+            // The model read third-party text on the way here: the person decides, not it.
+            is KovaAssistant.Action.StartNavigation, is KovaAssistant.Action.ConfirmFavorite -> _assistantProposal.value = action
         }
+    }
+
+    /** A drive or favorite Ask Kova proposed, waiting for the person's tap. */
+    private val _assistantProposal = MutableStateFlow<KovaAssistant.Action?>(null)
+    val assistantProposal: StateFlow<KovaAssistant.Action?> = _assistantProposal
+
+    fun confirmAssistantProposal(proposal: KovaAssistant.Action) {
+        if (_assistantProposal.value !== proposal) return
+        _assistantProposal.value = null
+        // Signed out, someone else, or the conversation cleared since: nothing happens.
+        if (!assistant.isCurrent(proposal.conversation)) return
+        when (proposal) {
+            is KovaAssistant.Action.StartNavigation -> if (_navigation.value == null) begin(proposal.destination, proposal.mode, proposal.route, 0)
+            is KovaAssistant.Action.ConfirmFavorite ->
+                _toast.tryEmit(if (assistant.saveConfirmed(proposal)) "Added ${proposal.title} to favorites" else "Couldn't add ${proposal.title}")
+            else -> Unit
+        }
+    }
+
+    fun declineAssistantProposal(proposal: KovaAssistant.Action) {
+        if (_assistantProposal.value === proposal) _assistantProposal.value = null
     }
 
     /** An incoming destination, displayed before any location-bearing lookup or route request. */
@@ -995,6 +1017,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val requestedBy: String?,
         val startDrive: Boolean,
         val id: Long,
+        /** Only a name to look up (shared text, `geo:` with a query): searched after a tap. */
+        val lookupOnly: Boolean = false,
     )
 
     private val _externalNavigation = MutableStateFlow<ExternalNavigation?>(null)
@@ -1031,7 +1055,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** Opens a place shared by another app without using the user's location as search bias. */
     fun showExternalPlace(id: Long) {
         val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
-        handleExternal(request.name, request.coordinate, navigate = false)
+        _externalNavigation.value = null
+        handleExternal(request.name, request.coordinate, navigate = false, confirmed = true)
     }
 
     fun handleExternal(
@@ -1040,6 +1065,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         navigate: Boolean,
         requestedBy: String? = null,
         previewDirections: Boolean = false,
+        confirmed: Boolean = false,
     ) {
         val generation = ++externalRequests
         externalJob?.cancel()
@@ -1049,6 +1075,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             ?: return
         if (navigate || previewDirections) {
             _externalNavigation.value = ExternalNavigation(name, coordinate, requestedBy, startDrive = navigate, id = generation)
+            return
+        }
+        // Text from another app is a billed place search: shown first, looked up only on a tap.
+        if (coordinate == null && !confirmed) {
+            _externalNavigation.value = ExternalNavigation(name, null, requestedBy, startDrive = false, id = generation, lookupOnly = true)
             return
         }
         externalJob = viewModelScope.launch {
@@ -1076,9 +1107,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             e is com.kovamaps.android.data.net.GoogleNotConfigured -> "Add SUPABASE_URL and SUPABASE_ANON_KEY to android/local.properties to enable Google data"
         // The proxy's reason, already in words to show (a daily limit, sign in for more, busy).
         e is com.kovamaps.android.data.net.GoogleProxyException -> e.message
-        e is com.kovamaps.android.data.net.HttpException -> "Request failed (${e.code})"
-        e is java.io.IOException -> "You're offline"
-        else -> e.message ?: "Something went wrong"
+        else -> com.kovamaps.android.data.net.SafeErrors.text(e, "Something went wrong")
     }
 
     override fun onCleared() {

@@ -12,7 +12,7 @@ import kotlinx.serialization.json.putJsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class PlacesNotConfigured : Exception("Google Places is not configured (SUPABASE_URL / SUPABASE_ANON_KEY).")
+class PlacesNotConfigured : Exception("Google Places is not configured (SUPABASE_URL / SUPABASE_ANON_KEY)."), com.kovamaps.android.data.net.ShownToPerson
 
 /**
  * Google Places API (New), through Kova's Google proxy ([GoogleProxy]; no key in the app).
@@ -144,6 +144,12 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
             purgeOnce(dir)
             runCatching { dir.mkdirs(); java.io.File(dir, matchKey(place.name, c)).writeText(place.id) }
         }
+    }
+
+    /** Removes the on-disk place index (an account leaving the phone takes its traces with it). */
+    suspend fun forgetDisk() {
+        val dir = cacheDir ?: return
+        withContext(Dispatchers.IO) { runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } } }
     }
 
     /** `match-<sha-256 of the name and a ~200 m grid cell>`: neither the name nor the pin is on disk. */
