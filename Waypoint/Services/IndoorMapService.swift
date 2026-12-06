@@ -344,8 +344,9 @@ actor IndoorMapService {
     @discardableResult
     private static func save(_ data: Data, for cell: Cell, answersLandside: Bool) -> URL? {
         guard let url = cacheURL(for: cell, answersLandside: answersLandside) else { return nil }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        return (try? data.write(to: url, options: .atomic)) != nil ? url : nil
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtection.level])
+        return (try? FileProtection.write(data, to: url)) != nil ? url : nil
     }
 
     private static let endpoints = [

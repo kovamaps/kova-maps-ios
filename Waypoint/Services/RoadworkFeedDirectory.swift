@@ -70,7 +70,7 @@ final class RoadworkFeedDirectory {
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
             let rows = try JSONDecoder().decode([Feed].self, from: data)
             merge(rows)
-            if let url = Self.storeURL { try? data.write(to: url, options: .atomic) }
+            if let url = Self.storeURL { try? FileProtection.write(data, to: url) }
             Logger.roadwork.info("Feed directory: \(self.feeds.count) feeds")
         } catch { Logger.roadwork.error("Feed directory failed: \(error.localizedDescription)") }
     }

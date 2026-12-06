@@ -53,7 +53,8 @@ actor PhotoCache {
             .urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         let dir = base.appendingPathComponent("waypoint-photos", isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                     attributes: [.protectionKey: FileProtection.level])
         }
         return dir
     }
@@ -107,7 +108,7 @@ actor PhotoCache {
         guard generation == started else { return ready }
         memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
         guard let directory else { return ready }
-        try? data.write(to: directory.appendingPathComponent(key), options: .atomic)
+        try? FileProtection.write(data, to: directory.appendingPathComponent(key))
         return ready
     }
 }

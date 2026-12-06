@@ -172,7 +172,7 @@ actor DiskCache<Value: Codable> {
         }
         guard let data = try? JSONEncoder().encode(memory) else { return }
         do {
-            try data.write(to: fileURL, options: .atomic)
+            try FileProtection.write(data, to: fileURL)
         } catch {
             Logger.places.error("Cache write failed for \(self.name): \(error.localizedDescription)")
         }
