@@ -7,6 +7,14 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security
+- No Google REST or Gemini key ships in the app any more. Places, Routes and Ask Kova go through Kova's Supabase `google` function, which holds the key and keeps per-person, per-install and per-network daily budgets; when one is spent the app says so (and suggests signing in when that would lift it). The only Google key left is the Maps SDK key for the map itself, restricted to this app.
+- Sign-in uses PKCE and returns to a verified App Link (`https://app.kovamaps.com/auth/android`) once Android has verified it, the custom scheme until then; only those two exact addresses are accepted. The session, the PKCE verifier, Tower state and the install id are stored encrypted with a key kept in the Android Keystore, and are left out of backups along with favorites, recents and trips.
+- Favorites and recents belong to the account they were saved under. Signing in no longer mixes in what was saved while signed out; the Account sheet offers to add those places to the account. Signing out or deleting the account removes that account's places from the phone.
+- Traffic reports are read without anyone's account id; the app knows its own reports from the ids it filed.
+- A drive asked for by another app (`google.navigation:` from Assistant, Gemini or elsewhere) waits for "Start" instead of starting by itself.
+- Release builds drop verbose, debug and info logging. Tower links must be `https` on kovamaps.com or play.google.com. Deleting an account uses the `delete_my_account` database function (the old Edge Function did not exist).
+
 ### Added
 - Indoor maps: floor plans now come from Kova's own CDN (`tiles.kovamaps.com/indoor/v1/`, every built cell, about 1,250), the same place iOS reads, so venues not carried in the app open without waiting on OpenStreetMap's public servers. The older copy on kovamaps.com is asked next, then Overpass. Plans saved by an earlier build are refreshed the next time the map is over them, and are still drawn until then, including with no signal.
 - Cameras on a driving trip: speed, red-light and average-speed cameras from OpenStreetMap near the drive, with a warning under the turn banner ("Fixed Radar ahead · 500 ft"), spoken once per camera, and red once the car is inside the camera's zone. A new "Camera alerts" setting turns them off.
