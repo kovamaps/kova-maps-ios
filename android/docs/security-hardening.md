@@ -24,6 +24,8 @@ branch does not (and must not) make itself.
    reading it, withhold it from readers, e.g.
    `revoke select on public.traffic_reports from authenticated; grant select (id, kind, latitude, longitude, created_at) on public.traffic_reports to authenticated;`
    (insert/delete policies keep working; `insert ... returning id` needs only `id`).
-   kova-web's `sec/hardening` has a matching change (1147bbc); apply whichever lands first.
+   Masking it instead (a zero UUID for other people's rows, as kova-web's 1147bbc tolerates) also
+   works: Android does not select the column at all. Its own reports are recognised from the ids
+   it filed, so a report filed from another device shows "flag" rather than "remove" on Android.
 6. Confirm `public.delete_my_account()` exists in production (iOS `supabase/schema.sql`); Android
    account deletion now calls it directly.
