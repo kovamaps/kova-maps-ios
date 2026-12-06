@@ -3,9 +3,11 @@ import Foundation
 import OSLog
 
 enum BicycleRoutingError: Error {
-    /// The Routes API key is present but the API isn't enabled on the Cloud project. Worth its
-    /// own case because the fix is a console setting, not a retry.
+    /// The proxy reached Google but the Routes API isn't enabled on the server key's Cloud
+    /// project. Worth its own case because the fix is a console setting, not a retry.
     case apiNotEnabled
+    /// More stops than Google's Routes takes in one request (`GoogleProxy.maxIntermediates`).
+    case tooManyStops(max: Int)
 }
 
 /// Bicycle routing via Google's Routes API.
@@ -19,15 +21,20 @@ enum BicycleRoutingError: Error {
 /// hill/stair avoidance, or a "mostly flat" verdict — the Routes API doesn't expose elevation on
 /// this endpoint, so the UI says nothing about terrain rather than guessing at it.
 struct GoogleBicycleService {
-    private let apiKey: String
+    /// Through Kova's proxy, which holds the key and the field mask (see `GoogleProxy`).
+    private let proxy: GoogleProxy?
     private let session: URLSession
+    /// False only for tests that answer from a stubbed `URLProtocol` fixture: those never
+    /// reach Google, and the test host's network guard fails any that tries.
+    private let gated: Bool
 
-    init(apiKey: String? = nil, session: URLSession = .shared) {
-        self.apiKey = apiKey ?? Bundle.main.object(forInfoDictionaryKey: "GOOGLE_PLACES_API_KEY") as? String ?? ""
+    init(proxy: GoogleProxy? = GoogleProxy.shared, session: URLSession = .shared, gated: Bool = true) {
+        self.proxy = proxy
         self.session = session
+        self.gated = gated
     }
 
-    private var isConfigured: Bool { !apiKey.isEmpty }
+    private var isConfigured: Bool { proxy != nil }
 
     /// Bike routes don't depend on live traffic, so unlike transit these cache for a while — the
     /// roads and bike lanes between two points don't change over a coffee.
@@ -39,55 +46,29 @@ struct GoogleBicycleService {
         stops: [CLLocationCoordinate2D] = []
     ) async throws -> [RouteOption] {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
+        // Never drop stops silently: the route would skip places the person chose.
+        guard stops.count <= GoogleProxy.maxIntermediates else {
+            throw BicycleRoutingError.tooManyStops(max: GoogleProxy.maxIntermediates)
+        }
 
         let key = Self.cacheKey(origin: origin, destination: destination, stops: stops)
         if let cached = await Self.cache.value(forKey: key) {
             return cached.routes.map(\.routeOption)
         }
 
-        var request = URLRequest(url: URL(string: "https://routes.googleapis.com/directions/v2:computeRoutes")!)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(
-            [
-                "routes.duration", "routes.distanceMeters", "routes.description",
-                "routes.polyline.encodedPolyline",
-                "routes.legs.steps.navigationInstruction",
-                "routes.legs.steps.distanceMeters",
-                "routes.legs.steps.polyline.encodedPolyline",
-                // Google marks the legs of a bike route you're expected to walk; that's where
-                // "May require walking" comes from rather than a guess about the route's shape.
-                "routes.legs.steps.travelMode",
-            ].joined(separator: ","),
-            forHTTPHeaderField: "X-Goog-FieldMask"
-        )
-        request.timeoutInterval = 12
-
-        var body: [String: Any] = [
-            "origin": ["location": ["latLng": ["latitude": origin.latitude, "longitude": origin.longitude]]],
-            "destination": ["location": ["latLng": ["latitude": destination.latitude, "longitude": destination.longitude]]],
-            "travelMode": "BICYCLE",
-            "polylineQuality": "HIGH_QUALITY",
-            // Google returns exactly one shape for a route with required waypoints, so asking for
-            // alternates alongside stops just wastes the request.
-            "computeAlternativeRoutes": stops.isEmpty,
-        ]
-        if !stops.isEmpty {
-            body["intermediates"] = stops.map {
-                ["location": ["latLng": ["latitude": $0.latitude, "longitude": $0.longitude]]]
-            }
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await session.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
-        if status == 403 { throw BicycleRoutingError.apiNotEnabled }
-        guard (200..<300).contains(status) else {
-            let detail = String(data: data, encoding: .utf8)?.prefix(300) ?? ""
-            Logger.navigation.error("Bicycle routing failed (\(status)): \(detail)")
-            throw GooglePlacesError.requestFailed(status)
+        guard let proxy else { throw GooglePlacesError.missingAPIKey }
+        let data: Data
+        do {
+            // Google returns exactly one shape for a route with required waypoints, so asking
+            // for alternates alongside stops just wastes the request.
+            data = try await proxy.send(
+                .routes(.init(mode: .bicycle, origin: origin, destination: destination, stops: stops,
+                              fieldMask: Self.fieldMask, alternatives: stops.isEmpty, highQualityPolyline: true)),
+                kind: .bicycleRoute, gated: gated, session: session
+            )
+        } catch GooglePlacesError.requestFailed(403) {
+            // Google's own 403, passed on: the Routes API isn't enabled for the server's key.
+            throw BicycleRoutingError.apiNotEnabled
         }
 
         let decoded = try JSONDecoder().decode(RoutesResponse.self, from: data)
@@ -97,6 +78,17 @@ struct GoogleBicycleService {
         await Self.cache.store(CachedRoutes(routes: parsed), forKey: key)
         return parsed.map(\.routeOption)
     }
+
+    static let fieldMask = [
+        "routes.duration", "routes.distanceMeters", "routes.description",
+        "routes.polyline.encodedPolyline",
+        "routes.legs.steps.navigationInstruction",
+        "routes.legs.steps.distanceMeters",
+        "routes.legs.steps.polyline.encodedPolyline",
+        // Google marks the legs of a bike route you're expected to walk; that's where
+        // "May require walking" comes from rather than a guess about the route's shape.
+        "routes.legs.steps.travelMode",
+    ].joined(separator: ",")
 
     /// Rounded to ~100m so nudging the map by a few metres doesn't re-bill for the same trip.
     private static func cacheKey(

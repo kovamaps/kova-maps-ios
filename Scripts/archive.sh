@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ ! -f Secrets.xcconfig ]; then
-  echo "error: Secrets.xcconfig is missing — the Release build will ship with no Google API key." >&2
+  echo "error: Secrets.xcconfig is missing — the Release build will ship with no Supabase project (no sync, no Google place data)." >&2
   exit 1
 fi
 

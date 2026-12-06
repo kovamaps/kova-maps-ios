@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// Drop-in replacement for `AsyncImage` when loading a Google Places photo URL. Those URLs are
-/// on the same iOS-bundle-restricted API key as every other Google call here, and `AsyncImage`
-/// has no way to attach the `X-Goog-Api-Key` and `X-Ios-Bundle-Identifier` headers they need —
-/// so this fetches the image data manually with both set, then renders it as `AsyncImage` would.
+/// on Kova's proxy (`GoogleProxy`), which needs the contract's headers that `AsyncImage` can't
+/// attach, so this fetches the image data through the proxy, then renders it as `AsyncImage`
+/// would. A URL that isn't the proxy's (an older build's cached Google URL) is never fetched.
 enum GooglePhotoImagePhase {
     case empty
     case success(Image)
@@ -41,9 +41,9 @@ struct GooglePhotoImage<Content: View>: View {
                 }
                 fadesIn = true
                 phase = .empty
-                var request = URLRequest(url: url)
-                GoogleAPIRequest.authorize(&request)
-                guard let (data, _) = try? await URLSession.shared.data(for: request),
+                guard let proxy = GoogleProxy.shared, proxy.owns(url),
+                      (try? GoogleCallGate.spend(.photo, signedIn: await proxy.accessToken() != nil)) != nil,
+                      let data = try? await proxy.fetch(url),
                       let uiImage = UIImage(data: data) else {
                     phase = .failure
                     return

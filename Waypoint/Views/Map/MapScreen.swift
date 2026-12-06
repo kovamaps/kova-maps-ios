@@ -560,6 +560,16 @@ struct MapScreen: View {
             guard newValue != nil else { return }
             Task { await handlePendingIntent() }
         }
+        // Signing out (or into another account) ends the trip in progress: its destination is
+        // the outgoing account's, and the next location update would otherwise put it back in
+        // the widget the sign-out just cleared.
+        .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+            guard navigationViewModel.isActive else { return }
+            navigationViewModel.end()
+            speedLimitService.reset()
+            laneGuidance.reset()
+            ActiveTripStore.shared.clear()
+        }
         .task {
             // Apple Maps opens centred on you with the arrow already filled — it's following
             // before you touch anything. Ours centred on you but reported "not tracking", so the

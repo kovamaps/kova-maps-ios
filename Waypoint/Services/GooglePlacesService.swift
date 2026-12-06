@@ -5,6 +5,9 @@ enum GooglePlacesError: Error {
     case missingAPIKey
     case noMatch
     case requestFailed(Int)
+    /// Kova's proxy (or `GoogleCallGate`) said no: over a budget, a pause after a refusal, or a
+    /// test run. Callers treat it like Google being unreachable.
+    case disabled
 }
 
 /// The one remaining Google dependency in the app, deliberately scoped as narrowly as possible.
@@ -20,7 +23,8 @@ enum GooglePlacesError: Error {
 struct GooglePlacesService {
     /// Requested in one shot because Google bills the Details call by field tier, not per field:
     /// splitting these across two calls would cost more, not less.
-    private static let detailFields = [
+    /// Every field is on the proxy's Details allowlist (kova-web `docs/google-proxy.md`).
+    static let detailFields = [
         "id", "displayName", "primaryTypeDisplayName", "formattedAddress",
         "internationalPhoneNumber", "websiteUri", "rating", "userRatingCount",
         "businessStatus", "currentOpeningHours", "photos", "reviews", "editorialSummary",
@@ -28,15 +32,33 @@ struct GooglePlacesService {
         "restroom", "outdoorSeating", "servesVegetarianFood", "takeout", "delivery", "dineIn",
     ].joined(separator: ",")
 
-    private let apiKey: String
-    private let session: URLSession
+    /// Nearby Search on the proxy's Pro-tier allowlist. Rating, rating count, price level and
+    /// opening hours are Enterprise fields the proxy doesn't take on this route; the card fetches
+    /// them in its one Details call when a place is opened. Google's POPULARITY ranking still
+    /// orders the results.
+    static let nearbyFields = [
+        "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
+        "places.photos", "places.formattedAddress", "places.location",
+    ].joined(separator: ",")
 
-    init(apiKey: String? = nil, session: URLSession = .shared) {
-        self.apiKey = apiKey ?? Bundle.main.object(forInfoDictionaryKey: "GOOGLE_PLACES_API_KEY") as? String ?? ""
+    /// Kova's proxy: the app holds no Google key (see `GoogleProxy`).
+    private let proxy: GoogleProxy?
+    private let session: URLSession
+    /// False only for tests that answer from a stubbed `URLProtocol` fixture.
+    private let gated: Bool
+
+    init(proxy: GoogleProxy? = GoogleProxy.shared, session: URLSession = .shared, gated: Bool = true) {
+        self.proxy = proxy
         self.session = session
+        self.gated = gated
     }
 
-    var isConfigured: Bool { !apiKey.isEmpty }
+    var isConfigured: Bool { proxy != nil }
+
+    private func send(_ route: GoogleProxy.Route, _ kind: GoogleCallGate.Kind) async throws -> Data {
+        guard let proxy else { throw GooglePlacesError.missingAPIKey }
+        return try await proxy.send(route, kind: kind, gated: gated, session: session)
+    }
 
     /// Resolves a MapKit search result to Google's richer record: a cheap id-only Text Search to
     /// match the place, then one Details call for the content MapKit can't provide.
@@ -46,26 +68,9 @@ struct GooglePlacesService {
         let key = DetailsCache.lookupKey(name: name, coordinate: coordinate)
         if let cached = await DetailsCache.place(forKey: key) { return cached }
 
-        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
         // id only: this call exists purely to turn a name+coordinate into a place ID, so asking
         // for any other field here would be billed for nothing.
-        request.setValue("places.id", forHTTPHeaderField: "X-Goog-FieldMask")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "textQuery": name,
-            "locationBias": [
-                "circle": [
-                    "center": ["latitude": coordinate.latitude, "longitude": coordinate.longitude],
-                    "radius": 200,
-                ]
-            ],
-        ])
-
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response)
+        let data = try await send(.textSearch(query: name, bias: coordinate, radius: 200, fieldMask: "places.id"), .textSearch)
         guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
             throw GooglePlacesError.noMatch
         }
@@ -116,13 +121,8 @@ struct GooglePlacesService {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
         if let cached = await DetailsCache.place(forID: placeID) { return cached }
 
-        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places/\(placeID)")!)
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue(Self.detailFields, forHTTPHeaderField: "X-Goog-FieldMask")
-
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response)
+        guard GoogleProxy.isPlaceID(placeID) else { throw URLError(.badURL) }
+        let data = try await send(.placeDetails(id: placeID, fieldMask: Self.detailFields), .details)
         // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the API
         // response decodes straight into the model the place card is built against.
         let place = try JSONDecoder().decode(DetailedPlace.self, from: data)
@@ -161,56 +161,29 @@ struct GooglePlacesService {
         )
         if let cached = await NearbyCache.places(forKey: key, longLived: longLived) { return cached }
 
-        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchNearby")!)
-        request.httpMethod = "POST"
-        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
-        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue(
-            [
-                "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
-                "places.rating", "places.userRatingCount", "places.photos",
-                "places.formattedAddress", "places.location", "places.priceLevel",
-                "places.currentOpeningHours.openNow", "places.currentOpeningHours.periods",
-            ].joined(separator: ","),
-            forHTTPHeaderField: "X-Goog-FieldMask"
-        )
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            (primaryTypesOnly ? "includedPrimaryTypes" : "includedTypes"): includedTypes,
-            "maxResultCount": maxResults,
-            "rankPreference": "POPULARITY",
-            "locationRestriction": [
-                "circle": [
-                    "center": ["latitude": coordinate.latitude, "longitude": coordinate.longitude],
-                    "radius": radius,
-                ]
-            ],
-        ])
-
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response)
+        let data = try await send(.nearby(types: includedTypes, center: coordinate, radius: radius,
+                                          maxResults: maxResults, primaryTypesOnly: primaryTypesOnly,
+                                          fieldMask: Self.nearbyFields), .nearby)
         let places = try JSONDecoder().decode(NearbyResponse.self, from: data).places ?? []
         await NearbyCache.store(places, forKey: key, longLived: longLived)
         return places
     }
 
-    /// Deliberately unauthenticated: this returns the photo's address, not a request for it.
-    /// The key and bundle-ID headers go on at fetch time in `GooglePhotoImage`, because a URL
+    /// Deliberately unauthenticated: this returns the photo's address on Kova's proxy, not a
+    /// request for it. The headers go on at fetch time in `GooglePhotoImage`, because a URL
     /// built here gets passed through view models, cached by absolute string, and generally
     /// handled like a plain identifier — none of which a credential should be along for.
     func photoURL(photoName: String, maxWidthPx: Int = 800) -> URL? {
-        guard isConfigured else { return nil }
-        var components = URLComponents(string: "https://places.googleapis.com/v1/\(photoName)/media")
-        components?.queryItems = [URLQueryItem(name: "maxWidthPx", value: String(maxWidthPx))]
-        return components?.url
+        proxy?.photoURL(photoName: photoName, maxWidth: Self.photoWidth(for: maxWidthPx))
     }
 
-    private static func validate(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse else { return }
-        guard (200..<300).contains(http.statusCode) else {
-            throw GooglePlacesError.requestFailed(http.statusCode)
-        }
+    /// The width actually asked for: the proxy takes 400, 800 or 1600 only, and three sizes also
+    /// keep one photo from being billed (and cached) once per view size.
+    static func photoWidth(for wanted: Int) -> Int {
+        photoWidths.first { wanted <= $0 } ?? photoWidths[photoWidths.count - 1]
     }
+
+    static let photoWidths = [400, 800, 1600]
 
     private struct TextSearchResponse: Decodable {
         struct Place: Decodable { let id: String }

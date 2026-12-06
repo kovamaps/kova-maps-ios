@@ -16,19 +16,20 @@ brew install xcodegen
 
 cd "$CI_PRIMARY_REPOSITORY_PATH"
 
-# Recreate the gitignored secrets file from the environment variable configured in the Xcode Cloud
-# workflow. Mark GOOGLE_PLACES_API_KEY as *secret* there so it isn't printed in build logs.
+# Recreate the gitignored secrets file from the environment variables configured in the Xcode
+# Cloud workflow. There is no Google Maps key: Places and Routes go through Kova's Supabase proxy.
 #
-# If the variable isn't set the build still succeeds: the app degrades to Apple-only place data
-# (no photos/ratings/hours) rather than failing, so a misconfigured key shows up as missing
-# content in TestFlight rather than a red build.
+# A variable that isn't set still builds: that feature just stays off (Apple-only place data,
+# no sync, no Google sign-in), so a misconfigured value shows up in TestFlight, not as a red build.
 echo "==> Writing Secrets.xcconfig"
-if [ -n "$GOOGLE_PLACES_API_KEY" ]; then
-    echo "GOOGLE_PLACES_API_KEY = $GOOGLE_PLACES_API_KEY" > Secrets.xcconfig
-else
-    echo "warning: GOOGLE_PLACES_API_KEY is not set — place cards will fall back to Apple-only data"
-    echo "GOOGLE_PLACES_API_KEY = " > Secrets.xcconfig
-fi
+umask 077
+: > Secrets.xcconfig
+# Break literal // with an empty xcconfig expansion so HTTPS URLs aren't comments.
+for name in MTA_BUS_TIME_API_KEY SUPABASE_URL SUPABASE_ANON_KEY GOOGLE_IOS_CLIENT_ID GOOGLE_IOS_URL_SCHEME; do
+    value=$(printenv "$name" || true)
+    escaped=$(printf '%s' "$value" | sed 's@//@/$()/@g')
+    printf '%s = %s\n' "$name" "$escaped" >> Secrets.xcconfig
+done
 
 echo "==> Generating Waypoint.xcodeproj"
 xcodegen generate

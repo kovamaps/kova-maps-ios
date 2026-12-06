@@ -78,14 +78,11 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
    ```sh
    brew install xcodegen
    ```
-3. Copy the secrets template and drop in your own API key:
+3. Copy the secrets template:
    ```sh
    cp Secrets.xcconfig.example Secrets.xcconfig
-   # edit Secrets.xcconfig and set GOOGLE_PLACES_API_KEY
    ```
-   `Secrets.xcconfig` is gitignored so your key doesn't end up on GitHub. Also worth restricting the key to iOS apps in Google Cloud Console and locking it to this bundle ID (`com.danielguzman.waypoint`).
-
-   That one key is enough to run the app. `Secrets.xcconfig.example` has three more, all optional — the app just quietly no-ops the feature without them: `MTA_BUS_TIME_API_KEY` (live bus arrivals, free), `SUPABASE_URL`/`SUPABASE_ANON_KEY` (accounts and sync), and `GOOGLE_IOS_CLIENT_ID`/`GOOGLE_IOS_URL_SCHEME` (Sign in with Google).
+   `Secrets.xcconfig` is gitignored. Every value in it is optional — the app just quietly no-ops the feature without it: `SUPABASE_URL`/`SUPABASE_ANON_KEY` (accounts, sync, and Google place data and transit/bike routes, which go through Kova's server: the app holds no Google key), `MTA_BUS_TIME_API_KEY` (live bus arrivals, free), and `GOOGLE_IOS_CLIENT_ID`/`GOOGLE_IOS_URL_SCHEME` (Sign in with Google).
 4. Generate the project:
    ```sh
    xcodegen generate

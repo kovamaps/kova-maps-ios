@@ -14,6 +14,8 @@ struct ProfileSheet: View {
     @State private var isConfirmingDeletion = false
     @State private var isDeletingAccount = false
     @State private var deletionError: String?
+    @State private var isConfirmingSignOut = false
+    @State private var isConfirmingDiscard = false
 
     var body: some View {
         NavigationStack {
@@ -40,6 +42,22 @@ struct ProfileSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .alert("Add this phone's places to your account?",
+               isPresented: Binding(get: { coordinator.pendingGuestImport != nil },
+                                    set: { if !$0 && coordinator.pendingGuestImport != nil { coordinator.declineGuestImport() } })) {
+            Button("Add to Account") { coordinator.importGuestData() }
+            Button("Not Now", role: .cancel) { coordinator.declineGuestImport() }
+        } message: {
+            Text(Self.guestImportMessage(coordinator.pendingGuestImport))
+        }
+    }
+
+    static func guestImportMessage(_ offer: SyncCoordinator.GuestImport?) -> String {
+        guard let offer else { return "" }
+        var parts: [String] = []
+        if offer.favorites > 0 { parts.append(offer.favorites == 1 ? "1 favorite" : "\(offer.favorites) favorites") }
+        if offer.recents > 0 { parts.append(offer.recents == 1 ? "1 recent search" : "\(offer.recents) recent searches") }
+        return "\(parts.joined(separator: " and ")) saved while signed out. Not now keeps them on this phone for when you're signed out."
     }
 
     @ViewBuilder
@@ -63,8 +81,27 @@ struct ProfileSheet: View {
 
                 syncStatusRow
 
-                Button("Sign Out", role: .destructive) { coordinator.signOut() }
+                Button("Sign Out", role: .destructive) { isConfirmingSignOut = true }
                     .disabled(isDeletingAccount)
+                .confirmationDialog("Sign out?", isPresented: $isConfirmingSignOut, titleVisibility: .visible) {
+                    Button("Sign Out", role: .destructive) {
+                        Task {
+                            if await coordinator.signOut() == .wouldDiscardUnsynced { isConfirmingDiscard = true }
+                        }
+                    }
+                } message: {
+                    Text(coordinator.isBackendConfigured
+                         ? "This account's Favorites and Recents are removed from this phone. They stay in your account and come back when you sign in again."
+                         : "This account's Favorites and Recents are removed from this phone, and this build has no server to keep a copy.")
+                }
+                .confirmationDialog("Places not saved to your account", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
+                    Button("Sign Out and Remove Them", role: .destructive) {
+                        Task { _ = await coordinator.signOut(discardingUnsynced: true) }
+                    }
+                    Button("Stay Signed In", role: .cancel) {}
+                } message: {
+                    Text("Some Favorites or Recents on this phone haven't reached your account yet, so signing out now removes them. Stay signed in and try again when you're online to keep them.")
+                }
 
                 Button(role: .destructive) {
                     isConfirmingDeletion = true
@@ -86,7 +123,7 @@ struct ProfileSheet: View {
                 ) {
                     Button("Delete Account", role: .destructive) { deleteAccount() }
                 } message: {
-                    Text("This permanently deletes your account, the Favorites and Recents backed up to it, and any traffic reports you've filed. It can't be undone. Favorites and Recents on this device are kept.")
+                    Text("This permanently deletes your account, the Favorites and Recents backed up to it, and any traffic reports you've filed, and removes them from this phone. It can't be undone.")
                 }
                 .alert(
                     "Couldn't Delete Account",
@@ -98,7 +135,7 @@ struct ProfileSheet: View {
                 }
             } footer: {
                 if !coordinator.isBackendConfigured {
-                    Text("Signed in on this device only — Waypoint has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")
+                    Text("Signed in on this device only — Waypoint has no server configured yet, so this account's Favorites and Recents stay on this phone.")
                 }
             }
         } else {
@@ -109,13 +146,13 @@ struct ProfileSheet: View {
                         .foregroundStyle(.secondary)
                     Text("Sign in to sync")
                         .font(.headline)
-                    Text("Favorites and Recents already sync across your own Apple devices via iCloud. Signing in additionally backs them up to your account.")
+                    Text("Signed out, Favorites and Recents sync across your own Apple devices via iCloud. Signed in, your account keeps its own and syncs them to every device you sign in on.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
                     SignInWithAppleButton(.signIn) { request in
-                        request.requestedScopes = [.fullName, .email]
+                        coordinator.prepare(request)
                     } onCompletion: { result in
                         switch result {
                         case .success(let authorization):

@@ -37,7 +37,8 @@ final class ActiveTripStore {
             url = nil
             return
         }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtection.level])
         url = directory.appendingPathComponent("active-trip.json")
     }
 
@@ -176,7 +177,7 @@ final class ActiveTripStore {
     private func write(_ trip: SavedTrip) {
         guard let url, let data = try? JSONEncoder().encode(trip) else { return }
         do {
-            try data.write(to: url, options: .atomic)
+            try FileProtection.write(data, to: url)
         } catch {
             Logger.navigation.error("Couldn't save the active trip: \(error.localizedDescription)")
         }

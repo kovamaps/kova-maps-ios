@@ -10,6 +10,14 @@ struct WaypointApp: App {
     /// set immediately.
     private let crashReporting = CrashReportingService.shared
 
+    init() {
+        // Before any favorites or recents store opens: moves a signed-in person's places to
+        // their own copy (see `UserDataScope`).
+        UserDataVault.migrateIfNeeded()
+        // Location-bearing files are kept encrypted until the phone's first unlock.
+        FileProtection.protectAppDirectories()
+    }
+
     var body: some Scene {
         WindowGroup {
             MapScreen()

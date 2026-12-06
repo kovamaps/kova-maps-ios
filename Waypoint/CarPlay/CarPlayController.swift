@@ -31,6 +31,11 @@ final class CarPlayController: NSObject {
     private var shownStepIndex: Int?
     private var searchCompletion: (([CPListItem]) -> Void)?
     private var searchResults: [MKMapItem] = []
+    /// Bumped by every preview asked for and by an account change: only the newest ask is shown.
+    private var previewAsk = 0
+    /// Signing in or out (`UserDataScope.didChange`): lists and previews of the outgoing
+    /// account's places come down.
+    private nonisolated(unsafe) var scopeObserver: NSObjectProtocol?
 
     init(interfaceController: CPInterfaceController, mapViewController: CarPlayMapViewController) {
         self.interfaceController = interfaceController
@@ -43,6 +48,29 @@ final class CarPlayController: NSObject {
 
         locationManager.requestPermission()
         Task { await startTrackingLocation() }
+        scopeObserver = NotificationCenter.default.addObserver(forName: UserDataScope.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.accountChanged() }
+        }
+    }
+
+    deinit {
+        if let scopeObserver { NotificationCenter.default.removeObserver(scopeObserver) }
+    }
+
+    /// The account on the phone changed. An open Favorites or Recents list (and a preview
+    /// started from one) belongs to the outgoing account: close it, so no row of theirs can be
+    /// tapped. A trip being driven is the phone's to end.
+    private func accountChanged() {
+        guard navigationSession == nil else { return }
+        previewAsk += 1
+        if interfaceController.templates.count > 1 {
+            interfaceController.popToRootTemplate(animated: false, completion: nil)
+        }
+        mapTemplate.hideTripPreviews()
+        pendingRoute = nil
+        pendingDestination = nil
+        activeTrip = nil
+        mapViewController.draw(route: [])
     }
 
     // MARK: - Map template chrome
@@ -107,10 +135,12 @@ final class CarPlayController: NSObject {
     // MARK: - Destination lists
 
     private func presentFavorites() {
+        // Rows answer only while the same account's places are on show (see `accountChanged`).
+        let scope = favorites.scope
         let items = favorites.favorites.map { favorite -> CPListItem in
             let item = CPListItem(text: favorite.displayTitle, detailText: favorite.subtitle)
             item.handler = { [weak self] _, completion in
-                self?.previewTrip(to: favorite.coordinate, named: favorite.displayTitle)
+                if self?.favorites.scope == scope { self?.previewTrip(to: favorite.coordinate, named: favorite.displayTitle) }
                 completion()
             }
             return item
@@ -119,10 +149,11 @@ final class CarPlayController: NSObject {
     }
 
     private func presentRecents() {
+        let scope = recents.scope
         let items = recents.recents.map { recent -> CPListItem in
             let item = CPListItem(text: recent.title, detailText: recent.subtitle)
             item.handler = { [weak self] _, completion in
-                self?.previewTrip(to: recent.coordinate, named: recent.title)
+                if self?.recents.scope == scope { self?.previewTrip(to: recent.coordinate, named: recent.title) }
                 completion()
             }
             return item
@@ -157,11 +188,15 @@ final class CarPlayController: NSObject {
             presentAlert("Waiting for your location.")
             return
         }
+        previewAsk += 1
+        let ask = previewAsk
         Task {
             do {
                 let routes = try await routesService.computeRoutes(
                     from: origin, to: destination, transportType: .automobile
                 )
+                // A newer ask, or the account changed meanwhile: this answer isn't wanted.
+                guard ask == previewAsk else { return }
                 guard let route = routes.first else {
                     presentAlert("No route to \(destination.name ?? "there").")
                     return

@@ -11,10 +11,22 @@ import Foundation
 /// default and it fails loudly instead of pretending to sync, so no screen can ever show a
 /// "Synced" state that didn't happen.
 protocol SyncBackend: Sendable {
-    /// Whatever the server currently holds for this account.
+    /// Whatever the server currently holds for this account, with its `revision`.
     func pull(for account: Account) async throws -> SyncSnapshot
-    /// Replaces the server's copy with this one.
+    /// Replaces the server's copy with this one, but only if the server still holds
+    /// `snapshot.revision` (nil: no copy at all). Otherwise throws `SyncError.conflict`: another
+    /// device wrote in between, and its write must be merged rather than overwritten.
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws
+}
+
+/// What `SyncCoordinator` needs of the account server: sync plus the sign-in, sign-out and
+/// deletion calls (`SupabaseBackend`; a stub in tests).
+protocol AccountBackend: SyncBackend {
+    var isConfigured: Bool { get }
+    func signInWithApple(idToken: String, nonce: String) async throws -> Account
+    func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account
+    func signOut() async throws
+    func deleteAccount(appleAuthorizationCode: String?) async throws
 }
 
 /// The user data worth carrying between devices. Deliberately just the two local stores — nothing
@@ -25,6 +37,15 @@ struct SyncSnapshot: Codable, Equatable {
     /// When this snapshot was produced. Informational only — conflicts are resolved by
     /// `merged(local:remote:base:)`, not by comparing timestamps.
     var updatedAt: Date
+    /// The server's version of the row this came from (pulled), or that a push expects to
+    /// replace. Not stored in the merge base, and not part of equality.
+    var revision: String? = nil
+
+    enum CodingKeys: String, CodingKey { case favorites, recents, updatedAt }
+
+    static func == (a: SyncSnapshot, b: SyncSnapshot) -> Bool {
+        a.favorites == b.favorites && a.recents == b.recents && a.updatedAt == b.updatedAt
+    }
 
     static let empty = SyncSnapshot(favorites: [], recents: [], updatedAt: .distantPast)
 
@@ -101,6 +122,8 @@ private extension Sequence {
 enum SyncError: LocalizedError {
     case notConfigured
     case noIdentityToken
+    /// The server's copy changed since it was pulled (another device pushed): pull again.
+    case conflict
 
     var errorDescription: String? {
         switch self {
@@ -108,6 +131,8 @@ enum SyncError: LocalizedError {
             "Waypoint has no server yet, so there's nothing to sync with."
         case .noIdentityToken:
             "Sign-in didn't return a usable identity token."
+        case .conflict:
+            "Your places changed on another device at the same time. Try again."
         }
     }
 }

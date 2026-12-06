@@ -8,7 +8,7 @@ import Supabase
 /// on it directly for auth, since exchanging an Apple token for a session is inherently
 /// Supabase-shaped plumbing, but treats it as a `SyncBackend` for pull/push — so swapping backends
 /// later means replacing this file and the auth call site, not the coordinator.
-final class SupabaseBackend: SyncBackend, Sendable {
+final class SupabaseBackend: AccountBackend, Sendable {
     static let shared = SupabaseBackend()
 
     /// `nil` until `SUPABASE_URL`/`SUPABASE_ANON_KEY` in `Secrets.xcconfig` hold real values —
@@ -18,16 +18,31 @@ final class SupabaseBackend: SyncBackend, Sendable {
     var isConfigured: Bool { client != nil }
 
     private init() {
-        guard
-            let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-            let url = Self.projectURL(from: rawURL),
-            let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-            !anonKey.trimmingCharacters(in: .whitespaces).isEmpty
-        else {
+        guard let url = Self.configuredProjectURL, let anonKey = Self.configuredAnonKey else {
             client = nil
             return
         }
         client = SupabaseClient(supabaseURL: url, supabaseKey: anonKey)
+    }
+
+    /// The project URL from the build settings, or nil when unset or a placeholder.
+    static var configuredProjectURL: URL? {
+        (Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String).flatMap(projectURL(from:))
+    }
+
+    /// The public anon key from the build settings, or nil when unset or a placeholder.
+    static var configuredAnonKey: String? {
+        guard let key = (Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String)?
+            .trimmingCharacters(in: .whitespaces),
+            !key.isEmpty, !key.contains("$"), !key.hasPrefix("YOUR_") else { return nil }
+        return key
+    }
+
+    /// The signed-in user's access token (refreshed by the SDK when it has expired), or nil
+    /// signed out. Sent to Kova's Google proxy so its budgets can be per user.
+    func accessToken() async -> String? {
+        guard let client else { return nil }
+        return try? await client.auth.session.accessToken
     }
 
     /// Turns whatever the build settings actually produced into a project URL, or nothing.
@@ -66,19 +81,21 @@ final class SupabaseBackend: SyncBackend, Sendable {
 
     /// Exchanges Apple's identity token for a Supabase session. Supabase verifies the token against
     /// Apple's public keys server-side, so this app never has to hold that logic itself.
-    func signInWithApple(idToken: String) async throws -> Account {
+    /// `nonce` is the raw value whose SHA-256 went on the Apple request: Supabase hashes it and
+    /// requires the token's `nonce` claim to match, so a replayed token is refused.
+    func signInWithApple(idToken: String, nonce: String) async throws -> Account {
         guard let client else { throw SyncError.notConfigured }
         let session = try await client.auth.signInWithIdToken(
-            credentials: OpenIDConnectCredentials(provider: .apple, idToken: idToken)
+            credentials: OpenIDConnectCredentials(provider: .apple, idToken: idToken, nonce: nonce)
         )
         return Account(id: session.user.id.uuidString, provider: .apple, displayName: nil, email: session.user.email)
     }
 
     /// Same idea as `signInWithApple(idToken:)`, for Google's identity token instead.
-    func signInWithGoogle(idToken: String) async throws -> Account {
+    func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account {
         guard let client else { throw SyncError.notConfigured }
         let session = try await client.auth.signInWithIdToken(
-            credentials: OpenIDConnectCredentials(provider: .google, idToken: idToken)
+            credentials: OpenIDConnectCredentials(provider: .google, idToken: idToken, accessToken: accessToken, nonce: nonce)
         )
         return Account(id: session.user.id.uuidString, provider: .google, displayName: nil, email: session.user.email)
     }
@@ -114,15 +131,16 @@ final class SupabaseBackend: SyncBackend, Sendable {
     func postTrafficReport(kind: String, latitude: Double, longitude: Double) async throws {
         guard let client else { throw SyncError.notConfigured }
         let userID = try await client.auth.session.user.id
+        // The id and the time are the server's (an INSERT trigger sets them); `user_id` is sent
+        // only because the table's insert policy still checks it before the hardening migration.
         try await client
             .from("traffic_reports")
-            .insert(TrafficReportRow(
-                userID: userID.uuidString,
+            .insert(NewTrafficReport(
+                userID: userID.uuidString.lowercased(),
                 kind: kind,
                 latitude: latitude,
-                longitude: longitude,
-                createdAt: Date()
-            ))
+                longitude: longitude
+            ), returning: .minimal)
             .execute()
     }
 
@@ -159,11 +177,11 @@ final class SupabaseBackend: SyncBackend, Sendable {
         minLongitude: Double,
         maxLongitude: Double,
         since: Date
-    ) async throws -> [(id: UUID, kind: String, latitude: Double, longitude: Double, createdAt: Date, userID: String)] {
+    ) async throws -> [(id: UUID, kind: String, latitude: Double, longitude: Double, createdAt: Date, isMine: Bool)] {
         guard let client else { throw SyncError.notConfigured }
         let rows: [TrafficReportRow] = try await client
             .from("traffic_reports")
-            .select()
+            .select("id,user_id,kind,latitude,longitude,created_at")
             .gte("latitude", value: minLatitude)
             .lte("latitude", value: maxLatitude)
             .gte("longitude", value: minLongitude)
@@ -172,32 +190,43 @@ final class SupabaseBackend: SyncBackend, Sendable {
             .limit(200)
             .execute()
             .value
-        return rows.compactMap { row in
-            guard let id = row.id else { return nil }
-            return (id, row.kind, row.latitude, row.longitude, row.createdAt, row.userID)
+        let me = try? await client.auth.session.user.id
+        return rows.map { row in
+            (row.id, row.kind, row.latitude, row.longitude, row.createdAt, Self.isMine(reporter: row.userID, me: me))
         }
     }
 
-    /// The signed-in user's id, or nil when nobody is signed in — used to tell your own reports
-    /// apart from everyone else's.
-    func currentUserID() async -> String? {
-        guard let client else { return nil }
-        return try? await client.auth.session.user.id.uuidString
+    /// Other people's reports come back with the reporter masked to the all-zero UUID (the
+    /// `traffic_reports` view), so the only thing the app can tell, and the only thing it asks,
+    /// is whether a row is the caller's own. The zero UUID is never anyone's, and a missing or
+    /// unreadable reporter isn't either.
+    nonisolated static func isMine(reporter: String?, me: UUID?) -> Bool {
+        guard let me, let reporter, let id = UUID(uuidString: reporter), id != maskedReporter else { return false }
+        return id == me
     }
 
     // MARK: - SyncBackend
 
     func pull(for account: Account) async throws -> SyncSnapshot {
         guard let client else { throw SyncError.notConfigured }
-        let rows: [SyncRow] = try await client
+        let rows: [PulledSyncRow] = try await client
             .from("sync_snapshots")
-            .select()
+            .select("favorites,recents,updated_at")
             .eq("user_id", value: account.id)
             .limit(1)
             .execute()
             .value
         guard let row = rows.first else { return .empty }
-        return SyncSnapshot(favorites: row.favorites, recents: row.recents, updatedAt: row.updatedAt)
+        return SyncSnapshot(favorites: row.favorites, recents: row.recents,
+                            updatedAt: Formatters.iso8601FractionalSeconds.date(from: row.updatedAt) ?? Formatters.iso8601.date(from: row.updatedAt) ?? Date(),
+                            revision: Self.revision(row.updatedAt))
+    }
+
+    /// The row's `updated_at` exactly as the server wrote it, in the form a filter can carry
+    /// (`Z`, not `+00:00`, whose `+` a query string would read as a space). Compared as
+    /// Postgres's own timestamp, so no precision is lost on the way through a `Date`.
+    static func revision(_ updatedAt: String) -> String {
+        updatedAt.hasSuffix("+00:00") ? String(updatedAt.dropLast(6)) + "Z" : updatedAt
     }
 
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
@@ -208,10 +237,27 @@ final class SupabaseBackend: SyncBackend, Sendable {
             recents: snapshot.recents,
             updatedAt: snapshot.updatedAt
         )
-        try await client
-            .from("sync_snapshots")
-            .upsert(row, onConflict: "user_id")
-            .execute()
+        // A conditional write, so two devices syncing at once can't overwrite each other's
+        // additions: only the row this device pulled is replaced. Lost the race: pull and
+        // merge again (`SyncCoordinator`).
+        if let revision = snapshot.revision {
+            let replaced: [SyncRowID] = try await client
+                .from("sync_snapshots")
+                .update(row)
+                .eq("user_id", value: account.id)
+                .eq("updated_at", value: revision)
+                .select("user_id")
+                .execute()
+                .value
+            if replaced.isEmpty { throw SyncError.conflict }
+        } else {
+            do {
+                try await client.from("sync_snapshots").insert(row).execute()
+            } catch let error as PostgrestError where error.code == "23505" {
+                // Another device made the row first.
+                throw SyncError.conflict
+            }
+        }
     }
 }
 
@@ -231,6 +277,24 @@ private struct TrafficReportRow: Codable {
         case latitude
         case longitude
         case createdAt = "created_at"
+    }
+}
+
+private struct SyncRowID: Decodable {
+    let userID: String
+    enum CodingKeys: String, CodingKey { case userID = "user_id" }
+}
+
+/// A pulled row, `updated_at` kept as the server's text (see `SupabaseBackend.revision`).
+private struct PulledSyncRow: Decodable {
+    let favorites: [FavoritePlace]
+    let recents: [RecentSearch]
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case favorites
+        case recents
+        case updatedAt = "updated_at"
     }
 }
 
