@@ -496,12 +496,24 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 Triple("Add to favorites?", proposal.title, "Add")
             else -> Triple("", "", "")
         }
+        // Where it really is: a name alone can be made to look like somewhere else.
+        val detail = when (proposal) {
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.StartNavigation -> listOfNotNull(
+                proposal.destination.formattedAddress ?: proposal.destination.shortFormattedAddress,
+                "${com.kovamaps.android.ui.common.Format.distance(proposal.route.distanceMeters.toDouble())} · ${com.kovamaps.android.ui.common.Format.duration(proposal.route.durationSeconds)} by ${proposal.mode.label.lowercase()}",
+            ).joinToString("\n")
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.ConfirmFavorite -> proposal.subtitle.ifBlank {
+                String.format(java.util.Locale.US, "%.5f, %.5f", proposal.coordinate.latitude, proposal.coordinate.longitude)
+            }
+            else -> ""
+        }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewModel.declineAssistantProposal(proposal) },
             title = { Text(title) },
             text = {
                 Column {
                     Text(name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium)
                     Spacer(Modifier.height(8.dp))
                     Text("Suggested by Ask Kova.", style = MaterialTheme.typography.bodySmall)
                 }
@@ -511,7 +523,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
         )
     }
     // Another app asked Kova to start a drive: nothing starts until the person says so.
-    externalNavigation?.takeIf { it.lookupOnly }?.let { request ->
+    // One prompt at a time: another app's request waits while Ask Kova's is answered.
+    externalNavigation?.takeIf { it.lookupOnly && assistantProposal == null }?.let { request ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
             title = { Text("Look up this place?") },
@@ -526,7 +539,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
             dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(id = request.id) }) { Text("Cancel") } },
         )
     }
-    externalNavigation?.takeIf { !it.lookupOnly }?.let { request ->
+    externalNavigation?.takeIf { !it.lookupOnly && assistantProposal == null }?.let { request ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
             title = { Text(if (request.startDrive) "Start navigation?" else "Get directions?") },

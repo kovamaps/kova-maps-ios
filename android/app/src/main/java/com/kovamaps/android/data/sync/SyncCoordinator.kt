@@ -474,7 +474,16 @@ class SyncCoordinator(
 
     private suspend fun onAccountLeft(account: Account?) {
         account ?: return
-        removalHooks.forEach { runCatching { it(account) } }
+        // Each hook runs even if one before it failed; a cancellation is not a failure to hide.
+        removalHooks.forEach { hook ->
+            try {
+                hook(account)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("KovaSync", "Removal hook ${hook.javaClass.name} failed: ${e.javaClass.simpleName}")
+            }
+        }
     }
 
     /** Places an earlier build left that no account provably owned, set aside until someone asks for them. */
@@ -670,49 +679,69 @@ class SyncCoordinator(
             // the step began may have signed out, or someone else in, by the time it ends.
             if (!isCurrent(started)) return paused()
             if (!allowed) return paused()
-            val remote = backend.pull(account.id)
-            if (!isCurrent(started)) return paused()
-            // A pull that was already in the air is let finish; nothing is done with it.
-            if (!allowed) return paused()
-            val base = store.syncBase(account.id)
-            // Everything written from here on is written with the sign-in held still: nobody
-            // can sign out, or in, between the check below and the last write.
-            accountLock.withLock {
-                // One account's places must never be written into the lists of the next.
-                if (!isCurrent(started)) return paused()
-                // Nor under a session the backend no longer holds, though nobody has been told
-                // yet: what was pulled was pulled for the old one, and a push would go out with
-                // the new one's token. The collector's turn comes next and asks for a pass.
-                if (!backendHolds(started)) return paused()
-                // The switch may have gone off while the base was being read. Nothing has
-                // been written yet, so the pass stops whole: no merge into the lists either.
-                if (!allowed) return paused()
-                // Read after the last wait, in one go, so the merge is of the lists as they are
-                // now. An edit made while it is worked out (edits do not take this lock) is not
-                // overwritten: the lists' revision has moved, and the merge is made again.
-                var merged: SyncSnapshot? = null
-                for (attempt in 0 until MERGE_ATTEMPTS) {
-                    val now = store.snapshot()?.takeIf { it.owner == account.id } ?: return paused()
-                    val local = SyncSnapshot(now.favorites, now.recents, LocalStore.isoNow())
-                    val candidate = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
-                    // On disk before anything else happens, even when it matches the screen (an
-                    // earlier write may have failed; a failed write throws here), so the base
-                    // saved below is never newer than the lists on disk: a pass cut short by the
-                    // process dying cannot mistake a pulled place for one deleted here.
-                    when (store.applySynced(account.id, now.revision, candidate.favorites, candidate.recents)) {
-                        LocalStore.Applied.DONE -> { merged = candidate; break }
-                        LocalStore.Applied.STALE -> continue
-                        LocalStore.Applied.NOT_ON_SCREEN -> return paused()
+            // A push refused because the server's copy moved on since the pull (another device
+            // wrote; SQLSTATE 40001) is pulled, merged and pushed again, a few times at most.
+            for (conflict in 0 until CONFLICT_ATTEMPTS) {
+                try {
+                    val remote = backend.pull(account.id)
+                    if (!isCurrent(started)) return paused()
+                    // A pull that was already in the air is let finish; nothing is done with it.
+                    if (!allowed) return paused()
+                    val base = store.syncBase(account.id)
+                    // Everything written from here on is written with the sign-in held still: nobody
+                    // can sign out, or in, between the check below and the last write.
+                    accountLock.withLock {
+                        // One account's places must never be written into the lists of the next.
+                        if (!isCurrent(started)) return paused()
+                        // Nor under a session the backend no longer holds, though nobody has been told
+                        // yet: what was pulled was pulled for the old one, and a push would go out with
+                        // the new one's token. The collector's turn comes next and asks for a pass.
+                        if (!backendHolds(started)) return paused()
+                        // The switch may have gone off while the base was being read. Nothing has
+                        // been written yet, so the pass stops whole: no merge into the lists either.
+                        if (!allowed) return paused()
+                        // Read after the last wait, in one go, so the merge is of the lists as they are
+                        // now. An edit made while it is worked out (edits do not take this lock) is not
+                        // overwritten: the lists' revision has moved, and the merge is made again.
+                        var merged: SyncSnapshot? = null
+                        for (attempt in 0 until MERGE_ATTEMPTS) {
+                            val now = store.snapshot()?.takeIf { it.owner == account.id } ?: return paused()
+                            val local = SyncSnapshot(now.favorites, now.recents, LocalStore.isoNow())
+                            val candidate = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
+                            // On disk before anything else happens, even when it matches the screen (an
+                            // earlier write may have failed; a failed write throws here), so the base
+                            // saved below is never newer than the lists on disk: a pass cut short by the
+                            // process dying cannot mistake a pulled place for one deleted here.
+                            when (store.applySynced(account.id, now.revision, candidate.favorites, candidate.recents)) {
+                                LocalStore.Applied.DONE -> { merged = candidate; break }
+                                LocalStore.Applied.STALE -> continue
+                                LocalStore.Applied.NOT_ON_SCREEN -> return paused()
+                            }
+                        }
+                        // Edits kept arriving: this pass stands down; the edits' own pass follows.
+                        merged ?: return paused()
+                        // Stamped after the server's copy even when this phone's clock is behind it.
+                        var pushed = merged.copy(updatedAt = SyncSnapshot.stamp(merged.updatedAt, remote.updatedAt))
+                        if (!merged.hasSameContent(remote)) {
+                            try {
+                                backend.push(pushed, account.id)
+                            } catch (e: SupabaseBackend.ClockAhead) {
+                                // This phone's clock is fast: once more, stamped just after the
+                                // server's copy, which the server accepted. Again refused: say so.
+                                pushed = merged.copy(updatedAt = SyncSnapshot.justAfter(remote.updatedAt))
+                                backend.push(pushed, account.id)
+                            }
+                        }
+                        // Still this sign-in, the lock having been held through the push: a sign-out
+                        // made meanwhile clears the base after this save, never before it. Saved only
+                        // once the server has the merge; an edit made during the push stays a local
+                        // change against it and goes up next pass.
+                        store.saveSyncBase(account.id, pushed)
                     }
+                    break
+                } catch (e: SupabaseBackend.SyncConflict) {
+                    if (conflict == CONFLICT_ATTEMPTS - 1) throw e
                 }
-                // Edits kept arriving: this pass stands down; the edits' own pass follows.
-                merged ?: return paused()
-                if (!merged.hasSameContent(remote)) backend.push(merged, account.id)
-                // Still this sign-in, the lock having been held through the push: a sign-out
-                // made meanwhile clears the base after this save, never before it. Saved only
-                // once the server has the merge; an edit made during the push stays a local
-                // change against it and goes up next pass.
-                store.saveSyncBase(account.id, merged)
             }
             _status.value = Status.Idle
             return PassEnd.DONE
@@ -744,6 +773,8 @@ class SyncCoordinator(
         const val SIGN_OUT_PUSH_MILLIS = 5_000L
         /** How many times a pass merges again when edits land while it merges. */
         const val MERGE_ATTEMPTS = 3
+        /** How many times a pass pulls and merges again when the server's copy moved on during it. */
+        const val CONFLICT_ATTEMPTS = 3
         /** The longest wait between tries to put a kept session back while offline. */
         const val RESTORE_RETRY_MAX_MILLIS = 5 * 60_000L
     }

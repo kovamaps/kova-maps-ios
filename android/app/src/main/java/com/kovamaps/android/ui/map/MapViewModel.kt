@@ -126,6 +126,9 @@ sealed interface CameraRequest {
 
 enum class MapStyle(val label: String) { STANDARD("Standard map"), TRANSIT("Transit map"), SATELLITE("Satellite"), TERRAIN("Terrain") }
 
+/** No owner known yet: the app has not settled on whose session it holds. Never an account id. */
+private const val UNSETTLED = "\u0000unsettled"
+
 class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as KovaApp).graph
     val config = graph.config
@@ -235,6 +238,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 _discover.value = emptyList()
                 if (_sheet.value is Sheet.PlaceDetail) _sheet.value = Sheet.Search
             }
+        }
+        // A trip, a route on its way and a pending prompt belong to the account they began under.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(store.loaded, store.owner) { loaded, owner -> loaded to owner }
+                // The values as they are now, not as emitted: an emission can arrive after a
+                // later change was already acted on.
+                .collect { if (store.loaded.value) onListsOwner(store.owner.value) }
         }
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
@@ -679,13 +689,36 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Active trip persistence (a trip survives the app being killed, as on iOS)
 
+    /**
+     * Whose trip is running or saved: the owner of the lists on screen when it began (null for
+     * signed out). [UNSETTLED] until the app knows whose session it holds.
+     */
+    // Seeded at construction, so a change before the watcher first runs is still seen as one.
+    private var tripOwner: String? = if (store.loaded.value) store.owner.value else UNSETTLED
+
+    /** The lists on screen now belong to [owner] (the store has settled on it). */
+    private fun onListsOwner(owner: String?) {
+        if (tripOwner == UNSETTLED) { tripOwner = owner; return }
+        if (tripOwner == owner) return
+        tripOwner = owner
+        // Someone else, or nobody: what the last account had going stops here.
+        trips.endRequested()
+        directionsJob?.cancel()
+        externalJob?.cancel()
+        _externalNavigation.value = null
+        _assistantProposal.value = null
+        if (_navigation.value != null) endNavigation() else clearTrip()
+        if (_sheet.value is Sheet.Directions || _sheet.value is Sheet.PlaceDetail || _sheet.value == Sheet.Navigating) _sheet.value = Sheet.Search
+    }
+
     private val tripPrefs: android.content.SharedPreferences get() = getApplication<Application>().getSharedPreferences(SavedTrip.PREFS, android.content.Context.MODE_PRIVATE)
 
     private fun saveTrip(destination: Place, mode: TravelMode) {
         val c = destination.coordinate ?: return
         tripPrefs.edit().putString("name", destination.name).putString("address", destination.formattedAddress)
             .putFloat("lat", c.latitude.toFloat()).putFloat("lng", c.longitude.toFloat())
-            .putString("mode", mode.name).putLong("at", System.currentTimeMillis()).apply()
+            .putString("mode", mode.name).putLong("at", System.currentTimeMillis())
+            .putString(SavedTrip.OWNER, SavedTrip.ownerKey(currentOwner())).apply()
     }
 
     /** Keeps the saved trip's stops in step with the trip: the ones still ahead, in order. */
@@ -696,6 +729,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun clearTrip() = tripPrefs.edit().clear().apply()
 
+    /** The owner of the lists on screen, or [UNSETTLED] before the app knows. */
+    private fun currentOwner(): String? = if (store.loaded.value) store.owner.value else UNSETTLED
+
     private fun resumeSavedTrip() {
         if (tripPrefs.getLong("at", 0L) == 0L) return
         // Read once, here: the destination and the stops still ahead when the app was closed
@@ -705,18 +741,29 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val mode = TravelMode.entries.firstOrNull { it.name == saved.mode } ?: TravelMode.DRIVE
         val token = trips.trip
         viewModelScope.launch {
+            // Only the account that saved it picks it up: wait until the app knows whose
+            // session it holds, then compare. A trip from before owners were saved is dropped.
+            val settled = kotlinx.coroutines.withTimeoutOrNull(com.kovamaps.android.data.navigation.TripResume.FIX_TIMEOUT_MS) { store.loaded.first { it } }
+            if (settled == null || !trips.isCurrent(token)) return@launch
+            val owner = store.owner.value
+            if (saved.owner == null || saved.owner != SavedTrip.ownerKey(owner)) { clearTrip(); return@launch }
             // From a fresh fix only: what `_location` holds as the app opens is the provider's
             // cached fix, which may be minutes old and from somewhere else. And not once the
             // driver has started a trip, ended one, or pressed End while this waited: see [TripResume].
             val route = com.kovamaps.android.data.navigation.TripResume.route(trips, token, _location, isFresh = { it.isFresh() }) { here ->
                 runCatching { routes.compute(here.toLatLng(), saved.destination, mode, intermediates = saved.stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull()
             } ?: return@launch
+            // Still that account's lists on screen once the route is in.
+            if (!store.loaded.value || store.owner.value != owner || !trips.isCurrent(token)) return@launch
             _toast.tryEmit("Resuming your trip to ${dest.name}")
             begin(dest, mode, route, saved.stops.size)
         }
     }
 
     private fun begin(destination: Place, mode: TravelMode, route: Route, stops: Int) {
+        // No trip while the lists are hidden for a session change: whose would it be?
+        if (!store.loaded.value) return
+        tripOwner = store.owner.value
         if (mode == TravelMode.TRANSIT) {
             _toast.tryEmit("Transit trips show the itinerary; turn-by-turn is for drive, walk and bike")
             return
@@ -837,7 +884,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
             } else {
                 // Said, not left silent: the driver is off route with no new one yet.
-                _toast.tryEmit((asked.exceptionOrNull() as? com.kovamaps.android.data.net.GoogleProxyException)?.message ?: "Couldn't find a new route yet. Trying again shortly.")
+                _toast.tryEmit((asked.exceptionOrNull() as? com.kovamaps.android.data.net.GoogleProxyException)?.let { com.kovamaps.android.data.net.SafeErrors.text(it, "Couldn't find a new route yet.") } ?: "Couldn't find a new route yet. Trying again shortly.")
                 // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.
                 delay(10_000)
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
@@ -969,7 +1016,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Assistant and intents
 
-    private fun handleAssistantAction(action: KovaAssistant.Action) {
+    @androidx.annotation.VisibleForTesting
+    internal fun handleAssistantAction(action: KovaAssistant.Action) {
         // From a conversation that has since ended (signed out, someone else, cleared): ignored.
         if (!assistant.isCurrent(action.conversation)) return
         when (action) {
@@ -979,7 +1027,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 _searchError.value = null
                 action.places.mapNotNull { it.coordinate }.takeIf { it.isNotEmpty() }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
             }
-            is KovaAssistant.Action.ShowPlace -> showPlace(action.place)
+            // Opened by the model, not the person: not a recent search of theirs.
+            is KovaAssistant.Action.ShowPlace -> showPlace(action.place, remember = false)
             is KovaAssistant.Action.ShowRoute -> {
                 _sheet.value = Sheet.Directions(action.destination, action.mode, action.routes, action.routes.firstOrNull()?.id, loading = false)
                 action.routes.firstOrNull()?.let { r -> _camera.tryEmit(CameraRequest.Fit(r.coordinates + listOfNotNull(userLatLng), 160)) }
@@ -1031,6 +1080,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _externalNavigation.value = null
         externalJob = viewModelScope.launch {
             val account = sync.sessionGeneration.value
+            // Whose lists were on screen when the person tapped: the drive is theirs or nobody's.
+            val owner = currentOwner()
             val atStart = _sheet.value
             val place = resolveExternal(request.name, request.coordinate, request.name, near = userLatLng)
             if (place == null) {
@@ -1041,7 +1092,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             if (id != externalRequests || sync.sessionGeneration.value != account ||
                 _sheet.value != atStart || _navigation.value != null) return@launch
             requestDirections(place, TravelMode.DRIVE, emptyList(), Timing.Now) { route ->
-                if (request.startDrive && id == externalRequests && sync.sessionGeneration.value == account && _navigation.value == null) {
+                if (request.startDrive && id == externalRequests && sync.sessionGeneration.value == account && _navigation.value == null &&
+                    owner != UNSETTLED && currentOwner() == owner) {
                     begin(place, TravelMode.DRIVE, route, 0)
                 }
             }
@@ -1106,7 +1158,6 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured ||
             e is com.kovamaps.android.data.net.GoogleNotConfigured -> "Add SUPABASE_URL and SUPABASE_ANON_KEY to android/local.properties to enable Google data"
         // The proxy's reason, already in words to show (a daily limit, sign in for more, busy).
-        e is com.kovamaps.android.data.net.GoogleProxyException -> e.message
         else -> com.kovamaps.android.data.net.SafeErrors.text(e, "Something went wrong")
     }
 

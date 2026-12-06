@@ -7,7 +7,8 @@
 # The build number is the Android versionCode. It goes up by one every time and never resets.
 #
 # Bumps version.properties, requires a CHANGELOG.md section for the release, runs the unit tests,
-# builds the signed AAB and APK, commits, and tags android-v<version>-b<build>. Push yourself:
+# builds the signed AAB and APK, fails if either carries a server credential
+# (scripts/check_release_secrets.py), commits, and tags android-v<version>-b<build>. Push yourself:
 #   git push && git push origin android-v<version>-b<build>
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -48,6 +49,10 @@ dirty=$(printf '%s\n' "$status" | grep -vE '^( M|M |MM) android/CHANGELOG\.md$' 
 trap 'git checkout HEAD -- version.properties' ERR
 sed -i '' "s/^versionName=.*/versionName=${name}/; s/^build=.*/build=${build}/" version.properties
 ./gradlew --console=plain -q :app:testDebugUnitTest :app:bundleRelease :app:assembleRelease
+# No server credential may ship: Google REST/Gemini keys, Supabase secret or service_role keys,
+# Mapbox secret tokens, in DEX, resources or assets. The Maps SDK key is allowed in the manifest only.
+python3 -I scripts/check_release_secrets.py --self-test
+python3 -I scripts/check_release_secrets.py app/build/outputs/bundle/release/app-release.aab app/build/outputs/apk/release/app-release.apk
 
 mkdir -p release
 cp app/build/outputs/bundle/release/app-release.aab "release/kova-${name}-b${build}.aab"

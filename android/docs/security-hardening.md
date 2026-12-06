@@ -5,25 +5,41 @@ branch does not (and must not) make itself.
 
 ## Release blockers (do these before the Play release that ships this branch)
 
-### B1. Rotate the leaked Places/Routes REST key and the Gemini key
-Every earlier Android build shipped both in `BuildConfig`; anyone with an old APK can read them.
-The proxy holds the only live copy from now on, so rotating breaks nothing in this build.
-1. Deploy the `google` function first (step 3 below) and confirm search, directions and Ask Kova
-   work on this build.
-2. Google Cloud Console → APIs & Services → Credentials → the Places/Routes key → **Regenerate
-   key** (or create a new key and delete the old one). Put the new value only in the Supabase
-   function secret: `supabase secrets set GOOGLE_API_KEY=<new>` (the name kova-web's
-   `supabase/functions/google/index.ts` reads).
-   Restrict it: Application restriction **None** (server use) or the proxy's egress IPs if known;
-   API restriction **Places API (New)** and **Routes API** only.
-3. Same for the Gemini key: Google AI Studio / Cloud Console → delete the old key, create a new one
-   restricted to the **Generative Language API**, `supabase secrets set GEMINI_API_KEY=<new>`.
-4. Raise Tower `minimum_version` for Android to this build so old APKs stop asking (they would
-   now fail anyway: their embedded keys are dead).
-5. Delete `GEMINI_API_KEY` (and any Places key) from every `android/local.properties`; the build
-   no longer reads them.
-6. Check: `unzip -p app-release.apk classes*.dex | strings | grep -E "AIza[0-9A-Za-z_-]{35}"`
-   prints only the Maps SDK key (which sits in the manifest, not dex: expect no output).
+### B1. Retire the Places/Routes REST key and the Gemini key that older builds shipped
+Every Android build before this branch (b2, b3, and any debug APK handed out) carried both in
+`BuildConfig`, in DEX: `scripts/check_release_secrets.py release/kova-1.0.0-b3.apk` finds them.
+Anyone with one of those files can read the keys, so they must stop working. Rotation is done by
+the owner, never by an agent. In this order:
+
+1. **Deploy the proxy.** From kova-web `sec/hardening`:
+   `supabase functions deploy google --project-ref <ref>`. Confirm it answers before anything else:
+   `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<ref>.supabase.co/functions/v1/google/places/textsearch -H "apikey: <anon key>" -H "Authorization: Bearer <anon key>" -H 'x-kova-platform: android' -H "x-kova-install: $(uuidgen | tr A-F a-f)" -H 'content-type: application/json' -d '{"textQuery":"coffee"}'`
+   must print `200`.
+2. **New server keys, held only by the proxy.**
+   - Google Cloud Console → APIs & Services → Credentials → **Create credentials → API key**.
+     API restriction: **Places API (New)** and **Routes API** only. Application restriction: none
+     (server use; add the function's egress IPs if Supabase publishes fixed ones).
+     `supabase secrets set GOOGLE_API_KEY=<new> --project-ref <ref>` (the name
+     `supabase/functions/google/index.ts` reads).
+   - Gemini: Google AI Studio → API keys → **Create API key** (or a Cloud key restricted to the
+     **Generative Language API**). `supabase secrets set GEMINI_API_KEY=<new> --project-ref <ref>`.
+   - Repeat the step 1 check, and one assistant turn from a build of this branch.
+3. **Revoke the old keys.** Cloud Console → Credentials → the old Places/Routes key → **Delete**
+   (not only restrict: a restriction can be lifted, a deleted key cannot answer). AI Studio → the
+   old Gemini key → **Delete**.
+4. **Check the old keys are dead** (from a terminal, with the old values pasted only there):
+   `curl -s "https://places.googleapis.com/v1/places:searchText" -H "X-Goog-Api-Key: <old key>" -H "X-Goog-FieldMask: places.id" -H 'content-type: application/json' -d '{"textQuery":"coffee"}'`
+   must answer `400` with `API_KEY_INVALID` (or `403` key-deleted), and
+   `curl -s "https://generativelanguage.googleapis.com/v1beta/models?key=<old gemini key>"` the same.
+   Allow a few minutes after deleting.
+5. **Old builds stop asking.** Tower → Android `minimum_version` = this branch's first release
+   build. They would fail against dead keys anyway; this shows them the update screen instead.
+6. **Every release is scanned.** `scripts/release.sh` runs `scripts/check_release_secrets.py` on the
+   signed AAB and APK and stops if either carries a Google key outside the manifest's Maps SDK
+   key, a Supabase secret or service_role key, or a Mapbox secret token (reported masked). CI runs
+   the same scan on an unsigned release build (`.github/workflows/android-release-secrets.yml`).
+7. Delete `GEMINI_API_KEY` (and any Places key) from every `android/local.properties`, and delete
+   the old `release/kova-1.0.0-b2.*` and `b3.*` files once nobody needs them.
 
 ### B2. Stop handing every driver's account id to every reader (`traffic_reports.user_id`)
 Android does not select `user_id` (it knows its own reports from the ids it filed). iOS

@@ -10,7 +10,13 @@ object SavedTrip {
     const val RESUME_WITHIN_MS = 3 * 3_600_000L
 
     /** A saved trip read in one go: its destination and its stops belong together and are never read at different times. */
-    data class Snapshot(val name: String, val address: String?, val destination: LatLng, val mode: String?, val stops: List<LatLng>)
+    data class Snapshot(val name: String, val address: String?, val destination: LatLng, val mode: String?, val stops: List<LatLng>, val owner: String? = null)
+
+    /** Key holding whose trip it is ([ownerKey]); a trip saved without it is not resumed. */
+    const val OWNER = "owner"
+
+    /** How an owner is written: the account id, or "guest" for signed out. */
+    fun ownerKey(accountId: String?): String = accountId?.let { "account:$it" } ?: "guest"
 
     /** Whether a trip saved at [savedAt] is still worth resuming at [now]. A stamp from the future is not trusted. */
     fun isResumable(savedAt: Long, now: Long) = savedAt != 0L && now - savedAt in 0..RESUME_WITHIN_MS
@@ -20,7 +26,7 @@ object SavedTrip {
         if (!isResumable(prefs.getLong("at", 0L), now)) return null
         val name = prefs.getString("name", null) ?: return null
         val destination = LatLng(prefs.getFloat("lat", 0f).toDouble(), prefs.getFloat("lng", 0f).toDouble())
-        return Snapshot(name, prefs.getString("address", null), destination, prefs.getString("mode", null), decodeStops(prefs.getString("stops", null)))
+        return Snapshot(name, prefs.getString("address", null), destination, prefs.getString("mode", null), decodeStops(prefs.getString("stops", null)), prefs.getString(OWNER, null))
     }
 
     fun encodeStops(stops: List<LatLng>): String = stops.joinToString(";") { "${it.latitude},${it.longitude}" }

@@ -19,6 +19,26 @@ data class SyncSnapshot(
 
     companion object {
         val empty = SyncSnapshot(emptyList(), emptyList(), "1970-01-01T00:00:00.000Z")
+
+        private fun instant(text: String): java.time.Instant? =
+            runCatching { java.time.OffsetDateTime.parse(text).toInstant() }.getOrNull()
+                ?: runCatching { java.time.Instant.parse(text) }.getOrNull()
+
+        private fun iso(instant: java.time.Instant): String =
+            java.time.format.DateTimeFormatter.ISO_INSTANT.format(instant.truncatedTo(java.time.temporal.ChronoUnit.MILLIS))
+
+        /** One millisecond after [stored], the server copy's stamp: newer than it, and never in the future. */
+        fun justAfter(stored: String): String = iso((instant(stored) ?: java.time.Instant.EPOCH).plusMillis(1))
+
+        /**
+         * The stamp for a push: [now], or just after [stored] when the phone's clock is behind
+         * the copy on the server (the server refuses a write older than the copy it keeps).
+         */
+        fun stamp(now: String, stored: String): String {
+            val n = instant(now) ?: return justAfter(stored)
+            val s = instant(stored) ?: return now
+            return if (n.isAfter(s)) now else justAfter(stored)
+        }
         private const val MAX_RECENTS = 10
 
         /**

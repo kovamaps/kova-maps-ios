@@ -127,9 +127,15 @@ class RemoteGateTests {
         fun endSession() { held = null; session.value = SessionStatus.NotAuthenticated(isSignOut = true) }
         var pushStarted = CompletableDeferred<Unit>()
         @Volatile var pushGate: CompletableDeferred<Unit>? = null
+        /** Refusals the next pushes get, in order (the server's 40001 / 23514), and what happens as each is given. */
+        val pushRefusals = java.util.concurrent.ConcurrentLinkedQueue<Exception>()
+        @Volatile var onRefusal: (() -> Unit)? = null
+        val pushedSnapshots = java.util.concurrent.CopyOnWriteArrayList<SyncSnapshot>()
         override suspend fun push(snapshot: SyncSnapshot, accountId: String) {
             pushStarted.complete(Unit)
             pushGate?.await()
+            pushRefusals.poll()?.let { onRefusal?.invoke(); throw it }
+            pushedSnapshots += snapshot
             pushes++
             pushedFor += accountId
             if (keepPushes) pullResult = snapshot
@@ -221,6 +227,113 @@ class RemoteGateTests {
         during()
         backend.pullGate!!.complete(Unit)
         sync.status.first { it !is SyncCoordinator.Status.Syncing }
+    }
+
+    private fun fav(title: String) = com.kovamaps.android.data.model.FavoritePlace(
+        id = "id-$title", title = title, subtitle = "1 St", latitude = 40.7, longitude = -74.0)
+
+    @Test fun aConflictIsPulledMergedAndPushedAgain() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        val pullsBefore = backend.pulls
+        // Another device writes between this pass's pull and its push: the server says 40001.
+        backend.pushRefusals += SupabaseBackend.SyncConflict()
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(listOf(fav("From iPhone")), emptyList(), "2026-12-06T12:00:00.000Z") }
+        val pushesBefore = backend.pushes
+        store.toggleFavorite("From Android", "2 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        eventually("the retried push") { backend.pushes > pushesBefore }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        val sent = backend.pushedSnapshots.last()
+        assertEquals(setOf("From iPhone", "From Android"), sent.favorites.map { it.title }.toSet())
+        assertTrue("pulled again after the conflict", backend.pulls >= pullsBefore + 2)
+        assertTrue(store.favorites.value.any { it.title == "From iPhone" })
+        assertTrue("stamped after the server's copy", sent.updatedAt > "2026-12-06T12:00:00.000Z")
+    }
+
+    @Test fun aFastClockIsRetriedOnceJustAfterTheServersCopy() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:00:00.000Z")
+        backend.pushRefusals += SupabaseBackend.ClockAhead()
+        val pushesBefore = backend.pushes
+        store.toggleFavorite("Clock", "3 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        eventually("the clamped push") { backend.pushes > pushesBefore }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals("2026-12-06T12:00:00.001Z", backend.pushedSnapshots.last().updatedAt)
+    }
+
+    @Test fun aClockStillAheadAfterTheRetrySaysToCheckIt() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pushRefusals += SupabaseBackend.ClockAhead()
+        backend.pushRefusals += SupabaseBackend.ClockAhead()
+        store.toggleFavorite("Clock", "3 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertTrue(shown, shown.contains("clock"))
+        assertTrue("kept on the phone", store.favorites.value.any { it.title == "Clock" })
+    }
+
+    @Test fun conflictsThatKeepComingStopAfterThreeTries() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        repeat(SyncCoordinator.CONFLICT_ATTEMPTS) { backend.pushRefusals += SupabaseBackend.SyncConflict() }
+        store.toggleFavorite("Busy", "4 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertTrue(shown, shown.contains("another device"))
+        assertTrue(backend.pushRefusals.isEmpty())
+    }
+
+    @Test fun theServersRefusalsAreRecognised() {
+        fun rest(message: String) = io.github.jan.supabase.exceptions.RestException(message, "", 400, message)
+        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("stale snapshot: the stored copy is newer")) is SupabaseBackend.SyncConflict)
+        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("sync_snapshots.updated_at is in the future (check the device clock)")) is SupabaseBackend.ClockAhead)
+        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("code 40001")) is SupabaseBackend.SyncConflict)
+        assertNull(com.kovamaps.android.data.sync.syncRefusal(rest("permission denied")))
+        assertEquals("2026-12-06T12:00:00.001Z", SyncSnapshot.stamp("2026-12-06T11:00:00.000Z", "2026-12-06T12:00:00+00:00"))
+        assertEquals("2026-12-06T13:00:00.000Z", SyncSnapshot.stamp("2026-12-06T13:00:00.000Z", "2026-12-06T12:00:00.000Z"))
+        assertEquals("1970-01-01T00:00:00.001Z", SyncSnapshot.justAfter("not a time"))
+    }
+
+    @Test fun signingOutRemovesThePlaceIndexAndTheSavedTrip() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dir = java.io.File(context.cacheDir, "places-signout").apply { mkdirs(); java.io.File(this, "match-abc.txt").writeText("ChIJ1") }
+        val trip = context.getSharedPreferences(com.kovamaps.android.data.navigation.SavedTrip.PREFS, android.content.Context.MODE_PRIVATE)
+        trip.edit().putString("name", "Clinic").putLong("at", System.currentTimeMillis()).putString("owner", "account:user-1").commit()
+        val offline = object : com.kovamaps.android.data.net.HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = error("GET")
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long) = error("POST")
+        }
+        val places = com.kovamaps.android.data.places.PlacesService(com.kovamaps.android.data.net.Http(context),
+            com.kovamaps.android.data.net.GoogleProxy(offline, "p.supabase.co", "anon"), dir)
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        val forgotten = java.util.concurrent.CopyOnWriteArrayList<String>()
+        // A hook that fails does not keep the others from running.
+        sync.onAccountRemoved { throw IllegalStateException("broken hook") }
+        com.kovamaps.android.data.AccountTraces.install(sync, context, places) { forgotten += it }
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut())
+        assertTrue("the place index is gone", dir.listFiles().isNullOrEmpty())
+        assertEquals("the saved trip is gone", 0L, trip.getLong("at", 0L))
+        assertEquals(listOf("user-1"), forgotten.toList())
     }
 
     @Test fun aServerRefusalNeverPutsTheAccessTokenInTheStatus() = runTest {

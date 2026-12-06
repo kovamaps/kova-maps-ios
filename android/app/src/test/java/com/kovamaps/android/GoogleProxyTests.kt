@@ -305,7 +305,7 @@ class GoogleProxyTests {
         try {
             gemini.generate("system", listOf(GeminiClient.Content("user", listOf(GeminiClient.Part.Text("hi")))), emptyList())
             fail("expected sign-in")
-        } catch (e: IllegalStateException) {
+        } catch (e: com.kovamaps.android.data.gemini.AssistantUnavailable) {
             assertEquals("Sign in to use Kova Assistant.", e.message)
         }
         assertEquals("no other model is tried", 1, http.sent.size)

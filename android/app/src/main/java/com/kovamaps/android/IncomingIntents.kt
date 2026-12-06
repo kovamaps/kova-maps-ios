@@ -31,11 +31,16 @@ sealed interface IncomingIntent {
 
         fun route(intent: Intent?): IncomingIntent? {
             intent ?: return null
+            // Reopened from Recents: Android hands back the intent the task started with. It
+            // was handled then; acting on it again would replay another app's request.
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
             val data = intent.data
+            val viewing = intent.action == Intent.ACTION_VIEW
             return when {
                 WidgetDirectionsActivity.isForwarded(intent) ->
                     data?.getQueryParameter("id")?.let { WidgetDirections(it, data.getQueryParameter("owner")) }
-                data != null && AuthCallback.parse(data.toString()) != null -> SignInCallback(data.toString())
+                // Addresses are only taken from a VIEW; any other action carrying one is not ours.
+                viewing && data != null && AuthCallback.parse(data.toString()) != null -> SignInCallback(data.toString())
                 intent.action == Intent.ACTION_SEND && intent.type == "text/plain" -> {
                     val text = runCatching { intent.getStringExtra(Intent.EXTRA_TEXT) }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
                         ?: return null
@@ -43,7 +48,7 @@ sealed interface IncomingIntent {
                     if (parsed.scheme == "geo" || parsed.scheme == "google.navigation") uri(parsed)
                     else External(text.lineSequence().first().take(MAX_TEXT), null, navigate = false)
                 }
-                data != null -> uri(data)
+                viewing && data != null -> uri(data)
                 else -> null
             }
         }

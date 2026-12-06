@@ -51,7 +51,10 @@ class AppGraph(context: Context) {
             installId = { remote.installId() },
         )
     }
-    val places by lazy { PlacesService(http, googleProxy, java.io.File(context.cacheDir, "places")) }
+    private val defaultPlaces by lazy { PlacesService(http, googleProxy, java.io.File(context.cacheDir, "places")) }
+    /** Tests put a PlacesService over a fake fetcher here, before any screen reads [places]. */
+    @androidx.annotation.VisibleForTesting var placesOverride: PlacesService? = null
+    val places: PlacesService get() = placesOverride ?: defaultPlaces
     private val defaultRoutes by lazy { RoutesService(http, googleProxy) }
     /** Tests put a RoutesService over a fake fetcher here, before any screen reads [routes]. */
     @androidx.annotation.VisibleForTesting var routesOverride: RoutesService? = null
@@ -85,12 +88,7 @@ class AppGraph(context: Context) {
     val sync by lazy {
         SyncCoordinator(localStore, backend, appScope).also { s ->
             // What one account leaves on the phone goes when it is signed out or deleted here.
-            s.onAccountRemoved { account ->
-                reports.forget(account.id)
-                // Where the account went and what it looked at leave with it.
-                places.forgetDisk()
-                context.getSharedPreferences(com.kovamaps.android.data.navigation.SavedTrip.PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
-            }
+            AccountTraces.install(s, context, places) { id -> reports.forget(id) }
             s.start()
             // The home-screen widget follows the lists on screen, whoever's they are, from the
             // app's own scope: a widget-only or car-only process has no map to do it.

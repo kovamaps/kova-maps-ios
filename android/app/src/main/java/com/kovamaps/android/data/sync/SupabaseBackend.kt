@@ -394,10 +394,22 @@ open class SupabaseBackend(
 
     open suspend fun push(snapshot: SyncSnapshot, accountId: String) {
         val client = client ?: throw SyncNotConfigured()
-        client.from("sync_snapshots").upsert(
-            SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
-        ) { onConflict = "user_id" }
+        try {
+            client.from("sync_snapshots").upsert(
+                SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
+            ) { onConflict = "user_id" }
+        } catch (e: io.github.jan.supabase.exceptions.RestException) {
+            throw syncRefusal(e) ?: e
+        }
     }
+
+    /** The server kept a newer copy than the one this push was merged against (SQLSTATE 40001). */
+    class SyncConflict : java.io.IOException("Your places changed on another device. Syncing again."), com.kovamaps.android.data.net.ShownToPerson
+
+    /** The push was stamped more than 5 minutes ahead of the server's clock (SQLSTATE 23514). */
+    class ClockAhead : IllegalStateException(
+        "Your phone's clock is ahead of the real time, so your places can't sync. Set the date and time to automatic.",
+    ), com.kovamaps.android.data.net.ShownToPerson
 
     // MARK: - Traffic reports
 
@@ -522,5 +534,18 @@ open class SupabaseBackend(
             if (host.isEmpty() || !host.contains('.') || host.contains(' ') || host.contains('$')) return null
             return "https://$host"
         }
+    }
+}
+
+/**
+ * The `sync_snapshots` trigger's refusals, by SQLSTATE where the SDK passes it on and by the
+ * trigger's own wording where it does not (supabase-kt 3.0 keeps the message, not the code).
+ */
+internal fun syncRefusal(e: io.github.jan.supabase.exceptions.RestException): Exception? {
+    val text = listOfNotNull(e.error, e.description, e.message).joinToString(" ")
+    return when {
+        "40001" in text || "stale snapshot" in text -> SupabaseBackend.SyncConflict()
+        "23514" in text || "updated_at is in the future" in text -> SupabaseBackend.ClockAhead()
+        else -> null
     }
 }
