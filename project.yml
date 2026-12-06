@@ -14,7 +14,7 @@ packages:
     exactVersion: 2.55.6
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS
-    exactVersion: 8.0.0
+    exactVersion: 9.0.0
 
 settings:
   base:
