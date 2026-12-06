@@ -20,10 +20,35 @@ enum GooglePlacesError: Error {
 /// in-memory cache on repeat opens — which is what keeps this far cheaper than the original
 /// all-Google setup, where autocomplete and routing were the real spend.
 struct GooglePlacesService {
-    /// The server picks the field masks (kova-web `supabase/functions/google`): Details is one
-    /// call carrying reviews and Google's blurb, Nearby is the Pro tier only (no rating, price or
-    /// hours, which would move every shelf call to Enterprise; the card fetches those in its one
-    /// Details call when a place is actually opened).
+    /// Requested in one shot because Google bills the Details call by field tier, not per field:
+    /// splitting these across two calls would cost more, not less.
+    /// The dining and payment fields (`takeout`, `restroom`, `paymentOptions` and the like) already
+    /// put this call in Google's top-priced tier, the same one `reviews` and `editorialSummary`
+    /// are in. So those two ride along here for nothing, where they used to be a second call at
+    /// that same top price on nearly every card opened. Every field is on the proxy's Details
+    /// allowlist (kova-web `docs/google-proxy.md`).
+    static let detailFields = [
+        "id", "displayName", "primaryTypeDisplayName", "formattedAddress",
+        "internationalPhoneNumber", "websiteUri", "rating", "userRatingCount",
+        "businessStatus", "currentOpeningHours", "photos",
+        "location", "priceLevel", "priceRange", "googleMapsUri", "paymentOptions", "goodForChildren",
+        "restroom", "outdoorSeating", "servesVegetarianFood", "takeout", "delivery", "dineIn",
+        "reviews", "editorialSummary",
+    ].joined(separator: ",")
+
+    static let reviewFields = "id,reviews,editorialSummary"
+
+    /// Nearby Search on the Pro SKU only. Rating, rating count, price level and opening hours
+    /// are Enterprise fields: asking for any one of them moved every shelf call to Enterprise
+    /// ($35/1k, 1k free a month) — November's bill was 4,085 of those. Pro is $32/1k with 5k
+    /// free. The shelves show the stars and hours they get (none, now) and the card fetches
+    /// them in its one Details call when a place is actually opened. Google's own POPULARITY
+    /// ranking still orders the results.
+    static let nearbyFields = [
+        "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
+        "places.photos", "places.formattedAddress", "places.location",
+    ].joined(separator: ",")
+
     private let proxy: GoogleProxy?
     private let session: URLSession
     /// False only for tests that answer from a stubbed `URLProtocol` fixture.
@@ -49,7 +74,7 @@ struct GooglePlacesService {
         guard isConfigured, place.isFromGoogle else { return place }
         if place.reviews != nil || place.editorialSummary != nil { return place }
         guard GoogleProxy.isPlaceID(place.id) else { return place }
-        let data = try await send(.placeDetails(id: place.id), .reviews)
+        let data = try await send(.placeDetails(id: place.id, fieldMask: Self.reviewFields), .reviews)
         struct Extra: Decodable { let reviews: [DetailedPlace.Review]?; let editorialSummary: DetailedPlace.LocalizedText? }
         let extra = try JSONDecoder().decode(Extra.self, from: data)
         var merged = place
@@ -60,22 +85,25 @@ struct GooglePlacesService {
         return merged
     }
 
-    /// Resolves a MapKit search result to Google's richer record. The proxy's place search does
-    /// the free id-only Text Search and the one billed Details call in a single round trip.
+    /// Resolves a MapKit search result to Google's richer record: a cheap id-only Text Search to
+    /// match the place, then one Details call for the content MapKit can't provide.
     func details(name: String, coordinate: CLLocationCoordinate2D) async throws -> DetailedPlace {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
 
         let key = DetailsCache.lookupKey(name: name, coordinate: coordinate)
         if let cached = await DetailsCache.place(forKey: key) { return cached }
 
-        let data = try await send(.placeSearch(query: name, near: coordinate), .details)
-        guard var place = try JSONDecoder().decode(SearchResponse.self, from: data).places?.first else {
+        // id only: this call exists purely to turn a name+coordinate into a place ID, so asking
+        // for any other field here would be billed for nothing.
+        let data = try await send(.textSearch(query: name, bias: coordinate, radius: 200, fieldMask: "places.id"), .textSearch)
+        guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
             throw GooglePlacesError.noMatch
         }
+
+        let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
             throw GooglePlacesError.noMatch
         }
-        place.reviews = place.reviews ?? []
         await DetailsCache.store(place, forKey: key)
         return place
     }
@@ -131,7 +159,7 @@ struct GooglePlacesService {
 
         // Two views asking for the same place at the same moment share one billed request.
         return try await Self.detailsInFlight.run(placeID) { [self] in
-            let data = try await send(.placeDetails(id: placeID), .details)
+            let data = try await send(.placeDetails(id: placeID, fieldMask: Self.detailFields), .details)
             // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the
             // reply decodes straight into the model the place card is built against.
             var place = try JSONDecoder().decode(DetailedPlace.self, from: data)
@@ -177,7 +205,8 @@ struct GooglePlacesService {
         if let cached = await NearbyCache.places(forKey: key, longLived: longLived) { return cached }
 
         let route = GoogleProxy.Route.nearby(types: includedTypes, center: coordinate, radius: radius,
-                                             maxResults: maxResults, primaryTypesOnly: primaryTypesOnly)
+                                             maxResults: maxResults, primaryTypesOnly: primaryTypesOnly,
+                                             fieldMask: Self.nearbyFields)
         // A shelf asked to load twice before its first answer is back (the search sheet and the
         // home screen both ask) shares that one billed search.
         return try await Self.nearbyInFlight.run("\(key)|\(longLived)") { [self] in
@@ -206,9 +235,14 @@ struct GooglePlacesService {
 
     static let photoWidths = [400, 800, 1600]
 
-    /// The proxy's search and nearby replies: Google's `{ places: [...] }`.
+    /// Google's `{ places: [...] }`, passed through by the proxy.
     private struct SearchResponse: Decodable {
         let places: [DetailedPlace]?
+    }
+
+    private struct TextSearchResponse: Decodable {
+        struct Place: Decodable { let id: String }
+        let places: [Place]?
     }
 }
 

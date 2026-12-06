@@ -2,7 +2,8 @@
 
 The app holds no Google Maps Platform key. Places and Routes calls go to the Supabase edge
 function `google` (owned by kova-web: `supabase/functions/google`, contract in kova-web
-`docs/google-proxy.md`). All route shapes live in `Waypoint/Services/GoogleProxy.swift`.
+`docs/google-proxy.md` on `sec/hardening`). Route shapes live in
+`Waypoint/Services/GoogleProxy.swift`; each service keeps the field mask for the reply it reads.
 
 ## Headers on every call
 
@@ -15,33 +16,22 @@ function `google` (owned by kova-web: `supabase/functions/google`, contract in k
 
 ## Routes iOS calls
 
-| App call | Route | Body / query | Reply the app decodes |
+The mobile routes of the contract. Bodies hold only the contract's fields (the function refuses
+unknown ones) and the field mask goes in the body as `fieldMask`.
+
+| App call | Route | Body | Mask (`Waypoint/Services/…`) |
 |---|---|---|---|
-| Place card from a MapKit result | `POST /places/search` | `{ query, near: {latitude, longitude} }` | `{ places: [<Place Details>] }` (0 or 1) |
-| Place card by id, reviews | `GET /places/details?id=<place id>` | — | `<Place Details>` (Places v1 JSON) |
-| Discovery shelves | `POST /places/nearby` | `{ latitude, longitude, radius, types, maxResults, primaryTypesOnly }` | `{ places: [...] }` |
-| Photos | `GET /places/photo?name=places/<id>/photos/<ref>&maxWidth=400\|800\|1600` | — | 302 to Google's image URL |
-| Transit | `POST /transit` | `{ origin, destination, departureTime?, arrivalTime? }` (RFC 3339) | Routes API `{ routes: [...] }` |
-| Bike | `POST /bicycle` | `{ origin, destination, intermediates?: [{latitude, longitude}] }` | Routes API `{ routes: [...] }` |
+| Place card from a MapKit result, step 1 | `POST /places/textsearch` | `{ textQuery, fieldMask: "places.id", locationBias: Circle(200 m) }` | id only (free SKU) |
+| Place card, step 2 / by id | `POST /places/details` | `{ placeId, fieldMask }` | `GooglePlacesService.detailFields` |
+| Reviews for a shelf place | `POST /places/details` | `{ placeId, fieldMask }` | `GooglePlacesService.reviewFields` |
+| Discovery shelves | `POST /places/nearbysearch` | `{ includedTypes \| includedPrimaryTypes, fieldMask, maxResultCount ≤ 20, rankPreference: POPULARITY, locationRestriction: Circle(≤ 50 km) }` | `GooglePlacesService.nearbyFields` (Pro tier) |
+| Photos | `GET /places/photo?name=places/<id>/photos/<ref>&maxWidth=400\|800\|1600` | — | — (302 to Google's image URL) |
+| Transit | `POST /routes` | `{ origin, destination, travelMode: TRANSIT, fieldMask, computeAlternativeRoutes: true, departureTime? \| arrivalTime? }` | `GoogleTransitService.fieldMask` |
+| Bike | `POST /routes` | `{ origin, destination, intermediates?, travelMode: BICYCLE, fieldMask, computeAlternativeRoutes: <no stops>, polylineQuality: HIGH_QUALITY }` | `GoogleBicycleService.fieldMask` |
 
-`origin`, `destination` and each intermediate are `{ latitude, longitude }`.
-
-Field masks are the server's. What the app reads:
-
-- **Details**: `id, displayName, primaryTypeDisplayName, formattedAddress, location,
-  internationalPhoneNumber, websiteUri, rating, userRatingCount, priceLevel, priceRange,
-  businessStatus, currentOpeningHours, photos, googleMapsUri, reviews, editorialSummary`, plus the
-  dining fields when present (`paymentOptions, goodForChildren, restroom, outdoorSeating,
-  servesVegetarianFood, takeout, delivery, dineIn`). Missing fields are simply not shown.
-- **Nearby**: Pro tier (`id, displayName, primaryTypeDisplayName, primaryType, photos,
-  formattedAddress, location`). `primaryTypesOnly: false` means `includedTypes`, `true`
-  `includedPrimaryTypes`.
-- **Transit**: the existing `TRANSIT_FIELDS`.
-- **Bike**: `routes.duration, routes.distanceMeters, routes.description,
-  routes.polyline.encodedPolyline, routes.legs.steps.navigationInstruction,
-  routes.legs.steps.distanceMeters, routes.legs.steps.polyline.encodedPolyline,
-  routes.legs.steps.travelMode`, with `travelMode: BICYCLE`, `polylineQuality: HIGH_QUALITY` and
-  alternatives only when there are no intermediates.
+`origin`, `destination` and intermediates are `{ location: { latLng: { latitude, longitude } } }`.
+`GoogleProxyTests.testFieldMasksStayOnTheProxyAllowlists` keeps every mask on the server's
+allowlists, and `testRouteBodiesMatchTheContract` keeps each body to the contract's fields.
 
 ## How refusals degrade
 

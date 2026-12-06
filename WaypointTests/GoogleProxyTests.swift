@@ -40,54 +40,107 @@ final class GoogleProxyTests: XCTestCase {
     }
 
     func testSignedOutRequestCarriesTheContractHeaders() throws {
-        let request = try GoogleProxy.test.request(for: .placeDetails(id: "ChIJabc-123_x"), bearer: nil)
-        XCTAssertEqual(request.url?.absoluteString, "https://test-ref.supabase.co/functions/v1/google/places/details?id=ChIJabc-123_x")
-        XCTAssertEqual(request.httpMethod, "GET")
+        let request = try GoogleProxy.test.request(for: .placeDetails(id: "ChIJabc-123_x", fieldMask: "id"), bearer: nil)
+        XCTAssertEqual(request.url?.absoluteString, "https://test-ref.supabase.co/functions/v1/google/places/details")
+        XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "anon-key")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key")
         XCTAssertEqual(request.value(forHTTPHeaderField: "x-kova-install"), "11111111-2222-3333-4444-555555555555")
         XCTAssertEqual(request.value(forHTTPHeaderField: "x-kova-platform"), "ios")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
         XCTAssertNil(request.value(forHTTPHeaderField: "X-Goog-Api-Key"))
-        XCTAssertNil(request.value(forHTTPHeaderField: "X-Goog-FieldMask"), "the server owns the field masks")
+        XCTAssertEqual(try body(request) as NSDictionary, ["placeId": "ChIJabc-123_x", "fieldMask": "id"] as NSDictionary)
     }
 
     func testSignedInRequestSendsTheUserToken() throws {
-        let request = try GoogleProxy.test.request(for: .placeDetails(id: "abc"), bearer: "user.jwt")
+        let request = try GoogleProxy.test.request(for: .placeDetails(id: "ChIJabcdefgh", fieldMask: "id"), bearer: "user.jwt")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer user.jwt")
         XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "anon-key")
     }
 
-    func testRouteBodies() throws {
+    /// The function refuses unknown body fields, so each body must hold only the contract's.
+    func testRouteBodiesMatchTheContract() throws {
         let a = CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9)
         let b = CLLocationCoordinate2D(latitude: 40.8, longitude: -74.0)
 
-        let search = try GoogleProxy.test.request(for: .placeSearch(query: "Joe's Pizza", near: a), bearer: nil)
-        XCTAssertEqual(search.url?.path(), "/functions/v1/google/places/search")
-        XCTAssertEqual(try body(search)["query"] as? String, "Joe's Pizza")
-        XCTAssertEqual((try body(search)["near"] as? [String: Double])?["latitude"], 40.7)
+        let search = try GoogleProxy.test.request(for: .textSearch(query: "Joe's Pizza", bias: a, radius: 200, fieldMask: "places.id"), bearer: nil)
+        XCTAssertEqual(search.url?.path(), "/functions/v1/google/places/textsearch")
+        let t = try body(search)
+        XCTAssertEqual(Set(t.keys), ["textQuery", "fieldMask", "locationBias"])
+        XCTAssertEqual(t["textQuery"] as? String, "Joe's Pizza")
+        let circle = try XCTUnwrap((t["locationBias"] as? [String: Any])?["circle"] as? [String: Any])
+        XCTAssertEqual(circle["radius"] as? Double, 200)
+        XCTAssertEqual((circle["center"] as? [String: Double])?["latitude"], 40.7)
 
-        let nearby = try GoogleProxy.test.request(for: .nearby(types: ["cafe"], center: a, radius: 1500, maxResults: 8, primaryTypesOnly: true), bearer: nil)
-        XCTAssertEqual(nearby.url?.path(), "/functions/v1/google/places/nearby")
+        let nearby = try GoogleProxy.test.request(for: .nearby(types: ["cafe"], center: a, radius: 99_000, maxResults: 8,
+                                                                primaryTypesOnly: true, fieldMask: "places.id"), bearer: nil)
+        XCTAssertEqual(nearby.url?.path(), "/functions/v1/google/places/nearbysearch")
         let n = try body(nearby)
-        XCTAssertEqual(n["types"] as? [String], ["cafe"])
-        XCTAssertEqual(n["latitude"] as? Double, 40.7)
-        XCTAssertEqual(n["maxResults"] as? Int, 8)
-        XCTAssertEqual(n["primaryTypesOnly"] as? Bool, true)
+        XCTAssertEqual(Set(n.keys), ["includedPrimaryTypes", "fieldMask", "maxResultCount", "rankPreference", "locationRestriction"])
+        XCTAssertEqual(n["includedPrimaryTypes"] as? [String], ["cafe"])
+        XCTAssertEqual(n["maxResultCount"] as? Int, 8)
+        XCTAssertEqual(((n["locationRestriction"] as? [String: Any])?["circle"] as? [String: Any])?["radius"] as? Double, 50_000,
+                       "radius kept within the contract's 50 km")
+        let anyType = try body(GoogleProxy.test.request(for: .nearby(types: ["cafe"], center: a, radius: 1000, maxResults: 30,
+                                                                      primaryTypesOnly: false, fieldMask: "places.id"), bearer: nil))
+        XCTAssertEqual(anyType["includedTypes"] as? [String], ["cafe"])
+        XCTAssertEqual(anyType["maxResultCount"] as? Int, 20)
 
         let arrive = Date(timeIntervalSince1970: 2_000_000_000)
-        let transit = try GoogleProxy.test.request(for: .transit(origin: a, destination: b, departure: nil, arrival: arrive), bearer: nil)
-        XCTAssertEqual(transit.url?.path(), "/functions/v1/google/transit")
-        XCTAssertEqual(try body(transit)["arrivalTime"] as? String, Formatters.iso8601.string(from: arrive))
-        XCTAssertNil(try body(transit)["departureTime"])
+        let transit = try GoogleProxy.test.request(for: .routes(.init(mode: .transit, origin: a, destination: b, fieldMask: "routes.duration",
+                                                                       alternatives: true, departure: arrive, arrival: arrive)), bearer: nil)
+        XCTAssertEqual(transit.url?.path(), "/functions/v1/google/routes")
+        let r = try body(transit)
+        XCTAssertEqual(Set(r.keys), ["origin", "destination", "travelMode", "fieldMask", "computeAlternativeRoutes", "arrivalTime"],
+                       "not both times")
+        XCTAssertEqual(r["travelMode"] as? String, "TRANSIT")
+        XCTAssertEqual((((r["origin"] as? [String: Any])?["location"] as? [String: Any])?["latLng"] as? [String: Double])?["latitude"], 40.7)
 
-        let bike = try GoogleProxy.test.request(for: .bicycle(origin: a, destination: b, stops: [a]), bearer: nil)
-        XCTAssertEqual(bike.url?.path(), "/functions/v1/google/bicycle")
-        XCTAssertEqual((try body(bike)["intermediates"] as? [[String: Double]])?.count, 1)
+        let bike = try GoogleProxy.test.request(for: .routes(.init(mode: .bicycle, origin: a, destination: b, stops: [a],
+                                                                    fieldMask: "routes.duration", alternatives: false,
+                                                                    highQualityPolyline: true, arrival: arrive)), bearer: nil)
+        let k = try body(bike)
+        XCTAssertEqual(Set(k.keys), ["origin", "destination", "travelMode", "fieldMask", "computeAlternativeRoutes", "intermediates", "polylineQuality"],
+                       "arrivalTime is transit-only")
+        XCTAssertEqual(k["travelMode"] as? String, "BICYCLE")
+        XCTAssertEqual((k["intermediates"] as? [Any])?.count, 1)
+    }
+
+    /// Each field in the app's masks must be on the function's allowlist (kova-web
+    /// `docs/google-proxy.md`), or the call is a 400.
+    func testFieldMasksStayOnTheProxyAllowlists() {
+        let details: Set<String> = ["id", "name", "displayName", "primaryTypeDisplayName", "primaryType", "types", "formattedAddress",
+                                    "shortFormattedAddress", "location", "internationalPhoneNumber", "nationalPhoneNumber", "websiteUri",
+                                    "rating", "userRatingCount", "priceLevel", "priceRange", "businessStatus", "currentOpeningHours",
+                                    "regularOpeningHours", "photos", "reviews", "editorialSummary", "googleMapsUri", "paymentOptions",
+                                    "goodForChildren", "restroom", "outdoorSeating", "servesVegetarianFood", "takeout", "delivery", "dineIn"]
+        let search: Set<String> = Set(["id", "name", "displayName", "primaryTypeDisplayName", "primaryType", "types", "formattedAddress",
+                                       "shortFormattedAddress", "location", "photos", "businessStatus", "rating", "userRatingCount",
+                                       "priceLevel", "currentOpeningHours", "currentOpeningHours.openNow", "currentOpeningHours.periods",
+                                       "googleMapsUri"].map { "places." + $0 })
+        let routes: Set<String> = ["routes.duration", "routes.staticDuration", "routes.distanceMeters", "routes.description",
+                                   "routes.routeLabels", "routes.warnings", "routes.polyline.encodedPolyline", "routes.legs.duration",
+                                   "routes.legs.distanceMeters", "routes.legs.polyline.encodedPolyline", "routes.legs.steps.distanceMeters",
+                                   "routes.legs.steps.staticDuration", "routes.legs.steps.polyline.encodedPolyline",
+                                   "routes.legs.steps.navigationInstruction", "routes.legs.steps.travelMode",
+                                   "routes.legs.steps.transitDetails", "routes.travelAdvisory.speedReadingIntervals",
+                                   "routes.travelAdvisory.transitFare"]
+        func fields(_ mask: String) -> Set<String> { Set(mask.split(separator: ",").map(String.init)) }
+        XCTAssertTrue(fields(GooglePlacesService.detailFields).isSubset(of: details), "\(fields(GooglePlacesService.detailFields).subtracting(details))")
+        XCTAssertTrue(fields(GooglePlacesService.reviewFields).isSubset(of: details))
+        XCTAssertTrue(fields(GooglePlacesService.nearbyFields).isSubset(of: search), "\(fields(GooglePlacesService.nearbyFields).subtracting(search))")
+        XCTAssertTrue(fields(GoogleTransitService.fieldMask).isSubset(of: routes), "\(fields(GoogleTransitService.fieldMask).subtracting(routes))")
+        XCTAssertTrue(fields(GoogleBicycleService.fieldMask).isSubset(of: routes), "\(fields(GoogleBicycleService.fieldMask).subtracting(routes))")
+        for mask in [GooglePlacesService.detailFields, GooglePlacesService.nearbyFields, GoogleTransitService.fieldMask, GoogleBicycleService.fieldMask] {
+            XCTAssertFalse(mask.contains(" "), "comma-separated, no spaces")
+        }
     }
 
     func testUnsafeIdentifiersNeverReachTheProxy() {
-        XCTAssertThrowsError(try GoogleProxy.test.request(for: .placeDetails(id: "../admin"), bearer: nil))
-        XCTAssertThrowsError(try GoogleProxy.test.request(for: .placeDetails(id: "a?b=c"), bearer: nil))
+        XCTAssertThrowsError(try GoogleProxy.test.request(for: .placeDetails(id: "../admin", fieldMask: "id"), bearer: nil))
+        XCTAssertThrowsError(try GoogleProxy.test.request(for: .placeDetails(id: "ChIJabc?b=c", fieldMask: "id"), bearer: nil))
+        XCTAssertThrowsError(try GoogleProxy.test.request(for: .placeDetails(id: "short", fieldMask: "id"), bearer: nil))
+        XCTAssertThrowsError(try GoogleProxy.test.request(for: .placeDetails(id: "ChIJé-unicode", fieldMask: "id"), bearer: nil))
         XCTAssertNil(GoogleProxy.test.photoURL(photoName: "places/a/photos/../../x", maxWidth: 400))
         XCTAssertNil(GoogleProxy.test.photoURL(photoName: "https://evil.example/x", maxWidth: 400))
         XCTAssertNotNil(GoogleProxy.test.photoURL(photoName: "places/ChIJ-a_b/photos/AUc7t-x_Y", maxWidth: 400))
@@ -126,7 +179,7 @@ final class GoogleProxyTests: XCTestCase {
             seen.append(auth)
             return auth == "Bearer anon-key" ? (200, Data(#"{"places":[]}"#.utf8)) : (401, Data("{}".utf8))
         }
-        let data = try await GoogleProxy.signedIn("stale.jwt").send(.placeSearch(query: "x", near: nil), kind: .details,
+        let data = try await GoogleProxy.signedIn("stale.jwt").send(.placeDetails(id: "ChIJabcdefgh", fieldMask: "id"), kind: .details,
                                                                    gated: false, session: stubbedSession())
         XCTAssertEqual(String(data: data, encoding: .utf8), #"{"places":[]}"#)
         XCTAssertEqual(seen.values, ["Bearer stale.jwt", "Bearer anon-key"])
@@ -135,8 +188,9 @@ final class GoogleProxyTests: XCTestCase {
     func testOverBudgetPausesThatAPIAndDegrades() async {
         StubbedURLProtocol.handler = { _ in (429, Data(#"{"error":"Google features are paused for today"}"#.utf8)) }
         do {
-            _ = try await GoogleProxy.test.send(.transit(origin: .init(latitude: 1, longitude: 1), destination: .init(latitude: 2, longitude: 2),
-                                                         departure: nil, arrival: nil),
+            _ = try await GoogleProxy.test.send(.routes(.init(mode: .transit, origin: .init(latitude: 1, longitude: 1),
+                                                              destination: .init(latitude: 2, longitude: 2),
+                                                              fieldMask: "routes.duration", alternatives: true)),
                                                 kind: .transitRoute, gated: false, session: stubbedSession())
             XCTFail("expected .disabled")
         } catch GooglePlacesError.disabled {
@@ -170,19 +224,21 @@ final class GoogleProxyTests: XCTestCase {
         XCTAssertEqual(GoogleCallGate.pauseDuration(.infinity), GoogleCallGate.quotaBackoff)
     }
 
-    func testPlaceSearchGoesThroughTheProxyAndKeepsTheMatchCheck() async throws {
+    func testPlaceLookupIsIdOnlySearchThenDetailsAndKeepsTheMatchCheck() async throws {
         let seen = Seen()
+        let id = "far-\(UUID().uuidString)"
         StubbedURLProtocol.handler = { request in
-            seen.append(request.url?.path() ?? "")
-            let place = #"{"places":[{"id":"far-\#(UUID().uuidString)","displayName":{"text":"Somewhere Else"},"location":{"latitude":41.5,"longitude":-73.0}}]}"#
-            return (200, Data(place.utf8))
+            let path = request.url?.path() ?? ""
+            seen.append(path)
+            if path.hasSuffix("/places/textsearch") { return (200, Data(#"{"places":[{"id":"\#(id)"}]}"#.utf8)) }
+            return (200, Data(#"{"id":"\#(id)","displayName":{"text":"Somewhere Else"},"location":{"latitude":41.5,"longitude":-73.0}}"#.utf8))
         }
         let service = GooglePlacesService(proxy: .test, session: stubbedSession(), gated: false)
         do {
             _ = try await service.details(name: "Joe's Pizza \(UUID().uuidString)", coordinate: .init(latitude: 40.7, longitude: -73.9))
             XCTFail("a place 100 km away is not a match")
         } catch GooglePlacesError.noMatch {}
-        XCTAssertEqual(seen.values, ["/functions/v1/google/places/search"])
+        XCTAssertEqual(seen.values, ["/functions/v1/google/places/textsearch", "/functions/v1/google/places/details"])
     }
 
     func testInstallIdentityIsStable() {

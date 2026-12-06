@@ -57,7 +57,8 @@ struct GoogleTransitService {
         let arrival = arrivalDate.flatMap { $0 > Date() ? $0 : nil }
         let departure = departureDate.flatMap { $0 > Date() ? $0 : nil }
         let data = try await proxy.send(
-            .transit(origin: origin, destination: destination, departure: departure, arrival: arrival),
+            .routes(.init(mode: .transit, origin: origin, destination: destination, fieldMask: Self.fieldMask,
+                          alternatives: true, departure: departure, arrival: arrival)),
             kind: .transitRoute, gated: gated, session: session
         )
 
@@ -68,6 +69,18 @@ struct GoogleTransitService {
         await Self.cache.store(CachedRoutes(routes: parsed), forKey: key)
         return parsed.map(\.routeOption)
     }
+
+    static let fieldMask = [
+        "routes.duration", "routes.distanceMeters", "routes.polyline.encodedPolyline",
+        "routes.description", "routes.legs.steps.transitDetails",
+        "routes.legs.steps.travelMode", "routes.legs.steps.staticDuration",
+        // Per-step geometry, so each ride can be drawn in its own line's colour rather
+        // than the whole trip taking the first ride's. This doesn't move the request to
+        // a pricier SKU — `routes.legs.steps.transitDetails` above already puts it in
+        // the advanced tier, and step polylines ride along in the same one.
+        "routes.legs.steps.polyline.encodedPolyline",
+        "routes.travelAdvisory.transitFare",
+    ].joined(separator: ",")
 
     /// Rounded to ~100m and to the minute: finer precision would fragment the cache and re-bill
     /// for what is effectively the same trip.

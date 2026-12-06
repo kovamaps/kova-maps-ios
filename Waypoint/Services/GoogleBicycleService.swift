@@ -53,8 +53,13 @@ struct GoogleBicycleService {
         guard let proxy else { throw GooglePlacesError.missingAPIKey }
         let data: Data
         do {
-            data = try await proxy.send(.bicycle(origin: origin, destination: destination, stops: stops),
-                                        kind: .bicycleRoute, gated: gated, session: session)
+            // Google returns exactly one shape for a route with required waypoints, so asking
+            // for alternates alongside stops just wastes the request.
+            data = try await proxy.send(
+                .routes(.init(mode: .bicycle, origin: origin, destination: destination, stops: stops,
+                              fieldMask: Self.fieldMask, alternatives: stops.isEmpty, highQualityPolyline: true)),
+                kind: .bicycleRoute, gated: gated, session: session
+            )
         } catch GooglePlacesError.requestFailed(403) {
             // Google's own 403, passed on: the Routes API isn't enabled for the server's key.
             throw BicycleRoutingError.apiNotEnabled
@@ -67,6 +72,17 @@ struct GoogleBicycleService {
         await Self.cache.store(CachedRoutes(routes: parsed), forKey: key)
         return parsed.map(\.routeOption)
     }
+
+    static let fieldMask = [
+        "routes.duration", "routes.distanceMeters", "routes.description",
+        "routes.polyline.encodedPolyline",
+        "routes.legs.steps.navigationInstruction",
+        "routes.legs.steps.distanceMeters",
+        "routes.legs.steps.polyline.encodedPolyline",
+        // Google marks the legs of a bike route you're expected to walk; that's where
+        // "May require walking" comes from rather than a guess about the route's shape.
+        "routes.legs.steps.travelMode",
+    ].joined(separator: ",")
 
     /// Rounded to ~100m so nudging the map by a few metres doesn't re-bill for the same trip.
     private static func cacheKey(

@@ -13,11 +13,11 @@ import OSLog
 /// - `x-kova-install: <install id>` and `x-kova-platform: ios`
 ///
 /// The server keeps per-user, per-install and per-IP budgets (a smaller one when signed out)
-/// and owns the field masks, so a client can't ask for pricier fields than Kova pays for.
+/// and allowlists the field masks, so a client can't ask for fields Kova doesn't pay for.
 /// `GoogleCallGate` still runs first on this side, as a soft per-device guard.
 ///
-/// Route shapes live here and nowhere else, so matching a change in the server's contract
-/// touches this file only. See `docs/google-proxy-ios.md` for what each route is sent.
+/// Route shapes live here (the field masks stay with the service that reads the reply), so
+/// matching a change in the server's contract touches this file. See `docs/google-proxy-ios.md`.
 struct GoogleProxy: Sendable {
     /// `{SUPABASE_URL}/functions/v1/google`, no trailing slash.
     let baseURL: URL
@@ -47,25 +47,41 @@ struct GoogleProxy: Sendable {
 
     // MARK: - Routes
 
+    /// The mobile routes of the contract. Bodies are the subset of Google's request bodies the
+    /// function accepts (it rebuilds the Google request and refuses unknown fields), and the
+    /// field mask travels in the body; every field must be on the route's server allowlist.
     enum Route: Sendable {
-        /// Name + point → the best matching place, with its details (one billed Details call;
-        /// the id lookup before it is the free id-only Text Search).
-        case placeSearch(query: String, near: CLLocationCoordinate2D?)
-        /// One place's details by Google place id.
-        case placeDetails(id: String)
-        /// Nearby Search for the discovery shelves.
-        case nearby(types: [String], center: CLLocationCoordinate2D, radius: Double, maxResults: Int, primaryTypesOnly: Bool)
-        /// Transit directions (Routes API, TRANSIT).
-        case transit(origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D, departure: Date?, arrival: Date?)
-        /// Bicycle directions (Routes API, BICYCLE), with optional stops.
-        case bicycle(origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D, stops: [CLLocationCoordinate2D])
+        /// `POST /places/textsearch`. With `fieldMask: "places.id"` it's the free id-only search.
+        case textSearch(query: String, bias: CLLocationCoordinate2D, radius: Double, fieldMask: String)
+        /// `POST /places/details`.
+        case placeDetails(id: String, fieldMask: String)
+        /// `POST /places/nearbysearch`, ranked by popularity.
+        case nearby(types: [String], center: CLLocationCoordinate2D, radius: Double, maxResults: Int,
+                    primaryTypesOnly: Bool, fieldMask: String)
+        /// `POST /routes`.
+        case routes(Directions)
 
         var api: GoogleCallGate.API {
             switch self {
-            case .transit, .bicycle: .routes
-            case .placeSearch, .placeDetails, .nearby: .places
+            case .routes: .routes
+            case .textSearch, .placeDetails, .nearby: .places
             }
         }
+    }
+
+    /// A Routes API request (`POST /routes`).
+    struct Directions: Sendable {
+        enum Mode: String, Sendable { case transit = "TRANSIT", bicycle = "BICYCLE" }
+        var mode: Mode
+        var origin: CLLocationCoordinate2D
+        var destination: CLLocationCoordinate2D
+        var stops: [CLLocationCoordinate2D] = []
+        var fieldMask: String
+        var alternatives: Bool
+        var highQualityPolyline = false
+        /// Only one is sent (arrival wins); `arrival` only for transit.
+        var departure: Date?
+        var arrival: Date?
     }
 
     /// A photo's address on the proxy. Deliberately a plain URL with no credentials: it is
@@ -87,44 +103,48 @@ struct GoogleProxy: Sendable {
     /// `places/<id>/photos/<ref>`: anything else is refused here rather than sent on.
     static func isPhotoName(_ name: String) -> Bool {
         let parts = name.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 4, parts[0] == "places", parts[2] == "photos" else { return false }
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        return [parts[1], parts[3]].allSatisfy { !$0.isEmpty && $0.unicodeScalars.allSatisfy(allowed.contains) }
+        guard parts.count == 4, parts[0] == "places", parts[2] == "photos",
+              (1...300).contains(parts[1].count), (1...2000).contains(parts[3].count) else { return false }
+        return [parts[1], parts[3]].allSatisfy { $0.unicodeScalars.allSatisfy(asciiToken.contains) }
     }
 
     /// The request for a route, with the contract's headers.
     func request(for route: Route, bearer: String?) throws -> URLRequest {
         var request: URLRequest
         switch route {
-        case .placeSearch(let query, let near):
-            var body: [String: Any] = ["query": query]
-            if let near { body["near"] = Self.point(near) }
-            request = try post("places/search", body)
-        case .placeDetails(let id):
-            guard Self.isPlaceID(id) else { throw URLError(.badURL) }
-            var components = URLComponents(url: baseURL.appending(path: "places/details"), resolvingAgainstBaseURL: false)
-            components?.queryItems = [URLQueryItem(name: "id", value: id)]
-            guard let url = components?.url else { throw URLError(.badURL) }
-            request = URLRequest(url: url)
-            request.httpMethod = "GET"
-        case .nearby(let types, let center, let radius, let maxResults, let primaryTypesOnly):
-            request = try post("places/nearby", [
-                "latitude": center.latitude,
-                "longitude": center.longitude,
-                "radius": radius,
-                "types": types,
-                "maxResults": maxResults,
-                "primaryTypesOnly": primaryTypesOnly,
+        case .textSearch(let query, let bias, let radius, let fieldMask):
+            request = try post("places/textsearch", [
+                "textQuery": query,
+                "fieldMask": fieldMask,
+                "locationBias": Self.circle(bias, radius: radius),
             ])
-        case .transit(let origin, let destination, let departure, let arrival):
-            var body: [String: Any] = ["origin": Self.point(origin), "destination": Self.point(destination)]
-            if let arrival { body["arrivalTime"] = Formatters.iso8601.string(from: arrival) }
-            else if let departure { body["departureTime"] = Formatters.iso8601.string(from: departure) }
-            request = try post("transit", body)
-        case .bicycle(let origin, let destination, let stops):
-            var body: [String: Any] = ["origin": Self.point(origin), "destination": Self.point(destination)]
-            if !stops.isEmpty { body["intermediates"] = stops.map(Self.point) }
-            request = try post("bicycle", body)
+        case .placeDetails(let id, let fieldMask):
+            guard Self.isPlaceID(id) else { throw URLError(.badURL) }
+            request = try post("places/details", ["placeId": id, "fieldMask": fieldMask])
+        case .nearby(let types, let center, let radius, let maxResults, let primaryTypesOnly, let fieldMask):
+            request = try post("places/nearbysearch", [
+                (primaryTypesOnly ? "includedPrimaryTypes" : "includedTypes"): types,
+                "fieldMask": fieldMask,
+                "maxResultCount": max(1, min(20, maxResults)),
+                "rankPreference": "POPULARITY",
+                "locationRestriction": Self.circle(center, radius: radius),
+            ])
+        case .routes(let d):
+            var body: [String: Any] = [
+                "origin": Self.waypoint(d.origin),
+                "destination": Self.waypoint(d.destination),
+                "travelMode": d.mode.rawValue,
+                "fieldMask": d.fieldMask,
+                "computeAlternativeRoutes": d.alternatives,
+            ]
+            if !d.stops.isEmpty { body["intermediates"] = d.stops.prefix(10).map(Self.waypoint) }
+            if d.highQualityPolyline { body["polylineQuality"] = "HIGH_QUALITY" }
+            if let arrival = d.arrival, d.mode == .transit {
+                body["arrivalTime"] = Formatters.iso8601.string(from: arrival)
+            } else if let departure = d.departure {
+                body["departureTime"] = Formatters.iso8601.string(from: departure)
+            }
+            request = try post("routes", body)
         }
         authorize(&request, bearer: bearer)
         return request
@@ -156,10 +176,21 @@ struct GoogleProxy: Sendable {
         ["latitude": c.latitude, "longitude": c.longitude]
     }
 
-    static func isPlaceID(_ id: String) -> Bool {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        return !id.isEmpty && id.count <= 256 && id.unicodeScalars.allSatisfy(allowed.contains)
+    private static func waypoint(_ c: CLLocationCoordinate2D) -> [String: Any] {
+        ["location": ["latLng": point(c)]]
     }
+
+    /// The contract's `Circle`; the radius is kept within its 0 < r ≤ 50 km.
+    private static func circle(_ c: CLLocationCoordinate2D, radius: Double) -> [String: Any] {
+        ["circle": ["center": point(c), "radius": max(1, min(50_000, radius))]]
+    }
+
+    /// The server's rule (`[A-Za-z0-9_-]{10,300}`): anything else is refused here, not sent.
+    static func isPlaceID(_ id: String) -> Bool {
+        (10...300).contains(id.count) && id.unicodeScalars.allSatisfy(asciiToken.contains)
+    }
+
+    private static let asciiToken = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 
     // MARK: - Sending
 

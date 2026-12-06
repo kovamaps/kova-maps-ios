@@ -104,6 +104,15 @@ final class GoogleCallGateTests: XCTestCase {
         XCTAssertEqual(decoded.googleSpendOrDefault, .init())
     }
 
+    func testNearbyMaskStaysOnTheProSKU() {
+        let enterprise = ["rating", "userRatingCount", "priceLevel", "priceRange", "OpeningHours",
+                          "websiteUri", "PhoneNumber", "reviews", "editorialSummary"]
+        for field in enterprise {
+            XCTAssertFalse(GooglePlacesService.nearbyFields.contains(field), "\(field) bills Nearby as Enterprise")
+        }
+        XCTAssertTrue(GooglePlacesService.nearbyFields.contains("places.photos"))
+    }
+
     func testQuotaErrorIsRecognised() {
         XCTAssertTrue(GoogleCallGate.isQuotaError(status: 429))
         XCTAssertFalse(GoogleCallGate.isQuotaError(status: 403))
