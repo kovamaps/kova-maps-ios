@@ -17,7 +17,6 @@ import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.auth.user.UserInfo
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.functions.Functions
-import io.github.jan.supabase.functions.functions
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -149,14 +148,18 @@ open class SupabaseBackend(
         client?.auth?.signOut()
     }
 
-    /** The `delete-account` Edge Function, with the plain database function as a fallback. */
+    /**
+     * Deletes the signed-in account with the `delete_my_account()` database function
+     * (supabase/schema.sql): security definer, deletes only `auth.uid()`, executable by
+     * `authenticated` alone; the sync snapshot and traffic reports go with it by cascade.
+     * There is no `delete-account` Edge Function in the project (it answered 404), and an
+     * Android sign-in has no Apple token to revoke, so the RPC is the whole job. Throws, leaving
+     * the person signed in, if the server did not confirm the deletion.
+     */
     open suspend fun deleteAccount() {
         val client = client ?: throw SyncNotConfigured()
-        try {
-            client.functions.invoke("delete-account", body = buildJsonObject { put("appleAuthorizationCode", null as String?) })
-        } catch (e: Exception) {
-            client.postgrest.rpc("delete_my_account")
-        }
+        if (client.auth.currentSessionOrNull() == null) throw IllegalStateException("Sign in again to delete your account")
+        client.postgrest.rpc("delete_my_account")
         runCatching { client.auth.signOut() }
     }
 

@@ -168,6 +168,28 @@ class SecureStorageTests {
         assertTrue("a day later it is forgotten", filed.ids("user-2").isEmpty())
     }
 
+    // MARK: - Release build and account deletion
+
+    @Test fun releaseBuildsStripVerboseDebugAndInfoLogs() {
+        val rules = java.io.File("proguard-rules.pro").readText()
+        val block = rules.substringAfter("-assumenosideeffects class android.util.Log {", "").substringBefore("}")
+        for (level in listOf("v", "d", "i")) assertTrue("Log.$level stripped", block.contains("public static int $level(...);"))
+        assertFalse("warnings and errors stay", block.contains(" e(") || block.contains(" w("))
+        val gradle = java.io.File("build.gradle.kts").readText()
+        assertTrue(gradle.contains("isMinifyEnabled = true"))
+        assertFalse("no HTTP body logging in the app", gradle.contains("okhttp.logging"))
+    }
+
+    @Test fun deletingAnAccountWithoutABackendFailsLoudly() = runTest {
+        val backend = com.kovamaps.android.data.sync.SupabaseBackend(com.kovamaps.android.data.AppConfig("", "", "", ""))
+        try {
+            backend.deleteAccount()
+            org.junit.Assert.fail("expected an error")
+        } catch (e: com.kovamaps.android.data.sync.SyncNotConfigured) {
+            // The sheet shows it and the person stays signed in.
+        }
+    }
+
     // MARK: - Sign-in callbacks
 
     @Test fun bothCallbacksAreAcceptedWithACode() {

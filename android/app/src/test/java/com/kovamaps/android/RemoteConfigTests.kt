@@ -120,8 +120,18 @@ class RemoteConfigTests {
 
     @Test fun onlyWebLinksAreAccepted() {
         assertEquals("https://kovamaps.com/a?b=1", RemoteConfig.webUrl("https://kovamaps.com/a?b=1"))
-        assertEquals("HTTP://kovamaps.com", RemoteConfig.webUrl("HTTP://kovamaps.com"))
-        for (bad in listOf("", "kovamaps.com", "javascript:alert(1)", "intent://x#Intent;end", "market://details?id=x", "file:///etc/hosts", "https://", "https:kovamaps.com", "ht tp://x.com")) {
+        assertEquals("HTTPS://kovamaps.com", RemoteConfig.webUrl("HTTPS://kovamaps.com"))
+        assertEquals("https://status.kovamaps.com/", RemoteConfig.webUrl("https://status.kovamaps.com/"))
+        assertEquals("https://play.google.com/store/apps/details?id=com.kovamaps.android", RemoteConfig.webUrl("https://play.google.com/store/apps/details?id=com.kovamaps.android"))
+        for (bad in listOf(
+            "", "kovamaps.com", "javascript:alert(1)", "intent://x#Intent;end", "market://details?id=x", "file:///etc/hosts",
+            "https://", "https:kovamaps.com", "ht tp://x.com",
+            // Plain http, other sites and look-alikes.
+            "http://kovamaps.com", "https://x.com", "https://evilkovamaps.com", "https://kovamaps.com.evil.com",
+            "https://google.com", "https://docs.google.com/x",
+            // User info and odd ports.
+            "https://kovamaps.com@evil.com", "https://user@kovamaps.com", "https://kovamaps.com:8443/",
+        )) {
             assertNull(bad, RemoteConfig.webUrl(bad))
         }
     }
@@ -207,7 +217,7 @@ class RemoteConfigTests {
         }
         // A good new link replaces the old one.
         assertEquals("https://kovamaps.com/new", banner(""","url":"https://kovamaps.com/new"""").config.globalAnnouncement.url)
-        assertEquals("https://x.com/app", latest(""","store_urls":{"android":"https://x.com/app"}""").config.storeUrl)
+        assertEquals("https://kovamaps.com/app", latest(""","store_urls":{"android":"https://kovamaps.com/app"}""").config.storeUrl)
         // What is cached is what is in force, and it reads back the same.
         assertEquals(good, config(RemoteConfig.encode(good)))
     }
@@ -428,7 +438,7 @@ class RemoteConfigTests {
 
     private val messagesJson = """
         [{"id":"0E1C2B3A-0000-4000-8000-000000000002","title":"Second","body":"b","level":"critical","url":null,"created_at":"2026-11-09T10:00:00+00:00"},
-         {"id":"0e1c2b3a-0000-4000-8000-000000000001","title":"First","body":"a","level":"info","url":"https://x.com","created_at":"2026-11-08T10:00:00.123+00:00"},
+         {"id":"0e1c2b3a-0000-4000-8000-000000000001","title":"First","body":"a","level":"info","url":"https://kovamaps.com/news","created_at":"2026-11-08T10:00:00.123+00:00"},
          {"id":"0e1c2b3a-0000-4000-8000-000000000003","title":"Third","body":"c","level":"shouty","url":"ftp://x.com","created_at":"2026-11-10T10:00:00Z"},
          {"id":"bad","title":"x","body":"y"},
          {"id":"0e1c2b3a-0000-4000-8000-000000000004","title":"No body"},
@@ -441,7 +451,7 @@ class RemoteConfigTests {
         assertEquals(listOf("First", "Second", "Third"), messages.map { it.title })
         assertEquals("0e1c2b3a-0000-4000-8000-000000000002", messages[1].id)
         assertEquals(RemoteConfig.Level.CRITICAL, messages[1].level)
-        assertEquals("https://x.com", messages[0].url)
+        assertEquals("https://kovamaps.com/news", messages[0].url)
         assertEquals("an unknown level is info", RemoteConfig.Level.INFO, messages[2].level)
         assertNull("only http(s) links", messages[2].url)
         for (notRows in listOf("not json", "", "{}", "null")) assertTrue(RemoteMessage.parse(notRows).isEmpty())

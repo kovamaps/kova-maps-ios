@@ -45,6 +45,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
     var signingOut by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -102,6 +103,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             ) { Text(if (signingOut) "Signing out…" else "Sign out") }
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { confirmDelete = true }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
+            deleteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
         Spacer(Modifier.height(16.dp))
         HorizontalDivider()
@@ -150,7 +152,12 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    scope.launch { runCatching { sync.deleteAccount() }.onSuccess { onDone() } }
+                    deleteError = null
+                    scope.launch {
+                        runCatching { sync.deleteAccount() }
+                            .onSuccess { onDone() }
+                            .onFailure { deleteError = "Couldn't delete the account: ${it.message ?: "try again"}" }
+                    }
                 }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
