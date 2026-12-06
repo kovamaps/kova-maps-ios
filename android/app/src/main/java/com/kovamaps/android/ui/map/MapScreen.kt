@@ -489,7 +489,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     // Another app asked Kova to start a drive: nothing starts until the person says so.
     externalNavigation?.let { request ->
         androidx.compose.material3.AlertDialog(
-            onDismissRequest = { viewModel.declineExternalNavigation() },
+            onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
             title = { Text("Start navigation?") },
             text = {
                 Column {
@@ -502,11 +502,11 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     )
                 }
             },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmExternalNavigation() }) { Text("Start") } },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmExternalNavigation(request.id) }) { Text("Start") } },
             dismissButton = {
                 Row {
-                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(showPlace = true) }) { Text("Show place") }
-                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation() }) { Text("Cancel") }
+                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(showPlace = true, id = request.id) }) { Text("Show place") }
+                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(id = request.id) }) { Text("Cancel") }
                 }
             },
         )

@@ -48,7 +48,10 @@ class AppGraph(context: Context) {
         )
     }
     val places by lazy { PlacesService(http, googleProxy, java.io.File(context.cacheDir, "places")) }
-    val routes by lazy { RoutesService(http, googleProxy) }
+    private val defaultRoutes by lazy { RoutesService(http, googleProxy) }
+    /** Tests put a RoutesService over a fake fetcher here, before any screen reads [routes]. */
+    @androidx.annotation.VisibleForTesting var routesOverride: RoutesService? = null
+    val routes: RoutesService get() = routesOverride ?: defaultRoutes
     val weather by lazy { WeatherService(http) }
     val location by lazy { LocationRepository(context) }
     val store by lazy { LocalStore(context, appScope) }

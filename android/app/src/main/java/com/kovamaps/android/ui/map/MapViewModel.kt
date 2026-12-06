@@ -276,6 +276,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @androidx.annotation.VisibleForTesting internal fun locationForTest(location: Location) = onLocation(location)
+
     private fun onLocation(location: Location, cached: Boolean = false) {
         _location.value = location
         val here = location.toLatLng()
@@ -928,31 +930,49 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
      * Another app never starts navigation by itself: the destination is shown first, with who
      * asked when Android says, and nothing starts until "Start" is tapped.
      */
-    data class ExternalNavigation(val place: Place, val requestedBy: String?)
+    data class ExternalNavigation(val place: Place, val requestedBy: String?, val id: Long = 0)
 
     private val _externalNavigation = MutableStateFlow<ExternalNavigation?>(null)
     val externalNavigation: StateFlow<ExternalNavigation?> = _externalNavigation
+    /** Bumped by every new request, confirmation or refusal: older lookups and drives stand down. */
+    private var externalRequests = 0L
+    private var externalJob: kotlinx.coroutines.Job? = null
 
-    fun confirmExternalNavigation() {
-        val request = _externalNavigation.value ?: return
+    /**
+     * "Start" on request [id] (the one on screen; a stale tap does nothing). Directions to that
+     * place open; the drive starts only on the route found for that same request, and is called
+     * off if the person closes the directions or opens something else first.
+     */
+    fun confirmExternalNavigation(id: Long = _externalNavigation.value?.id ?: -1) {
+        val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
         _externalNavigation.value = null
-        viewModelScope.launch {
-            if (userLatLng == null) { _location.first { it != null } }
+        val generation = ++externalRequests
+        externalJob?.cancel()
+        externalJob = viewModelScope.launch {
+            if (userLatLng == null) kotlinx.coroutines.withTimeoutOrNull(8_000) { _location.first { it != null } }
+            if (generation != externalRequests) return@launch
             directions(request.place, TravelMode.DRIVE)
-            val d = _sheet.first { (it as? Sheet.Directions)?.loading == false } as? Sheet.Directions
-            d?.selected?.let { begin(request.place, TravelMode.DRIVE, it, 0) }
+            fun ours(s: Sheet) = s is Sheet.Directions && s.destination.id == request.place.id && s.mode == TravelMode.DRIVE
+            val settled = _sheet.first { !(ours(it) && (it as Sheet.Directions).loading) }
+            if (generation != externalRequests || !ours(settled) || _navigation.value != null) return@launch
+            (settled as Sheet.Directions).selected?.let { begin(request.place, TravelMode.DRIVE, it, 0) }
         }
     }
 
-    /** Declined: the place is shown instead, so the person can still look at it. */
-    fun declineExternalNavigation(showPlace: Boolean = false) {
-        val request = _externalNavigation.value ?: return
+    /** Declined ("Cancel", or the dialog dismissed). With [showPlace], the place is shown instead. */
+    fun declineExternalNavigation(showPlace: Boolean = false, id: Long = _externalNavigation.value?.id ?: -1) {
+        val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
         _externalNavigation.value = null
+        ++externalRequests
         if (showPlace) showPlace(request.place)
     }
 
     fun handleExternal(query: String?, coordinate: LatLng?, navigate: Boolean, requestedBy: String? = null) {
-        viewModelScope.launch {
+        // A newer link replaces whatever an older one was still looking up or waiting on.
+        val generation = ++externalRequests
+        externalJob?.cancel()
+        _externalNavigation.value = null
+        externalJob = viewModelScope.launch {
             if (!store.loaded.value) store.loaded.first { it }
             val place: Place? = when {
                 !query.isNullOrBlank() -> runCatching { places.searchText(query, coordinate ?: userLatLng, maxResults = 1).firstOrNull() }.getOrNull()
@@ -960,10 +980,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 coordinate != null -> Place.bare("Dropped pin", String.format(java.util.Locale.US, "%.5f, %.5f", coordinate.latitude, coordinate.longitude), coordinate)
                 else -> null
             }
+            if (generation != externalRequests) return@launch
             if (place == null) { _toast.tryEmit("Couldn't find “${query.orEmpty()}”"); return@launch }
             val full = if (place.id.startsWith("local:")) place else runCatching { places.details(place.id) }.getOrDefault(place)
+            if (generation != externalRequests) return@launch
             if (navigate) {
-                _externalNavigation.value = ExternalNavigation(full, requestedBy)
+                _externalNavigation.value = ExternalNavigation(full, requestedBy, generation)
             } else {
                 showPlace(full)
             }
