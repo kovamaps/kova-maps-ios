@@ -70,11 +70,18 @@ class SyncCoordinator(
     private val accountLock = Mutex()
 
     /**
-     * Makes [next] the signed-in session. Call with [accountLock] held. A different session (or
+     * Makes [next] the signed-in session, and its lists the ones on screen. Call with [accountLock] held. A different session (or
      * none) is a new generation, which also ends the retry the old one was waiting on and takes
      * the old one's error off the screen. Returns whether a new session is now signed in.
      */
-    private fun changeAccount(next: AuthSession?): Boolean {
+    private suspend fun changeAccount(next: AuthSession?): Boolean {
+        // The lists on screen follow the account. One that has left this phone (signed out,
+        // replaced by someone else, its session gone) takes its places with it; the guest's
+        // stay. Read from the store, not from [signIn]: after a restart the store remembers
+        // whose lists it was showing, and a session that did not come back must still clear them.
+        val nextOwner = next?.account?.id
+        store.owner.value?.takeIf { it != nextOwner }?.let { store.clearAccount(it) }
+        if (store.owner.value != nextOwner) store.switchTo(nextOwner)
         val changed = next?.account?.id != signIn.account?.id || next?.key != signIn.sessionKey
         if (changed) {
             signIn = SignIn(next?.account, next?.key, signIn.generation + 1)
@@ -171,15 +178,37 @@ class SyncCoordinator(
      * push, and a sheet closed during it must not leave the person signed in after all.
      */
     suspend fun signOut() = withContext(NonCancellable) {
+        // The account's places are about to leave the phone: an edit not yet pushed gets one
+        // short chance to reach the server first. A pass already running is waited for below.
+        kotlinx.coroutines.withTimeoutOrNull(SIGN_OUT_PUSH_MILLIS) { sync() }
         // Under the lock, so a pass in the middle of its writes finishes them first and none
         // starts them after: the base cleared here is not saved back by a pass still in the air.
         accountLock.withLock {
             val leaving = signIn.account
             changeAccount(null)
-            leaving?.let { store.clearSyncBase(it.id) }
+            // Its lists and base leave the phone with it (changeAccount already did, when the
+            // store was showing them; this covers a store that was not).
+            leaving?.let { store.clearAccount(it.id) }
         }
         runCatching { backend.signOut() }
         _status.value = Status.Idle
+    }
+
+    /** Places kept on this phone while signed out, which [importGuestPlaces] can add to the account. */
+    val guestPlaces: StateFlow<Int> get() = store.guestCount
+
+    /**
+     * Adds the places kept while signed out to the signed-in account, when the person asks.
+     * Under the account lock, so they can only ever join the account that is signed in now.
+     */
+    suspend fun importGuestPlaces(): Int {
+        val added = accountLock.withLock {
+            val account = signIn.account ?: return 0
+            if (store.owner.value != account.id) return 0
+            store.importGuest()
+        }
+        if (added > 0) requestSync()
+        return added
     }
 
     /** Throws, and leaves the user signed in, if the server could not delete the account. */
@@ -188,7 +217,7 @@ class SyncCoordinator(
         backend.deleteAccount()
         accountLock.withLock {
             if (signIn.account?.id == account.id) changeAccount(null)
-            store.clearSyncBase(account.id)
+            store.clearAccount(account.id)
         }
         _status.value = Status.Idle
     }
@@ -350,6 +379,8 @@ class SyncCoordinator(
     companion object {
         /** How long a request left unanswered by a failed pass waits for its one retry. */
         const val RETRY_BACKOFF_MILLIS = 15_000L
+        /** How long signing out waits for a last push of unsynced edits. */
+        const val SIGN_OUT_PUSH_MILLIS = 5_000L
     }
 
     /** A pass that stops part-way is not an error and must not leave "Syncing" on screen. */

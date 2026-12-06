@@ -150,7 +150,7 @@ open class SupabaseBackend(
     }
 
     /** The `delete-account` Edge Function, with the plain database function as a fallback. */
-    suspend fun deleteAccount() {
+    open suspend fun deleteAccount() {
         val client = client ?: throw SyncNotConfigured()
         try {
             client.functions.invoke("delete-account", body = buildJsonObject { put("appleAuthorizationCode", null as String?) })

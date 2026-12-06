@@ -40,6 +40,8 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     val prefs by settings.settings.collectAsStateWithLifecycle()
     val account by sync.account.collectAsStateWithLifecycle()
     val status by sync.status.collectAsStateWithLifecycle()
+    val guestPlaces by sync.guestPlaces.collectAsStateWithLifecycle()
+    var importing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
@@ -59,6 +61,10 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             Button(onClick = { scope.launch { sync.signInWithGoogle() } }, enabled = sync.isConfigured, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                 Text("Continue with Google")
             }
+            (status as? SyncCoordinator.Status.Error)?.let { error ->
+                Spacer(Modifier.height(8.dp))
+                Text(error.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
         } else {
             Text(current.displayName ?: current.email ?: "Signed in", style = MaterialTheme.typography.titleMedium)
             current.email?.takeIf { current.displayName != null }?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -75,6 +81,17 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = { sync.requestSync() }) { Text("Sync now") }
+            }
+            // Places saved while signed out stay this phone's own until the person moves them.
+            if (guestPlaces > 0) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "$guestPlaces place${if (guestPlaces == 1) " was" else "s were"} saved on this phone while signed out.",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = { importing = true; scope.launch { try { sync.importGuestPlaces() } finally { importing = false } } }, enabled = !importing) {
+                    Text("Add them to this account")
+                }
             }
             Spacer(Modifier.height(12.dp))
             // Signing out waits for a push already on its way. It finishes whether or not this
@@ -129,7 +146,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete your account?") },
-            text = { Text("This removes the account, your synced favorites and recents, and your traffic reports from the server. Places saved on this phone stay here.") },
+            text = { Text("This removes the account, your synced favorites and recents, and your traffic reports from the server, and the account's places from this phone. Places saved while signed out stay here.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
