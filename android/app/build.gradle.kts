@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -25,6 +26,20 @@ val kovaVersionCode: Int = versionProps.getProperty("build").toInt().also { requ
 fun secret(name: String): String =
     (localProperties.getProperty(name) ?: System.getenv(name) ?: "").trim()
 
+// Everything below ends up readable in the APK, so only client-safe values may go in. A server
+// key put in local.properties by mistake stops the build instead of shipping.
+fun clientSafe(name: String): String = secret(name).also { value ->
+    require(!value.startsWith("sb_secret_")) { "$name is a Supabase secret key; the app takes the publishable (anon) key" }
+    require(!value.startsWith("sk.")) { "$name is a Mapbox secret token; the app takes a public (pk.) token" }
+    // A legacy Supabase key is a JWT: refuse the service_role one.
+    val payload = value.split('.').takeIf { it.size == 3 }?.get(1)
+    val role = payload?.let { runCatching { String(Base64.getUrlDecoder().decode(it.trimEnd('='))) }.getOrNull() }
+    require(role == null || !Regex("\"role\"\\s*:\\s*\"service_role\"").containsMatchIn(role)) {
+        "$name is a Supabase service_role key; the app takes the anon key"
+    }
+    if (name == "SUPABASE_URL") require(value.isEmpty() || value.startsWith("https://")) { "SUPABASE_URL must be https" }
+}
+
 android {
     namespace = "com.kovamaps.android"
     compileSdk = 35
@@ -43,11 +58,11 @@ android {
         // must be restricted to this package + signing SHA-1s and to Maps SDK for Android only
         // (docs/android-app-links.md). Places, Routes and Gemini go through the Supabase
         // `google` function and need no key here.
-        manifestPlaceholders["MAPS_API_KEY"] = secret("MAPS_API_KEY")
-        buildConfigField("String", "SUPABASE_URL", "\"${secret("SUPABASE_URL")}\"")
-        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secret("SUPABASE_ANON_KEY")}\"")
+        manifestPlaceholders["MAPS_API_KEY"] = clientSafe("MAPS_API_KEY")
+        buildConfigField("String", "SUPABASE_URL", "\"${clientSafe("SUPABASE_URL")}\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${clientSafe("SUPABASE_ANON_KEY")}\"")
         // Mapbox web services only (lanes and matched speed limits); the map itself is Google's.
-        buildConfigField("String", "MAPBOX_ACCESS_TOKEN", "\"${secret("MAPBOX_ACCESS_TOKEN")}\"")
+        buildConfigField("String", "MAPBOX_ACCESS_TOKEN", "\"${clientSafe("MAPBOX_ACCESS_TOKEN")}\"")
     }
 
     // Release signing reads ~/.kova/keystore.properties (outside the repo) or KOVA_KEYSTORE_PROPERTIES.

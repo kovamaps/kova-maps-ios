@@ -29,6 +29,8 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Places results and photos are held by the open screen. Only the hashed place-ID index is kept on disk. Clearing search cancels the pending autocomplete lookup and ends its session.
 - A traffic report or removal that completes after a sign-out no longer writes the signed-out account's record back.
 - External navigation and direction previews ask before looking up a destination or using the phone's location. A favorite tapped in Kova's widget still opens a route preview directly when it belongs to the current account.
+- Plain http is refused for every address, including ones that arrive in data, and only the system's certificate authorities are trusted (a user-added CA is trusted in debug builds only), set by a network security config. Certificates are not pinned: Supabase, Google and Kova's CDN rotate them without notice.
+- The build stops if a server credential is put where the app's keys go: a Supabase secret or `service_role` key, a Mapbox secret (`sk.`) token, or a Supabase address that is not https.
 - Release builds drop verbose, debug and info logging. Tower links must be `https` on kovamaps.com, or Kova's own Play Store listing. Deleting an account uses the `delete_my_account` database function (the old Edge Function did not exist).
 
 ### Added

@@ -29,3 +29,13 @@ branch does not (and must not) make itself.
    it filed, so a report filed from another device shows "flag" rather than "remove" on Android.
 6. Confirm `public.delete_my_account()` exists in production (iOS `supabase/schema.sql`); Android
    account deletion now calls it directly.
+
+## Network
+7. **Certificate pinning: not done, on purpose.** The app refuses cleartext everywhere and trusts only
+   system CAs in release (`res/xml/network_security_config.xml`), and the build refuses server keys
+   (`clientSafe` in `app/build.gradle.kts`). Pinning Supabase (Cloudflare), Google or the CDN would
+   break every installed copy the day one of them changes CA. Revisit only if Kova fronts its
+   own API on a domain whose certificate it controls; then pin two SPKIs (current + backup) with
+   an `expiration` on the pin set.
+8. `GEMINI_API_KEY` in `local.properties` is no longer read by the build; delete it once the key
+   is rotated (step 1).
