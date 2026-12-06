@@ -27,7 +27,7 @@ final class SyncCoordinator {
     var isBackendConfigured: Bool { backend.isConfigured }
 
     private let accountStore: AccountStore
-    private let backend: SupabaseBackend
+    private let backend: any AccountBackend
     private let favoritesStore: FavoritesStore
     private let recentsStore: RecentSearchesStore
 
@@ -43,7 +43,7 @@ final class SyncCoordinator {
 
     /// Device storage the account flows touch, injectable for tests.
     private let guestSnapshot: () -> SyncSnapshot
-    private let clearGuest: () -> Void
+    private let removeFromGuest: (SyncSnapshot) -> Void
     private let clearAccountData: (String) -> Void
     private let clearWidget: () -> Void
 
@@ -51,10 +51,14 @@ final class SyncCoordinator {
         favoritesStore: FavoritesStore,
         recentsStore: RecentSearchesStore,
         accountStore: AccountStore = .shared,
-        backend: SupabaseBackend = .shared,
+        backend: any AccountBackend = SupabaseBackend.shared,
         baseDefaults: UserDefaults = .standard,
         location: UserDataLocation = .live,
-        clearWidget: @escaping () -> Void = { NavigationWidgetDataStore.clearAll() }
+        clearWidget: @escaping () -> Void = {
+            NavigationWidgetDataStore.clearAll()
+            // The resumable copy of a trip is the outgoing account's destination too.
+            ActiveTripStore.shared.clear()
+        }
     ) {
         self.favoritesStore = favoritesStore
         self.recentsStore = recentsStore
@@ -62,7 +66,7 @@ final class SyncCoordinator {
         self.backend = backend
         self.baseDefaults = baseDefaults
         self.guestSnapshot = { UserDataVault.guestSnapshot(location: location) }
-        self.clearGuest = { UserDataVault.clearGuest(location: location) }
+        self.removeFromGuest = { UserDataVault.removeFromGuest($0, location: location) }
         self.clearAccountData = { UserDataVault.clearAccount($0, location: location, flags: baseDefaults) }
         self.clearWidget = clearWidget
 
@@ -148,6 +152,9 @@ final class SyncCoordinator {
             // the credential, so the locally-mapped account is the more complete one to keep.
             account.displayName = localAccount.displayName
             accountStore.signIn(account)
+            // A signed-out budget (the proxy's `anon`/`anonx` limits) paused Google until the
+            // day's reset; signing in lifts those, so try again now.
+            GoogleCallGate.liftSignedOutPauses()
             offerGuestImport(guest)
             await sync()
         } catch {
@@ -178,14 +185,15 @@ final class SyncCoordinator {
         pendingGuestImport = GuestImport(favorites: guest.favorites.count, recents: guest.recents.count)
     }
 
-    /// Adds the guest places to the signed-in account (then syncs them), and empties the guest
-    /// list so they aren't offered again.
+    /// Adds the guest places to the signed-in account (then syncs them), and takes exactly
+    /// those places off the guest list so they aren't offered again. Anything added to the guest
+    /// list since the offer (on another device, through iCloud) stays there.
     func importGuestData() {
         defer { pendingGuestImport = nil; guestToImport = nil }
         guard accountStore.isSignedIn, let guest = guestToImport else { return }
         favoritesStore.importFavorites(guest.favorites)
         recentsStore.importRecents(guest.recents)
-        clearGuest()
+        removeFromGuest(guest)
     }
 
     /// Leaves the guest places where they are: on this device, signed out.
@@ -196,20 +204,42 @@ final class SyncCoordinator {
 
     // MARK: - Sign-out
 
+    enum SignOutOutcome: Equatable {
+        case signedOut
+        /// Not signed out: the account has places the server doesn't have (offline, sync paused
+        /// from Tower, or a build with no server), and signing out would delete them. Ask, then
+        /// call `signOut(discardingUnsynced: true)`.
+        case wouldDiscardUnsynced
+    }
+
     /// Signs out and removes this account's places from this device: its favorites and
-    /// recents, its sync base, and the widget's trip and Drive Home. The server keeps them;
-    /// signing in again brings them back. The guest places (if any) show again.
+    /// recents, its sync base, the resumable trip and the widget's trip and Drive Home. The
+    /// server keeps them; signing in again brings them back. The guest places (if any) show again.
     ///
-    /// One last sync first, so an edit made in the last couple of seconds (still waiting on the
-    /// push debounce) reaches the server before the device copy goes.
-    func signOut() async {
+    /// One last sync first (after any pass already running), so an edit still waiting on the push
+    /// debounce reaches the server. If that can't happen and the device holds places the server
+    /// never got, nothing is cleared unless `discardingUnsynced`.
+    func signOut(discardingUnsynced: Bool = false) async -> SignOutOutcome {
         pushTask?.cancel()
-        if backend.isConfigured { await sync() }
-        let account = accountStore.account
-        clearDeviceCopy(of: account)
+        if let account = accountStore.account {
+            let synced = await syncNow()
+            guard accountStore.account?.id == account.id else { return .signedOut }
+            if !synced, !discardingUnsynced, hasUnsyncedChanges(for: account) { return .wouldDiscardUnsynced }
+        }
+        clearDeviceCopy(of: accountStore.account)
         status = .idle
         GoogleAccountSignIn.signOut()
         try? await backend.signOut()
+        return .signedOut
+    }
+
+    /// Whether this device holds anything for `account` that differs from what it last agreed on
+    /// with the server. With no server, any place at all.
+    func hasUnsyncedChanges(for account: Account) -> Bool {
+        let scope = UserDataScope.account(account.id)
+        guard favoritesStore.scope == scope, recentsStore.scope == scope else { return false }
+        let local = SyncSnapshot(favorites: favoritesStore.favorites, recents: recentsStore.recents, updatedAt: Date())
+        return !local.hasSameContent(as: base(for: account))
     }
 
     /// App Review requires that an account created in the app can be deleted in the app. Server
@@ -232,6 +262,10 @@ final class SyncCoordinator {
     }
 
     func clearDeviceCopy(of account: Account?) {
+        pushTask?.cancel()
+        // Any sync pass still awaiting the server finds the generation moved on and writes
+        // nothing back: no stale base, no places applied to a list that's been cleared.
+        generation &+= 1
         pendingGuestImport = nil
         guestToImport = nil
         // The widget first: switching to the guest list below republishes the guest's own Home.
@@ -239,6 +273,9 @@ final class SyncCoordinator {
         accountStore.signOut()
         if let account { clearAccountData(account.id) }
     }
+
+    /// Bumped whenever the device copy is cleared; a sync pass only writes while it's unchanged.
+    private var generation = 0
 
     private func schedulePush() {
         guard isSignedIn, backend.isConfigured, RemoteFlags.allows(.sync) else { return }
@@ -251,16 +288,32 @@ final class SyncCoordinator {
         }
     }
 
+    /// Waits out any pass already running (up to ~15 s), then runs one, and says whether this
+    /// device and the server ended up agreeing.
+    private func syncNow() async -> Bool {
+        guard backend.isConfigured, RemoteFlags.allows(.sync) else { return false }
+        for _ in 0..<300 where isSyncing {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !isSyncing else { return false }
+        return await sync()
+    }
+
     /// One pull → merge → apply → push pass. Passes never overlap: a request that arrives while one
     /// is running is folded into a single follow-up pass, so two pushes can't race each other.
-    private func sync() async {
-        guard let account = accountStore.account, backend.isConfigured, RemoteFlags.allows(.sync) else { return }
+    /// True when the pass (and any follow-up) completed.
+    @discardableResult
+    func sync() async -> Bool {
+        guard let account = accountStore.account, backend.isConfigured, RemoteFlags.allows(.sync) else { return false }
         guard !isSyncing else {
             needsAnotherPass = true
-            return
+            return false
         }
         isSyncing = true
         defer { isSyncing = false }
+        let startedIn = generation
+        /// Still the same account, and nothing cleared since this pass began.
+        func stillCurrent() -> Bool { generation == startedIn && accountStore.account?.id == account.id }
 
         repeat {
             needsAnotherPass = false
@@ -268,10 +321,10 @@ final class SyncCoordinator {
             do {
                 let remote = try await backend.pull(for: account)
                 // The account can change while awaiting; never merge one user's data into another's.
-                guard accountStore.account?.id == account.id else { return }
+                guard stillCurrent() else { return false }
                 // Only ever the account's own copy: never the guest places, never another account's.
                 let scope = UserDataScope.account(account.id)
-                guard favoritesStore.scope == scope, recentsStore.scope == scope else { return }
+                guard favoritesStore.scope == scope, recentsStore.scope == scope else { return false }
                 let local = SyncSnapshot(
                     favorites: favoritesStore.favorites,
                     recents: recentsStore.recents,
@@ -284,14 +337,19 @@ final class SyncCoordinator {
                 }
                 if !merged.hasSameContent(as: remote) {
                     try await backend.push(merged, for: account)
+                    // Signed out (or cleared) while the push was in flight: the base is gone on
+                    // purpose. Writing it back would make the next sign-in read the server's
+                    // places as deleted on this device.
+                    guard stillCurrent() else { return false }
                 }
                 saveBase(merged, for: account)
                 status = .idle
             } catch {
-                status = .error(error.localizedDescription)
-                return
+                if stillCurrent() { status = .error(error.localizedDescription) }
+                return false
             }
         } while needsAnotherPass
+        return true
     }
 
     // MARK: - Merge base

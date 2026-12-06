@@ -17,6 +17,7 @@ struct ProfileSheet: View {
     @State private var isDeletingAccount = false
     @State private var deleteError: String?
     @State private var isConfirmingSignOut = false
+    @State private var isConfirmingDiscard = false
 
     var body: some View {
         NavigationStack {
@@ -88,11 +89,23 @@ struct ProfileSheet: View {
 
                 Button("Sign Out", role: .destructive) { isConfirmingSignOut = true }
                 .confirmationDialog("Sign out?", isPresented: $isConfirmingSignOut, titleVisibility: .visible) {
-                    Button("Sign Out", role: .destructive) { Task { await coordinator.signOut() } }
+                    Button("Sign Out", role: .destructive) {
+                        Task {
+                            if await coordinator.signOut() == .wouldDiscardUnsynced { isConfirmingDiscard = true }
+                        }
+                    }
                 } message: {
                     Text(coordinator.isBackendConfigured
                          ? "This account's Favorites and Recents are removed from this phone. They stay in your account and come back when you sign in again."
                          : "This account's Favorites and Recents are removed from this phone, and this build has no server to keep a copy.")
+                }
+                .confirmationDialog("Places not saved to your account", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
+                    Button("Sign Out and Remove Them", role: .destructive) {
+                        Task { _ = await coordinator.signOut(discardingUnsynced: true) }
+                    }
+                    Button("Stay Signed In", role: .cancel) {}
+                } message: {
+                    Text("Some Favorites or Recents on this phone haven't reached your account yet, so signing out now removes them. Stay signed in and try again when you're online to keep them.")
                 }
                 Button(role: .destructive) { isConfirmingDelete = true } label: {
                     HStack {

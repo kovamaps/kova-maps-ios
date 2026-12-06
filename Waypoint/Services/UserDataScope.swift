@@ -3,8 +3,10 @@ import Foundation
 
 /// Whose favorites and recents the local stores hold.
 ///
-/// - **Guest** (signed out): the original keys in iCloud's key-value store, so a signed-out
-///   person's places still follow them between their own Apple devices.
+/// - **Guest** (signed out): iCloud's key-value store, so a signed-out person's places still
+///   follow them between their own Apple devices. Under `.guest` keys, not the original ones:
+///   those held whoever was signed in, and are left alone as the migration's source (an older
+///   build on another device may still use them).
 /// - **Account**: a separate copy per account, in this device's `UserDefaults`, under keys
 ///   suffixed with the account. The server sync (`SyncCoordinator`) carries it between devices.
 ///   It stays off iCloud on purpose: iCloud is tied to the Apple ID, not to the Kova account, so
@@ -35,7 +37,7 @@ enum UserDataScope: Equatable, Sendable {
     /// The storage key for `base` in this scope.
     func key(_ base: String) -> String {
         switch self {
-        case .guest: base
+        case .guest: "\(base).guest"
         case .account(let id): "\(base).account.\(Self.keyComponent(id))"
         }
     }
@@ -78,46 +80,71 @@ enum UserDataVault {
 
     private static let migrationLock = NSLock()
 
-    /// Before per-account data, favorites and recents sat under the guest keys whoever was
-    /// signed in. Someone signed in when this build first runs keeps them: they move to that
-    /// account's copy, and the guest keys are emptied so they don't show signed out. Someone
-    /// signed out keeps them as guest data. Runs once per device; safe to call often.
+    /// Before per-account data, favorites and recents sat under the original keys whoever was
+    /// signed in. Someone signed in when this build first runs keeps them in that account's
+    /// copy; someone signed out keeps them as guest places. The original keys are only read,
+    /// never removed: they're shared through iCloud with this person's other devices, which may
+    /// not have migrated yet (or run an older build). Runs once per device; safe to call often.
     static func migrateIfNeeded(location: UserDataLocation = .live, flags: UserDefaults = .standard) {
         migrationLock.lock()
         defer { migrationLock.unlock() }
         guard !flags.bool(forKey: migrationFlag) else { return }
         if let account = AccountStore.persistedAccount(in: flags) {
             migrate(account: account, location: location, flags: flags)
+        } else {
+            copyLegacy(into: .guest, location: location)
         }
         flags.set(true, forKey: migrationFlag)
     }
 
     static func migrate(account: Account, location: UserDataLocation, flags: UserDefaults) {
-        let scope = UserDataScope.account(account.id)
-        for base in dataKeys {
-            if location.accounts.data(forKey: scope.key(base)) == nil, let legacy = location.guest.data(forKey: base) {
-                location.accounts.set(legacy, forKey: scope.key(base))
-            }
-            location.guest.removeObject(forKey: base)
-        }
+        copyLegacy(into: .account(account.id), location: location)
         // The first sync after this is a plain union: with no base, nothing that differs between
         // this copy and the server can be taken for a deletion and removed from the server.
         flags.removeObject(forKey: syncBaseKey(for: account.id))
-        (location.guest as? NSUbiquitousKeyValueStore)?.synchronize()
+    }
+
+    /// Copies the original keys into `scope`'s keys wherever that scope has nothing yet.
+    private static func copyLegacy(into scope: UserDataScope, location: UserDataLocation) {
+        let target = location.store(for: scope)
+        for base in dataKeys {
+            if target.data(forKey: scope.key(base)) == nil, let legacy = location.guest.data(forKey: base) {
+                target.set(legacy, forKey: scope.key(base))
+            }
+        }
+        (target as? NSUbiquitousKeyValueStore)?.synchronize()
     }
 
     /// The guest places on this device, for the import offer.
     static func guestSnapshot(location: UserDataLocation = .live) -> SyncSnapshot {
-        let decoder = JSONDecoder()
-        let favorites = location.guest.data(forKey: favoritesKey).flatMap { try? decoder.decode([FavoritePlace].self, from: $0) } ?? []
-        let recents = location.guest.data(forKey: recentsKey).flatMap { try? decoder.decode([RecentSearch].self, from: $0) } ?? []
-        return SyncSnapshot(favorites: favorites, recents: recents, updatedAt: Date())
+        SyncSnapshot(favorites: guestFavorites(location), recents: guestRecents(location), updatedAt: Date())
     }
 
-    /// Empties the guest places (after they were imported into an account).
-    static func clearGuest(location: UserDataLocation = .live) {
-        for base in dataKeys { location.guest.removeObject(forKey: base) }
+    /// Takes `imported` off the guest places, after they were added to an account. Only those
+    /// entries: a guest place added since the offer was made (on another device) stays.
+    static func removeFromGuest(_ imported: SyncSnapshot, location: UserDataLocation = .live) {
+        let favoriteIDs = Set(imported.favorites.map(\.id))
+        let recentIDs = Set(imported.recents.map(\.id))
+        let encoder = JSONEncoder()
+        let favorites = guestFavorites(location).filter { !favoriteIDs.contains($0.id) }
+        let recents = guestRecents(location).filter { !recentIDs.contains($0.id) }
+        write(favorites.isEmpty ? nil : try? encoder.encode(favorites), UserDataScope.guest.key(favoritesKey), location.guest)
+        write(recents.isEmpty ? nil : try? encoder.encode(recents), UserDataScope.guest.key(recentsKey), location.guest)
         (location.guest as? NSUbiquitousKeyValueStore)?.synchronize()
+    }
+
+    private static func write(_ data: Data?, _ key: String, _ store: KeyValueStore) {
+        if let data { store.set(data, forKey: key) } else { store.removeObject(forKey: key) }
+    }
+
+    private static func guestFavorites(_ location: UserDataLocation) -> [FavoritePlace] {
+        location.guest.data(forKey: UserDataScope.guest.key(favoritesKey))
+            .flatMap { try? JSONDecoder().decode([FavoritePlace].self, from: $0) } ?? []
+    }
+
+    private static func guestRecents(_ location: UserDataLocation) -> [RecentSearch] {
+        location.guest.data(forKey: UserDataScope.guest.key(recentsKey))
+            .flatMap { try? JSONDecoder().decode([RecentSearch].self, from: $0) } ?? []
     }
 
     /// Removes an account's copy from this device: its favorites and recents and its sync base.

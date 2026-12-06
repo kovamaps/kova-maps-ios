@@ -452,6 +452,12 @@ struct MapScreen: View {
             }
         }
         #endif
+        // Signing out (or into another account) ends the trip in progress: its destination is
+        // the outgoing account's, and the next location update would otherwise put it back in
+        // the widget the sign-out just cleared.
+        .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+            if navigationViewModel.isActive { endRoute() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             // Profile → Map Light writes the same key the map-modes card does; follow it without
             // a relaunch. Only assigned when it differs so the style isn't reloaded on every save.

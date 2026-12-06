@@ -25,14 +25,15 @@ enum GooglePhotoLoader {
         if let cached = await cached(url) { return cached }
         return try? await inFlight.run(url.absoluteString) {
             if let cached = await cached(url) { return cached }
-            guard GoogleProxy.shared?.owns(url) == true, (try? GoogleCallGate.spend(.photo)) != nil else { return nil }
+            guard let proxy = GoogleProxy.shared, proxy.owns(url) else { return nil }
+            let signedIn = await proxy.accessToken() != nil
+            guard (try? GoogleCallGate.spend(.photo, signedIn: signedIn)) != nil else { return nil }
             // Taken before the download, so a photo fetched across a Clear Cache is shown but
             // not stored: the clear would otherwise be undone by requests already on the way.
             let generation = await PhotoCache.shared.generation
             // Only Kova's proxy gets the credentials, and only for its own URLs: a photo URL
             // from an older build's cache (Google's own host) is not fetched at all.
-            guard let proxy = GoogleProxy.shared, proxy.owns(url),
-                  let data = try? await proxy.fetch(url),
+            guard let data = try? await proxy.fetch(url),
                   let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.

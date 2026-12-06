@@ -351,6 +351,9 @@ final class DirectionsViewModel {
             guard !Task.isCancelled else { return }
             // Naming the actual cause beats a generic failure someone can't act on.
             errorMessage = "Bike routing isn't available right now."
+        } catch BicycleRoutingError.tooManyStops(let max) {
+            guard !Task.isCancelled else { return }
+            errorMessage = "Bike routes can have up to \(max) stops. Remove a stop to get a route."
         } catch GooglePlacesError.disabled {
             guard !Task.isCancelled else { return }
             // Google is paused by the spend gate: transit has no free planner, and bike only

@@ -8,7 +8,7 @@ import Supabase
 /// on it directly for auth, since exchanging an Apple token for a session is inherently
 /// Supabase-shaped plumbing, but treats it as a `SyncBackend` for pull/push — so swapping backends
 /// later means replacing this file and the auth call site, not the coordinator.
-final class SupabaseBackend: SyncBackend, Sendable {
+final class SupabaseBackend: AccountBackend, Sendable {
     static let shared = SupabaseBackend()
 
     /// `nil` until `SUPABASE_URL`/`SUPABASE_ANON_KEY` in `Secrets.xcconfig` hold real values —

@@ -100,6 +100,9 @@ struct GoogleProxy: Sendable {
 
     static let photoWidthParameter = "maxWidth"
 
+    /// The most intermediate waypoints a Routes request may carry.
+    static let maxIntermediates = 10
+
     /// `places/<id>/photos/<ref>`: anything else is refused here rather than sent on.
     static func isPhotoName(_ name: String) -> Bool {
         let parts = name.split(separator: "/", omittingEmptySubsequences: false)
@@ -137,7 +140,10 @@ struct GoogleProxy: Sendable {
                 "fieldMask": d.fieldMask,
                 "computeAlternativeRoutes": d.alternatives,
             ]
-            if !d.stops.isEmpty { body["intermediates"] = d.stops.prefix(10).map(Self.waypoint) }
+            // Routes takes at most this many; dropping the extras would route past stops the
+            // person asked for, so a longer list is refused (callers check first).
+            guard d.stops.count <= Self.maxIntermediates else { throw GoogleProxyError.tooManyStops(Self.maxIntermediates) }
+            if !d.stops.isEmpty { body["intermediates"] = d.stops.map(Self.waypoint) }
             if d.highQualityPolyline { body["polylineQuality"] = "HIGH_QUALITY" }
             if let arrival = d.arrival, d.mode == .transit {
                 body["arrivalTime"] = Formatters.iso8601.string(from: arrival)
@@ -201,13 +207,15 @@ struct GoogleProxy: Sendable {
     /// remains pauses that API for the server's `Retry-After` (see `GoogleCallGate`) and
     /// throws `.disabled`, which every caller already treats as "use the free fallback".
     func send(_ route: Route, kind: GoogleCallGate.Kind, gated: Bool = true, session: URLSession = .shared) async throws -> Data {
-        if gated { try GoogleCallGate.spend(kind) }
         let token = await accessToken()
+        if gated { try GoogleCallGate.spend(kind, signedIn: token != nil) }
         var (data, http) = try await perform(try request(for: route, bearer: token), session: session)
-        if http.statusCode == 401, token != nil {
+        var signedIn = token != nil
+        if http.statusCode == 401, signedIn {
             (data, http) = try await perform(try request(for: route, bearer: nil), session: session)
+            signedIn = false
         }
-        try Self.check(http, api: route.api, body: data)
+        try Self.check(http, api: route.api, kind: kind, signedIn: signedIn, body: data)
         return data
     }
 
@@ -218,11 +226,13 @@ struct GoogleProxy: Sendable {
         var request = URLRequest(url: url)
         authorize(&request, bearer: token)
         var (data, http) = try await perform(request, session: session)
-        if http.statusCode == 401, token != nil {
+        var signedIn = token != nil
+        if http.statusCode == 401, signedIn {
             authorize(&request, bearer: nil)
             (data, http) = try await perform(request, session: session)
+            signedIn = false
         }
-        try Self.check(http, api: .places, body: data)
+        try Self.check(http, api: .places, kind: .photo, signedIn: signedIn, body: data)
         return data
     }
 
@@ -233,7 +243,10 @@ struct GoogleProxy: Sendable {
     }
 
     /// Maps the proxy's refusals onto the app's degradation path.
-    static func check(_ http: HTTPURLResponse, api: GoogleCallGate.API, body: Data) throws {
+    /// `kind` and `signedIn` describe the call that got this answer, so a refusal of the
+    /// anonymous budgets pauses only signed-out calls (and `anonx` only that kind of call).
+    static func check(_ http: HTTPURLResponse, api: GoogleCallGate.API, kind: GoogleCallGate.Kind? = nil,
+                      signedIn: Bool = false, body: Data) throws {
         let status = http.statusCode
         if (200..<300).contains(status) { return }
         let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
@@ -241,10 +254,10 @@ struct GoogleProxy: Sendable {
         case 401:
             // Not accepted even signed out: a stale anon key in this build, or the server
             // refusing this install. Back off rather than ask on every card.
-            GoogleCallGate.pause(api, for: 10 * 60, reason: "401")
+            GoogleCallGate.pause(api, scope: signedIn ? .signedIn : .everyone, for: 10 * 60, reason: "401")
             throw GooglePlacesError.disabled
         case 429:
-            GoogleCallGate.reportQuotaExceeded(api, retryAfter: retryAfter)
+            GoogleCallGate.reportQuotaExceeded(api, kind: kind, limit: limitName(in: body), retryAfter: retryAfter)
             throw GooglePlacesError.disabled
         case 503:
             GoogleCallGate.pause(api, for: retryAfter ?? 60, reason: "503")
@@ -254,6 +267,20 @@ struct GoogleProxy: Sendable {
             Logger.places.error("Google proxy \(api.rawValue, privacy: .public) failed (\(status, privacy: .public)): \(detail, privacy: .private)")
             throw GooglePlacesError.requestFailed(status)
         }
+    }
+}
+
+enum GoogleProxyError: Error, Equatable {
+    /// More stops than a Routes request takes.
+    case tooManyStops(Int)
+}
+
+extension GoogleProxy {
+    /// The `limit` a 429's body names (`global`, `anon`, `anonx`, `ip`, `user`, `install`), if any.
+    static func limitName(in body: Data) -> String? {
+        guard body.count <= 4096,
+              let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        return object["limit"] as? String
     }
 }
 

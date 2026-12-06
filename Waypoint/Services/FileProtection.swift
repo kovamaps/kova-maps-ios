@@ -19,10 +19,12 @@ enum FileProtection {
         try data.write(to: url, options: writeOptions)
     }
 
-    /// Sets the protection class on an existing file or directory. Files created in a protected
-    /// directory take its class.
+    /// Gives an existing file or directory the protection class, unless it already has one at
+    /// least as strong (`complete`, `completeUnlessOpen`): never a downgrade. Files created in a
+    /// protected directory take its class.
     @discardableResult
     static func protect(_ url: URL) -> Bool {
+        if let current = protection(of: url), current != .none { return true }
         do {
             try FileManager.default.setAttributes([.protectionKey: level], ofItemAtPath: url.path)
             return true
@@ -31,18 +33,33 @@ enum FileProtection {
         }
     }
 
-    /// The app's Caches, Application Support and Documents directories and what is directly in
-    /// them, so files from older builds (written before the explicit class) get it too.
-    /// Off the main thread: it touches every top-level file once.
-    static func protectAppDirectories() {
+    static let migrationFlag = "fileProtection.appDirectories.v1"
+
+    /// Once per install: the app's Caches, Application Support and Documents directories and
+    /// everything under them, so files from older builds (written before the explicit class)
+    /// get it too. Off the main thread.
+    static func protectAppDirectories(flags: UserDefaults = .standard) {
+        guard !flags.bool(forKey: migrationFlag) else { return }
+        // UserDefaults is thread-safe; it just isn't marked Sendable.
+        nonisolated(unsafe) let flags = flags
         Task.detached(priority: .utility) {
             let fm = FileManager.default
-            let roots: [FileManager.SearchPathDirectory] = [.cachesDirectory, .applicationSupportDirectory, .documentDirectory]
-            for root in roots {
-                guard let dir = fm.urls(for: root, in: .userDomainMask).first, fm.fileExists(atPath: dir.path) else { continue }
-                protect(dir)
-                let children = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-                for child in children { protect(child) }
+            let roots = [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory, .documentDirectory]
+                .compactMap { fm.urls(for: $0, in: .userDomainMask).first }
+            protectTree(at: roots)
+            flags.set(true, forKey: migrationFlag)
+        }
+    }
+
+    /// Each root and everything beneath it (symlinks aren't followed), upgraded per `protect`.
+    static func protectTree(at roots: [URL]) {
+        let fm = FileManager.default
+        for root in roots where fm.fileExists(atPath: root.path) {
+            protect(root)
+            guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { continue }
+            for case let url as URL in walker {
+                if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { continue }
+                protect(url)
             }
         }
     }

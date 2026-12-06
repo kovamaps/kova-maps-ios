@@ -6,6 +6,8 @@ enum BicycleRoutingError: Error {
     /// The proxy reached Google but the Routes API isn't enabled on the server key's Cloud
     /// project. Worth its own case because the fix is a console setting, not a retry.
     case apiNotEnabled
+    /// More stops than Google's Routes takes in one request (`GoogleProxy.maxIntermediates`).
+    case tooManyStops(max: Int)
 }
 
 /// Bicycle routing via Google's Routes API.
@@ -44,6 +46,10 @@ struct GoogleBicycleService {
         stops: [CLLocationCoordinate2D] = []
     ) async throws -> [RouteOption] {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
+        // Never drop stops silently: the route would skip places the person chose.
+        guard stops.count <= GoogleProxy.maxIntermediates else {
+            throw BicycleRoutingError.tooManyStops(max: GoogleProxy.maxIntermediates)
+        }
 
         let key = Self.cacheKey(origin: origin, destination: destination, stops: stops)
         if let cached = await Self.cache.value(forKey: key) {

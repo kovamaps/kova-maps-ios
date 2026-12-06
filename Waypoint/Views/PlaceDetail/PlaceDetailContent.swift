@@ -113,6 +113,14 @@ struct PlaceDetailContent: View {
 
                         if !place.isFromGoogle {
                             appleCardPrompt
+                            if viewModel.signInForMore {
+                                Text("Sign in from your profile to see photos, ratings and hours here.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal)
+                                    .padding(.top, 6)
+                                    .accessibilityIdentifier("placeSignInForMore")
+                            }
                         }
                         aboutSection(place)
                         ratingsSection(place)

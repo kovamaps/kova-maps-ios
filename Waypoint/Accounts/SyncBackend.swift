@@ -17,6 +17,16 @@ protocol SyncBackend: Sendable {
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws
 }
 
+/// What `SyncCoordinator` needs of the account server: sync plus the sign-in, sign-out and
+/// deletion calls (`SupabaseBackend`; a stub in tests).
+protocol AccountBackend: SyncBackend {
+    var isConfigured: Bool { get }
+    func signInWithApple(idToken: String, nonce: String) async throws -> Account
+    func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account
+    func signOut() async throws
+    func deleteAccount() async throws
+}
+
 /// The user data worth carrying between devices. Deliberately just the two local stores — nothing
 /// else in the app is user-authored, and route history isn't something to upload by default.
 struct SyncSnapshot: Codable, Equatable {

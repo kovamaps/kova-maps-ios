@@ -35,6 +35,11 @@ final class FavoritesStore {
         self.location = location
         self.scope = scope
         load()
+        // Another store on the same storage saved (the phone's list while the car's is open,
+        // or a sync applied on the phone): read it again. iCloud's notice covers only other
+        // devices, and account copies aren't on iCloud at all.
+        NotificationCenter.default.addObserver(self, selector: #selector(localChange(_:)),
+                                               name: Self.didChangeLocally, object: nil)
         if followsAccount {
             NotificationCenter.default.addObserver(self, selector: #selector(scopeChanged(_:)),
                                                    name: UserDataScope.didChange, object: nil)
@@ -69,6 +74,14 @@ final class FavoritesStore {
     @objc private func externalChange() {
         // iCloud only carries the guest places.
         guard scope == .guest else { return }
+        load()
+    }
+
+    static let didChangeLocally = Notification.Name("FavoritesStore.didChangeLocally")
+
+    @objc private func localChange(_ note: Notification) {
+        guard let other = note.object as? FavoritesStore, other !== self,
+              (other.store as AnyObject) === (store as AnyObject), other.defaultsKey == defaultsKey else { return }
         load()
     }
 
@@ -191,6 +204,7 @@ final class FavoritesStore {
         // Keeps system search in step with adds, renames and deletions.
         SpotlightIndexer.index(favorites)
         publishHomeForWidget()
+        NotificationCenter.default.post(name: Self.didChangeLocally, object: self)
     }
 
     /// The widget (on the phone and in CarPlay) offers "Drive Home" when there's no trip, so it
