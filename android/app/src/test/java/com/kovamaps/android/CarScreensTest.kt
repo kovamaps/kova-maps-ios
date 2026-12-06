@@ -72,6 +72,10 @@ class CarScreensTest {
         )
         val route = Route("r", TravelMode.DRIVE, pts, 120, 120, 800, "Atlantic Ave", steps, emptyList(), emptyList())
         val screens = car.getCarService(androidx.car.app.ScreenManager::class.java)
+        // A running car session: screens are created when pushed, so popping one can destroy it.
+        // Left INITIALIZED, the pop at the end throws on the main thread and the exception leaks
+        // into whichever coroutine test runs next.
+        car.lifecycleOwner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
         val home = HomeScreen(car, renderer)
         val screen = NavigationScreen(car, renderer, Place.bare("Barclays Center", null, pts.last()), route)
         screens.push(home)
