@@ -133,11 +133,13 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * The app that sent the current intent, by its label, when Android says. Shown in the
-     * confirmation only; nothing is decided on it, since a referrer can be claimed.
+     * The app that sent the current intent, by its label, only when Android itself vouches for it
+     * (Android 14+, when the sender shares its identity; or a caller waiting for a result). The
+     * referrer is not used: the sender writes it and can claim to be any app. Shown in the
+     * confirmation only; nothing is decided on it.
      */
     private fun callerLabel(): String? = runCatching {
-        val pkg = referrer?.takeIf { it.scheme == "android-app" }?.host ?: callingPackage ?: return null
+        val pkg = (if (android.os.Build.VERSION.SDK_INT >= 34) launchedFromPackage else null) ?: callingPackage ?: return null
         if (pkg == packageName) return null
         val info = packageManager.getApplicationInfo(pkg, 0)
         packageManager.getApplicationLabel(info).toString().takeIf { it.isNotBlank() } ?: pkg

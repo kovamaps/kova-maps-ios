@@ -59,43 +59,77 @@ class KovaAssistant(
     private val knownPlaces = LinkedHashMap<String, Place>()
     private var nextId = 1L
 
+    /**
+     * Which conversation this is. [reset] (the person clearing it, or the session changing)
+     * starts a new one: a request still in the air for the old one is dropped when it answers,
+     * and its tools never read or write the new person's places.
+     */
+    private val conversationCounter = java.util.concurrent.atomic.AtomicLong()
+    private val conversation: Long get() = conversationCounter.get()
+
+    /** Thrown inside a turn whose conversation was reset under it. */
+    private class Superseded : Exception()
+
+    /**
+     * Starts a new conversation. Safe from any thread: the old one is ended at once (a turn in
+     * the air stops at its next step), and what it kept is cleared on the main thread, where
+     * turns run.
+     */
     fun reset() {
-        history.clear()
-        knownPlaces.clear()
-        _messages.value = emptyList()
+        conversationCounter.incrementAndGet()
+        val clear = {
+            history.clear()
+            knownPlaces.clear()
+            _messages.value = emptyList()
+            _busy.value = false
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) clear()
+        else android.os.Handler(android.os.Looper.getMainLooper()).post(clear)
     }
 
     suspend fun send(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || _busy.value) return
+        val mine = conversation
         _busy.value = true
         _messages.value += Message(nextId++, fromUser = true, text = trimmed)
         val placeholderId = nextId++
         _messages.value += Message(placeholderId, fromUser = false, text = "", pending = true)
+        // A failed turn is taken back whole, so the next request never carries half of one.
+        val mark = history.size
         history += GeminiClient.Content("user", listOf(GeminiClient.Part.Text(trimmed)))
+        fun stillMine() { if (conversation != mine) throw Superseded() }
         try {
             var surfaced: List<Place> = emptyList()
-            var reply = gemini.generate(systemInstruction(), history, tools)
+            var reply = gemini.generate(systemInstruction(), history.toList(), tools)
+            stillMine()
             var rounds = 0
             while (reply.functionCalls.isNotEmpty() && rounds < MAX_TOOL_ROUNDS) {
                 rounds++
                 history += GeminiClient.Content("model", reply.parts)
                 val responses = reply.functionCalls.map { call ->
-                    val (result, shown) = execute(call.name, call.args)
+                    stillMine()
+                    val (result, shown) = execute(call.name, call.args, mine)
+                    stillMine()
                     if (shown.isNotEmpty()) surfaced = shown
                     GeminiClient.Part.FunctionResponse(call.name, result)
                 }
                 history += GeminiClient.Content("user", responses)
-                reply = gemini.generate(systemInstruction(), history, tools)
+                reply = gemini.generate(systemInstruction(), history.toList(), tools)
+                stillMine()
             }
             val answer = reply.text.ifBlank { if (surfaced.isNotEmpty()) "Here's what I found." else "I couldn't come up with an answer for that." }
             history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
             replace(placeholderId, Message(placeholderId, fromUser = false, text = answer, places = surfaced))
+        } catch (e: Superseded) {
+            // The conversation was reset under this turn: nothing of it is kept or shown.
         } catch (e: Exception) {
-            history.removeLastOrNull()
-            replace(placeholderId, Message(placeholderId, fromUser = false, text = "Sorry, that didn't work: ${e.message ?: "unknown error"}"))
+            if (conversation == mine) {
+                while (history.size > mark) history.removeAt(history.size - 1)
+                replace(placeholderId, Message(placeholderId, fromUser = false, text = "Sorry, that didn't work: ${e.message ?: "unknown error"}"))
+            }
         } finally {
-            _busy.value = false
+            if (conversation == mine) _busy.value = false
         }
     }
 
@@ -119,7 +153,9 @@ class KovaAssistant(
         """.trimIndent()
     }
 
-    private suspend fun execute(name: String, args: JsonObject): Pair<JsonObject, List<Place>> {
+    /** Runs one tool for conversation [mine]; the person's own places are read or written only while it is still the conversation. */
+    private suspend fun execute(name: String, args: JsonObject, mine: Long): Pair<JsonObject, List<Place>> {
+        fun stillMine() { if (conversation != mine) throw Superseded() }
         return try {
             when (name) {
                 "search_places" -> {
@@ -148,7 +184,7 @@ class KovaAssistant(
                 }
                 "get_directions", "start_navigation" -> {
                     val origin = userLocation() ?: return error("The user's location is unavailable. Ask them to enable location.")
-                    val destination = resolvePlace(args) ?: return error("Could not find that destination.")
+                    val destination = resolvePlace(args, mine) ?: return error("Could not find that destination.")
                     val coordinate = destination.coordinate ?: return error("That place has no coordinates.")
                     val mode = TravelMode.entries.firstOrNull { it.name.equals(args.str("mode"), ignoreCase = true) } ?: TravelMode.DRIVE
                     val found = routes.compute(origin, coordinate, mode)
@@ -170,36 +206,42 @@ class KovaAssistant(
                     } to listOf(destination)
                 }
                 "save_favorite" -> {
-                    val place = resolvePlace(args) ?: return error("Could not find that place.")
+                    val place = resolvePlace(args, mine) ?: return error("Could not find that place.")
                     val coordinate = place.coordinate ?: return error("That place has no coordinates.")
+                    stillMine()
                     val subtitle = place.formattedAddress ?: place.shortFormattedAddress ?: ""
                     val saved = if (store.isFavorite(place.name, subtitle)) true else store.toggleFavorite(place.name, subtitle, coordinate)
                     buildJsonObject { put("saved", saved); put("place", place.name) } to emptyList()
                 }
-                "list_favorites" -> buildJsonObject {
+                "list_favorites" -> { stillMine(); buildJsonObject {
                     put("favorites", JsonArray(store.favorites.value.map { f ->
                         buildJsonObject { put("title", f.displayTitle); put("address", f.subtitle); put("latitude", f.latitude); put("longitude", f.longitude) }
                     }))
-                } to emptyList()
-                "list_recents" -> buildJsonObject {
+                } to emptyList() }
+                "list_recents" -> { stillMine(); buildJsonObject {
                     put("recents", JsonArray(store.recents.value.map { r ->
                         buildJsonObject { put("title", r.title); put("address", r.subtitle); put("when", r.date) }
                     }))
-                } to emptyList()
+                } to emptyList() }
                 else -> error("Unknown tool $name")
             }
+        } catch (e: Superseded) {
+            throw e
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error(e.message ?: "The request failed.")
         }
     }
 
     /** A place by id from this conversation, or by name through a fresh search. */
-    private suspend fun resolvePlace(args: JsonObject): Place? {
+    private suspend fun resolvePlace(args: JsonObject, mine: Long): Place? {
         args.str("place_id")?.let { id -> knownPlaces[id]?.let { return it }; runCatching { places.details(id) }.getOrNull()?.let { knownPlaces[it.id] = it; return it } }
         val lat = args.num("latitude"); val lng = args.num("longitude")
         val name = args.str("name") ?: args.str("query")
         if (lat != null && lng != null) return Place.bare(name ?: "Dropped pin", null, LatLng(lat, lng))
         if (!name.isNullOrBlank()) {
+            if (conversation != mine) throw Superseded()
             store.favorites.value.firstOrNull { it.displayTitle.equals(name, ignoreCase = true) }?.let { f ->
                 return Place.bare(f.displayTitle, f.subtitle, f.coordinate)
             }

@@ -23,6 +23,7 @@ import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -113,9 +114,17 @@ open class SupabaseBackend(
     /** After a server refused the token: a refreshed session's token, or null (signed out, or the refresh failed). */
     open suspend fun refreshAccessToken(): String? {
         val auth = client?.auth ?: return null
-        if (auth.currentSessionOrNull() == null) return null
-        return runCatching { auth.refreshCurrentSession(); auth.currentAccessTokenOrNull() }.getOrNull()
+        val rejected = auth.currentAccessTokenOrNull() ?: return null
+        // One refresh at a time: several calls refused together share it rather than each
+        // spending the same refresh token.
+        return refreshLock.withLock {
+            val now = auth.currentAccessTokenOrNull() ?: return@withLock null
+            if (now != rejected) return@withLock now
+            runCatching { auth.refreshCurrentSession(); auth.currentAccessTokenOrNull() }.getOrNull()
+        }
     }
+
+    private val refreshLock = kotlinx.coroutines.sync.Mutex()
 
     private fun UserInfo.toAccount(): Account {
         val meta = userMetadata
@@ -140,6 +149,9 @@ open class SupabaseBackend(
     open suspend fun completeSignIn(link: String): Boolean {
         val callback = AuthCallback.parse(link) ?: return false
         val client = client ?: return true
+        // No sign-in of ours is waiting: a link nobody asked for, from whoever can open the
+        // address. Neither redeemed nor reported.
+        if (client.auth.codeVerifierCache.loadCodeVerifier() == null) return true
         when (callback) {
             is AuthCallback.Result.Code -> client.auth.exchangeCodeForSession(callback.code)
             // Anyone can send this activity a link, so a failure is only reported: the verifier
@@ -149,8 +161,23 @@ open class SupabaseBackend(
         return true
     }
 
-    suspend fun signOut() {
-        client?.auth?.signOut()
+    /**
+     * Signs out on this phone whatever the server says. The logout call is made (briefly) so the
+     * refresh token is revoked when the server can be reached; the session and any waiting PKCE
+     * verifier are then removed locally even if it failed, and the automatic refresh is stopped
+     * first so a refresh in the air cannot save the session back.
+     */
+    open suspend fun signOut() {
+        val auth = client?.auth ?: return
+        auth.stopAutoRefreshForCurrentSession()
+        try {
+            kotlinx.coroutines.withTimeoutOrNull(SIGN_OUT_CALL_MILLIS) { runCatching { auth.signOut() } }
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching { auth.clearSession() }
+                runCatching { auth.codeVerifierCache.deleteCodeVerifier() }
+            }
+        }
     }
 
     /**
@@ -165,7 +192,10 @@ open class SupabaseBackend(
         val client = client ?: throw SyncNotConfigured()
         if (client.auth.currentSessionOrNull() == null) throw IllegalStateException("Sign in again to delete your account")
         client.postgrest.rpc("delete_my_account")
-        runCatching { client.auth.signOut() }
+        // The account is gone on the server; its session only has to leave the phone.
+        client.auth.stopAutoRefreshForCurrentSession()
+        runCatching { client.auth.clearSession() }
+        runCatching { client.auth.codeVerifierCache.deleteCodeVerifier() }
     }
 
     // MARK: - Sync
@@ -261,6 +291,9 @@ open class SupabaseBackend(
     private fun JsonObject.noop() = Unit
 
     companion object {
+        /** How long signing out waits on the server's logout before going ahead locally. */
+        const val SIGN_OUT_CALL_MILLIS = 5_000L
+
         /** The columns the map reads; never `user_id`. */
         val REPORT_COLUMNS = arrayOf("id", "kind", "latitude", "longitude", "created_at")
 

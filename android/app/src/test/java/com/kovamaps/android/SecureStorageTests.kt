@@ -264,7 +264,7 @@ class SecureStorageTests {
         assertTrue(AuthCallback.parse("com.kovamaps.android://login-callback?code=aaaaaaaaaa&code=bbbbbbbbbb") is AuthCallback.Result.Failed)
         assertNull("not a well-formed link at all", AuthCallback.parse("com.kovamaps.android://login-callback?code=<script>"))
         val denied = AuthCallback.parse("https://app.kovamaps.com/auth/android?error=access_denied&error_description=User+cancelled")
-        assertEquals(AuthCallback.Result.Failed("User cancelled"), denied)
+        assertEquals("fixed wording: nothing the link carries is shown", AuthCallback.Result.Failed(AuthCallback.CANCELLED), denied)
     }
 
     @Test fun redirectFallsBackToTheCustomSchemeWhenTheAppLinkIsUnverified() {

@@ -28,9 +28,25 @@ class AccountListsTests {
 
     private fun TestScope.newFile() = java.io.File.createTempFile("kova-lists", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
 
-    private suspend fun TestScope.store(file: java.io.File, dataStore: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>? = null): LocalStore {
+    /** A store as after a launch where the session turned out to be [owner]'s (null: signed out). */
+    private suspend fun TestScope.store(file: java.io.File, dataStore: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>? = null, owner: String? = null): LocalStore {
         val ds = dataStore ?: PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
-        return LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds).also { it.loaded.first { l -> l } }
+        return LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds).also { it.switchTo(owner) }
+    }
+
+    /** A DataStore whose writes can be held, like a slow disk. */
+    private class GatedStore(private val inner: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>) :
+        androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+        @Volatile var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        val writeStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        override val data get() = inner.data
+        override suspend fun updateData(
+            transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences,
+        ): androidx.datastore.preferences.core.Preferences {
+            writeStarted.complete(Unit)
+            gate?.await()
+            return inner.updateData(transform)
+        }
     }
 
     private fun LocalStore.titles() = favorites.value.map { it.title }
@@ -51,16 +67,95 @@ class AccountListsTests {
         assertEquals(2, store.guestCount.value)
     }
 
-    @Test fun theOwnerOnScreenIsRememberedAcrossLaunches() = runTest {
+    @Test fun nothingIsShownUntilTheSessionIsKnown() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         val first = store(file, ds)
         first.switchTo("user-1")
         first.toggleFavorite("Work", "3 C St", here)
         first.guestLists() // waits for the writes
-        val again = store(file, ds)
-        assertEquals("user-1", again.owner.value)
+        // The next launch: the store knows whose lists were last shown, but shows none of them
+        // (a widget, the car, the map) until the session has been heard.
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        assertFalse(again.loaded.value)
+        assertTrue(again.favorites.value.isEmpty())
+        again.toggleFavorite("Before the session", "x", here)
+        assertTrue("an edit before then is refused", again.favorites.value.isEmpty())
+        assertEquals("user-1", again.savedOwner())
+        again.switchTo("user-1")
+        assertTrue(again.loaded.value)
         assertEquals(listOf("Work"), again.titles())
+    }
+
+    @Test fun aSessionThatEndsByItselfOnlyHidesTheAccountsLists() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = store(file, ds, owner = "user-1")
+        store.toggleFavorite("Not yet synced", "3 C St", here)
+        store.switchTo(null)
+        assertTrue("hidden from whoever has the phone now", store.favorites.value.isEmpty())
+        store.switchTo("user-1")
+        assertEquals("back when the same account signs in", listOf("Not yet synced"), store.titles())
+    }
+
+    @Test fun anotherAccountSigningInRemovesEveryOtherAccountsLists() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = store(file, ds, owner = "user-1")
+        store.toggleFavorite("Work", "3 C St", here)
+        store.saveSyncBase("user-1", SyncSnapshot(store.favorites.value, emptyList(), LocalStore.isoNow()))
+        store.switchTo(null) // the session ended by itself: hidden, kept
+        store.toggleFavorite("Guest cafe", "1 A St", here)
+        store.switchTo("user-2")
+        val saved = ds.data.first().asMap()
+        assertFalse("user-1's lists left with user-2's sign-in: $saved", saved.values.joinToString().contains("Work"))
+        assertEquals(SyncSnapshot.empty, store.syncBase("user-1"))
+        assertEquals("the guest's stay", 1, store.guestCount.value)
+    }
+
+    @Test fun anEditDuringAClearIsRefusedAndNeverRecreatesTheAccount() = runTest {
+        val file = newFile()
+        val ds = GatedStore(PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
+        val store = store(file, ds, owner = "user-1")
+        store.toggleFavorite("Work", "3 C St", here)
+        store.guestLists()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        ds.gate = gate
+        val clearing = launch { store.clearAccount("user-1") }
+        testScheduler.runCurrent()
+        // The clear is waiting on the disk; the person taps a place meanwhile.
+        store.toggleFavorite("Late", "4 D St", here)
+        store.addRecent("Late search", "4 D St", here)
+        gate.complete(Unit)
+        ds.gate = null
+        clearing.join()
+        store.guestLists()
+        val saved = ds.data.first().asMap()
+        assertFalse("nothing of user-1 is on disk: $saved", saved.keys.any { it.name.endsWith("@user-1") })
+        assertFalse(saved.values.joinToString().contains("Late"))
+        assertNull(store.owner.value)
+    }
+
+    @Test fun syncedListsAreOnDiskBeforeApplySyncedReturns() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = store(file, ds, owner = "user-1")
+        val pulled = com.kovamaps.android.data.model.FavoritePlace(id = "P1", title = "Pulled", subtitle = "x", latitude = 40.7, longitude = -74.0)
+        assertTrue(store.applySynced("user-1", listOf(pulled), emptyList()))
+        assertTrue("written, not just queued", ds.data.first()[stringPreferencesKey("favorites@user-1")].orEmpty().contains("P1"))
+        assertFalse("another account's sync is refused", store.applySynced("user-2", emptyList(), emptyList()))
+        assertEquals(listOf("Pulled"), store.titles())
+    }
+
+    @Test fun unsyncedChangesCountWhatTheServerHasNotGot() = runTest {
+        val store = store(newFile(), owner = "user-1")
+        store.toggleFavorite("Work", "3 C St", here)
+        store.saveSyncBase("user-1", SyncSnapshot(store.favorites.value, emptyList(), LocalStore.isoNow()))
+        assertEquals(0, store.unsyncedChanges("user-1"))
+        store.toggleFavorite("Gym", "5 E St", here)
+        store.addRecent("Search", "6 F St", here)
+        assertEquals(2, store.unsyncedChanges("user-1"))
+        assertEquals("not on screen: nothing to lose here", 0, store.unsyncedChanges("user-2"))
     }
 
     @Test fun clearingAnAccountRemovesItsListsAndBaseButNotTheGuests() = runTest {
@@ -122,8 +217,8 @@ class AccountListsTests {
             it[stringPreferencesKey("favorites")] = legacy
             it[stringPreferencesKey("syncBase.user-1")] = """{"favorites":[],"recents":[],"updatedAt":"2026-11-22T12:00:00.000Z"}"""
         }
-        val store = store(file, ds)
-        assertEquals("before the session is heard the old list shows", listOf("Home"), store.titles())
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        assertTrue("before the session is heard nothing shows", store.favorites.value.isEmpty())
         store.switchTo("user-1")
         assertEquals(listOf("Home"), store.titles())
         assertEquals(0, store.guestCount.value)
@@ -131,12 +226,33 @@ class AccountListsTests {
         assertTrue("it is the account's now, not the guest's", store.favorites.value.isEmpty())
     }
 
+    @Test fun anEarlierBuildsUnsyncedListGoesToTheAccountWhoseSessionCameBack() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        // Signed in on the old build, but never synced (no base): the session is the proof.
+        ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        store.switchTo("user-1")
+        assertEquals(listOf("Home"), store.titles())
+        assertEquals(0, store.guestCount.value)
+    }
+
+    @Test fun anOfflineLaunchDoesNotSettleWhoseTheOldListIs() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        store.switchTo(null, settle = false) // a session is kept but could not be refreshed yet
+        assertEquals(listOf("Home"), store.titles())
+        store.switchTo("user-1") // confirmed once online
+        assertEquals(listOf("Home"), store.titles())
+    }
+
     @Test fun anEarlierBuildsListThatWasNeverSyncedStaysTheGuests() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
-        val store = store(file, ds)
-        store.switchTo(null)
+        val store = store(file, ds) // launched signed out
         store.switchTo("user-1")
         assertTrue("a later sign-in does not take it either", store.favorites.value.isEmpty())
         assertEquals(1, store.guestCount.value)

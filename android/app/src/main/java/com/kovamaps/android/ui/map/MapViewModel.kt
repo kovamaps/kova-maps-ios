@@ -597,6 +597,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addStop(place: Place) {
         val d = _sheet.value as? Sheet.Directions ?: return
+        if (d.stops.size >= com.kovamaps.android.data.routes.RoutesService.MAX_STOPS) {
+            _toast.tryEmit("A route can have up to ${com.kovamaps.android.data.routes.RoutesService.MAX_STOPS} stops.")
+            return
+        }
         directions(d.destination, d.mode, d.stops + place)
     }
 
@@ -763,7 +767,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
                 return@launch
             }
-            val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList())
+            val asked = runCatching { routes.compute(location.toLatLng(), destination, state.mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }
+            val found = asked.getOrDefault(emptyList())
             val fresh = found.firstOrNull()
             // The trip this was asked for has ended (or another has started): not its route.
             if (!trips.isCurrent(request.trip)) return@launch
@@ -780,6 +785,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 // A stop was reached meanwhile: this route would go back to it. The next fix asks afresh.
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
             } else {
+                // Said, not left silent: the driver is off route with no new one yet.
+                _toast.tryEmit((asked.exceptionOrNull() as? com.kovamaps.android.data.net.GoogleProxyException)?.message ?: "Couldn't find a new route yet. Trying again shortly.")
                 // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.
                 delay(10_000)
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
@@ -823,6 +830,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun addStopDuringNavigation(stop: Place) {
         val nav = _navigation.value ?: return
         val here = userLatLng ?: return
+        if ((engine?.remainingStops()?.size ?: 0) >= com.kovamaps.android.data.routes.RoutesService.MAX_STOPS) {
+            _toast.tryEmit("A route can have up to ${com.kovamaps.android.data.routes.RoutesService.MAX_STOPS} stops.")
+            return
+        }
         val stopC = stop.coordinate ?: return
         val dest = nav.destination.coordinate ?: return
         _alongRoute.value = emptyList()

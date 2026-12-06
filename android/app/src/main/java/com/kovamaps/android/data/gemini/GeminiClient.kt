@@ -44,7 +44,7 @@ class GeminiClient(private val http: Http, private val proxy: GoogleProxy, val m
         fun body(model: String) = buildJsonObject {
             put("model", model)
             put("system_instruction", buildJsonObject { put("parts", buildJsonArray { add(buildJsonObject { put("text", systemInstruction) }) }) })
-            put("contents", buildJsonArray { contents.forEach { add(encode(it)) } })
+            put("contents", buildJsonArray { window(contents).forEach { add(encode(it)) } })
             if (tools.isNotEmpty()) {
                 put("tools", buildJsonArray {
                     add(buildJsonObject {
@@ -95,6 +95,33 @@ class GeminiClient(private val http: Http, private val proxy: GoogleProxy, val m
         runCatching { http.json.parseToJsonElement(e.body).jsonObject["error"]!!.jsonObject["message"]!!.jsonPrimitive.content }
             .getOrElse { (e as? com.kovamaps.android.data.net.GoogleProxyException)?.message ?: "Gemini request failed (${e.code})" }
 
+    companion object {
+        val DEFAULT_MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite")
+
+        /** The proxy takes 1-40 contents and 128 KB in all (system text and tools included). */
+        const val MAX_CONTENTS = 30
+        const val MAX_CONTENT_BYTES = 80 * 1024
+
+        /**
+         * The newest part of a conversation that the proxy will take: at most [maxContents]
+         * entries and [maxBytes] encoded, starting at a person's own words, so a function call
+         * is never sent without the turn that asked for it or its answer. The newest turn is
+         * always kept whole.
+         */
+        fun window(contents: List<Content>, maxContents: Int = MAX_CONTENTS, maxBytes: Int = MAX_CONTENT_BYTES): List<Content> {
+            fun isTurnStart(c: Content) = c.role == "user" && c.parts.isNotEmpty() && c.parts.all { it is Part.Text }
+            var start = contents.indices.lastOrNull { isTurnStart(contents[it]) } ?: return contents
+            var bytes = contents.subList(start, contents.size).sumOf { encode(it).toString().toByteArray().size }
+            var i = start - 1
+            while (i >= 0) {
+                bytes += encode(contents[i]).toString().toByteArray().size
+                if (bytes > maxBytes || contents.size - i > maxContents) break
+                if (isTurnStart(contents[i])) start = i
+                i--
+            }
+            return contents.subList(start, contents.size)
+        }
+
     private fun encode(content: Content): JsonObject = buildJsonObject {
         put("role", content.role)
         put("parts", buildJsonArray {
@@ -116,9 +143,6 @@ class GeminiClient(private val http: Http, private val proxy: GoogleProxy, val m
             }
         })
     }
-
-    companion object {
-        val DEFAULT_MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite")
 
         fun parseReply(root: JsonObject): Reply {
             root["error"]?.jsonObject?.let { error ->

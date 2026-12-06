@@ -17,6 +17,11 @@ scheme, host and path, no port, no user info, no fragment, one `code` parameter
 
 ## Owner steps (live; not done by this branch)
 
+Do them in this order. **Step 3 (the redirect URL) must be live before step 1 (assetlinks.json):**
+once Android 12+ has verified the App Link the app asks Supabase to come back to
+`https://app.kovamaps.com/auth/android`, and if that address is not on the allow-list yet
+Supabase sends the browser to the Site URL instead and sign-in breaks on those phones.
+
 1. **Serve `https://app.kovamaps.com/.well-known/assetlinks.json`** (kova-web, `public/.well-known/`),
    `Content-Type: application/json`, HTTP 200, no redirects:
 
@@ -46,7 +51,7 @@ scheme, host and path, no port, no user info, no fragment, one `code` parameter
    hand the link to the app: "Return to the Kova app to finish signing in." It must **not**
    read, log, or forward the `code` query parameter (no analytics on that route).
 
-3. **Supabase → Authentication → URL Configuration → Redirect URLs**: keep
+3. **(First.) Supabase → Authentication → URL Configuration → Redirect URLs**: keep
    `com.kovamaps.android://login-callback` and add `https://app.kovamaps.com/auth/android`
    (exact entries, no wildcards).
 

@@ -75,13 +75,13 @@ class SyncCoordinator(
      * the old one's error off the screen. Returns whether a new session is now signed in.
      */
     private suspend fun changeAccount(next: AuthSession?): Boolean {
-        // The lists on screen follow the account. One that has left this phone (signed out,
-        // replaced by someone else, its session gone) takes its places with it; the guest's
-        // stay. Read from the store, not from [signIn]: after a restart the store remembers
-        // whose lists it was showing, and a session that did not come back must still clear them.
+        // The lists on screen follow the session. Another account signing in removes every
+        // other account's lists from the phone ([LocalStore.switchTo]); a session that ended
+        // without the person asking only hides them (an explicit sign-out or a deletion clears
+        // them itself), so places not yet pushed are not lost to a revoked token or a session
+        // that would not open. The first call after launch is what lets the store show anything.
         val nextOwner = next?.account?.id
-        store.owner.value?.takeIf { it != nextOwner }?.let { store.clearAccount(it) }
-        if (store.owner.value != nextOwner) store.switchTo(nextOwner)
+        if (!store.loaded.value || store.owner.value != nextOwner) store.switchTo(nextOwner)
         val changed = next?.account?.id != signIn.account?.id || next?.key != signIn.sessionKey
         if (changed) {
             signIn = SignIn(next?.account, next?.key, signIn.generation + 1)
@@ -91,6 +91,7 @@ class SyncCoordinator(
             signIn = SignIn(next?.account, next?.key, signIn.generation)
         }
         _account.value = next?.account
+        if (changed) sessionHooks.forEach { runCatching { it() } }
         return changed && next != null
     }
 
@@ -98,9 +99,20 @@ class SyncCoordinator(
     /** A pass was asked for and has not started. Atomic: asked from any thread, taken by the pass loop. */
     private val passRequested = AtomicBoolean(false)
 
+    private val started = AtomicBoolean(false)
+
+    /**
+     * Starts following the session. Once per process, whoever asks first (the map, a widget,
+     * the car): the store shows no lists until this has said whose they are.
+     */
     @OptIn(FlowPreview::class)
     fun start() {
-        if (!backend.isConfigured) return
+        if (!started.compareAndSet(false, true)) return
+        if (!backend.isConfigured) {
+            // No accounts in this build: the guest's lists are the only ones.
+            scope.launch { accountLock.withLock { changeAccount(null) } }
+            return
+        }
         scope.launch {
             backend.sessionStatus.collect { status ->
                 when (status) {
@@ -115,6 +127,12 @@ class SyncCoordinator(
                         if (isNewSignIn) requestSync()
                     }
                     is SessionStatus.NotAuthenticated -> accountLock.withLock { changeAccount(null) }
+                    // The session is still kept, but could not be refreshed (offline at launch):
+                    // the lists last shown come back, unconfirmed, so the phone is usable offline.
+                    // Nothing syncs until the session is confirmed.
+                    is SessionStatus.RefreshFailure -> accountLock.withLock {
+                        if (!store.loaded.value) store.switchTo(store.savedOwner(), settle = false)
+                    }
                     else -> Unit
                 }
             }
@@ -162,10 +180,14 @@ class SyncCoordinator(
         }
     }
 
-    /** The browser came back with [link]; finishes the sign-in, or shows why it did not. */
+    /**
+     * The browser came back with [link]; finishes the sign-in, or shows why it did not. Under the
+     * account lock, so a session cannot be replaced while an account deletion is checking which
+     * session the person confirmed it for.
+     */
     suspend fun completeSignIn(link: String) {
         try {
-            backend.completeSignIn(link)
+            accountLock.withLock { backend.completeSignIn(link) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -173,25 +195,73 @@ class SyncCoordinator(
         }
     }
 
+    sealed interface SignOutResult {
+        data object Done : SignOutResult
+        /** Not signed out: [count] changes have not reached the server and would be lost. */
+        data class Unsynced(val count: Int) : SignOutResult
+    }
+
     /**
-     * Runs to its end whatever happens to the caller: the wait for the lock can be as long as a
-     * push, and a sheet closed during it must not leave the person signed in after all.
+     * Signs out and removes the account's lists from the phone. Runs to its end whatever happens
+     * to the caller: the wait for the lock can be as long as a push, and a sheet closed during it
+     * must not leave the person signed in after all.
+     *
+     * Edits not yet pushed get one short chance to reach the server first (a pass already running
+     * is waited for). If some still have not, nothing happens and [SignOutResult.Unsynced] says
+     * how many, unless [discardUnsynced]: the person has been told and still wants out.
+     *
+     * The session leaves this phone even when the server cannot be told (offline): the SDK's
+     * copy is cleared locally whatever the logout call does.
      */
-    suspend fun signOut() = withContext(NonCancellable) {
-        // The account's places are about to leave the phone: an edit not yet pushed gets one
-        // short chance to reach the server first. A pass already running is waited for below.
-        kotlinx.coroutines.withTimeoutOrNull(SIGN_OUT_PUSH_MILLIS) { sync() }
+    suspend fun signOut(discardUnsynced: Boolean = false): SignOutResult = withContext(NonCancellable) {
+        kotlinx.coroutines.withTimeoutOrNull(SIGN_OUT_PUSH_MILLIS) { syncAndWait() }
         // Under the lock, so a pass in the middle of its writes finishes them first and none
         // starts them after: the base cleared here is not saved back by a pass still in the air.
+        // The SDK's session goes under it too, so no refresh heard meanwhile signs the account
+        // back in between the lists leaving and the session leaving.
         accountLock.withLock {
             val leaving = signIn.account
+            if (leaving != null && !discardUnsynced) {
+                val unsynced = store.unsyncedChanges(leaving.id)
+                if (unsynced > 0) return@withContext SignOutResult.Unsynced(unsynced)
+            }
             changeAccount(null)
-            // Its lists and base leave the phone with it (changeAccount already did, when the
-            // store was showing them; this covers a store that was not).
             leaving?.let { store.clearAccount(it.id) }
+            backend.signOut()
+            onAccountLeft(leaving)
         }
-        runCatching { backend.signOut() }
         _status.value = Status.Idle
+        SignOutResult.Done
+    }
+
+    /** Asks for a pass and waits until no pass is running or queued. */
+    private suspend fun syncAndWait() {
+        while (true) {
+            sync()
+            if (passMutex.tryLock()) {
+                passMutex.unlock()
+                if (!passRequested.get()) return
+            } else {
+                delay(50)
+            }
+        }
+    }
+
+    private val sessionHooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val removalHooks = java.util.concurrent.CopyOnWriteArrayList<suspend (Account) -> Unit>()
+
+    /**
+     * [hook] runs, with the account lock held, whenever the session changes (in, out, someone
+     * else): state that belongs to one session, such as the assistant's conversation, is dropped.
+     */
+    fun onSessionChange(hook: () -> Unit) { sessionHooks += hook }
+
+    /** [hook] runs when an account is signed out or deleted here, to remove what it left on the phone. */
+    fun onAccountRemoved(hook: suspend (Account) -> Unit) { removalHooks += hook }
+
+    private suspend fun onAccountLeft(account: Account?) {
+        account ?: return
+        removalHooks.forEach { runCatching { it(account) } }
     }
 
     /** Places kept on this phone while signed out, which [importGuestPlaces] can add to the account. */
@@ -211,13 +281,29 @@ class SyncCoordinator(
         return added
     }
 
-    /** Throws, and leaves the user signed in, if the server could not delete the account. */
-    suspend fun deleteAccount() {
-        val account = signIn.account ?: return
-        backend.deleteAccount()
+    /** The session a confirmation is for: what [deleteAccount] must be handed back. */
+    fun confirmationTarget(): AuthSession? = backend.currentSession()?.takeIf { it.account.id == signIn.account?.id }
+
+    /** The session changed between the confirmation and the deletion; nothing was deleted. */
+    class StaleConfirmation : Exception("You're signed in to a different session now. Nothing was deleted.")
+
+    /**
+     * Deletes the account the person confirmed ([confirmed], from [confirmationTarget]) and
+     * nothing else: if the session is no longer that one, throws [StaleConfirmation] and
+     * deletes nothing. Held under the account lock from the check to the local cleanup, and
+     * [completeSignIn] takes the same lock, so no other session can take over in between and
+     * have its account deleted instead. Finishes even if the caller goes away.
+     *
+     * Throws, and leaves the user signed in, if the server could not delete the account.
+     */
+    suspend fun deleteAccount(confirmed: AuthSession) = withContext(NonCancellable) {
         accountLock.withLock {
-            if (signIn.account?.id == account.id) changeAccount(null)
-            store.clearAccount(account.id)
+            val now = backend.currentSession()
+            if (now == null || now != confirmed || signIn.account?.id != confirmed.account.id) throw StaleConfirmation()
+            backend.deleteAccount()
+            changeAccount(null)
+            store.clearAccount(confirmed.account.id)
+            onAccountLeft(confirmed.account)
         }
         _status.value = Status.Idle
     }
@@ -347,10 +433,16 @@ class SyncCoordinator(
                 // Read after the last wait, so the merge is of the lists as they are now.
                 val local = SyncSnapshot(store.favorites.value, store.recents.value, LocalStore.isoNow())
                 val merged = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
-                if (!merged.hasSameContent(local)) store.applySynced(merged.favorites, merged.recents)
+                // The merged lists are on disk before anything else happens (a failed write
+                // throws), so the base saved below is never newer than the lists it describes:
+                // a pass cut short by the process dying cannot mistake a pulled place for one
+                // deleted here.
+                if (!merged.hasSameContent(local) && !store.applySynced(account.id, merged.favorites, merged.recents)) return paused()
                 if (!merged.hasSameContent(remote)) backend.push(merged, account.id)
                 // Still this sign-in, the lock having been held through the push: a sign-out
-                // made meanwhile clears the base after this save, never before it.
+                // made meanwhile clears the base after this save, never before it. Saved only
+                // once the server has the merge; an edit made during the push stays a local
+                // change against it and goes up next pass.
                 store.saveSyncBase(account.id, merged)
             }
             _status.value = Status.Idle

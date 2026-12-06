@@ -44,7 +44,10 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     var importing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var confirmDelete by remember { mutableStateOf(false) }
+    /** The session the person is being asked to delete; null while the dialog is closed. */
+    var confirmDelete by remember { mutableStateOf<com.kovamaps.android.data.sync.AuthSession?>(null) }
+    /** Changes that would be lost by signing out now; the person is asked first. */
+    var unsynced by remember { mutableStateOf(0) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     var signingOut by remember { mutableStateOf(false) }
 
@@ -98,11 +101,20 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             // Signing out waits for a push already on its way. It finishes whether or not this
             // sheet is still open, so the button only has to say that it was heard.
             OutlinedButton(
-                onClick = { signingOut = true; scope.launch { try { sync.signOut() } finally { signingOut = false }; onDone() } },
+                onClick = {
+                    signingOut = true
+                    scope.launch {
+                        val result = try { sync.signOut() } finally { signingOut = false }
+                        when (result) {
+                            is SyncCoordinator.SignOutResult.Unsynced -> unsynced = result.count
+                            SyncCoordinator.SignOutResult.Done -> onDone()
+                        }
+                    }
+                },
                 enabled = !signingOut, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
             ) { Text(if (signingOut) "Signing out…" else "Sign out") }
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = { confirmDelete = true }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
+            TextButton(onClick = { deleteError = null; confirmDelete = sync.confirmationTarget() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
             deleteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         }
         Spacer(Modifier.height(16.dp))
@@ -144,23 +156,39 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         }
     }
 
-    if (confirmDelete) {
+    if (unsynced > 0) {
         AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete your account?") },
+            onDismissRequest = { unsynced = 0 },
+            title = { Text("Sign out without syncing?") },
+            text = { Text("$unsynced change${if (unsynced == 1) " hasn't" else "s haven't"} reached your account yet. Signing out now removes ${if (unsynced == 1) "it" else "them"} from this phone for good. Connect to the internet and try again to keep ${if (unsynced == 1) "it" else "them"}.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    unsynced = 0
+                    signingOut = true
+                    scope.launch { try { sync.signOut(discardUnsynced = true) } finally { signingOut = false }; onDone() }
+                }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Sign out anyway") }
+            },
+            dismissButton = { TextButton(onClick = { unsynced = 0 }) { Text("Stay signed in") } },
+        )
+    }
+
+    confirmDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete ${target.account.email ?: "your account"}?") },
             text = { Text("This removes the account, your synced favorites and recents, and your traffic reports from the server, and the account's places from this phone. Places saved while signed out stay here.") },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmDelete = false
+                    confirmDelete = null
                     deleteError = null
                     scope.launch {
-                        runCatching { sync.deleteAccount() }
+                        runCatching { sync.deleteAccount(target) }
                             .onSuccess { onDone() }
                             .onFailure { deleteError = "Couldn't delete the account: ${it.message ?: "try again"}" }
                     }
                 }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
         )
     }
 }

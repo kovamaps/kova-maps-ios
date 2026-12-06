@@ -11,6 +11,7 @@ import com.kovamaps.android.data.model.RouteStep
 import com.kovamaps.android.data.model.TransitDetails
 import com.kovamaps.android.data.model.TravelMode
 import com.kovamaps.android.data.net.GoogleProxy
+import com.kovamaps.android.data.net.GoogleProxyException
 import com.kovamaps.android.data.net.Http
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -48,7 +49,8 @@ class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
         avoidFerries: Boolean = false,
     ): List<Route> {
         if (!isConfigured) throw RoutesNotConfigured()
-        val body = buildJsonObject {
+        require(intermediates.size <= MAX_STOPS) { "A route can have at most $MAX_STOPS stops." }
+        fun body(liveTraffic: Boolean) = buildJsonObject {
             putJsonObject("origin") { putLatLng(origin) }
             putJsonObject("destination") { putLatLng(destination) }
             if (intermediates.isNotEmpty()) {
@@ -68,8 +70,12 @@ class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
             }
             when (mode) {
                 TravelMode.DRIVE -> {
-                    put("routingPreference", "TRAFFIC_AWARE_OPTIMAL")
-                    put("extraComputations", buildJsonArray { add(JsonPrimitive("TRAFFIC_ON_POLYLINE")) })
+                    if (liveTraffic) {
+                        put("routingPreference", "TRAFFIC_AWARE_OPTIMAL")
+                        put("extraComputations", buildJsonArray { add(JsonPrimitive("TRAFFIC_ON_POLYLINE")) })
+                    } else {
+                        put("routingPreference", "TRAFFIC_UNAWARE")
+                    }
                     departureTime?.let { put("departureTime", it.toString()) }
                 }
                 TravelMode.TRANSIT -> {
@@ -81,7 +87,15 @@ class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
                 else -> {}
             }
         }
-        val text = proxy.post("routes", body)
+        val text = try {
+            proxy.post("routes", body(liveTraffic = true))
+        } catch (e: GoogleProxyException) {
+            // Signed out, and this network's share of live-traffic routes is spent for today:
+            // a route without live traffic is not on that allowance, and a driver off route
+            // still gets one.
+            if (mode != TravelMode.DRIVE || e.limit != "anonx") throw e
+            proxy.post("routes", body(liveTraffic = false))
+        }
         val built = parse(text, mode)
         // Google lists transit by its own preference; riders want the soonest arrival first.
         return if (mode == TravelMode.TRANSIT) built.sortedBy { it.durationSeconds } else built
@@ -311,6 +325,8 @@ class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
     @Serializable private data class ApiMoney(val currencyCode: String? = null, val units: String? = null, val nanos: Int? = null)
 
     companion object {
+        /** The proxy takes at most 10 intermediate stops. */
+        const val MAX_STOPS = 10
         private val FIELD_MASK = listOf(
             "routes.duration", "routes.staticDuration", "routes.distanceMeters", "routes.description",
             "routes.routeLabels", "routes.warnings", "routes.polyline.encodedPolyline",

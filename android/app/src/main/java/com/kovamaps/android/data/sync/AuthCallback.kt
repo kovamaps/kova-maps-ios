@@ -39,11 +39,9 @@ object AuthCallback {
         val uri = runCatching { URI(link.trim()) }.getOrNull() ?: return null
         if (!isCallback(uri)) return null
         val query = queryParameters(uri.rawQuery)
-        query["error"]?.let { error ->
-            val description = query["error_description"]?.takeIf { it.isNotBlank() }?.take(200)
-            return Result.Failed(description ?: "Sign-in was cancelled ($error)".take(200))
-        }
-        val code = query["code"]?.takeIf { CODE.matches(it) } ?: return Result.Failed("Sign-in did not finish. Try again.")
+        // Fixed wording only: anyone can open this address, so nothing it carries is shown.
+        if (query.containsKey("error")) return Result.Failed(CANCELLED)
+        val code = query["code"]?.takeIf { CODE.matches(it) } ?: return Result.Failed(UNFINISHED)
         return Result.Code(code)
     }
 
@@ -71,6 +69,9 @@ object AuthCallback {
         }
         return out
     }
+
+    const val CANCELLED = "Sign-in was cancelled. Try again."
+    const val UNFINISHED = "Sign-in did not finish. Try again."
 
     /** Supabase's auth codes are UUIDs; leave room for format changes, nothing exotic. */
     private val CODE = Regex("^[A-Za-z0-9._~-]{8,512}$")

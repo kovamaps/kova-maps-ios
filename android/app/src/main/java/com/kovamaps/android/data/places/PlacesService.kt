@@ -41,7 +41,7 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
         if (!isConfigured) throw PlacesNotConfigured()
         if (input.isBlank()) return emptyList()
         val body = buildJsonObject {
-            put("input", input)
+            put("input", input.trim().take(200))
             near?.let {
                 putJsonObject("locationBias") {
                     putJsonObject("circle") {

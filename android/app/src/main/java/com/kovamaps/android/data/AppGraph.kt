@@ -54,7 +54,13 @@ class AppGraph(context: Context) {
     val routes: RoutesService get() = routesOverride ?: defaultRoutes
     val weather by lazy { WeatherService(http) }
     val location by lazy { LocationRepository(context) }
-    val store by lazy { LocalStore(context, appScope) }
+    private val localStore by lazy { LocalStore(context, appScope) }
+    /**
+     * Favorites and recents. Reading them starts the sync coordinator if nothing has yet (a
+     * widget or the car can be first): it alone says whose lists may be shown, and until it has,
+     * the store shows none.
+     */
+    val store: LocalStore get() = sync.let { localStore }
     val settings by lazy { com.kovamaps.android.data.store.SettingsRepository(context, appScope) }
     val backend by lazy {
         SupabaseBackend(
@@ -64,7 +70,13 @@ class AppGraph(context: Context) {
             redirectUrl = { com.kovamaps.android.data.sync.AuthCallback.redirectUrl(context) },
         )
     }
-    val sync by lazy { SyncCoordinator(store, backend, appScope) }
+    val sync by lazy {
+        SyncCoordinator(localStore, backend, appScope).also { s ->
+            // What one account leaves on the phone goes when it is signed out or deleted here.
+            s.onAccountRemoved { account -> reports.forget(account.id) }
+            s.start()
+        }
+    }
     val reports by lazy {
         TrafficReportsRepository(backend, com.kovamaps.android.data.reports.FiledReports.Sealed(com.kovamaps.android.data.secure.SecureStore.of(context)))
     }
@@ -82,7 +94,8 @@ class AppGraph(context: Context) {
         )
     }
     val gemini by lazy { GeminiClient(http, googleProxy) }
-    val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
+    /** Its conversation belongs to one session: any change of session starts a new one. */
+    val assistant by lazy { KovaAssistant(gemini, places, routes, store).also { a -> sync.onSessionChange { a.reset() } } }
 
     /** Kova's published lane tiles, one copy in memory for the phone's trip and the car's. */
     private val laneTiles by lazy { com.kovamaps.android.data.lanes.LaneTiles(http) }

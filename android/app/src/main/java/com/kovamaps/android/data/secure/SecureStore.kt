@@ -91,8 +91,11 @@ class SecureStore(private val prefs: SharedPreferences, private val box: SecretB
         val stored = prefs.getString(key, null) ?: return null
         return runCatching { String(box.open(Base64.getDecoder().decode(stored), key), Charsets.UTF_8) }
             .onSuccess { memory[key] = it }
-            .getOrElse {
-                prefs.edit().remove(key).apply()
+            .getOrElse { e ->
+                // Removed only when it can never open: the key is gone or changed, or the bytes
+                // are not ours. A passing Keystore error (busy, not yet unlocked) leaves the value
+                // for the next read instead of signing the person out for good.
+                if (isPermanent(e)) prefs.edit().remove(key).apply()
                 null
             }
     }
@@ -121,6 +124,15 @@ class SecureStore(private val prefs: SharedPreferences, private val box: SecretB
     fun canSeal(): Boolean = runCatching { box.seal(byteArrayOf(0), "probe") }.isSuccess
 
     companion object {
+        /** Whether [e], from opening a value, means it will never open. */
+        fun isPermanent(e: Throwable): Boolean = when (e) {
+            is javax.crypto.AEADBadTagException,
+            is android.security.keystore.KeyPermanentlyInvalidatedException,
+            is java.security.UnrecoverableKeyException,
+            is IllegalArgumentException -> true // not Base64, or too short to hold an IV
+            else -> false
+        }
+
         /** The SharedPreferences file the sealed values live in; excluded from backups. */
         const val FILE = "kova_secure"
 

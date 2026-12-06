@@ -39,6 +39,8 @@ interface FiledReports {
     fun ids(accountId: String): Set<String>
     fun add(accountId: String, id: String)
     fun remove(accountId: String, id: String)
+    /** The account was signed out or deleted here: its record leaves the phone. */
+    fun forget(accountId: String)
 
     /** For tests, and when no sealed storage is at hand. */
     class InMemory : FiledReports {
@@ -46,6 +48,7 @@ interface FiledReports {
         override fun ids(accountId: String): Set<String> = byAccount[accountId].orEmpty().toSet()
         override fun add(accountId: String, id: String) { byAccount.getOrPut(accountId) { java.util.concurrent.ConcurrentHashMap.newKeySet() } += id }
         override fun remove(accountId: String, id: String) { byAccount[accountId]?.remove(id) }
+        override fun forget(accountId: String) { byAccount.remove(accountId) }
     }
 
     /**
@@ -53,7 +56,8 @@ interface FiledReports {
      * are shown for two hours; ids older than a day are dropped, and at most [MAX] are kept.
      */
     class Sealed(private val store: SecureStore, private val now: () -> Long = System::currentTimeMillis) : FiledReports {
-        private fun key(accountId: String) = "reports.filed.$accountId"
+        /** Named by a hash of the account id, so the id itself is not written in the key. */
+        private fun key(accountId: String) = "reports.filed.${hash(accountId)}"
 
         private fun read(accountId: String): Map<String, Long> =
             store.get(key(accountId)).orEmpty().split(',').mapNotNull { entry ->
@@ -72,8 +76,15 @@ interface FiledReports {
             write(accountId, read(accountId) + (id to now()))
         }
         @Synchronized override fun remove(accountId: String, id: String) = write(accountId, read(accountId) - id)
+        @Synchronized override fun forget(accountId: String) {
+            store.put(key(accountId), null)
+            // What a pre-release build of this branch named by the plain id.
+            store.put("reports.filed.$accountId", null)
+        }
 
         private companion object {
+            fun hash(accountId: String): String =
+                java.security.MessageDigest.getInstance("SHA-256").digest(accountId.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
             const val DAY = 24 * 3_600_000L
             const val MAX = 100
         }
@@ -86,6 +97,9 @@ class TrafficReportsRepository(
     private val filed: FiledReports = FiledReports.InMemory(),
 ) {
     val isAvailable: Boolean get() = backend.isConfigured
+
+    /** An account signed out or deleted here takes its record of filed reports with it. */
+    fun forget(accountId: String) = filed.forget(accountId)
 
     suspend fun recent(around: LatLng, radiusDegrees: Double = 0.15): List<ReportedIncident> {
         if (!backend.isConfigured || !allowed) return emptyList()

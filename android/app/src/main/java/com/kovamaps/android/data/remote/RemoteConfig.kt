@@ -535,8 +535,18 @@ data class RemoteConfig(
             val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
             if (uri.rawUserInfo != null || (uri.port != -1 && uri.port != 443)) return null
             if (!linkHostAllowed(host)) return null
+            // On the Play Store, only Kova's own listing: not another app's page.
+            if (host == "play.google.com" && !isKovaListing(uri)) return null
             return s
         }
+
+        private fun isKovaListing(uri: URI): Boolean {
+            if (uri.rawPath != "/store/apps/details") return false
+            val ids = uri.rawQuery.orEmpty().split('&').filter { it.startsWith("id=") }
+            return ids.size == 1 && ids[0] == "id=$PACKAGE"
+        }
+
+        private const val PACKAGE = "com.kovamaps.android"
 
         /** Kova's own domain (and its subdomains) and the Play Store. */
         val LINK_HOSTS = listOf("kovamaps.com", "play.google.com")
