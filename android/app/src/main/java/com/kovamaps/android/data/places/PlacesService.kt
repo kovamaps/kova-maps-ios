@@ -10,6 +10,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 class PlacesNotConfigured : Exception("Google Places is not configured (SUPABASE_URL / SUPABASE_ANON_KEY).")
@@ -119,49 +121,68 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
         return places
     }
 
-    suspend fun details(placeId: String): Place {
+    /**
+     * The place card's full record. Kept in memory for a few hours only: Google's terms let an
+     * app keep place ids indefinitely and coordinates for 30 days, and nothing else, so the full
+     * record (name, hours, reviews, phone...) never goes to disk. What does go to disk is the
+     * small index [cachedPlaceId] reads: a hash of a saved name and pin, pointing at a place id.
+     * [sessionToken] closes the autocomplete session that led here, so Google bills the pair
+     * as one lookup.
+     */
+    suspend fun details(placeId: String, sessionToken: String? = null): Place {
         if (!isConfigured) throw PlacesNotConfigured()
         cached(detailsCache, placeId, SIX_HOURS)?.let { return it }
-        val disk = cacheDir?.let { java.io.File(it, "place-" + placeId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json") }
-        // A fresh disk copy saves a billed call; a stale one is still better than nothing offline.
-        disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < SIX_HOURS }?.let { f ->
-            runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
-        }
-        val text = try {
-            proxy.post("places/details", buildJsonObject {
-                put("placeId", placeId)
-                put("fieldMask", DETAIL_FIELDS)
-                GoogleProxy.languageCode()?.let { put("languageCode", it) }
-            })
-        } catch (e: java.io.IOException) {
-            disk?.takeIf { it.exists() }?.let { f -> runCatching { return http.json.decodeFromString<Place>(f.readText()) } }
-            throw e
-        }
+        val text = proxy.post("places/details", buildJsonObject {
+            put("placeId", placeId)
+            put("fieldMask", DETAIL_FIELDS)
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
+            sessionToken?.takeIf { SESSION_TOKEN.matches(it) }?.let { put("sessionToken", it) }
+        })
         val place = http.json.decodeFromString<Place>(text)
         detailsCache[placeId] = System.currentTimeMillis() to place
-        disk?.let { runCatching { it.parentFile?.mkdirs(); it.writeText(text) } }
         index(place)
         return place
     }
 
-    /** A previously opened place matching a saved name and pin, read from disk. Works offline. */
-    fun cachedMatch(name: String, near: LatLng): Place? {
+    /** The place id last matched to a saved name and pin, from disk; works offline. */
+    suspend fun cachedPlaceId(name: String, near: LatLng): String? {
         val dir = cacheDir ?: return null
-        val id = runCatching { java.io.File(dir, matchKey(name, near)).readText() }.getOrNull() ?: return null
-        val f = java.io.File(dir, "place-" + id.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json")
-        return runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()
+        return withContext(Dispatchers.IO) {
+            purgeOnce(dir)
+            runCatching { java.io.File(dir, matchKey(name, near)).readText().trim() }.getOrNull()?.takeIf { PLACE_ID.matches(it) }
+        }
     }
 
-    private fun index(place: Place) {
+    /** The in-memory record for [placeId], if one is still fresh. */
+    fun cachedDetails(placeId: String): Place? = cached(detailsCache, placeId, SIX_HOURS)
+
+    private suspend fun index(place: Place) {
         val c = place.coordinate ?: return
         val dir = cacheDir ?: return
-        runCatching { dir.mkdirs(); java.io.File(dir, matchKey(place.name, c)).writeText(place.id) }
+        if (!PLACE_ID.matches(place.id)) return
+        withContext(Dispatchers.IO) {
+            purgeOnce(dir)
+            runCatching { dir.mkdirs(); java.io.File(dir, matchKey(place.name, c)).writeText(place.id) }
+        }
     }
 
+    /** `match-<sha-256 of the name and a ~200 m grid cell>`: neither the name nor the pin is on disk. */
     private fun matchKey(name: String, c: LatLng): String {
         val n = name.lowercase().filter { it.isLetterOrDigit() }.take(60)
-        return "match-$n-${Math.round(c.latitude * 500)}-${Math.round(c.longitude * 500)}.txt"
+        val cell = "$n|${Math.round(c.latitude * 500)}|${Math.round(c.longitude * 500)}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(cell.toByteArray())
+        return INDEX_PREFIX + digest.joinToString("") { "%02x".format(it) } + ".txt"
     }
+
+    /**
+     * Earlier builds kept every opened place's full record on disk (`place-<id>.json`) and an
+     * index named after the place (`match-<name>-<lat>-<lng>.txt`); both go, once.
+     */
+    private fun purgeOnce(dir: java.io.File) {
+        if (!purged.compareAndSet(false, true)) return
+        runCatching { dir.listFiles()?.forEach { if (!it.name.startsWith(INDEX_PREFIX)) it.deleteRecursively() } }
+    }
+    private val purged = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** The proxy's photo address; its headers are added by the shared OkHttp client at fetch time. */
     fun photoUrl(photoName: String, maxWidthPx: Int = 800): String? = proxy.photoUrl(photoName, maxWidthPx)
@@ -207,6 +228,9 @@ class PlacesService(private val http: Http, private val proxy: GoogleProxy, priv
     companion object {
         private const val TWO_HOURS = 2 * 3_600_000L
         private val SESSION_TOKEN = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private val PLACE_ID = Regex("^[A-Za-z0-9_-]{1,300}$")
+        /** Version 2 of the index (hashed names); anything else in the folder is from before. */
+        private const val INDEX_PREFIX = "match2-"
         private const val SIX_HOURS = 6 * 3_600_000L
 
         private val LIST_FIELDS = listOf(

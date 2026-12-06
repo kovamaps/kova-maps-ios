@@ -199,6 +199,45 @@ class GoogleProxyTests {
         assertEquals("the proxy itself still gets them", "anon-key", ownHop.seen.single().header("apikey"))
     }
 
+    @Test fun detailsCloseTheAutocompleteSessionAndKeepOnlyTheIdOnDisk() = runTest {
+        val dir = java.nio.file.Files.createTempDirectory("places").toFile()
+        // What an earlier build left: a full record and an index named after the place.
+        java.io.File(dir, "place-ChIJold.json").writeText("""{"id":"ChIJold","displayName":{"text":"Old"},"nationalPhoneNumber":"555"}""")
+        java.io.File(dir, "match-oldcafe-20350-37000.txt").writeText("ChIJold")
+        val reply = """{"id":"ChIJ1","displayName":{"text":"Blue Bottle Cafe"},"nationalPhoneNumber":"555-0100","location":{"latitude":40.7,"longitude":-74.0}}"""
+        val http = FakeHttp { reply }
+        val places = PlacesService(appHttp, proxy(http), dir)
+
+        places.details("ChIJ1", sessionToken = "session_1")
+        assertEquals("session_1", http.sent.single().body["sessionToken"]!!.jsonPrimitive.content)
+        places.details("ChIJ1", sessionToken = "session_2")
+        assertEquals("a record in memory costs no second call", 1, http.sent.size)
+
+        val files = dir.listFiles()!!.map { it.name }
+        assertTrue("old full records and name-bearing index are gone: $files", files.none { it.startsWith("place-") || it.startsWith("match-") })
+        val onDisk = dir.listFiles()!!.joinToString("") { it.readText() }
+        assertEquals("only the place id is written", "ChIJ1", onDisk)
+        assertTrue(files.none { it.contains("blue", ignoreCase = true) })
+        assertEquals("ChIJ1", places.cachedPlaceId("Blue Bottle Cafe", LatLng(40.7001, -74.0001)))
+        assertNull(places.cachedPlaceId("Another Cafe", LatLng(40.7, -74.0)))
+
+        // A new process: nothing of Google's but the id survives.
+        val fresh = PlacesService(appHttp, proxy(FakeHttp { reply }), dir)
+        assertNull(fresh.cachedDetails("ChIJ1"))
+        assertEquals("ChIJ1", fresh.cachedPlaceId("Blue Bottle Cafe", LatLng(40.7, -74.0)))
+    }
+
+    @Test fun oldPhotoCacheIsEmptiedOncePerInstall() {
+        val context = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val images = java.io.File(context.cacheDir, com.kovamaps.android.KovaApp.IMAGE_CACHE).apply { mkdirs() }
+        java.io.File(images, "photo.0").writeText("jpeg")
+        com.kovamaps.android.KovaApp.purgeGoogleContentOnce(context)
+        assertFalse(java.io.File(images, "photo.0").exists())
+        images.mkdirs(); java.io.File(images, "photo.1").writeText("jpeg")
+        com.kovamaps.android.KovaApp.purgeGoogleContentOnce(context)
+        assertTrue("later caches, kept under Google's headers, are left alone", java.io.File(images, "photo.1").exists())
+    }
+
     @Test fun languageCodesFitTheProxysPattern() {
         assertEquals("en-US", GoogleProxy.languageCode(Locale.US))
         assertEquals("zh-Hans-CN", GoogleProxy.languageCode(Locale.Builder().setLanguage("zh").setScript("Hans").setRegion("CN").build()))

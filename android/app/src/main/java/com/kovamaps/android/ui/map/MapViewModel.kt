@@ -418,11 +418,17 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Places
 
+    /**
+     * The autocomplete session's token goes with the details call, which closes the session (so
+     * Google bills the typing and the pick as one lookup). A record still in memory needs no
+     * call at all; the session is then simply left open, which costs less than a details call.
+     */
     fun open(suggestion: PlacesService.Suggestion) {
+        val session = sessionToken
         sessionToken = null
         _suggestions.value = emptyList()
         _query.value = suggestion.primaryText
-        openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText))
+        openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText), sessionToken = session)
     }
 
     fun open(place: Place) {
@@ -436,13 +442,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** A reply that comes back after the person has moved on is dropped; see [PlaceLookupGuard]. */
     private val placeLookups = PlaceLookupGuard()
 
-    fun openPlaceId(placeId: String, placeholder: Place? = null, moveCamera: Boolean = true) {
+    fun openPlaceId(placeId: String, placeholder: Place? = null, moveCamera: Boolean = true, sessionToken: String? = null) {
         val token = placeLookups.begin()
         val atStart = _sheet.value
         placeholder?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true); if (moveCamera) it.coordinate?.let { c -> _camera.tryEmit(CameraRequest.Center(c, 16f)) } }
         viewModelScope.launch {
             try {
-                val full = places.details(placeId)
+                val full = places.details(placeId, sessionToken)
                 if (placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) showPlace(full, moveCamera = moveCamera)
             } catch (e: Exception) {
                 if (!placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) return@launch
@@ -473,12 +479,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val bare = Place.bare(title, subtitle, coordinate)
         _sheet.value = Sheet.PlaceDetail(bare, loading = true)
         if (moveCamera) _camera.tryEmit(CameraRequest.Center(coordinate, 16f))
-        val shown = places.cachedMatch(title, coordinate)?.also { _sheet.value = Sheet.PlaceDetail(it, loading = true) } ?: bare
         viewModelScope.launch {
-            val matched = runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
-                .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
-            val full = matched?.let { runCatching { places.details(it.id) }.getOrNull() } ?: places.cachedMatch(title, coordinate)
-            if (placeLookups.accepts(token, shown.id, atStart, _sheet.value)) _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
+            // A place matched before is opened by its id (kept on disk; nothing else of Google's is).
+            val known = places.cachedPlaceId(title, coordinate)
+            known?.let(places::cachedDetails)?.let { if (placeLookups.accepts(token, bare.id, atStart, _sheet.value)) _sheet.value = Sheet.PlaceDetail(it, loading = true) }
+            val shown = (_sheet.value as? Sheet.PlaceDetail)?.place?.id ?: bare.id
+            val full = known?.let { id -> runCatching { places.details(id) }.getOrNull() }
+                ?: runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
+                    .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
+                    ?.let { runCatching { places.details(it.id) }.getOrNull() }
+            if (placeLookups.accepts(token, shown, atStart, _sheet.value)) _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
         }
     }
 
