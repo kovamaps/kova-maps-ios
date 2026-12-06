@@ -98,6 +98,20 @@ class GoogleProxyTests {
         assertEquals(listOf("Bearer old", "Bearer anon-key"), http.sent.map { it.headers["Authorization"] })
     }
 
+    @Test fun aRefusedRequestDoesNotRetryAfterAnAccountChange() = runTest {
+        var token = "user-a"
+        var refreshes = 0
+        val http = FakeHttp {
+            token = "user-b"
+            throw HttpException(401, "")
+        }
+        val proxy = GoogleProxy(http, "project.supabase.co", "anon-key",
+            accessToken = { token }, refreshToken = { refreshes++; token })
+        assertTrue(runCatching { proxy.post("places/details", buildJsonObject {}) }.exceptionOrNull() is GoogleProxyException)
+        assertEquals(0, refreshes)
+        assertEquals(listOf("Bearer user-a"), http.sent.map { it.headers["Authorization"] })
+    }
+
     @Test fun limitsAndSignInAreToldInWords() = runTest {
         fun failWith(code: Int, body: String): GoogleProxyException {
             val http = FakeHttp { throw HttpException(code, body) }
@@ -211,7 +225,8 @@ class GoogleProxyTests {
         places.details("ChIJ1", sessionToken = "session_1")
         assertEquals("session_1", http.sent.single().body["sessionToken"]!!.jsonPrimitive.content)
         places.details("ChIJ1", sessionToken = "session_2")
-        assertEquals("a record in memory costs no second call", 1, http.sent.size)
+        assertEquals("each request ends its own session", 2, http.sent.size)
+        assertEquals("session_2", http.sent.last().body["sessionToken"]!!.jsonPrimitive.content)
 
         val files = dir.listFiles()!!.map { it.name }
         assertTrue("old full records and name-bearing index are gone: $files", files.none { it.startsWith("place-") || it.startsWith("match-") })
@@ -223,7 +238,6 @@ class GoogleProxyTests {
 
         // A new process: nothing of Google's but the id survives.
         val fresh = PlacesService(appHttp, proxy(FakeHttp { reply }), dir)
-        assertNull(fresh.cachedDetails("ChIJ1"))
         assertEquals("ChIJ1", fresh.cachedPlaceId("Blue Bottle Cafe", LatLng(40.7, -74.0)))
     }
 

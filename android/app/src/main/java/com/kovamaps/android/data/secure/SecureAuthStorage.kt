@@ -25,19 +25,32 @@ class SecureSessionManager(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
     override suspend fun saveSession(session: UserSession) {
-        store.put(KEY, json.encodeToString(UserSession.serializer(), session))
+        store.put(KEY, json.encodeToString(UserSession.serializer(), session), durable = true)
     }
 
     override suspend fun loadSession(): UserSession? {
         migrateLegacy()
-        val raw = store.get(KEY) ?: return null
+        val raw = store.get(KEY) ?: run {
+            if (store.isStored(KEY)) throw java.io.IOException("The saved session is temporarily unavailable")
+            return null
+        }
         return runCatching { json.decodeFromString(UserSession.serializer(), raw) }
             .getOrElse { store.put(KEY, null); null }
     }
 
     override suspend fun deleteSession() {
-        store.put(KEY, null, durable = true)
-        legacy?.let { old -> legacyKeys(old).takeIf { it.isNotEmpty() }?.let { keys -> old.edit().apply { keys.forEach(::remove) }.commit() } }
+        // The SDK must still clear its in-memory session if the disk write fails.
+        clearDurably()
+    }
+
+    fun clearDurably(): Boolean {
+        val sessionCleared = store.put(KEY, null, durable = true)
+        val verifierCleared = store.put(SecureCodeVerifierCache.KEY, null, durable = true)
+        val legacyCleared = legacy?.let { old ->
+            val keys = legacyKeys(old)
+            old.edit().apply { keys.forEach(::remove) }.commit()
+        } ?: true
+        return sessionCleared && verifierCleared && legacyCleared
     }
 
     private fun migrateLegacy() {
@@ -45,13 +58,12 @@ class SecureSessionManager(
         val keys = legacyKeys(old)
         if (keys.isEmpty()) return
         val sessions = keys.filter { isSessionKey(it) }.mapNotNull { old.getString(it, null) }
-        val moved = when {
-            store.get(KEY) != null -> true
-            sessions.isEmpty() -> true
-            // The newest-shaped key first: that is what supabase-kt 3.0 wrote.
-            else -> store.put(KEY, sessions.first(), durable = true) || !store.canSeal()
+        // A previous failed commit may have left the sealed value only in memory.
+        val value = if (sessions.isEmpty()) null else store.get(KEY) ?: sessions.first()
+        val moved = value == null || store.put(KEY, value, durable = true) || !store.canSeal()
+        if (!moved || !old.edit().apply { keys.forEach(::remove) }.commit()) {
+            throw java.io.IOException("The previous session could not be moved to secure storage")
         }
-        if (moved) old.edit().apply { keys.forEach(::remove) }.commit()
     }
 
     companion object {
@@ -80,7 +92,7 @@ class SecureSessionManager(
  */
 class SecureCodeVerifierCache(private val store: SecureStore) : CodeVerifierCache {
     override suspend fun saveCodeVerifier(codeVerifier: String) {
-        store.put(KEY, codeVerifier)
+        store.put(KEY, codeVerifier, durable = true)
     }
 
     override suspend fun loadCodeVerifier(): String? = store.get(KEY)

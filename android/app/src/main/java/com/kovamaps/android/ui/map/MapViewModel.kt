@@ -44,7 +44,8 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import java.util.UUID
 
 /** Which bottom sheet is showing. One state machine so the map and the sheet never disagree. */
@@ -185,7 +186,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private var locationJob: Job? = null
     private var searchJob: Job? = null
     private var directionsJob: Job? = null
+    private var discoverJob: Job? = null
     private var sessionToken: String? = null
+    private val autocomplete = MutableStateFlow<AutocompleteRequest?>(null)
     private var voice: VoiceGuidance? = null
     private var spoken = HashSet<String>()
     private var engine: NavigationEngine? = null
@@ -223,8 +226,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         sync.start()
-        // An autocomplete session belongs to whoever was typing: a new session starts a new one.
-        viewModelScope.launch { sync.account.collect { sessionToken = null } }
+        viewModelScope.launch {
+            sync.sessionGeneration.drop(1).collect {
+                clearSearch()
+                placeLookups.begin()
+                discoverJob?.cancel()
+                discoverCenter = null
+                _discover.value = emptyList()
+                if (_sheet.value is Sheet.PlaceDetail) _sheet.value = Sheet.Search
+            }
+        }
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
         observeQuery()
@@ -327,30 +338,39 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     @OptIn(FlowPreview::class)
+    private class AutocompleteRequest(val text: String)
+
     private fun observeQuery() {
         viewModelScope.launch {
-            _query.debounce(220).distinctUntilChanged().collectLatest { text ->
-                // The name a picked suggestion puts in the field is not a new search.
-                if (text == pickedText) { pickedText = null; return@collectLatest }
-                if (text.length < 2) { _suggestions.value = emptyList(); return@collectLatest }
-                if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
-                runCatching { places.autocomplete(text, searchCenter, sessionToken) }
-                    .onSuccess { _suggestions.value = it }
-                    .onFailure { _suggestions.value = emptyList() }
+            autocomplete.collectLatest { request ->
+                if (request == null) return@collectLatest
+                delay(220)
+                val token = sessionToken ?: UUID.randomUUID().toString().also { sessionToken = it }
+                val found = try {
+                    places.autocomplete(request.text, searchCenter, token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (autocomplete.value === request) _suggestions.value = found
             }
         }
     }
 
-    /** What [open] put in the search field from a picked suggestion, so it does not search again. */
-    @Volatile private var pickedText: String? = null
+    private fun resetAutocomplete() {
+        autocomplete.value = null
+        sessionToken = null
+        _suggestions.value = emptyList()
+    }
 
     fun setQuery(text: String) {
-        pickedText = null
+        if (_query.value == text) return
         _query.value = text
+        _suggestions.value = emptyList()
+        autocomplete.value = text.takeIf { it.trim().length >= 2 }?.let(::AutocompleteRequest)
         if (text.isBlank()) {
-            // The search was abandoned: its autocomplete session ends with it.
-            sessionToken = null
-            _suggestions.value = emptyList()
+            resetAutocomplete()
             if (_activeCategory.value == null) { _results.value = emptyList(); _searchError.value = null }
         }
     }
@@ -359,7 +379,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val q = text.trim()
         if (q.isEmpty()) return
         _query.value = q
-        _suggestions.value = emptyList()
+        resetAutocomplete()
         _activeCategory.value = null
         runSearch { places.searchText(q, searchCenter) }
     }
@@ -368,7 +388,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val here = searchCenter
         _activeCategory.value = category
         _query.value = ""
-        _suggestions.value = emptyList()
+        resetAutocomplete()
         runSearch {
             if (here != null) places.searchNearby(category.types, here, radiusMeters = 3_000.0, maxResults = 15, primaryTypesOnly = true)
             else places.searchText(category.title, null)
@@ -382,10 +402,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             _searchError.value = null
             try {
                 val found = block()
+                ensureActive()
                 _results.value = found
                 if (found.isEmpty()) _searchError.value = "No places found"
                 else found.mapNotNull { it.coordinate }.takeIf { it.size > 1 }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
                     ?: found.firstOrNull()?.coordinate?.let { _camera.tryEmit(CameraRequest.Center(it)) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _searchError.value = friendly(e)
             } finally {
@@ -397,7 +420,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSearch() {
         searchJob?.cancel()
         _query.value = ""
-        _suggestions.value = emptyList()
+        resetAutocomplete()
         _results.value = emptyList()
         _activeCategory.value = null
         _searchError.value = null
@@ -411,7 +434,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val previous = discoverCenter
         if (previous != null && Geo.distance(previous, center) < 1_500) return
         discoverCenter = center
-        viewModelScope.launch {
+        discoverJob?.cancel()
+        discoverJob = viewModelScope.launch {
             val shelves = listOf(
                 "Top rated nearby" to listOf("restaurant"),
                 "Coffee & cafés" to listOf("cafe", "coffee_shop"),
@@ -431,14 +455,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * The autocomplete session's token goes with the details call, which closes the session (so
-     * Google bills the typing and the pick as one lookup). A record still in memory needs no
-     * call at all; the session is then simply left open, which costs less than a details call.
+     * Google bills the typing and the pick as one lookup).
      */
     fun open(suggestion: PlacesService.Suggestion) {
         val session = sessionToken
-        sessionToken = null
-        _suggestions.value = emptyList()
-        pickedText = suggestion.primaryText
+        resetAutocomplete()
         _query.value = suggestion.primaryText
         openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText), sessionToken = session)
     }
@@ -494,8 +515,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             // A place matched before is opened by its id (kept on disk; nothing else of Google's is).
             val known = places.cachedPlaceId(title, coordinate)
-            known?.let(places::cachedDetails)?.let { if (placeLookups.accepts(token, bare.id, atStart, _sheet.value)) _sheet.value = Sheet.PlaceDetail(it, loading = true) }
-            val shown = (_sheet.value as? Sheet.PlaceDetail)?.place?.id ?: bare.id
+            val shown = bare.id
             val full = known?.let { id -> runCatching { places.details(id) }.getOrNull() }
                 ?: runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
                     .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
@@ -504,13 +524,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** From the widget: a saved place by name and pin, optionally straight into directions. */
-    fun openCoordinateFromLink(name: String, at: LatLng, directions: Boolean) {
-        val place = Place.bare(name, null, at)
-        if (!directions) { openCoordinate(name, "", at); return }
+    /** A launcher widget may still hold a tap from the previous owner. Resolve the id locally. */
+    fun openWidgetDirections(favoriteId: String, owner: String?) {
         viewModelScope.launch {
+            if (!store.loaded.value) store.loaded.first { it }
             if (userLatLng == null) kotlinx.coroutines.withTimeoutOrNull(8_000) { _location.first { it != null } }
-            directions(place)
+            val saved = store.snapshot()?.takeIf { it.owner == owner }?.favorites?.firstOrNull { it.id == favoriteId } ?: return@launch
+            directions(Place.bare(saved.displayTitle, saved.subtitle, saved.coordinate))
         }
     }
 
@@ -562,6 +582,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     // MARK: - Directions
 
     fun directions(to: Place, mode: TravelMode = defaultMode(), stops: List<Place> = emptyList(), timing: Timing = (_sheet.value as? Sheet.Directions)?.timing ?: Timing.Now) {
+        requestDirections(to, mode, stops, timing)
+    }
+
+    private fun requestDirections(
+        to: Place,
+        mode: TravelMode,
+        stops: List<Place>,
+        timing: Timing,
+        onRoute: ((Route) -> Unit)? = null,
+    ) {
         val destination = to.coordinate ?: run { _toast.tryEmit("That place has no location"); return }
         val origin = userLatLng
         if (origin == null) {
@@ -570,18 +600,29 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
         directionsJob?.cancel()
         val current = _sheet.value as? Sheet.Directions
-        _sheet.value = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops, timing = timing)
+        val loading = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops, timing = timing)
+        _sheet.value = loading
         directionsJob = viewModelScope.launch {
-            try {
-                val found = routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate },
+            val found = try {
+                routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate },
                     departureTime = (timing as? Timing.LeaveAt)?.at,
                     arrivalTime = (timing as? Timing.ArriveBy)?.at?.takeIf { mode == TravelMode.TRANSIT },
                     avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries)
-                _sheet.value = Sheet.Directions(to, mode, found, found.firstOrNull()?.id, loading = false,
-                    error = if (found.isEmpty()) "No ${mode.label.lowercase()} route found" else null, stops = stops, timing = timing)
-                found.firstOrNull()?.let { _camera.tryEmit(CameraRequest.Fit(it.coordinates + origin, 160)) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _sheet.value = Sheet.Directions(to, mode, emptyList(), null, loading = false, error = friendly(e), stops = stops, timing = timing)
+                ensureActive()
+                if (_sheet.value == loading) _sheet.value = loading.copy(routes = emptyList(), loading = false, error = friendly(e))
+                return@launch
+            }
+            ensureActive()
+            if (_sheet.value != loading) return@launch
+            val first = found.firstOrNull()
+            _sheet.value = loading.copy(routes = found, selectedId = first?.id, loading = false,
+                error = if (first == null) "No ${mode.label.lowercase()} route found" else null)
+            first?.let { route ->
+                _camera.tryEmit(CameraRequest.Fit(route.coordinates + origin, 160))
+                onRoute?.invoke(route)
             }
         }
     }
@@ -947,71 +988,86 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** `geo:` and `google.navigation:` URIs from Gemini, Assistant, other apps and shared text. */
-    /**
-     * A drive another app asked for (`google.navigation:`), waiting for the person to confirm it.
-     * Another app never starts navigation by itself: the destination is shown first, with who
-     * asked when Android says, and nothing starts until "Start" is tapped.
-     */
-    data class ExternalNavigation(val place: Place, val requestedBy: String?, val id: Long = 0)
+    /** An incoming destination, displayed before any location-bearing lookup or route request. */
+    data class ExternalNavigation(
+        val name: String,
+        val coordinate: LatLng?,
+        val requestedBy: String?,
+        val startDrive: Boolean,
+        val id: Long,
+    )
 
     private val _externalNavigation = MutableStateFlow<ExternalNavigation?>(null)
     val externalNavigation: StateFlow<ExternalNavigation?> = _externalNavigation
-    /** Bumped by every new request, confirmation or refusal: older lookups and drives stand down. */
     private var externalRequests = 0L
-    private var externalJob: kotlinx.coroutines.Job? = null
+    private var externalJob: Job? = null
 
-    /**
-     * "Start" on request [id] (the one on screen; a stale tap does nothing). Directions to that
-     * place open; the drive starts only on the route found for that same request, and is called
-     * off if the person closes the directions or opens something else first.
-     */
-    fun confirmExternalNavigation(id: Long = _externalNavigation.value?.id ?: -1) {
+    fun confirmExternalNavigation(id: Long) {
         val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
         _externalNavigation.value = null
-        val generation = ++externalRequests
-        externalJob?.cancel()
         externalJob = viewModelScope.launch {
+            val account = sync.sessionGeneration.value
+            val atStart = _sheet.value
+            val place = resolveExternal(request.name, request.coordinate, request.name, near = userLatLng)
+            if (place == null) {
+                _toast.tryEmit("Couldn't find “${request.name}”")
+                return@launch
+            }
             if (userLatLng == null) kotlinx.coroutines.withTimeoutOrNull(8_000) { _location.first { it != null } }
-            if (generation != externalRequests) return@launch
-            directions(request.place, TravelMode.DRIVE)
-            fun ours(s: Sheet) = s is Sheet.Directions && s.destination.id == request.place.id && s.mode == TravelMode.DRIVE
-            val settled = _sheet.first { !(ours(it) && (it as Sheet.Directions).loading) }
-            if (generation != externalRequests || !ours(settled) || _navigation.value != null) return@launch
-            (settled as Sheet.Directions).selected?.let { begin(request.place, TravelMode.DRIVE, it, 0) }
+            if (id != externalRequests || sync.sessionGeneration.value != account ||
+                _sheet.value != atStart || _navigation.value != null) return@launch
+            requestDirections(place, TravelMode.DRIVE, emptyList(), Timing.Now) { route ->
+                if (request.startDrive && id == externalRequests && sync.sessionGeneration.value == account && _navigation.value == null) {
+                    begin(place, TravelMode.DRIVE, route, 0)
+                }
+            }
         }
     }
 
-    /** Declined ("Cancel", or the dialog dismissed). With [showPlace], the place is shown instead. */
-    fun declineExternalNavigation(showPlace: Boolean = false, id: Long = _externalNavigation.value?.id ?: -1) {
-        val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
-        _externalNavigation.value = null
-        ++externalRequests
-        if (showPlace) showPlace(request.place)
+    fun declineExternalNavigation(id: Long = _externalNavigation.value?.id ?: -1) {
+        if (_externalNavigation.value?.id == id) _externalNavigation.value = null
     }
 
-    fun handleExternal(query: String?, coordinate: LatLng?, navigate: Boolean, requestedBy: String? = null) {
-        // A newer link replaces whatever an older one was still looking up or waiting on.
+    /** Opens a place shared by another app without using the user's location as search bias. */
+    fun showExternalPlace(id: Long) {
+        val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
+        handleExternal(request.name, request.coordinate, navigate = false)
+    }
+
+    fun handleExternal(
+        query: String?,
+        coordinate: LatLng?,
+        navigate: Boolean,
+        requestedBy: String? = null,
+        previewDirections: Boolean = false,
+    ) {
         val generation = ++externalRequests
         externalJob?.cancel()
         _externalNavigation.value = null
+        val name = query?.trim()?.take(200)?.takeIf { it.isNotBlank() }
+            ?: coordinate?.let { String.format(java.util.Locale.US, "%.5f, %.5f", it.latitude, it.longitude) }
+            ?: return
+        if (navigate || previewDirections) {
+            _externalNavigation.value = ExternalNavigation(name, coordinate, requestedBy, startDrive = navigate, id = generation)
+            return
+        }
         externalJob = viewModelScope.launch {
-            if (!store.loaded.value) store.loaded.first { it }
-            val place: Place? = when {
-                !query.isNullOrBlank() -> runCatching { places.searchText(query, coordinate ?: userLatLng, maxResults = 1).firstOrNull() }.getOrNull()
-                    ?: coordinate?.let { Place.bare(query, null, it) }
-                coordinate != null -> Place.bare("Dropped pin", String.format(java.util.Locale.US, "%.5f, %.5f", coordinate.latitude, coordinate.longitude), coordinate)
-                else -> null
-            }
+            val place = resolveExternal(query, coordinate, name)
             if (generation != externalRequests) return@launch
-            if (place == null) { _toast.tryEmit("Couldn't find “${query.orEmpty()}”"); return@launch }
-            val full = if (place.id.startsWith("local:")) place else runCatching { places.details(place.id) }.getOrDefault(place)
-            if (generation != externalRequests) return@launch
-            if (navigate) {
-                _externalNavigation.value = ExternalNavigation(full, requestedBy, generation)
-            } else {
-                showPlace(full)
-            }
+            if (place == null) _toast.tryEmit("Couldn't find “$name”")
+            else showPlace(place, remember = false)
+        }
+    }
+
+    private suspend fun resolveExternal(query: String?, coordinate: LatLng?, name: String, near: LatLng? = null): Place? {
+        if (coordinate != null) return Place.bare(name, null, coordinate)
+        if (query.isNullOrBlank()) return null
+        return try {
+            places.searchText(query, near, maxResults = 1).firstOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -76,12 +76,47 @@ class ExternalNavigationTests {
         idle(vm) { vm.externalNavigation.value != null }
         val pending = vm.externalNavigation.value
         assertNotNull("the request is held for the person", pending)
-        assertEquals(museum, pending!!.place.coordinate)
+        assertEquals(museum, pending!!.coordinate)
         assertEquals("Assistant", pending.requestedBy)
         assertNull("no drive has started", vm.navigation.value)
 
         vm.declineExternalNavigation()
         assertNull(vm.externalNavigation.value)
+        assertNull(vm.navigation.value)
+    }
+
+    @Test fun aNamedDestinationWaitsWithoutLookingItUp() {
+        val vm = located()
+        vm.handleExternal("Museum near me", null, navigate = true)
+        val request = vm.externalNavigation.value!!
+        assertEquals("Museum near me", request.name)
+        assertNull(request.coordinate)
+        vm.declineExternalNavigation(request.id)
+        assertEquals(0, routeCalls)
+    }
+
+    @Test fun anotherAppsPreviewWaitsAndDoesNotStartADrive() {
+        val vm = located()
+        vm.handleExternal("Museum", museum, navigate = false, previewDirections = true)
+        val request = vm.externalNavigation.value!!
+        assertEquals(0, routeCalls)
+        vm.confirmExternalNavigation(request.id)
+        idle(vm) { (vm.sheet.value as? Sheet.Directions)?.loading == false }
+        assertEquals(1, routeCalls)
+        assertNull(vm.navigation.value)
+    }
+
+    @Test fun choosingAnotherRouteForTheSameDestinationCancelsAutoStart() {
+        val vm = located()
+        pending = kotlinx.coroutines.CompletableDeferred()
+        val r = request(vm)
+        vm.confirmExternalNavigation(r.id)
+        idle(vm) { routeCalls == 1 }
+        val place = (vm.sheet.value as Sheet.Directions).destination
+        vm.directions(place, com.kovamaps.android.data.model.TravelMode.DRIVE)
+        pending!!.complete(Unit)
+        idle(vm) { (vm.sheet.value as? Sheet.Directions)?.loading == false }
+        assertEquals(2, routeCalls)
         assertNull(vm.navigation.value)
     }
 

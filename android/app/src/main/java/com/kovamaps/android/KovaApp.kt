@@ -24,9 +24,7 @@ class KovaApp : Application(), ImageLoaderFactory {
     /**
      * Coil shares the app's OkHttp client so photo requests to Kova's proxy carry its headers.
      * That client has no HTTP cache, so the proxy's redirect to Google's image host is never
-     * stored on the phone, whatever its headers say; Coil keeps the image itself only as long as
-     * Google's image host allows (cache headers respected), which is Google's call under its
-     * terms, not the app's.
+     * stored on the phone. Place photos are requested with both Coil caches disabled.
      */
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
@@ -48,7 +46,7 @@ class KovaApp : Application(), ImageLoaderFactory {
 
     companion object {
         const val NAV_CHANNEL_ID = "navigation"
-        private const val CACHE_POLICY = "cache-policy-2"
+        private const val CACHE_POLICY = "cache-policy-3"
         /** Coil's default disk cache folder inside the cache dir. */
         const val IMAGE_CACHE = "image_cache"
 

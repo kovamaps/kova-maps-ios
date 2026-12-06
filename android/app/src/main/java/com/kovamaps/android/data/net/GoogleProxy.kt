@@ -1,6 +1,7 @@
 package com.kovamaps.android.data.net
 
 import com.kovamaps.android.data.sync.SupabaseBackend
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -25,8 +26,11 @@ class GoogleProxy(
     private val anonKey: String,
     /** The signed-in user's access token, or null. */
     private val accessToken: () -> String? = { null },
-    /** Asks the SDK for a fresh session after the proxy rejected the token; the new token, or null. */
-    private val refreshToken: suspend () -> String? = { null },
+    /**
+     * After the proxy rejected the given token: a fresh token for the same sign-in, or null.
+     * Never another session's: a request made as one account is not retried as the next.
+     */
+    private val refreshToken: suspend (rejected: String) -> String? = { null },
     /** This install's random id ([com.kovamaps.android.data.remote.RemoteConfigService.installId]). */
     private val installId: () -> String? = { null },
 ) {
@@ -56,13 +60,19 @@ class GoogleProxy(
         suspend fun send(token: String?) = http.post(url, text, JSON, headers(token), timeoutMs)
 
         val first = accessToken()
-        try {
+        val refused = try {
             return send(first)
         } catch (e: HttpException) {
             if (e.code != 401 || first == null) throw translate(e)
+            e
         }
-        // The user token was refused: once with a refreshed session, then signed out.
-        val refreshed = runCatching { refreshToken() }.getOrNull()
+        // The fallback stays bound to the session that started the request.
+        val rejected = first ?: throw translate(refused)
+        fun stillSameSession(): Boolean = accessToken()?.let { it == rejected || SupabaseBackend.sameSignIn(it, rejected) } == true
+        if (!stillSameSession()) throw translate(refused)
+        val refreshed = refreshToken(rejected)
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if (!stillSameSession()) throw translate(refused)
         if (refreshed != null && refreshed != first) {
             try {
                 return send(refreshed)
@@ -70,6 +80,7 @@ class GoogleProxy(
                 if (e.code != 401) throw translate(e)
             }
         }
+        if (!stillSameSession()) throw translate(refused)
         try {
             return send(null)
         } catch (e: HttpException) {
@@ -109,7 +120,7 @@ class GoogleProxy(
         fun with(token: String?) = request.newBuilder().apply { headers(token).forEach { (k, v) -> header(k, v) } }.build()
         val token = runCatching { accessToken() }.getOrNull()
         val response = chain.proceed(with(token))
-        if (response.code != 401 || token == null) return@Interceptor response
+        if (response.code != 401 || token == null || accessToken() != token) return@Interceptor response
         response.close()
         chain.proceed(with(null))
     }

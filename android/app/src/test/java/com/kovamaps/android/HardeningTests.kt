@@ -166,11 +166,6 @@ class HardeningTests {
         assertEquals("the avoid setting is not dropped for a retry", 1, bodies.size)
     }
 
-    @Test fun placesResponsesAreHeldForMinutesNotHours() {
-        assertTrue(PlacesService.IN_USE_MILLIS <= 10 * 60_000L)
-        assertTrue(PlacesService.IN_USE_ENTRIES <= 100)
-    }
-
     @Test fun anAssistantActionFromAnEndedConversationIsNotCurrent() = runTest {
         val fake = FakeGemini()
         val a = assistant(fake)

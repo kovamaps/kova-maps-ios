@@ -23,7 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -47,7 +47,7 @@ class AppGraph(context: Context) {
         com.kovamaps.android.data.net.GoogleProxy(
             http, config.supabaseUrl, config.supabaseAnonKey,
             accessToken = { if (config.hasSupabase) backend.accessToken() else null },
-            refreshToken = { if (config.hasSupabase) backend.refreshAccessToken() else null },
+            refreshToken = { rejected -> if (config.hasSupabase) backend.refreshAccessToken(rejected) else null },
             installId = { remote.installId() },
         )
     }
@@ -79,20 +79,21 @@ class AppGraph(context: Context) {
             secure = com.kovamaps.android.data.secure.SecureStore.of(context),
             legacyPrefs = context.getSharedPreferences(com.kovamaps.android.data.secure.SecureSessionManager.legacyFile(context.packageName), android.content.Context.MODE_PRIVATE),
             redirectUrl = { com.kovamaps.android.data.sync.AuthCallback.redirectUrl(context) },
+            scope = appScope,
         )
     }
     val sync by lazy {
         SyncCoordinator(localStore, backend, appScope).also { s ->
             // What one account leaves on the phone goes when it is signed out or deleted here.
             s.onAccountRemoved { account -> reports.forget(account.id) }
-            // Places responses held for the screen are not carried from one session to the next.
-            s.onSessionChange { places.forgetResponses() }
             s.start()
             // The home-screen widget follows the lists on screen, whoever's they are, from the
             // app's own scope: a widget-only or car-only process has no map to do it.
             appScope.launch {
                 kotlinx.coroutines.flow.combine(localStore.loaded, localStore.owner, localStore.favorites) { l, o, f -> Triple(l, o, f) }
-                    .drop(1).debounce(500)
+                    // Not dropping the first value: if the store settled before this started
+                    // collecting, that first value is the one the launcher has not seen yet.
+                    .distinctUntilChanged().debounce(500)
                     .collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(context) } }
             }
         }
@@ -115,7 +116,7 @@ class AppGraph(context: Context) {
     }
     val gemini by lazy { GeminiClient(http, googleProxy) }
     /** Its conversation belongs to one session: any change of session starts a new one. */
-    val assistant by lazy { KovaAssistant(gemini, places, routes, store).also { a -> sync.onSessionChange { a.reset() } } }
+    val assistant by lazy { KovaAssistant(gemini, places, routes, store, sync::ownsSessionLists).also { a -> sync.onSessionChange { a.reset() } } }
 
     /** Kova's published lane tiles, one copy in memory for the phone's trip and the car's. */
     private val laneTiles by lazy { com.kovamaps.android.data.lanes.LaneTiles(http) }

@@ -50,12 +50,14 @@ class FavoritesWidget : GlanceAppWidget() {
         provideContent {
             val loaded by store.loaded.collectAsState()
             val favorites by store.favorites.collectAsState()
-            GlanceTheme { Content(context, if (loaded) favorites.take(4) else emptyList()) }
+            val owner by store.owner.collectAsState()
+            val snapshot = store.snapshot()?.takeIf { loaded && it.owner == owner && it.favorites == favorites }
+            GlanceTheme { Content(context, snapshot?.favorites.orEmpty().take(4), snapshot?.owner) }
         }
     }
 
     @Composable
-    private fun Content(context: Context, favorites: List<FavoritePlace>) {
+    private fun Content(context: Context, favorites: List<FavoritePlace>, owner: String?) {
         val blue = ColorProvider(Color(0xFF0A84FF))
         Column(
             GlanceModifier.fillMaxSize().background(GlanceTheme.colors.widgetBackground).cornerRadius(24.dp).padding(14.dp),
@@ -76,7 +78,7 @@ class FavoritesWidget : GlanceAppWidget() {
                         if (i > 0) Spacer(GlanceModifier.width(8.dp))
                         Column(
                             GlanceModifier.defaultWeight().background(GlanceTheme.colors.secondaryContainer).cornerRadius(16.dp).padding(8.dp)
-                                .clickable(actionStartActivity(link(context, "kova://directions?lat=${f.latitude}&lng=${f.longitude}&name=${Uri.encode(f.displayTitle)}"))),
+                                .clickable(actionStartActivity(WidgetDirectionsActivity.intent(context, f.id, owner))),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(f.emoji ?: "❤️", style = TextStyle(fontSize = 20.sp))

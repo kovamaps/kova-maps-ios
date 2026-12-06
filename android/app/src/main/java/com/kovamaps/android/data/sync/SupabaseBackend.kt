@@ -22,6 +22,13 @@ import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.emptyFlow
@@ -66,10 +73,16 @@ open class SupabaseBackend(
     legacyPrefs: android.content.SharedPreferences? = null,
     /** Which way back from the browser this install can use right now. */
     private val redirectUrl: () -> String = { AuthCallback.CUSTOM_SCHEME_URL },
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
+    /** Where the session is kept; read and cleared by this class itself, not only through the SDK. */
+    private val sessions: io.github.jan.supabase.auth.SessionManager =
+        if (secure != null) SecureSessionManager(secure, legacyPrefs) else MemorySessionManager()
+
     // If the SDK can't start (no session storage, a bad config), accounts switch off instead of the app crashing.
     val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url -> runCatching {
         createSupabaseClient(url, config.supabaseAnonKey) {
+            if (!com.kovamaps.android.BuildConfig.DEBUG) defaultLogLevel = io.github.jan.supabase.logging.LogLevel.NONE
             defaultSerializer = io.github.jan.supabase.serializer.KotlinXSerializer(Json {
                 ignoreUnknownKeys = true
                 explicitNulls = false
@@ -79,18 +92,20 @@ open class SupabaseBackend(
                 flowType = FlowType.PKCE
                 scheme = AuthCallback.SCHEME
                 host = AuthCallback.HOST
-                if (secure != null) {
-                    sessionManager = SecureSessionManager(secure, legacyPrefs)
-                    codeVerifierCache = SecureCodeVerifierCache(secure)
-                } else {
-                    sessionManager = MemorySessionManager()
-                    codeVerifierCache = MemoryCodeVerifierCache()
-                }
+                // The kept session is put back by [restoreSession], when the sync coordinator
+                // says so, never by the SDK on its own at start: a sign-out or deletion cut
+                // short last time is finished first, and an expired session is refreshed here
+                // under [authLock] rather than by a retry loop of the SDK's that nothing here
+                // could stop.
+                autoLoadFromStorage = false
+                alwaysAutoRefresh = false
+                sessionManager = sessions
+                codeVerifierCache = if (secure != null) SecureCodeVerifierCache(secure) else MemoryCodeVerifierCache()
             }
             install(Postgrest)
             install(Functions)
         }
-    }.onFailure { android.util.Log.w("Kova", "Supabase disabled: ${it.message}") }.getOrNull() }
+    }.onFailure { android.util.Log.w("Kova", "Supabase disabled: ${it.javaClass.simpleName}") }.getOrNull() }
 
     open val isConfigured: Boolean get() = client != null
 
@@ -122,28 +137,124 @@ open class SupabaseBackend(
      * it could be refreshed yet. What an offline launch may show the lists of.
      */
     open suspend fun storedAccountId(): String? =
-        runCatching { client?.auth?.sessionManager?.loadSession()?.user?.id }.getOrNull()
+        authLock.withLock { sessions.loadSession()?.user?.id }
+
+    /** How [restoreSession] went. */
+    sealed interface Restore {
+        /** No session is kept (or it was refused for good and removed). */
+        data object None : Restore
+        /** The kept session is the SDK's again; its status says so. */
+        data object Restored : Restore
+        /** A session is kept for [account] but could not be refreshed (offline): nothing is the SDK's yet. */
+        data class Offline(val account: Account) : Restore
+    }
+
+    /**
+     * Puts the session kept on this phone back in the SDK. A session for an account in
+     * [refused] (one whose removal is under way) is deleted instead. A session still valid is
+     * imported as it is; an expired one is refreshed first, here, and imported only once that
+     * worked. A refresh the server refuses removes the session; one that could not reach the
+     * server leaves it kept and answers [Restore.Offline], for the caller to try again
+     * ([expect]: only if the session kept is still that account's).
+     */
+    open suspend fun restoreSession(refused: Set<String> = emptySet(), expect: String? = null): Restore {
+        val auth = client?.auth ?: return Restore.None
+        return authLock.withLock {
+            // Already the SDK's (signed in meanwhile): nothing to put back.
+            if (auth.currentSessionOrNull() != null) return@withLock Restore.Restored
+            val kept = sessions.loadSession() ?: return@withLock Restore.None
+            val user = kept.user ?: run { deleteKept(); return@withLock Restore.None }
+            if (user.id in refused) { deleteKept(); return@withLock Restore.None }
+            if (expect != null && user.id != expect) return@withLock Restore.None
+            val stillValid = kept.expiresAt > kotlinx.datetime.Clock.System.now() + RESTORE_MARGIN
+            val session = if (stillValid) kept else try {
+                auth.refreshSession(kept.refreshToken).let { if (it.user == null) it.copy(user = user) else it }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: io.github.jan.supabase.exceptions.RestException) {
+                if (!isRefreshRejected(e)) return@withLock Restore.Offline(user.toAccount())
+                deleteKept()
+                return@withLock Restore.None
+            } catch (e: Exception) {
+                return@withLock Restore.Offline(user.toAccount())
+            }
+            auth.importSession(session, autoRefresh = false, source = io.github.jan.supabase.auth.status.SessionSource.Storage)
+            scheduleRefresh(session)
+            Restore.Restored
+        }
+    }
+
+    /** Only a successful disk write lets the coordinator retire a removal marker. */
+    private suspend fun deleteKept() {
+        val manager = sessions
+        if (manager is SecureSessionManager) {
+            if (!manager.clearDurably()) throw CredentialsKept()
+        } else {
+            manager.deleteSession()
+        }
+    }
+
+    private fun isRefreshRejected(e: io.github.jan.supabase.exceptions.RestException): Boolean =
+        e.statusCode in setOf(400, 401, 403)
+
+    private var scheduledRefresh: Job? = null
+
+    /** Scheduled and proxy-triggered refreshes go through the same guarded import. */
+    private fun scheduleRefresh(session: io.github.jan.supabase.auth.user.UserSession) {
+        scheduledRefresh?.cancel()
+        scheduledRefresh = scope.launch {
+            val refreshIn = (session.expiresAt - kotlinx.datetime.Clock.System.now() - RESTORE_MARGIN).inWholeMilliseconds
+            delay(refreshIn.coerceAtLeast(1_000))
+            var backoff = 5_000L
+            while (accessToken() == session.accessToken) {
+                if (refreshAccessToken(session.accessToken) != null) break
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(60_000)
+            }
+        }
+    }
+
+    /** The session could not be removed from this phone's storage. */
+    class CredentialsKept : java.io.IOException("The session could not be removed from this phone. Try again.")
 
     /** The signed-in user's bearer token for plain REST calls, or null when signed out. */
     open fun accessToken(): String? = client?.auth?.currentAccessTokenOrNull()
 
-    /** After a server refused the token: a refreshed session's token, or null (signed out, or the refresh failed). */
-    open suspend fun refreshAccessToken(): String? {
+    /**
+     * After a server refused [rejected]: a refreshed token for the same sign-in, or null (signed
+     * out, someone else's session is held now, or the refresh failed). Never another session's
+     * token: a request made for one account is not retried as the next.
+     */
+    open suspend fun refreshAccessToken(rejected: String): String? {
         val auth = client?.auth ?: return null
-        val rejected = auth.currentAccessTokenOrNull() ?: return null
         // One refresh at a time: several calls refused together share it rather than each
         // spending the same refresh token.
         return refreshLock.withLock {
             val now = auth.currentSessionOrNull() ?: return@withLock null
-            if (now.accessToken != rejected) return@withLock now.accessToken
+            // Already refreshed by someone else: that token, only if it is the same sign-in.
+            if (now.accessToken != rejected) return@withLock now.accessToken.takeIf { sameSignIn(it, rejected) }
             // Fetched without being saved, then saved only if the session it was made for is
             // still the one held: someone may have signed in while it was on its way.
-            val fresh = runCatching { auth.refreshSession(now.refreshToken) }.getOrNull() ?: return@withLock null
+            val fresh = try {
+                auth.refreshSession(now.refreshToken)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: io.github.jan.supabase.exceptions.RestException) {
+                if (isRefreshRejected(e)) authLock.withLock {
+                    if (auth.currentSessionOrNull()?.refreshToken == now.refreshToken) auth.clearSession()
+                }
+                return@withLock null
+            } catch (_: Exception) {
+                return@withLock null
+            }
             authLock.withLock {
                 val still = auth.currentSessionOrNull()
-                if (still == null || still.refreshToken != now.refreshToken) return@withLock null
-                runCatching { auth.importSession(if (fresh.user == null) fresh.copy(user = now.user) else fresh) }.getOrElse { return@withLock null }
-                fresh.accessToken
+                if (still?.refreshToken != now.refreshToken) return@withLock null
+                val updated = if (fresh.user == null) fresh.copy(user = now.user) else fresh
+                if (updated.user?.id != now.user?.id) return@withLock null
+                auth.importSession(updated, autoRefresh = false)
+                scheduleRefresh(updated)
+                updated.accessToken
             }
         }
     }
@@ -162,7 +273,7 @@ open class SupabaseBackend(
 
     suspend fun signInWithGoogle() {
         val client = client ?: throw SyncNotConfigured()
-        client.auth.signInWith(Google, redirectUrl = redirectUrl())
+        authLock.withLock { client.auth.signInWith(Google, redirectUrl = redirectUrl()) }
     }
 
     /**
@@ -173,14 +284,17 @@ open class SupabaseBackend(
     open suspend fun completeSignIn(link: String): Boolean {
         val callback = AuthCallback.parse(link) ?: return false
         val client = client ?: return true
-        // No sign-in of ours is waiting: a link nobody asked for, from whoever can open the
-        // address. Neither redeemed nor reported.
-        if (client.auth.codeVerifierCache.loadCodeVerifier() == null) return true
-        when (callback) {
-            is AuthCallback.Result.Code -> authLock.withLock { client.auth.exchangeCodeForSession(callback.code) }
-            // Anyone can send this activity a link, so a failure is only reported: the verifier
-            // stays, and the real answer from the browser can still finish the sign-in.
-            is AuthCallback.Result.Failed -> throw IllegalStateException(callback.message)
+        authLock.withLock {
+            // A callback queued behind sign-out must recheck the verifier inside the lock.
+            if (client.auth.codeVerifierCache.loadCodeVerifier() == null) return@withLock
+            when (callback) {
+                is AuthCallback.Result.Code -> {
+                    val session = client.auth.exchangeCodeForSession(callback.code, saveSession = false)
+                    client.auth.importSession(session, autoRefresh = false)
+                    scheduleRefresh(session)
+                }
+                is AuthCallback.Result.Failed -> throw IllegalStateException(callback.message)
+            }
         }
         return true
     }
@@ -197,13 +311,19 @@ open class SupabaseBackend(
     }
 
     private suspend fun signOutHeld(auth: Auth) {
-        auth.stopAutoRefreshForCurrentSession()
+        scheduledRefresh?.cancel()
         try {
-            kotlinx.coroutines.withTimeoutOrNull(SIGN_OUT_CALL_MILLIS) { runCatching { auth.signOut() } }
+            if (auth.currentSessionOrNull() != null) {
+                kotlinx.coroutines.withTimeoutOrNull(SIGN_OUT_CALL_MILLIS) { runCatching { auth.signOut(io.github.jan.supabase.auth.SignOutScope.LOCAL) } }
+            }
         } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 runCatching { auth.clearSession() }
                 runCatching { auth.codeVerifierCache.deleteCodeVerifier() }
+                // Gone from storage too, whether or not the SDK held it (an offline launch
+                // keeps it only on disk); throws if it is still there, so the caller keeps its
+                // note that this account must leave and tries again.
+                deleteKept()
             }
         }
     }
@@ -216,7 +336,7 @@ open class SupabaseBackend(
      * Android sign-in has no Apple token to revoke, so the RPC is the whole job. Throws, leaving
      * the person signed in, if the server did not confirm the deletion.
      */
-    open suspend fun deleteAccount(confirmed: AuthSession, beforeLocalSignOut: suspend () -> Unit = {}) {
+    open suspend fun deleteAccount(confirmed: AuthSession) {
         val client = client ?: throw SyncNotConfigured()
         val base = projectUrl(config.supabaseUrl) ?: throw SyncNotConfigured()
         authLock.withLock {
@@ -225,13 +345,14 @@ open class SupabaseBackend(
             val held = client.auth.currentSessionOrNull() ?: throw IllegalStateException("Sign in again to delete your account")
             if (describe(held) != confirmed) throw StaleSession()
             callDeleteMyAccount(base, held.accessToken)
-            beforeLocalSignOut()
             // The account is gone on the server; its session only has to leave the phone.
-            client.auth.stopAutoRefreshForCurrentSession()
-            runCatching { client.auth.clearSession() }
-            runCatching { client.auth.codeVerifierCache.deleteCodeVerifier() }
+            scheduledRefresh?.cancel()
+            client.auth.clearSession()
+            deleteKept()
         }
     }
+
+    class DeletionRefused(code: Int) : IllegalStateException("The server refused the account deletion ($code).")
 
     /** The session is no longer the one a confirmation was given for. */
     class StaleSession : IllegalStateException("You're signed in to a different session now. Nothing was deleted.")
@@ -250,7 +371,8 @@ open class SupabaseBackend(
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write("{}".toByteArray()) }
             val code = connection.responseCode
-            if (code !in 200..299) throw IllegalStateException("The server did not delete the account ($code)")
+            if (code in 400..499 && code != 408) throw DeletionRefused(code)
+            if (code !in 200..299) throw java.io.IOException("The server did not confirm the deletion")
         } finally {
             connection.disconnect()
         }
@@ -351,6 +473,23 @@ open class SupabaseBackend(
     companion object {
         /** How long signing out waits on the server's logout before going ahead locally. */
         const val SIGN_OUT_CALL_MILLIS = 5_000L
+        /** A kept session this close to expiring is refreshed before it is put back. */
+        val RESTORE_MARGIN = kotlin.time.Duration.parse("30s")
+
+        /** A claim of a JWT access token, or null. */
+        private fun claim(token: String, name: String): String? = runCatching {
+            val payload = token.split('.').getOrNull(1) ?: return@runCatching null
+            val text = String(java.util.Base64.getUrlDecoder().decode(payload), Charsets.UTF_8)
+            ((Json.parseToJsonElement(text) as? JsonObject)?.get(name) as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
+        /** A subject alone cannot distinguish repeated sign-ins. */
+        fun sameSignIn(a: String, b: String): Boolean {
+            val session = claim(a, "session_id") ?: return false
+            val user = claim(a, "sub") ?: return false
+            return session == claim(b, "session_id") && user == claim(b, "sub")
+        }
 
         /** The columns the map reads; never `user_id`. */
         val REPORT_COLUMNS = arrayOf("id", "kind", "latitude", "longitude", "created_at")

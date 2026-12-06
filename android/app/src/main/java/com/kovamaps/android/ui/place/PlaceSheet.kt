@@ -48,12 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.kovamaps.android.ui.common.PlacePhoto
 import com.kovamaps.android.data.model.Place
 import com.kovamaps.android.data.model.TravelMode
 import com.kovamaps.android.ui.common.MetaLine
@@ -129,7 +128,7 @@ fun PlaceSheet(
                         key(photo.name) {
                             val url = photoUrl(photo, 660)
                             Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
+                                if (url != null) PlacePhoto(url, modifier = Modifier.size(220.dp, 160.dp))
                             }
                         }
                     }
@@ -170,7 +169,7 @@ fun PlaceSheet(
             items(reviews.take(5), key = { it.name }) { review ->
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        review.authorAttribution?.photoUri?.let { AsyncImage(it, null, modifier = Modifier.size(28.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp)) }
+                        review.authorAttribution?.photoUri?.let { PlacePhoto(it, modifier = Modifier.size(28.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp)) }
                         Text(review.authorAttribution?.displayName ?: "Google user", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                         review.rating?.let { r -> repeat(r.toInt().coerceIn(0, 5)) { Icon(Icons.Default.Star, null, tint = KovaYellow, modifier = Modifier.size(14.dp)) } }
                     }

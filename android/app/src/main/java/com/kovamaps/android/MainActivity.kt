@@ -118,6 +118,10 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         val data = intent.data
         when {
+            com.kovamaps.android.widget.WidgetDirectionsActivity.isForwarded(intent) -> {
+                val id = data?.getQueryParameter("id")
+                if (id != null) viewModel.openWidgetDirections(id, data.getQueryParameter("owner"))
+            }
             // A sign-in coming back from the browser: exactly one of the two callback addresses.
             data != null && AuthCallback.parse(data.toString()) != null -> {
                 val link = data.toString()
@@ -142,9 +146,14 @@ class MainActivity : ComponentActivity() {
         when (uri.scheme) {
             "kova" -> when (uri.host) {
                 "directions", "place" -> {
-                    val lat = uri.getQueryParameter("lat")?.toDoubleOrNull()
-                    val lng = uri.getQueryParameter("lng")?.toDoubleOrNull()
-                    if (lat != null && lng != null) viewModel.openCoordinateFromLink(uri.getQueryParameter("name") ?: "Saved place", LatLng(lat, lng), directions = uri.host == "directions")
+                    val coordinate = parseLatLng("${uri.getQueryParameter("lat")},${uri.getQueryParameter("lng")}") ?: return
+                    viewModel.handleExternal(
+                        uri.getQueryParameter("name"),
+                        coordinate,
+                        navigate = false,
+                        requestedBy = callerLabel(),
+                        previewDirections = uri.host == "directions",
+                    )
                 }
                 else -> viewModel.requestedPanel.value = uri.host
             }

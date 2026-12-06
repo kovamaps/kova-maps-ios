@@ -41,13 +41,14 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     val account by sync.account.collectAsStateWithLifecycle()
     val status by sync.status.collectAsStateWithLifecycle()
     val guestPlaces by sync.guestPlaces.collectAsStateWithLifecycle()
+    val earlierPlaces by sync.earlierPlaces.collectAsStateWithLifecycle()
     var importing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     /** The session the person is being asked to delete; null while the dialog is closed. */
     var confirmDelete by remember { mutableStateOf<com.kovamaps.android.data.sync.AuthSession?>(null) }
-    /** Changes that would be lost by signing out now; the person is asked first. */
-    var unsynced by remember { mutableStateOf(0) }
+    /** Changes that would be lost by signing out now, and whose; the person is asked first. */
+    var unsynced by remember { mutableStateOf<SyncCoordinator.SignOutResult.Unsynced?>(null) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     var signingOut by remember { mutableStateOf(false) }
 
@@ -75,7 +76,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    when (val s = status) {
+                    if (sync.accountUnconfirmed) "Offline · changes sync when you're back online" else when (val s = status) {
                         SyncCoordinator.Status.Idle -> "Synced · $favoritesCount favorite${if (favoritesCount == 1) "" else "s"}"
                         SyncCoordinator.Status.Syncing -> "Syncing…"
                         is SyncCoordinator.Status.Error -> "Sync problem: ${s.message}"
@@ -102,20 +103,40 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             // sheet is still open, so the button only has to say that it was heard.
             OutlinedButton(
                 onClick = {
+                    val target = sync.signOutTarget()
                     signingOut = true
                     scope.launch {
-                        val result = try { sync.signOut() } finally { signingOut = false }
+                        val result = try { sync.signOut(target) } catch (e: Exception) {
+                            deleteError = e.message
+                            return@launch
+                        } finally { signingOut = false }
                         when (result) {
-                            is SyncCoordinator.SignOutResult.Unsynced -> unsynced = result.count
+                            is SyncCoordinator.SignOutResult.Unsynced -> unsynced = result
                             SyncCoordinator.SignOutResult.Done -> onDone()
+                            SyncCoordinator.SignOutResult.Stale -> deleteError = "The signed-in session changed. Try again."
                         }
                     }
                 },
                 enabled = !signingOut, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
             ) { Text(if (signingOut) "Signing out…" else "Sign out") }
             Spacer(Modifier.height(8.dp))
-            TextButton(onClick = { deleteError = null; confirmDelete = sync.confirmationTarget() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
-            deleteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (!sync.accountUnconfirmed) TextButton(onClick = { deleteError = null; confirmDelete = sync.confirmationTarget() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
+        }
+        deleteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        // What an earlier version left on this phone that no account could be shown to own:
+        // only the person holding the phone decides where it goes.
+        if (earlierPlaces > 0) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "$earlierPlaces place${if (earlierPlaces == 1) "" else "s"} from an earlier version of Kova ${if (earlierPlaces == 1) "is" else "are"} set aside on this phone. They may have been saved by someone else who used it.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row {
+                TextButton(onClick = { importing = true; scope.launch { try { sync.recoverEarlierPlaces() } finally { importing = false } } }, enabled = !importing) {
+                    Text(if (current == null) "Add to this phone's places" else "Add to this account")
+                }
+                TextButton(onClick = { scope.launch { sync.discardEarlierPlaces() } }, enabled = !importing) { Text("Delete them") }
+            }
         }
         Spacer(Modifier.height(16.dp))
         HorizontalDivider()
@@ -156,19 +177,30 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         }
     }
 
-    if (unsynced > 0) {
+    unsynced?.let { asked ->
+        val n = asked.count
         AlertDialog(
-            onDismissRequest = { unsynced = 0 },
+            onDismissRequest = { unsynced = null },
             title = { Text("Sign out without syncing?") },
-            text = { Text("$unsynced change${if (unsynced == 1) " hasn't" else "s haven't"} reached your account yet. Signing out now removes ${if (unsynced == 1) "it" else "them"} from this phone for good. Connect to the internet and try again to keep ${if (unsynced == 1) "it" else "them"}.") },
+            text = { Text("$n change${if (n == 1) " hasn't" else "s haven't"} reached your account yet. Signing out now removes ${if (n == 1) "it" else "them"} from this phone for good. Connect to the internet and try again to keep ${if (n == 1) "it" else "them"}.") },
             confirmButton = {
                 TextButton(onClick = {
-                    unsynced = 0
+                    unsynced = null
                     signingOut = true
-                    scope.launch { try { sync.signOut(discardUnsynced = true) } finally { signingOut = false }; onDone() }
+                    scope.launch {
+                        val result = try { sync.signOut(asked.target, discardUnsynced = true) } catch (e: Exception) {
+                            deleteError = e.message
+                            return@launch
+                        } finally { signingOut = false }
+                        when (result) {
+                            is SyncCoordinator.SignOutResult.Unsynced -> unsynced = result
+                            SyncCoordinator.SignOutResult.Done -> onDone()
+                            SyncCoordinator.SignOutResult.Stale -> deleteError = "The signed-in session changed. Try again."
+                        }
+                    }
                 }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Sign out anyway") }
             },
-            dismissButton = { TextButton(onClick = { unsynced = 0 }) { Text("Stay signed in") } },
+            dismissButton = { TextButton(onClick = { unsynced = null }) { Text("Stay signed in") } },
         )
     }
 

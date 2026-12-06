@@ -38,6 +38,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
@@ -63,10 +64,9 @@ class RemoteGateTests {
     /** A signed-in server that counts what reaches it and can hold a request in the air. */
     private class FakeBackend : SupabaseBackend(AppConfig("", "")) {
         @Volatile var deletes = 0
-        override suspend fun deleteAccount(confirmed: AuthSession, beforeLocalSignOut: suspend () -> Unit) {
+        override suspend fun deleteAccount(confirmed: AuthSession) {
             if (held != confirmed) throw StaleSession()
             deletes++
-            beforeLocalSignOut()
         }
         /** The account the session kept on disk names; by default the one held. */
         @Volatile var stored: String? = null
@@ -84,6 +84,11 @@ class RemoteGateTests {
         @Volatile var held: AuthSession? = AuthSession(account, "session-0")
         private var sessions = 0
         override fun currentSession(): AuthSession? = held
+        override suspend fun restoreSession(refused: Set<String>, expect: String?): Restore {
+            if (held != null) return Restore.Restored
+            val id = stored?.takeUnless { it in refused } ?: return Restore.None
+            return Restore.Offline(Account(id, null, null, null))
+        }
 
         /** Another person signs in on the same phone. */
         fun signIn(id: String) {
@@ -521,14 +526,30 @@ class RemoteGateTests {
         backend.pullError = java.io.IOException("offline")
         store.toggleFavorite("Unsynced", "7 G St", LatLng(40.7, -74.0))
         val asked = sync.signOut()
-        assertEquals(SyncCoordinator.SignOutResult.Unsynced(1), asked)
+        assertEquals(1, (asked as SyncCoordinator.SignOutResult.Unsynced).count)
         assertEquals("still signed in", "user-1", sync.account.value?.id)
         assertTrue(store.favorites.value.any { it.title == "Unsynced" })
         // The person has been told and still wants out.
-        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(discardUnsynced = true))
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, discardUnsynced = true))
         assertEquals(null, sync.account.value)
         assertEquals(null, store.owner.value)
         assertFalse(disk.data.first().asMap().values.joinToString().contains("Unsynced"))
+    }
+
+    @Test fun discardConfirmationFromAnEarlierSignInCannotSignOutTheNewSession() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullError = java.io.IOException("offline")
+        store.toggleFavorite("Unsynced", "7 G St", LatLng(40.7, -74.0))
+        val confirmation = sync.signOut() as SyncCoordinator.SignOutResult.Unsynced
+        backend.signIn("user-1")
+        eventually("the second sign-in") { sync.signOutTarget() != confirmation.target }
+        assertEquals(SyncCoordinator.SignOutResult.Stale, sync.signOut(confirmation.target, discardUnsynced = true))
+        assertEquals(0, backend.signOuts)
+        assertEquals("user-1", sync.account.value?.id)
     }
 
     @Test fun aDeletionConfirmedForOneSessionNeverDeletesAnother() = runTest {
@@ -910,6 +931,31 @@ class RemoteGateTests {
         backend.signIn("user-1")
         eventually("the new sign-in") { sync.account.value?.id == "user-1" }
         assertEquals(1, backend.signOuts)
+    }
+
+    @Test fun launchRetriesRemovalEvenIfTheFirstFailedWriteHidesTheSessionInMemory() = runTest {
+        val backend = FakeBackend().apply { endOnSignOut = true }
+        coordinator(backend)
+        store.markForRemoval("user-1")
+        var attempts = 0
+        backend.onSignOut = {
+            attempts++
+            if (attempts == 1) {
+                backend.endSession()
+                throw SupabaseBackend.CredentialsKept()
+            }
+        }
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val sync = SyncCoordinator(again, backend, backgroundScope)
+        sync.start()
+        eventually("the first credential removal") { attempts == 1 }
+        assertFalse(again.loaded.value)
+        assertEquals(setOf("user-1"), again.pendingRemovals())
+        testScheduler.advanceTimeBy(1_001)
+        again.loaded.first { it }
+        assertEquals(2, attempts)
+        assertTrue(again.pendingRemovals().isEmpty())
+        assertNull(again.owner.value)
     }
 
     @Test fun aSignOutNotesTheRemovalBeforeTheSessionLeaves() = runTest {

@@ -86,6 +86,9 @@ class SecureStore(private val prefs: SharedPreferences, private val box: SecretB
      */
     private val memory = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    fun isStored(key: String): Boolean = prefs.contains(key)
+
+    @Synchronized
     fun get(key: String): String? {
         memory[key]?.let { return it.takeUnless { v -> v === REMOVED } }
         val stored = prefs.getString(key, null) ?: return null
@@ -104,6 +107,7 @@ class SecureStore(private val prefs: SharedPreferences, private val box: SecretB
      * Null removes the key. Returns false when the value could not be sealed (it then lasts only
      * until the app closes) or, with [durable], could not be written to disk before returning.
      */
+    @Synchronized
     fun put(key: String, value: String?, durable: Boolean = false): Boolean {
         fun SharedPreferences.Editor.save(): Boolean = if (durable) commit() else { apply(); true }
         if (value == null) {

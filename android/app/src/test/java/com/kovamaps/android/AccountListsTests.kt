@@ -182,7 +182,7 @@ class AccountListsTests {
         titles.mapIndexed { i, t -> com.kovamaps.android.data.model.FavoritePlace(id = "L$i", title = t, subtitle = "x", latitude = 40.7, longitude = -74.0) },
     )
 
-    @Test fun anEarlierBuildsListGoesToTheAccountThatLastSyncedItWhenSignedOut() = runTest {
+    @Test fun anEarlierBuildsListWithUnprovenEditsIsSetAsideWhenSignedOut() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit {
@@ -193,7 +193,8 @@ class AccountListsTests {
         store.switchTo(null)
         assertTrue("signed out, the account's list is not shown", store.titles().isEmpty())
         assertEquals(0, store.guestCount.value)
-        assertTrue(ds.data.first()[stringPreferencesKey("favorites@user-9")].orEmpty().contains("Their home"))
+        assertNull(ds.data.first()[stringPreferencesKey("favorites@user-9")])
+        assertEquals(1, store.earlierCount.value)
     }
 
     @Test fun anEarlierBuildsListIsNeverImportedWhenSomeoneHadSignedInHere() = runTest {
@@ -202,7 +203,8 @@ class AccountListsTests {
         ds.edit { it[stringPreferencesKey("favorites")] = legacyList("Maybe someone else's") }
         val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, signedInBefore = { true })
         store.switchTo(null)
-        assertEquals("shown signed out, as before the update", listOf("Maybe someone else's"), store.titles())
+        assertTrue(store.titles().isEmpty())
+        assertEquals(1, store.earlierCount.value)
         assertEquals("not offered to an account", 0, store.guestCount.value)
         store.switchTo("user-1")
         assertEquals(0, store.importGuest())
@@ -291,7 +293,7 @@ class AccountListsTests {
         val legacy = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]"""
         ds.edit {
             it[stringPreferencesKey("favorites")] = legacy
-            it[stringPreferencesKey("syncBase.user-1")] = """{"favorites":[],"recents":[],"updatedAt":"2026-11-22T12:00:00.000Z"}"""
+            it[stringPreferencesKey("syncBase.user-1")] = """{"favorites":$legacy,"recents":[],"updatedAt":"2026-11-22T12:00:00.000Z"}"""
         }
         val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
         assertTrue("before the session is heard nothing shows", store.favorites.value.isEmpty())
@@ -302,26 +304,29 @@ class AccountListsTests {
         assertTrue("it is the account's now, not the guest's", store.favorites.value.isEmpty())
     }
 
-    @Test fun anEarlierBuildsUnsyncedListGoesToTheAccountWhoseSessionCameBack() = runTest {
+    @Test fun anUnprovenLegacyListDoesNotJoinTheAccountWhoseSessionCameBack() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
-        // Signed in on the old build, but never synced (no base): the session is the proof.
+        // A current session by itself is not evidence of who wrote the previous list.
         ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
         val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
         store.switchTo("user-1")
-        assertEquals(listOf("Home"), store.titles())
+        assertTrue(store.titles().isEmpty())
+        assertEquals(1, store.earlierCount.value)
         assertEquals(0, store.guestCount.value)
     }
 
-    @Test fun anOfflineLaunchDoesNotSettleWhoseTheOldListIs() = runTest {
+    @Test fun anOfflineLaunchDoesNotShowAnAmbiguousLegacyList() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
         val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
         store.switchTo(null, settle = false) // a session is kept but could not be refreshed yet
-        assertEquals(listOf("Home"), store.titles())
+        assertTrue(store.titles().isEmpty())
+        assertEquals(1, store.earlierCount.value)
         store.switchTo("user-1") // confirmed once online
-        assertEquals(listOf("Home"), store.titles())
+        assertTrue(store.titles().isEmpty())
+        assertEquals(1, store.earlierCount.value)
     }
 
     @Test fun anEarlierBuildsListThatWasNeverSyncedStaysTheGuests() = runTest {

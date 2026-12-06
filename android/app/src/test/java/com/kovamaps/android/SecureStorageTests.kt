@@ -165,8 +165,12 @@ class SecureStorageTests {
                 override fun apply() = Unit
             }
         }
-        SecureSessionManager(SecureStore(failing, SoftwareBox()), legacy).loadSession()
-        assertTrue("not deleted before the sealed copy is safe", legacy.contains(key))
+        val manager = SecureSessionManager(SecureStore(failing, SoftwareBox()), legacy)
+        repeat(2) {
+            assertTrue(runCatching { manager.loadSession() }.exceptionOrNull() is java.io.IOException)
+            assertTrue("not deleted before the sealed copy is safe", legacy.contains(key))
+        }
+        assertFalse("failed durable deletion must be reported", manager.clearDurably())
     }
 
     @Test fun theVerifierIsSealedAndSpentOnDelete() = runTest {

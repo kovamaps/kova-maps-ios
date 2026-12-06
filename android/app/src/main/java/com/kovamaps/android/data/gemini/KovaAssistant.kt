@@ -31,6 +31,7 @@ class KovaAssistant(
     private val places: PlacesService,
     private val routes: RoutesService,
     private val store: LocalStore,
+    private val ownsSessionLists: () -> Boolean = { true },
 ) {
     val isAvailable: Boolean get() = gemini.isConfigured && places.isConfigured
 
@@ -46,7 +47,7 @@ class KovaAssistant(
     }
 
     /** Whether [conversation] is still the one on screen (no session change or reset since). */
-    fun isCurrent(conversation: Long): Boolean = conversation == this.conversation
+    fun isCurrent(conversation: Long): Boolean = conversation == this.conversation && ownsSessionLists()
 
     /** Where the user is, supplied by the map so the assistant can say "near you" truthfully. */
     var userLocation: () -> LatLng? = { null }
@@ -71,6 +72,14 @@ class KovaAssistant(
      */
     private val conversationCounter = java.util.concurrent.atomic.AtomicLong()
     private val conversation: Long get() = conversationCounter.get()
+    @Volatile private var turnOwner: LocalStore.Snapshot? = null
+    @Volatile private var clearedConversation = 0L
+
+    private fun ownLists(): LocalStore.Snapshot {
+        val owner = turnOwner ?: throw Superseded()
+        return store.snapshot()?.takeIf { it.ownership == owner.ownership } ?: throw Superseded()
+    }
+
     /** The running turn, cancelled by [reset]. */
     @Volatile private var turn: kotlinx.coroutines.Job? = null
 
@@ -83,14 +92,18 @@ class KovaAssistant(
      * turns run.
      */
     fun reset() {
-        conversationCounter.incrementAndGet()
+        val ending = conversationCounter.incrementAndGet()
+        turnOwner = null
         // The turn in the air stops now, at whatever it is waiting on.
         turn?.cancel()
         val clear = {
-            history.clear()
-            knownPlaces.clear()
-            _messages.value = emptyList()
-            _busy.value = false
+            if (conversation == ending) {
+                history.clear()
+                knownPlaces.clear()
+                _messages.value = emptyList()
+                _busy.value = false
+                clearedConversation = ending
+            }
         }
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) clear()
         else android.os.Handler(android.os.Looper.getMainLooper()).post(clear)
@@ -98,9 +111,12 @@ class KovaAssistant(
 
     suspend fun send(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || _busy.value) return
         val mine = conversation
+        if (trimmed.isEmpty() || _busy.value || clearedConversation != mine || !ownsSessionLists()) return
         turn = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        // Whose places this turn may read and write: the lists on screen when it starts. If
+        // they change under it, it touches neither the old ones nor the new ones.
+        turnOwner = store.snapshot()
         _busy.value = true
         _messages.value += Message(nextId++, fromUser = true, text = trimmed)
         val placeholderId = nextId++
@@ -108,7 +124,7 @@ class KovaAssistant(
         // A failed turn is taken back whole, so the next request never carries half of one.
         val mark = history.size
         history += GeminiClient.Content("user", listOf(GeminiClient.Part.Text(trimmed)))
-        fun stillMine() { if (conversation != mine) throw Superseded() }
+        fun stillMine() { if (!isCurrent(mine)) throw Superseded() }
         try {
             var surfaced: List<Place> = emptyList()
             var reply = gemini.generate(systemInstruction(), history.toList(), tools)
@@ -169,7 +185,7 @@ class KovaAssistant(
 
     /** Runs one tool for conversation [mine]; the person's own places are read or written only while it is still the conversation. */
     private suspend fun execute(name: String, args: JsonObject, mine: Long): Pair<JsonObject, List<Place>> {
-        fun stillMine() { if (conversation != mine) throw Superseded() }
+        fun stillMine() { if (!isCurrent(mine)) throw Superseded() }
         // Checked after every wait: nothing of an ended conversation reaches its state or the map.
         fun act(action: Action) { stillMine(); _actions.tryEmit(action) }
         fun know(place: Place) { stillMine(); knownPlaces[place.id] = place }
@@ -227,16 +243,19 @@ class KovaAssistant(
                     val coordinate = place.coordinate ?: return error("That place has no coordinates.")
                     stillMine()
                     val subtitle = place.formattedAddress ?: place.shortFormattedAddress ?: ""
-                    val saved = if (store.isFavorite(place.name, subtitle)) true else store.toggleFavorite(place.name, subtitle, coordinate)
+                    val owner = turnOwner ?: throw Superseded()
+                    // Written only into the lists this turn started with, checked in the same
+                    // step as the write.
+                    val saved = store.saveFavoriteFor(owner, place.name, subtitle, coordinate) ?: throw Superseded()
                     buildJsonObject { put("saved", saved); put("place", place.name) } to emptyList()
                 }
-                "list_favorites" -> { stillMine(); buildJsonObject {
-                    put("favorites", JsonArray(store.favorites.value.map { f ->
+                "list_favorites" -> { stillMine(); val lists = ownLists(); buildJsonObject {
+                    put("favorites", JsonArray(lists.favorites.map { f ->
                         buildJsonObject { put("title", f.displayTitle); put("address", f.subtitle); put("latitude", f.latitude); put("longitude", f.longitude) }
                     }))
                 } to emptyList() }
-                "list_recents" -> { stillMine(); buildJsonObject {
-                    put("recents", JsonArray(store.recents.value.map { r ->
+                "list_recents" -> { stillMine(); val lists = ownLists(); buildJsonObject {
+                    put("recents", JsonArray(lists.recents.map { r ->
                         buildJsonObject { put("title", r.title); put("address", r.subtitle); put("when", r.date) }
                     }))
                 } to emptyList() }
@@ -253,14 +272,14 @@ class KovaAssistant(
 
     /** A place by id from this conversation, or by name through a fresh search. */
     private suspend fun resolvePlace(args: JsonObject, mine: Long): Place? {
-        fun know(place: Place) { if (conversation != mine) throw Superseded(); knownPlaces[place.id] = place }
+        fun know(place: Place) { if (!isCurrent(mine)) throw Superseded(); knownPlaces[place.id] = place }
         args.str("place_id")?.let { id -> knownPlaces[id]?.let { return it }; runCatching { places.details(id) }.getOrNull()?.let { know(it); return it } }
         val lat = args.num("latitude"); val lng = args.num("longitude")
         val name = args.str("name") ?: args.str("query")
         if (lat != null && lng != null) return Place.bare(name ?: "Dropped pin", null, LatLng(lat, lng))
         if (!name.isNullOrBlank()) {
-            if (conversation != mine) throw Superseded()
-            store.favorites.value.firstOrNull { it.displayTitle.equals(name, ignoreCase = true) }?.let { f ->
+            if (!isCurrent(mine)) throw Superseded()
+            ownLists().favorites.firstOrNull { it.displayTitle.equals(name, ignoreCase = true) }?.let { f ->
                 return Place.bare(f.displayTitle, f.subtitle, f.coordinate)
             }
             val hit = places.searchText(name, userLocation(), radiusMeters = 30_000.0, maxResults = 1).firstOrNull() ?: return null

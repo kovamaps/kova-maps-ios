@@ -490,22 +490,21 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     externalNavigation?.let { request ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
-            title = { Text("Start navigation?") },
+            title = { Text(if (request.startDrive) "Start navigation?" else "Get directions?") },
             text = {
                 Column {
-                    Text(request.place.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                    (request.place.shortFormattedAddress ?: request.place.formattedAddress)?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    Text(request.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        request.requestedBy?.let { "Requested by $it." } ?: "Another app asked Kova to start this drive.",
+                        request.requestedBy?.let { "Requested by $it." } ?: "Another app sent this destination to Kova.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
             },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmExternalNavigation(request.id) }) { Text("Start") } },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmExternalNavigation(request.id) }) { Text(if (request.startDrive) "Start" else "Directions") } },
             dismissButton = {
                 Row {
-                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(showPlace = true, id = request.id) }) { Text("Show place") }
+                    androidx.compose.material3.TextButton(onClick = { viewModel.showExternalPlace(request.id) }) { Text("Show place") }
                     androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(id = request.id) }) { Text("Cancel") }
                 }
             },
