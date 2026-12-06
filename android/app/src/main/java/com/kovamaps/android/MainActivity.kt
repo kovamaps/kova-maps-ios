@@ -18,7 +18,7 @@ import com.kovamaps.android.ui.map.MapScreen
 import com.kovamaps.android.ui.map.MapViewModel
 import com.kovamaps.android.ui.remote.RemoteControlsHost
 import com.kovamaps.android.ui.theme.KovaTheme
-import io.github.jan.supabase.auth.handleDeeplinks
+import com.kovamaps.android.data.sync.AuthCallback
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -34,7 +34,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val graph = (application as KovaApp).graph
-        graph.backend.client?.handleDeeplinks(intent)
         handleIntent(intent)
         setContent {
             KovaTheme {
@@ -61,7 +60,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        (application as KovaApp).graph.backend.client?.handleDeeplinks(intent)
         handleIntent(intent)
     }
 
@@ -89,6 +87,12 @@ class MainActivity : ComponentActivity() {
         intent ?: return
         val data = intent.data
         when {
+            // A sign-in coming back from the browser: exactly one of the two callback addresses.
+            data != null && AuthCallback.parse(data.toString()) != null -> {
+                val link = data.toString()
+                val sync = (application as KovaApp).graph.sync
+                lifecycleScope.launch { sync.completeSignIn(link) }
+            }
             intent.action == Intent.ACTION_SEND && intent.type == "text/plain" -> {
                 intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { text ->
                     val parsed = Uri.parse(text.trim())

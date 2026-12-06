@@ -8,7 +8,7 @@ import com.kovamaps.android.data.location.LocationRepository
 import com.kovamaps.android.data.net.Http
 import com.kovamaps.android.data.places.PlacesService
 import com.kovamaps.android.data.remote.ClientCheckIn
-import com.kovamaps.android.data.remote.PrefsRemoteStorage
+import com.kovamaps.android.data.remote.SecureRemoteStorage
 import com.kovamaps.android.data.remote.RemoteConfigService
 import com.kovamaps.android.data.remote.SupabaseRemoteTransport
 import com.kovamaps.android.data.reports.TrafficReportsRepository
@@ -46,14 +46,21 @@ class AppGraph(context: Context) {
     val location by lazy { LocationRepository(context) }
     val store by lazy { LocalStore(context, appScope) }
     val settings by lazy { com.kovamaps.android.data.store.SettingsRepository(context, appScope) }
-    val backend by lazy { SupabaseBackend(config) }
+    val backend by lazy {
+        SupabaseBackend(
+            config,
+            secure = com.kovamaps.android.data.secure.SecureStore.of(context),
+            legacyPrefs = context.getSharedPreferences(com.kovamaps.android.data.secure.SecureSessionManager.legacyFile(context.packageName), android.content.Context.MODE_PRIVATE),
+            redirectUrl = { com.kovamaps.android.data.sync.AuthCallback.redirectUrl(context) },
+        )
+    }
     val sync by lazy { SyncCoordinator(store, backend, appScope) }
     val reports by lazy { TrafficReportsRepository(backend) }
     /** Kova Tower's app controls. Created at app start so the cached switches apply before anything runs. */
     val remote by lazy {
         RemoteConfigService(
             transport = SupabaseRemoteTransport({ http }, { backend }, config),
-            storage = PrefsRemoteStorage(context),
+            storage = SecureRemoteStorage.of(context),
             scope = appScope,
             appVersion = BuildConfig.VERSION_NAME,
             build = BuildConfig.VERSION_CODE.toString(),

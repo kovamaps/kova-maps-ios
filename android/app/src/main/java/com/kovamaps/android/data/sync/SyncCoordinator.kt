@@ -155,6 +155,17 @@ class SyncCoordinator(
         }
     }
 
+    /** The browser came back with [link]; finishes the sign-in, or shows why it did not. */
+    suspend fun completeSignIn(link: String) {
+        try {
+            backend.completeSignIn(link)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _status.value = Status.Error(e.message ?: "Sign-in failed")
+        }
+    }
+
     /**
      * Runs to its end whatever happens to the caller: the wait for the lock can be as long as a
      * push, and a sheet closed during it must not leave the person signed in after all.

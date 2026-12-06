@@ -5,6 +5,12 @@ import com.kovamaps.android.data.model.FavoritePlace
 import com.kovamaps.android.data.model.RecentSearch
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
+import io.github.jan.supabase.auth.FlowType
+import io.github.jan.supabase.auth.MemoryCodeVerifierCache
+import io.github.jan.supabase.auth.MemorySessionManager
+import com.kovamaps.android.data.secure.SecureCodeVerifierCache
+import com.kovamaps.android.data.secure.SecureSessionManager
+import com.kovamaps.android.data.secure.SecureStore
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.Google
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -41,13 +47,26 @@ data class AuthSession(val account: Account, val key: String)
  * The one file that knows a concrete backend exists: Supabase Auth for sign-in and the
  * `sync_snapshots` and `traffic_reports` tables from `supabase/schema.sql`.
  *
- * Sign-in is the browser PKCE flow: Supabase opens Google in a Custom Tab and comes back to
- * `com.kovamaps.android://login-callback`, so no Android OAuth client has to exist in Google
- * Cloud for it to work. That URL must be in the project's Auth redirect allow-list.
+ * Sign-in is the browser PKCE flow: Supabase opens Google in a Custom Tab and comes back with a
+ * one-time `code`, which only this install can redeem (it alone holds the verifier). The way
+ * back is the verified App Link `https://app.kovamaps.com/auth/android` when Android has
+ * verified it for this app, and `com.kovamaps.android://login-callback` otherwise; see
+ * [AuthCallback] and docs/android-app-links.md. Both must be in the project's Auth redirect
+ * allow-list. No Android OAuth client has to exist in Google Cloud for it to work.
+ *
+ * The session and the verifier are kept sealed by the Keystore ([SecureSessionManager]).
  *
  * Open, with the members its callers gate on open, so tests can answer for the server.
  */
-open class SupabaseBackend(config: AppConfig) {
+open class SupabaseBackend(
+    config: AppConfig,
+    /** Sealed storage for the session and PKCE verifier. Without it nothing is written down: a sign-in lasts until the app closes. */
+    secure: SecureStore? = null,
+    /** The SDK's old plain-text settings file, to move an earlier build's session out of. */
+    legacyPrefs: android.content.SharedPreferences? = null,
+    /** Which way back from the browser this install can use right now. */
+    private val redirectUrl: () -> String = { AuthCallback.CUSTOM_SCHEME_URL },
+) {
     // If the SDK can't start (no session storage, a bad config), accounts switch off instead of the app crashing.
     val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url -> runCatching {
         createSupabaseClient(url, config.supabaseAnonKey) {
@@ -57,8 +76,16 @@ open class SupabaseBackend(config: AppConfig) {
                 encodeDefaults = true
             })
             install(Auth) {
-                scheme = "com.kovamaps.android"
-                host = "login-callback"
+                flowType = FlowType.PKCE
+                scheme = AuthCallback.SCHEME
+                host = AuthCallback.HOST
+                if (secure != null) {
+                    sessionManager = SecureSessionManager(secure, legacyPrefs)
+                    codeVerifierCache = SecureCodeVerifierCache(secure)
+                } else {
+                    sessionManager = MemorySessionManager()
+                    codeVerifierCache = MemoryCodeVerifierCache()
+                }
             }
             install(Postgrest)
             install(Functions)
@@ -96,7 +123,26 @@ open class SupabaseBackend(config: AppConfig) {
 
     suspend fun signInWithGoogle() {
         val client = client ?: throw SyncNotConfigured()
-        client.auth.signInWith(Google)
+        client.auth.signInWith(Google, redirectUrl = redirectUrl())
+    }
+
+    /**
+     * Finishes a sign-in from the link the browser came back with. Only the two exact callback
+     * addresses are accepted ([AuthCallback.parse]); anything else is not ours and is left alone.
+     * Returns whether the link was a sign-in callback at all.
+     */
+    open suspend fun completeSignIn(link: String): Boolean {
+        val callback = AuthCallback.parse(link) ?: return false
+        val client = client ?: return true
+        when (callback) {
+            is AuthCallback.Result.Code -> client.auth.exchangeCodeForSession(callback.code)
+            is AuthCallback.Result.Failed -> {
+                // The browser said no (cancelled, denied): the waiting verifier is spent.
+                runCatching { client.auth.config.codeVerifierCache?.deleteCodeVerifier() }
+                throw IllegalStateException(callback.message)
+            }
+        }
+        return true
     }
 
     suspend fun signOut() {

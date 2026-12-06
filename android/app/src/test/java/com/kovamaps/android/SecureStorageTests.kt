@@ -1,0 +1,190 @@
+package com.kovamaps.android
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.kovamaps.android.data.remote.SecureRemoteStorage
+import com.kovamaps.android.data.secure.KeystoreBox
+import com.kovamaps.android.data.secure.SecretBox
+import com.kovamaps.android.data.secure.SecureCodeVerifierCache
+import com.kovamaps.android.data.secure.SecureSessionManager
+import com.kovamaps.android.data.secure.SecureStore
+import com.kovamaps.android.data.sync.AuthCallback
+import io.github.jan.supabase.auth.user.UserSession
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** The session, the PKCE verifier and Tower's state are sealed at rest; sign-in callbacks match exactly. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = android.app.Application::class)
+class SecureStorageTests {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+
+    /** The same AES-GCM construction as [KeystoreBox], with a software key (Robolectric has no Keystore). */
+    private class SoftwareBox(private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()) : SecretBox {
+        override fun seal(plain: ByteArray, label: String): ByteArray {
+            val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key); c.updateAAD(label.toByteArray())
+            return c.iv + c.doFinal(plain)
+        }
+        override fun open(sealed: ByteArray, label: String): ByteArray {
+            val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, 12)); c.updateAAD(label.toByteArray())
+            return c.doFinal(sealed, 12, sealed.size - 12)
+        }
+    }
+
+    private class BrokenBox : SecretBox {
+        override fun seal(plain: ByteArray, label: String): ByteArray = throw java.security.KeyStoreException("no keystore")
+        override fun open(sealed: ByteArray, label: String): ByteArray = throw java.security.KeyStoreException("no keystore")
+    }
+
+    private fun prefs(name: String) = context.getSharedPreferences(name, Context.MODE_PRIVATE).also { it.edit().clear().commit() }
+
+    @Test fun valuesAreNotStoredInTheClear() {
+        val file = prefs("secure-a")
+        val store = SecureStore(file, SoftwareBox())
+        assertTrue(store.put("auth.session", "refresh-token-SECRET"))
+        val raw = file.all.values.joinToString()
+        assertFalse("plain text on disk: $raw", raw.contains("SECRET"))
+        assertEquals("refresh-token-SECRET", store.get("auth.session"))
+    }
+
+    /** A fresh store over the same file and key reads what the first wrote. */
+    @Test fun aNewStoreWithTheSameKeyReadsItBack() {
+        val file = prefs("secure-b")
+        val box = SoftwareBox()
+        SecureStore(file, box).put("k", "v")
+        assertEquals("v", SecureStore(file, box).get("k"))
+    }
+
+    @Test fun aValueMovedToAnotherKeyDoesNotOpen() {
+        val file = prefs("secure-c")
+        val box = SoftwareBox()
+        SecureStore(file, box).put("a", "secret")
+        file.edit().putString("b", file.getString("a", null)).commit()
+        assertNull(SecureStore(file, box).get("b"))
+        assertFalse("an unreadable value is removed", file.contains("b"))
+    }
+
+    @Test fun aLostKeyReadsAsMissing() {
+        val file = prefs("secure-d")
+        SecureStore(file, SoftwareBox()).put("k", "v")
+        assertNull(SecureStore(file, SoftwareBox()).get("k"))
+    }
+
+    /** No Keystore: nothing is written down in the clear, but the value holds until the app closes. */
+    @Test fun withoutAKeystoreNothingIsPersisted() {
+        val file = prefs("secure-e")
+        val store = SecureStore(file, BrokenBox())
+        assertFalse(store.put("remote.installId", "abc"))
+        assertTrue(file.all.isEmpty())
+        assertEquals("abc", store.get("remote.installId"))
+        assertNull(SecureStore(file, BrokenBox()).get("remote.installId"))
+    }
+
+    @Test fun removingAKeyRemovesItFromDiskAndMemory() {
+        val file = prefs("secure-f")
+        val store = SecureStore(file, SoftwareBox())
+        store.put("k", "v")
+        store.put("k", null)
+        assertNull(store.get("k"))
+        assertFalse(file.contains("k"))
+    }
+
+    @Test fun towerStateMovesOutOfThePlainFile() {
+        val legacy = prefs("kova_remote_test")
+        legacy.edit().putString("installId", "0e1c2b3a-0000-4000-8000-000000000001").putString("config.v1", "[]").commit()
+        val file = prefs("secure-g")
+        val storage = SecureRemoteStorage(SecureStore(file, SoftwareBox()), legacy)
+        assertEquals("0e1c2b3a-0000-4000-8000-000000000001", storage.get("installId"))
+        assertEquals("[]", storage.get("config.v1"))
+        assertTrue("the plain copy is emptied", legacy.all.isEmpty())
+        assertFalse(file.all.values.joinToString().contains("0e1c2b3a"))
+    }
+
+    @Test fun anEarlierBuildsSessionIsMovedInAndThePlainCopyDeleted() = runTest {
+        val legacy = prefs("legacy-session")
+        val session = UserSession(accessToken = "header.payload.sig", refreshToken = "refresh-SECRET", expiresIn = 3600, tokenType = "bearer", user = null)
+        val json = kotlinx.serialization.json.Json { encodeDefaults = true }
+        legacy.edit().putString(SecureSessionManager.LEGACY_SESSION_KEY, json.encodeToString(UserSession.serializer(), session))
+            .putString(SecureSessionManager.LEGACY_VERIFIER_KEY, "verifier").putString("unrelated", "kept").commit()
+        val file = prefs("secure-h")
+        val store = SecureStore(file, SoftwareBox())
+        val manager = SecureSessionManager(store, legacy)
+        val loaded = manager.loadSession()
+        assertEquals("refresh-SECRET", loaded?.refreshToken)
+        assertFalse(legacy.contains(SecureSessionManager.LEGACY_SESSION_KEY))
+        assertFalse(legacy.contains(SecureSessionManager.LEGACY_VERIFIER_KEY))
+        assertTrue("other keys in the shared file are left alone", legacy.contains("unrelated"))
+        assertFalse(file.all.values.joinToString().contains("refresh-SECRET"))
+        manager.deleteSession()
+        assertNull(manager.loadSession())
+    }
+
+    @Test fun theVerifierIsSealedAndSpentOnDelete() = runTest {
+        val file = prefs("secure-i")
+        val cache = SecureCodeVerifierCache(SecureStore(file, SoftwareBox()))
+        cache.saveCodeVerifier("pkce-verifier-SECRET")
+        assertFalse(file.all.values.joinToString().contains("SECRET"))
+        assertEquals("pkce-verifier-SECRET", cache.loadCodeVerifier())
+        cache.deleteCodeVerifier()
+        assertNull(cache.loadCodeVerifier())
+    }
+
+    // MARK: - Sign-in callbacks
+
+    @Test fun bothCallbacksAreAcceptedWithACode() {
+        val code = "0b5d1c9e-3a1f-4a7e-9a55-6f7b1d2c3e4f"
+        assertEquals(AuthCallback.Result.Code(code), AuthCallback.parse("com.kovamaps.android://login-callback?code=$code"))
+        assertEquals(AuthCallback.Result.Code(code), AuthCallback.parse("https://app.kovamaps.com/auth/android?code=$code"))
+        assertEquals(AuthCallback.Result.Code(code), AuthCallback.parse("https://APP.kovamaps.com/auth/android?code=$code"))
+    }
+
+    @Test fun onlyTheExactCallbackAddressesMatch() {
+        val code = "code=0b5d1c9e-3a1f-4a7e-9a55-6f7b1d2c3e4f"
+        listOf(
+            "https://app.kovamaps.com/auth/android/extra?$code",
+            "https://app.kovamaps.com/auth/androidx?$code",
+            "https://app.kovamaps.com/auth/?$code",
+            "https://app.kovamaps.com/?$code",
+            "https://app.kovamaps.com:8443/auth/android?$code",
+            "https://evil@app.kovamaps.com/auth/android?$code",
+            "https://app.kovamaps.com.evil.com/auth/android?$code",
+            "https://evil.com/auth/android?$code",
+            "http://app.kovamaps.com/auth/android?$code",
+            "https://app.kovamaps.com/auth/android?$code#access_token=x",
+            "com.kovamaps.android://other?$code",
+            "com.kovamaps.android://login-callback/extra?$code",
+            "kova://login-callback?$code",
+            "geo:0,0?q=x",
+        ).forEach { assertNull(it, AuthCallback.parse(it)) }
+    }
+
+    @Test fun aCallbackWithoutAUsableCodeIsAFailureNotASession() {
+        assertTrue(AuthCallback.parse("com.kovamaps.android://login-callback") is AuthCallback.Result.Failed)
+        assertTrue(AuthCallback.parse("com.kovamaps.android://login-callback?code=short") is AuthCallback.Result.Failed)
+        assertTrue(AuthCallback.parse("com.kovamaps.android://login-callback?code=aaaaaaaaaa&code=bbbbbbbbbb") is AuthCallback.Result.Failed)
+        assertNull("not a well-formed link at all", AuthCallback.parse("com.kovamaps.android://login-callback?code=<script>"))
+        val denied = AuthCallback.parse("https://app.kovamaps.com/auth/android?error=access_denied&error_description=User+cancelled")
+        assertEquals(AuthCallback.Result.Failed("User cancelled"), denied)
+    }
+
+    @Test fun redirectFallsBackToTheCustomSchemeWhenTheAppLinkIsUnverified() {
+        assertEquals(AuthCallback.CUSTOM_SCHEME_URL, AuthCallback.redirectUrl(context))
+        assertNotEquals(AuthCallback.CUSTOM_SCHEME_URL, AuthCallback.APP_LINK_URL)
+    }
+
+    @Test fun theKeystoreBoxNamesItsKey() {
+        assertEquals("kova.secure.v1", KeystoreBox.DEFAULT_ALIAS)
+    }
+}

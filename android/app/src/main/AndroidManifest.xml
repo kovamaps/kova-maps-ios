@@ -29,6 +29,8 @@
     <application
         android:name=".KovaApp"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -70,7 +72,18 @@
                 <data android:scheme="google.navigation" />
             </intent-filter>
 
-            <!-- Supabase sign-in comes back here after the browser round trip. -->
+            <!--
+              Supabase sign-in comes back here after the browser round trip (PKCE). Preferred:
+              the verified App Link, which only this app can receive once app.kovamaps.com
+              serves the assetlinks.json in docs/android-app-links.md. Exact path only.
+            -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="app.kovamaps.com" android:path="/auth/android" />
+            </intent-filter>
+            <!-- Fallback while the App Link is unverified; the code is useless without this install's verifier. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
