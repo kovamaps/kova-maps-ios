@@ -191,6 +191,28 @@ class TripOwnershipTests {
         assertEquals(Sheet.Search, vm.sheet.value)
     }
 
+    @Test fun theSamePersonSigningInAfreshEndsTheDrive() {
+        val vm = located()
+        drive(vm)
+        app.graph.sync.signedInAfreshForTesting()
+        idle { vm.navigation.value == null }
+        assertNull(vm.navigation.value)
+        assertEquals(0L, trip.getLong("at", 0L))
+    }
+
+    @Test fun aFreshSignInWhileASavedTripIsResumingStartsNothing() {
+        savedTrip(SavedTrip.ownerKey(null))
+        pending = kotlinx.coroutines.CompletableDeferred()
+        val vm = located()
+        vm.locationForTest(fix())
+        idle { routeCalls == 1 }
+        app.graph.sync.signedInAfreshForTesting()
+        shadowOf(Looper.getMainLooper()).idle()
+        pending!!.complete(Unit)
+        idle(ms = 1_000) { false }
+        assertNull(vm.navigation.value)
+    }
+
     private fun savedTrip(owner: String?) {
         trip.edit().putString("name", "Museum").putFloat("lat", museum.latitude.toFloat()).putFloat("lng", museum.longitude.toFloat())
             .putString("mode", "DRIVE").putLong("at", System.currentTimeMillis())

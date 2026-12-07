@@ -34,10 +34,17 @@ the owner, never by an agent. In this order:
    Allow a few minutes after deleting.
 5. **Old builds stop asking.** Tower → Android `minimum_version` = this branch's first release
    build. They would fail against dead keys anyway; this shows them the update screen instead.
-6. **Every release is scanned.** `scripts/release.sh` runs `scripts/check_release_secrets.py` on the
-   signed AAB and APK and stops if either carries a Google key outside the manifest's Maps SDK
-   key, a Supabase secret or service_role key, or a Mapbox secret token (reported masked). CI runs
-   the same scan on an unsigned release build (`.github/workflows/android-release-secrets.yml`).
+6. **Every release is scanned, by Gradle.** `:app:assembleRelease` and `:app:bundleRelease` are
+   finalized by `:app:scanAssembleReleaseSecrets` / `:app:scanBundleReleaseSecrets`, which run
+   `scripts/check_release_secrets.py` on what they just made; a finding (or no archive to scan)
+   fails the build and deletes the archive, so no publishing path can skip it. It reports a Google
+   key anywhere except the value of `<meta-data android:name="com.google.android.geo.API_KEY">` in
+   the app's own manifest (parsed: binary XML in an APK, aapt2 protobuf in an AAB; a manifest it
+   cannot read is reported), a Supabase secret or service_role key, or a Mapbox secret token. The
+   allowed Maps key is the one Gradle put in the manifest (`local.properties` first, then the
+   environment, trimmed). Output is masked and names no archive or entry, only its kind (dex,
+   manifest, resource table...). `scripts/release.sh` runs the self-test first and scans the
+   copies again; CI does the same on an unsigned release build (`.github/workflows/android-release-secrets.yml`).
 7. Delete `GEMINI_API_KEY` (and any Places key) from every `android/local.properties`, and delete
    the old `release/kova-1.0.0-b2.*` and `b3.*` files once nobody needs them.
 

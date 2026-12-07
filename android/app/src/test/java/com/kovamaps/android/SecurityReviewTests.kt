@@ -140,6 +140,7 @@ class SecurityReviewTests {
             url.endsWith("/gemini") -> {
                 gemini += body
                 val parts = replies.getOrElse(gemini.size - 1) { """[{"text":"Done."}]""" }
+                if (parts == "FAIL") throw com.kovamaps.android.data.net.HttpException(400, """{"error":{"message":"bad request"}}""")
                 """{"candidates":[{"content":{"role":"model","parts":$parts},"finishReason":"STOP"}]}"""
             }
             url.endsWith("/places/details") -> { places += url; details }
@@ -200,17 +201,99 @@ class SecurityReviewTests {
         assertTrue(fake.gemini[1].contains("Too many lookups"))
     }
 
+    private fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+
     @Test fun grantsComeFromThePersonsOwnWords() {
-        assertFalse(ToolGrants.of("tell me about Joe's").allows("list_favorites"))
-        assertFalse(ToolGrants.of("tell me about Joe's").allows("start_navigation"))
-        assertTrue(ToolGrants.of("take me to Joe's").allows("start_navigation"))
-        assertTrue(ToolGrants.of("how long to drive to Joe's").allows("get_directions"))
-        assertFalse(ToolGrants.of("how long to drive to Joe's").allows("start_navigation"))
-        assertTrue(ToolGrants.of("save this place").allows("save_favorite"))
-        assertTrue(ToolGrants.of("what did I search recently").allows("list_recents"))
-        val asked = ToolGrants.of("how far is the museum")
-        assertEquals("\"yes\" answers the assistant's question with the same grants", asked, ToolGrants.of("Yes please!", asked))
-        assertFalse("\"yes\" alone grants nothing", ToolGrants.of("yes").allows("get_directions"))
+        val none = args("{}")
+        assertFalse(ToolGrants.of("tell me about Joe's").allows("list_favorites", none))
+        assertFalse(ToolGrants.of("tell me about Joe's").allows("start_navigation", none))
+        assertTrue(ToolGrants.of("take me to Joe's").allows("start_navigation", none))
+        assertTrue(ToolGrants.of("how long to drive to Joe's").allows("get_directions", none))
+        assertFalse(ToolGrants.of("how long to drive to Joe's").allows("start_navigation", none))
+        assertTrue(ToolGrants.of("save this place").allows("save_favorite", none))
+        assertTrue(ToolGrants.of("what did I search recently").allows("list_recents", none))
+        // "take me home" may look up the favorite called Home, not read the list.
+        val home = ToolGrants.of("take me home")
+        assertFalse(home.allows("list_favorites", none))
+        assertTrue(home.mayResolveFavorite("Home"))
+        assertFalse(home.mayResolveFavorite("Secret Spot"))
+        assertFalse("not a word inside another", ToolGrants.of("take me to homestead").mayResolveFavorite("home"))
+        assertTrue(ToolGrants.of("show my favorites").allows("list_favorites", none))
+        // A bare "yes" accepts only the one offer, to that destination.
+        val offer = ToolGrants.Offer("start_navigation", ToolGrants.target(args("""{"place_id":"ChIJjoe12345"}""")))
+        val yes = ToolGrants.of("Yes please!", offer)
+        assertTrue(yes.allows("start_navigation", args("""{"place_id":"ChIJjoe12345"}""")))
+        assertFalse(yes.allows("start_navigation", args("""{"place_id":"ChIJevil0000"}""")))
+        assertFalse(yes.allows("save_favorite", args("""{"place_id":"ChIJjoe12345"}""")))
+        assertFalse(yes.allows("list_favorites", none))
+        assertFalse("\"yes\" with nothing offered grants nothing", ToolGrants.of("yes").allows("get_directions", none))
+    }
+
+    private val joe = """{"id":"ChIJjoe12345","displayName":{"text":"Joe's"},"location":{"latitude":40.73,"longitude":-74.0}}"""
+
+    @Test fun aYesAcceptsTheRefusedActionOnceAndNothingElse() = runTest {
+        val fake = Hostile(listOf(
+            // Turn 1: the model wants to start a drive nobody asked for: refused, remembered.
+            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")}]",
+            """[{"text":"Shall I start navigation to Joe's?"}]""",
+            // Turn 2 ("yes"): that drive is allowed; the list is not.
+            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")},${call("list_favorites")}]",
+            """[{"text":"Starting."}]""",
+            // Turn 3 ("yes" again): consumed, refused.
+            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")}]",
+            """[{"text":"OK."}]""",
+        ), joe)
+        val (a, store) = assistantWith(fake)
+        store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("tell me about Joe's")
+        assertEquals("nothing routed in turn 1", 0, fake.routes.get())
+        a.send("yes")
+        assertEquals("the accepted drive was routed", 1, fake.routes.get())
+        val turn2 = Json.parseToJsonElement(fake.gemini[3]).jsonObject["contents"].toString()
+        assertFalse(turn2.contains("Secret Spot"))
+        assertEquals(1, Regex("not_allowed").findAll(turn2.substringAfterLast("\"text\":\"yes\"")).count())
+        a.send("yes")
+        assertEquals("a second yes accepts nothing", 1, fake.routes.get())
+    }
+
+    @Test fun aYesAfterSeveralRefusedActionsAcceptsNone() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")},${call("start_navigation", """{"latitude":40.0,"longitude":-75.0}""")}]",
+            """[{"text":"Which one?"}]""",
+            "[${call("start_navigation", """{"latitude":40.0,"longitude":-75.0}""")}]",
+        ), joe)
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("tell me about Joe's")
+        a.send("yes")
+        assertEquals("ambiguous: nothing accepted", 0, fake.routes.get())
+    }
+
+    @Test fun aYesAfterAFailedTurnAcceptsNothing() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")}]",
+            "FAIL",
+            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")}]",
+        ), joe)
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("tell me about Joe's")
+        a.send("yes")
+        assertEquals(0, fake.routes.get())
+    }
+
+    @Test fun takeMeHomeFindsTheFavoriteCalledHomeWithoutReadingTheList() = runTest {
+        val fake = Hostile(listOf("[${call("start_navigation", """{"name":"Home"}""")},${call("list_favorites")}]"))
+        val (a, store) = assistantWith(fake)
+        store.toggleFavorite("Home", "10 Elm St", LatLng(40.75, -73.98))
+        store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("take me home")
+        assertEquals("routed to Home without a place search", 1, fake.routes.get())
+        assertTrue(fake.places.isEmpty())
+        val back = Json.parseToJsonElement(fake.gemini[1]).jsonObject["contents"].toString()
+        assertFalse("the list was not read out", back.contains("Secret Spot"))
     }
 
     // MARK: - Incoming intents

@@ -48,10 +48,12 @@ dirty=$(printf '%s\n' "$status" | grep -vE '^( M|M |MM) android/CHANGELOG\.md$' 
 # A failed build must not use up a build number.
 trap 'git checkout HEAD -- version.properties' ERR
 sed -i '' "s/^versionName=.*/versionName=${name}/; s/^build=.*/build=${build}/" version.properties
-./gradlew --console=plain -q :app:testDebugUnitTest :app:bundleRelease :app:assembleRelease
 # No server credential may ship: Google REST/Gemini keys, Supabase secret or service_role keys,
-# Mapbox secret tokens, in DEX, resources or assets. The Maps SDK key is allowed in the manifest only.
+# Mapbox secret tokens, in DEX, resources or assets. The Maps SDK key is allowed only in its
+# manifest field. Gradle scans each archive as it is made (:app:scan*ReleaseSecrets) and fails
+# the build; the scanner's own test runs first, and the copies are checked once more below.
 python3 -I scripts/check_release_secrets.py --self-test
+./gradlew --console=plain -q :app:testDebugUnitTest :app:bundleRelease :app:assembleRelease
 python3 -I scripts/check_release_secrets.py app/build/outputs/bundle/release/app-release.aab app/build/outputs/apk/release/app-release.apk
 
 mkdir -p release

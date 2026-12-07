@@ -153,3 +153,21 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+
+// Every release APK and AAB is scanned for server credentials as it is made, so a build that
+// publishes cannot skip it (scripts/check_release_secrets.py; see docs/security-hardening.md).
+// The Maps key it allows is the one this build put in the manifest. A failing scan fails the
+// build and deletes the archive; no archive to scan fails it too.
+val secretScanner = rootProject.file("scripts/check_release_secrets.py")
+val scannedMapsKey = secret("MAPS_API_KEY")
+listOf("assembleRelease" to "outputs/apk/release", "bundleRelease" to "outputs/bundle/release").forEach { (producer, dir) ->
+    val made = layout.buildDirectory.dir(dir)
+    val scan = tasks.register<Exec>("scan${producer.replaceFirstChar { it.uppercase() }}Secrets") {
+        group = "verification"
+        description = "Fails the build if the $producer output holds a server credential."
+        executable = "python3"
+        environment("KOVA_SCAN_MAPS_KEY", scannedMapsKey)
+        argumentProviders.add(ReleaseArchives(secretScanner, made))
+    }
+    tasks.matching { it.name == producer }.configureEach { finalizedBy(scan) }
+}

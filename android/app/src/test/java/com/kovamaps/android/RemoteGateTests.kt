@@ -131,7 +131,9 @@ class RemoteGateTests {
         val pushRefusals = java.util.concurrent.ConcurrentLinkedQueue<Exception>()
         @Volatile var onRefusal: (() -> Unit)? = null
         val pushedSnapshots = java.util.concurrent.CopyOnWriteArrayList<SyncSnapshot>()
-        override suspend fun push(snapshot: SyncSnapshot, accountId: String) {
+        val expectedRevisions = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        override suspend fun push(snapshot: SyncSnapshot, accountId: String, expectedRevision: String?) {
+            expectedRevisions += expectedRevision
             pushStarted.complete(Unit)
             pushGate?.await()
             pushRefusals.poll()?.let { onRefusal?.invoke(); throw it }
@@ -252,6 +254,48 @@ class RemoteGateTests {
         assertTrue("pulled again after the conflict", backend.pulls >= pullsBefore + 2)
         assertTrue(store.favorites.value.any { it.title == "From iPhone" })
         assertTrue("stamped after the server's copy", sent.updatedAt > "2026-12-06T12:00:00.000Z")
+    }
+
+    @Test fun aPlaceDeletedOnTheServerDuringAConflictStaysDeleted() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        // Another device added R; this phone has an edit of its own waiting.
+        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", revision = "rev-1")
+        // The push loses to that device, which has meanwhile deleted R again.
+        backend.pushRefusals += SupabaseBackend.SyncConflict()
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", revision = "rev-2") }
+        val pushesBefore = backend.pushes
+        store.toggleFavorite("L", "5 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        eventually("the retried push") { backend.pushes > pushesBefore }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals("R stays deleted; L is kept", setOf("L"), backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
+        assertTrue(store.favorites.value.none { it.title == "R" })
+        assertEquals("the first push was made over the pulled copy", "rev-1", backend.expectedRevisions[backend.expectedRevisions.size - 2])
+        assertEquals("the retry over the copy pulled again", "rev-2", backend.expectedRevisions.last())
+    }
+
+    @Test fun aDeletionOnTheServerSurvivesConflictsThatOutlastThePass() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", revision = "rev-1")
+        repeat(SyncCoordinator.CONFLICT_ATTEMPTS) { backend.pushRefusals += SupabaseBackend.SyncConflict() }
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", revision = "rev-2") }
+        store.toggleFavorite("L", "5 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        // A later pass (the next launch reads the same base from disk) still knows R came from the server.
+        val again = SyncCoordinator(LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk), backend, backgroundScope)
+        val pushesBefore = backend.pushes
+        again.start()
+        eventually("the next launch's push") { backend.pushes > pushesBefore }
+        assertEquals(setOf("L"), backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
     }
 
     @Test fun aFastClockIsRetriedOnceJustAfterTheServersCopy() = runTest {
@@ -725,6 +769,31 @@ class RemoteGateTests {
         again.loaded.first { it }
         assertEquals("user-1", again.owner.value)
         assertEquals(mine, again.favorites.value)
+    }
+
+    @Test fun theSamePersonSigningInAfreshIsANewSignInForTripsButComingBackOnlineIsNot() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in to be heard") { sync.account.value?.id == "user-1" && store.loaded.value }
+        val first = sync.accountEpoch.value
+        backend.signIn("user-1") // signed out and in again: a new session, same account
+        eventually("the fresh sign-in") { sync.accountEpoch.value != first }
+        assertEquals("user-1", store.owner.value)
+        // Next launch, offline: the kept session shows its lists; then it comes back online.
+        store.guestLists()
+        backend.held = null
+        backend.stored = "user-1"
+        backend.session.value = SessionStatus.RefreshFailure(io.github.jan.supabase.auth.status.RefreshFailureCause.NetworkError(java.io.IOException("offline")))
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val relaunched = SyncCoordinator(again, backend, backgroundScope)
+        relaunched.start()
+        eventually("the kept account shown") { again.owner.value == "user-1" && relaunched.account.value?.id == "user-1" }
+        val kept = relaunched.accountEpoch.value
+        backend.held = AuthSession(Account("user-1", null, null, null), "session-kept")
+        backend.announceSession()
+        eventually("confirmed online") { !relaunched.accountUnconfirmed && relaunched.account.value?.id == "user-1" }
+        assertEquals("the same sign-in, confirmed: a drive under way goes on", kept, relaunched.accountEpoch.value)
     }
 
     @Test fun everySessionChangeIsAnnouncedAndARemovedAccountIsNamed() = runTest {

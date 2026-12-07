@@ -14,6 +14,11 @@ data class SyncSnapshot(
     val favorites: List<FavoritePlace>,
     val recents: List<RecentSearch>,
     val updatedAt: String,
+    /**
+     * The server row's `updated_at` as it was pulled: the version a push must still find there
+     * to replace it. Null when the server had no row (the push then only inserts).
+     */
+    val revision: String? = null,
 ) {
     fun hasSameContent(other: SyncSnapshot) = favorites == other.favorites && recents == other.recents
 

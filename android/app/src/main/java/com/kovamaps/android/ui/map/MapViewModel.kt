@@ -241,10 +241,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
         // A trip, a route on its way and a pending prompt belong to the account they began under.
         viewModelScope.launch {
-            kotlinx.coroutines.flow.combine(store.loaded, store.owner) { loaded, owner -> loaded to owner }
+            kotlinx.coroutines.flow.combine(store.loaded, store.owner, sync.accountEpoch) { loaded, owner, epoch -> Triple(loaded, owner, epoch) }
                 // The values as they are now, not as emitted: an emission can arrive after a
                 // later change was already acted on.
-                .collect { if (store.loaded.value) onListsOwner(store.owner.value) }
+                .collect { if (store.loaded.value) onListsOwner(store.owner.value, sync.accountEpoch.value) }
         }
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
@@ -695,12 +695,15 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
      */
     // Seeded at construction, so a change before the watcher first runs is still seen as one.
     private var tripOwner: String? = if (store.loaded.value) store.owner.value else UNSETTLED
+    /** The sign-in ([SyncCoordinator.accountEpoch]) [tripOwner] was seen under: the same person signed in afresh is a change too. */
+    private var tripEpoch: Long = sync.accountEpoch.value
 
     /** The lists on screen now belong to [owner] (the store has settled on it). */
-    private fun onListsOwner(owner: String?) {
-        if (tripOwner == UNSETTLED) { tripOwner = owner; return }
-        if (tripOwner == owner) return
+    private fun onListsOwner(owner: String?, epoch: Long) {
+        if (tripOwner == UNSETTLED) { tripOwner = owner; tripEpoch = epoch; return }
+        if (tripOwner == owner && tripEpoch == epoch) return
         tripOwner = owner
+        tripEpoch = epoch
         // Someone else, or nobody: what the last account had going stops here.
         trips.endRequested()
         directionsJob?.cancel()
@@ -747,6 +750,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             if (settled == null || !trips.isCurrent(token)) return@launch
             val owner = store.owner.value
             if (saved.owner == null || saved.owner != SavedTrip.ownerKey(owner)) { clearTrip(); return@launch }
+            val epoch = sync.accountEpoch.value
             // From a fresh fix only: what `_location` holds as the app opens is the provider's
             // cached fix, which may be minutes old and from somewhere else. And not once the
             // driver has started a trip, ended one, or pressed End while this waited: see [TripResume].
@@ -754,7 +758,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { routes.compute(here.toLatLng(), saved.destination, mode, intermediates = saved.stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull()
             } ?: return@launch
             // Still that account's lists on screen once the route is in.
-            if (!store.loaded.value || store.owner.value != owner || !trips.isCurrent(token)) return@launch
+            // Still that sign-in, too: the same person signed out and in meanwhile ended this.
+            if (!store.loaded.value || store.owner.value != owner || sync.accountEpoch.value != epoch || !trips.isCurrent(token)) return@launch
             _toast.tryEmit("Resuming your trip to ${dest.name}")
             begin(dest, mode, route, saved.stops.size)
         }
@@ -764,6 +769,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         // No trip while the lists are hidden for a session change: whose would it be?
         if (!store.loaded.value) return
         tripOwner = store.owner.value
+        tripEpoch = sync.accountEpoch.value
         if (mode == TravelMode.TRANSIT) {
             _toast.tryEmit("Transit trips show the itinerary; turn-by-turn is for drive, walk and bike")
             return

@@ -110,7 +110,7 @@ class KovaAssistant(
     fun reset() {
         val ending = conversationCounter.incrementAndGet()
         turnOwner = null
-        lastGrants = null
+        pendingOffer = null
         // The turn in the air stops now, at whatever it is waiting on.
         turn?.cancel()
         val clear = {
@@ -135,8 +135,10 @@ class KovaAssistant(
         // they change under it, it touches neither the old ones nor the new ones.
         turnOwner = store.snapshot()
         // What this message lets the tools do, from the person's words alone.
-        val limits = TurnLimits(ToolGrants.of(trimmed, lastGrants))
-        lastGrants = limits.grants
+        // A "yes" may accept the one action refused last turn, once: taken now, whatever happens.
+        val offer = pendingOffer
+        pendingOffer = null
+        val limits = TurnLimits(ToolGrants.of(trimmed, offer))
         _busy.value = true
         _messages.value += Message(nextId++, fromUser = true, text = trimmed)
         val placeholderId = nextId++
@@ -164,6 +166,9 @@ class KovaAssistant(
                 reply = gemini.generate(systemInstruction(), history.toList(), tools)
                 stillMine()
             }
+            // Kept for the next message only when this turn finished: a failed or ended turn
+            // offers nothing a later "yes" could accept.
+            if (isCurrent(mine)) pendingOffer = limits.refused
             val answer = reply.text.ifBlank { if (surfaced.isNotEmpty()) "Here's what I found." else "I couldn't come up with an answer for that." }
             history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
             replace(placeholderId, Message(placeholderId, fromUser = false, text = answer, places = surfaced))
@@ -211,15 +216,29 @@ class KovaAssistant(
 
     /** Runs one tool for conversation [mine]; the person's own places are read or written only while it is still the conversation. */
     /** One turn's grants and how many billed calls it has made. */
-    private class TurnLimits(val grants: ToolGrants) { var billed = 0 }
-    @Volatile private var lastGrants: ToolGrants? = null
+    private class TurnLimits(val grants: ToolGrants) {
+        var billed = 0
+        /** The last action refused this turn for want of the person's say-so. */
+        /** The one offerable action refused this turn; several different ones offer nothing (ambiguous). */
+        var refused: ToolGrants.Offer? = null
+            private set
+        private var refusedCount = 0
+        fun refuse(offer: ToolGrants.Offer) {
+            if (offer == refused) return
+            refused = if (++refusedCount == 1) offer else null
+        }
+    }
+    @Volatile private var pendingOffer: ToolGrants.Offer? = null
 
     private suspend fun execute(name: String, args: JsonObject, mine: Long, limits: TurnLimits): Pair<JsonObject, List<Place>> {
         // Checked in code before anything runs: the model's request, steered or not, is not enough.
-        if (!limits.grants.allows(name)) {
+        if (!limits.grants.allows(name, args)) {
+            if (name in ToolGrants.OFFERABLE) limits.refuse(ToolGrants.Offer(name, ToolGrants.target(args)))
             return buildJsonObject {
                 put("error", "not_allowed")
-                put("reason", "The user's message did not ask for this. Ask the user first; do not retry.")
+                put("reason", if (name in ToolGrants.OFFERABLE)
+                    "The user's message did not ask for this. Ask the user whether to do it (name the place); if they say yes, call it again with the same arguments."
+                else "The user's message did not ask for this. Do not retry.")
             } to emptyList()
         }
         if (name in ToolGrants.BILLED && ++limits.billed > ToolGrants.MAX_BILLED_CALLS) {
@@ -330,7 +349,8 @@ class KovaAssistant(
         if (!name.isNullOrBlank()) {
             if (!isCurrent(mine)) throw Superseded()
             // The person's favorites are looked at only when their message was about them.
-            if (grants.favorites) ownLists().favorites.firstOrNull { it.displayTitle.equals(name, ignoreCase = true) }?.let { f ->
+            // One named favorite, only when the person said that name: the list is not read out.
+            if (grants.mayResolveFavorite(name)) ownLists().favorites.firstOrNull { it.displayTitle.equals(name, ignoreCase = true) }?.let { f ->
                 return Place.bare(f.displayTitle, f.subtitle, f.coordinate)
             }
             val hit = places.searchText(name, userLocation(), radiusMeters = 30_000.0, maxResults = 1).firstOrNull() ?: return null

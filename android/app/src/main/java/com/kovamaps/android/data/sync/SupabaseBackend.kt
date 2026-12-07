@@ -389,15 +389,31 @@ open class SupabaseBackend(
             .select(Columns.list("user_id", "favorites", "recents", "updated_at")) { filter { eq("user_id", accountId) }; limit(1) }
             .decodeList<SyncRow>()
         val row = rows.firstOrNull() ?: return SyncSnapshot.empty
-        return SyncSnapshot(row.favorites, row.recents, row.updatedAt)
+        return SyncSnapshot(row.favorites, row.recents, row.updatedAt, revision = row.updatedAt)
     }
 
-    open suspend fun push(snapshot: SyncSnapshot, accountId: String) {
+    /**
+     * Writes [snapshot] only over the version it was merged against: [expectedRevision], the
+     * `updated_at` the pull saw, or no row at all when that is null. Anything else on the
+     * server now (another device wrote meanwhile) is a [SyncConflict], never overwritten.
+     */
+    open suspend fun push(snapshot: SyncSnapshot, accountId: String, expectedRevision: String?) {
         val client = client ?: throw SyncNotConfigured()
         try {
-            client.from("sync_snapshots").upsert(
-                SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
-            ) { onConflict = "user_id" }
+            if (expectedRevision == null) {
+                // Insert only: a row that appeared since the pull fails on the key (23505).
+                client.from("sync_snapshots").insert(
+                    SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
+                ) { select(Columns.list("user_id")) }
+            } else {
+                val written = client.from("sync_snapshots").update(
+                    SyncUpdate(favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
+                ) {
+                    select(Columns.list("user_id"))
+                    filter { eq("user_id", accountId); eq("updated_at", expectedRevision) }
+                }.decodeList<UserIdRow>()
+                if (written.isEmpty()) throw SyncConflict()
+            }
         } catch (e: io.github.jan.supabase.exceptions.RestException) {
             throw syncRefusal(e) ?: e
         }
@@ -475,6 +491,16 @@ open class SupabaseBackend(
     }
 
     @Serializable
+    private data class SyncUpdate(
+        val favorites: List<FavoritePlace>,
+        val recents: List<com.kovamaps.android.data.model.RecentSearch>,
+        @SerialName("updated_at") val updatedAt: String,
+    )
+
+    @Serializable
+    private data class UserIdRow(@SerialName("user_id") val userId: String)
+
+    @Serializable
     private data class SyncRow(
         @SerialName("user_id") val userId: String,
         val favorites: List<FavoritePlace> = emptyList(),
@@ -545,6 +571,8 @@ internal fun syncRefusal(e: io.github.jan.supabase.exceptions.RestException): Ex
     val text = listOfNotNull(e.error, e.description, e.message).joinToString(" ")
     return when {
         "40001" in text || "stale snapshot" in text -> SupabaseBackend.SyncConflict()
+        // The insert of a first copy lost to another device's: same as a conflict.
+        "23505" in text || "duplicate key" in text -> SupabaseBackend.SyncConflict()
         "23514" in text || "updated_at is in the future" in text -> SupabaseBackend.ClockAhead()
         else -> null
     }

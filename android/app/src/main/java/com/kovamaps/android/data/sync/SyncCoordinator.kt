@@ -64,13 +64,27 @@ class SyncCoordinator(
     private val _sessionGeneration = MutableStateFlow(0L)
     val sessionGeneration: StateFlow<Long> = _sessionGeneration
 
+    /**
+     * Changes whenever what is on this phone may belong to a different sign-in: another account,
+     * nobody, or the same person signed out and in again (a new session). Unlike
+     * [sessionGeneration] it does not change when the account kept offline at launch is confirmed
+     * by its own session coming back online: that is the same sign-in, so a drive under way goes
+     * on. Trips, route previews and the car screen are bound to it.
+     */
+    private val _accountEpoch = MutableStateFlow(0L)
+    val accountEpoch: StateFlow<Long> = _accountEpoch
+
+    /** As if the same person had signed out and in again: a new [accountEpoch] for the same lists. */
+    @androidx.annotation.VisibleForTesting internal fun signedInAfreshForTesting() { _accountEpoch.value = _accountEpoch.value + 1 }
+
     fun ownsSessionLists(): Boolean {
         val current = signIn
         val held = backend.currentSession()
         return store.loaded.value && (held?.key == current.sessionKey && held?.account?.id == current.account?.id)
     }
 
-    private fun invalidateSession(nextOwner: String?) {
+    private fun invalidateSession(nextOwner: String?, sameSignIn: Boolean = false) {
+        if (!sameSignIn) _accountEpoch.value = _accountEpoch.value + 1
         if (store.loaded.value && store.owner.value == nextOwner) store.renewOwnership() else store.hide()
         signIn = SignIn(null, null, signIn.generation + 1)
         _sessionGeneration.value = signIn.generation
@@ -97,7 +111,8 @@ class SyncCoordinator(
             // First, before the next owner's lists are on screen: what belonged to the session
             // that is ending (the assistant's turn and conversation, Places responses) is
             // dropped, so none of it can read or write the next account's places.
-            invalidateSession(nextOwner)
+            // The kept account confirmed by its own session: still the same sign-in.
+            invalidateSession(nextOwner, sameSignIn = offline != null && signIn.account == null && nextOwner == offline?.id)
             offline = null
             _account.value = null
             synchronized(retryLock) { retry?.cancel(); retry = null }
@@ -720,16 +735,21 @@ class SyncCoordinator(
                         }
                         // Edits kept arriving: this pass stands down; the edits' own pass follows.
                         merged ?: return paused()
+                        // What came from the server is on disk now: the base moves to the copy
+                        // pulled, so the lists' difference from it is only this phone's own edits.
+                        // A retry after a conflict (or a restart) then reads a place the server has
+                        // since deleted as deleted there, not as one added here.
+                        store.saveSyncBase(account.id, remote)
                         // Stamped after the server's copy even when this phone's clock is behind it.
                         var pushed = merged.copy(updatedAt = SyncSnapshot.stamp(merged.updatedAt, remote.updatedAt))
                         if (!merged.hasSameContent(remote)) {
                             try {
-                                backend.push(pushed, account.id)
+                                backend.push(pushed, account.id, remote.revision)
                             } catch (e: SupabaseBackend.ClockAhead) {
                                 // This phone's clock is fast: once more, stamped just after the
                                 // server's copy, which the server accepted. Again refused: say so.
                                 pushed = merged.copy(updatedAt = SyncSnapshot.justAfter(remote.updatedAt))
-                                backend.push(pushed, account.id)
+                                backend.push(pushed, account.id, remote.revision)
                             }
                         }
                         // Still this sign-in, the lock having been held through the push: a sign-out
