@@ -13,15 +13,24 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
    code that expires after five minutes. Cancelling that sheet cancels the deletion.
 2. It calls `delete-account` with the person's session and
    `{ appleAuthorizationCode, appleClientId: <bundle id> }`.
-3. The function takes the caller from their session token (never from the body), exchanges the
-   code with Apple for a refresh token, revokes it, then runs `delete_my_account` as the caller.
-   A failed revoke is logged (no code or token) and the deletion still goes ahead.
+3. The function takes the caller from their session token (never from the body), then:
+   - exchanges the code with Apple under that bundle id (which must be listed in
+     `APPLE_CLIENT_ID`; an unlisted one is refused with 400);
+   - verifies the `id_token` Apple returns (signature against Apple's published keys, issuer
+     `https://appleid.apple.com`, audience = the bundle id) and that its `sub` is the caller's
+     own linked Apple identity. Any failure: 403, nothing deleted or revoked;
+   - deletes the account with the service role (`auth.admin.deleteUser`; the rows cascade).
+     Failure: 500, nothing revoked;
+   - revokes the refresh token, retried three times. If Apple still can't be reached, the token
+     is queued in `public.pending_apple_revocations` (service role only, no app access) for the
+     retry job below. The deletion stands either way.
 4. **Until the function is deployed** the call answers 404 and the app runs `delete_my_account`
-   itself: the account and its data are deleted, but Apple's tokens are not revoked.
-5. The app then removes the session from this device and clears the account's local copy.
+   itself, which only works for accounts **without** an Apple identity: the schema refuses Apple
+   accounts there (42501), so they can only be deleted through the function, with revocation.
+5. The app then removes the session from this device and clears the account's local copy, and
+   the list from an earlier version if this account was the one it was being offered to.
 
-No service-role key is involved: `delete_my_account` (`supabase/schema.sql`) only ever deletes
-`auth.uid()`.
+`delete_my_account` (`supabase/schema.sql`) only ever deletes `auth.uid()`.
 
 ## Owner steps (release blocker for a build that offers Sign in with Apple)
 
@@ -41,12 +50,24 @@ Nothing here is deployed by the app's build or by any script in this repo.
    ```
    `APPLE_CLIENT_ID` lists every bundle id that signs in to the project. The Mapbox (Kova Maps)
    and MapKit apps share it, and a code can only be exchanged under the bundle id it was issued
-   to. The app sends its own; an unlisted one falls back to the first entry.
-3. **Deploy:** `supabase functions deploy delete-account` (JWT verification stays on).
-4. **Check** with a throwaway Apple account on a TestFlight build: delete the account, then
+   to. The app sends its own; an unlisted one is refused.
+3. **Deploy:** `supabase functions deploy delete-account` (JWT verification stays on). Deploy it
+   **before** applying the `supabase/schema.sql` that makes `delete_my_account` refuse Apple
+   accounts, or Apple accounts can't delete themselves in between.
+4. **Retry job:** schedule a daily call that retries queued revocations, e.g. a Supabase cron
+   (`pg_cron` + `pg_net`) or any scheduler you control:
+   ```sh
+   curl -X POST "$SUPABASE_URL/functions/v1/delete-account" \
+     -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" -H "Content-Type: application/json" \
+     -d '{"retryPending": true}'
+   ```
+   It answers `{ revoked, remaining }`. `select count(*) from public.pending_apple_revocations`
+   should be 0 most days; rows with a growing `attempts` mean Apple refuses the token (check
+   `last_error`).
+5. **Check** with a throwaway Apple account on a TestFlight build: delete the account, then
    Settings → [your name] → Sign-In & Security → Sign in with Apple should no longer list Kova
    Maps. The function's logs must show no `Apple revoke failed` line.
-5. **Delete the local `.p8`** once it's stored somewhere safe (a password manager).
+6. **Delete the local `.p8`** once it's stored somewhere safe (a password manager).
 
 The MapKit app (`main`) has its own copy of this function from commit `f4e94e37`, which reads a
 single `APPLE_CLIENT_ID`. Deploy only one of the two to the shared project, this one.

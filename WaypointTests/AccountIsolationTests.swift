@@ -1,3 +1,4 @@
+import AuthenticationServices
 import CoreSpotlight
 import Supabase
 import XCTest
@@ -35,7 +36,8 @@ final class AccountIsolationTests: XCTestCase {
         let location: UserDataLocation
     }
 
-    private func rig(backend: StubBackend, signedIn account: Account?) -> Rig {
+    private func rig(backend: StubBackend, signedIn account: Account?,
+                     appleCode: @escaping () async throws -> String = { "apple-code" }) -> Rig {
         let guest = MemoryKV(), accounts = MemoryKV()
         let location = UserDataLocation(guest: guest, accounts: accounts)
         let accountStore = AccountStore(store: MemoryKV())
@@ -45,17 +47,20 @@ final class AccountIsolationTests: XCTestCase {
         let recents = RecentSearchesStore(location: location, scope: scope, followsAccount: true)
         let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
                                           backend: backend, baseDefaults: flags, location: location, clearWidget: {},
-                                          appleAuthorizationCode: { "apple-code" })
+                                          clearPlaceData: {}, appleAuthorizationCode: appleCode)
         return Rig(coordinator: coordinator, favorites: favorites, recents: recents, accountStore: accountStore,
                    guest: guest, accounts: accounts, location: location)
     }
 
     private func settle(_ coordinator: SyncCoordinator) async {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
+            // A call during a pass asks it for one more round: waiting it out first keeps this
+            // loop from re-arming it forever.
+            if coordinator.isSyncing { await Task.yield(); continue }
             if await coordinator.sync() { return }
             await Task.yield()
         }
-        XCTFail("sync never completed")
+        XCTFail("sync never completed: \(coordinator.status)")
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
@@ -150,8 +155,8 @@ final class AccountIsolationTests: XCTestCase {
         }
         defer { StubbedURLProtocol.handler = nil }
         let opened = AccountIDBox(alice.id)
-        let client = SyncWritePathTests.client(sessionFor: alice.id)
-        let backend = SupabaseBackend(client: client, appAccountID: { opened.id })
+        let connection = SyncWritePathTests.connection(sessionFor: alice.id)
+        let backend = SupabaseBackend(connection: connection, appAccountID: { opened.id })
         let guest = MemoryKV(), accounts = MemoryKV()
         let location = UserDataLocation(guest: guest, accounts: accounts)
         let accountStore = AccountStore(store: MemoryKV())
@@ -174,7 +179,7 @@ final class AccountIsolationTests: XCTestCase {
         _ = try await XCTUnwrap(fetch.value).value
         let messages = try XCTUnwrap(seen.all.last { $0.url?.path == "/rest/v1/app_messages" })
         XCTAssertEqual(messages.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key")
-        XCTAssertNil(client.auth.currentSession)
+        XCTAssertNil(connection.client.auth.currentSession)
     }
 
     /// Signed out (or deleted) from another device: the next sync signs this phone out too,
@@ -255,6 +260,100 @@ final class AccountIsolationTests: XCTestCase {
         await settle(q.coordinator)
         _ = await q.coordinator.signOut()
         XCTAssertNil(q.accounts.data(forKey: UserDataScope.account(bob.id).key(UserDataVault.favoritesKey)))
+    }
+
+    /// Backing out of Apple's confirmation cancels the deletion without an error.
+    func testCancellingAppleConfirmationLeavesNoError() async {
+        let backend = StubBackend()
+        let r = rig(backend: backend, signedIn: alice, appleCode: { throw ASAuthorizationError(.canceled) })
+        await settle(r.coordinator)
+        do {
+            try await r.coordinator.deleteAccount()
+            XCTFail("cancelled")
+        } catch {}
+        XCTAssertEqual(r.coordinator.status, .idle)
+        XCTAssertTrue(backend.deleted.isEmpty)
+        XCTAssertTrue(r.accountStore.isSignedIn)
+    }
+
+    /// Deleting the account that was signed in at the upgrade deletes the old list it was offered.
+    func testDeletingTheUpgradeAccountDeletesItsQuarantine() async throws {
+        flags.set(encode(SyncSnapshot(favorites: [favorite("Old")], recents: [], updatedAt: Date())), forKey: UserDataVault.legacyQuarantineKey)
+        flags.set(Date(), forKey: UserDataVault.legacyQuarantinedAtKey)
+        flags.set(alice.id, forKey: UserDataVault.legacyOwnerKey)
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        XCTAssertNotNil(r.coordinator.legacyPlaces)
+        try await r.coordinator.deleteAccount()
+        XCTAssertNil(flags.data(forKey: UserDataVault.legacyQuarantineKey))
+    }
+
+    /// Held places wait 30 days for their account, then go; the open account's are never swept.
+    func testHeldPlacesExpireAfterThirtyDays() async {
+        let backend = StubBackend()
+        let r = rig(backend: backend, signedIn: alice)
+        r.favorites.applySynced([favorite("Synced")])
+        await settle(r.coordinator)
+        r.favorites.onChange = nil
+        r.favorites.applySynced(r.favorites.favorites + [favorite("Not synced yet")])
+        backend.sessionState = .ended
+        _ = await r.coordinator.sync()
+        let key = UserDataScope.account(alice.id).key(UserDataVault.favoritesKey)
+        XCTAssertNotNil(r.accounts.data(forKey: key))
+        XCTAssertNotNil(UserDataVault.heldAccounts(flags: flags)[alice.id])
+
+        r.coordinator.sweepExpired(now: Date().addingTimeInterval(29 * 24 * 3600))
+        XCTAssertNotNil(r.accounts.data(forKey: key), "still within 30 days")
+        r.coordinator.sweepExpired(now: Date().addingTimeInterval(31 * 24 * 3600))
+        XCTAssertNil(r.accounts.data(forKey: key), "expired: deleted")
+        XCTAssertNil(UserDataVault.heldAccounts(flags: flags)[alice.id])
+    }
+
+    /// Consent to discard covers the places as they were when the person confirmed; an edit
+    /// made while the session is being removed is held, not erased with them.
+    func testAConfirmedDiscardStillHoldsLaterEdits() async {
+        let backend = StubBackend()
+        let r = rig(backend: backend, signedIn: alice)
+        r.favorites.applySynced([favorite("Synced")])
+        await settle(r.coordinator)
+        backend.failPush = true
+        r.favorites.onChange = nil
+        r.favorites.applySynced(r.favorites.favorites + [favorite("Unsynced, discarded")])
+        let first = await r.coordinator.signOut()
+        XCTAssertEqual(first, .wouldDiscardUnsynced)
+
+        backend.holdSignOut = true
+        let signingOut = Task { await r.coordinator.signOut(discardingUnsynced: true) }
+        await waitUntil { backend.signOutStarted }
+        r.favorites.applySynced(r.favorites.favorites + [favorite("Saved after confirming")])
+        backend.releaseSignOut()
+        _ = await signingOut.value
+        let held = r.accounts.data(forKey: UserDataScope.account(alice.id).key(UserDataVault.favoritesKey))
+            .flatMap { try? JSONDecoder().decode([FavoritePlace].self, from: $0) }
+        XCTAssertTrue(held?.contains { $0.title == "Saved after confirming" } ?? false, "held, not erased")
+    }
+
+    /// With Tower's sync switch off, an ended session still signs the phone out.
+    func testAnEndedSessionIsNoticedWithSyncSwitchedOff() async {
+        let backend = StubBackend()
+        let r = rig(backend: backend, signedIn: alice)
+        await settle(r.coordinator)
+        var off = RemoteConfig.normal
+        off.features.sync = false
+        RemoteFlags.set(off)
+        defer { RemoteFlags.set(.normal) }
+        backend.sessionState = .ended
+        _ = await r.coordinator.sync()
+        XCTAssertFalse(r.accountStore.isSignedIn)
+    }
+
+    /// One empty read isn't an ending: asked again a moment later, the session is there.
+    func testOneEmptyReadIsNotAnEnding() async {
+        let backend = StubBackend()
+        let r = rig(backend: backend, signedIn: alice)
+        await settle(r.coordinator)
+        backend.sessionStates = [.ended, .current]
+        _ = await r.coordinator.sync()
+        XCTAssertTrue(r.accountStore.isSignedIn)
     }
 
     /// At launch a leftover session (a reinstall, a sign-out that never reached the SDK) is
@@ -676,7 +775,7 @@ final class BusTimeProxyTests: XCTestCase {
 // MARK: - The PostgREST write
 
 /// The real `SupabaseBackend.push`, against a stubbed PostgREST: the write is conditional on the
-/// revision pulled, moves the revision on, and an empty reply is a conflict.
+/// version pulled, moves it on, and an empty reply is a conflict.
 final class SyncWritePathTests: XCTestCase {
     override func tearDown() {
         StubbedURLProtocol.handler = nil
@@ -687,7 +786,8 @@ final class SyncWritePathTests: XCTestCase {
 
     func testThePushIsConditionalAndMovesTheRevisionOn() async throws {
         let seen = RequestLog()
-        let revision = "2026-12-06T04:40:14.123456Z"
+        let time = "2026-12-06T04:40:14.123456Z"
+        let revision = time + "#7"
         // 1: the row comes back with this write's time. 2: nothing replaced (another device, or
         // the database's newest-wins trigger). 3: a row with someone else's time.
         StubbedURLProtocol.handler = { request in
@@ -695,12 +795,12 @@ final class SyncWritePathTests: XCTestCase {
             seen.append(request)
             let sent = (try? JSONSerialization.jsonObject(with: request.bodyData ?? Data()) as? [String: Any])?["updated_at"] as? String ?? ""
             switch seen.count {
-            case 1: return (200, Data(#"[{"updated_at":"\#(sent)"}]"#.utf8))
+            case 1: return (200, Data(#"[{"updated_at":"\#(sent)","version":8}]"#.utf8))
             case 2: return (200, Data("[]".utf8))
-            default: return (200, Data(#"[{"updated_at":"2030-01-01T00:00:00+00:00"}]"#.utf8))
+            default: return (200, Data(#"[{"updated_at":"2030-01-01T00:00:00+00:00","version":8}]"#.utf8))
             }
         }
-        let backend = SupabaseBackend(client: Self.client(sessionFor: Self.u1), appAccountID: { Self.u1 })
+        let backend = SupabaseBackend(connection: Self.connection(sessionFor: Self.u1), appAccountID: { Self.u1 })
         let account = Account(id: Self.u1, provider: .apple)
         let snapshot = SyncSnapshot(favorites: [], recents: [], updatedAt: Date(timeIntervalSince1970: 0), revision: revision)
 
@@ -709,14 +809,15 @@ final class SyncWritePathTests: XCTestCase {
         XCTAssertEqual(request.httpMethod, "PATCH")
         let query = try XCTUnwrap(request.url?.query(percentEncoded: false))
         XCTAssertTrue(query.contains("user_id=eq.\(Self.u1)"), query)
-        XCTAssertTrue(query.contains("updated_at=eq.\(revision)"), query)
-        XCTAssertTrue(query.contains("select=updated_at"), "the write is read back: \(query)")
+        XCTAssertTrue(query.contains("updated_at=eq.\(time)"), query)
+        XCTAssertTrue(query.contains("version=eq.7"), query)
+        XCTAssertTrue(query.contains("select=updated_at,version"), "the write is read back: \(query)")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.bodyData)) as? [String: Any])
         let written = try XCTUnwrap(body["updated_at"] as? String)
         // The SDK writes UTC without a zone ("…T04:40:14.125"), which Postgres reads as UTC.
         let zoned = written.hasSuffix("Z") || written.dropFirst(19).contains(where: { $0 == "+" || $0 == "-" }) ? written : written + "Z"
         let writtenDate = try XCTUnwrap(Formatters.iso8601FractionalSeconds.date(from: zoned) ?? Formatters.iso8601.date(from: zoned), "updated_at \(written)")
-        XCTAssertGreaterThan(writtenDate, try XCTUnwrap(SupabaseBackend.revisionDate(revision)),
+        XCTAssertGreaterThan(writtenDate, try XCTUnwrap(SupabaseBackend.revisionDate(time)),
                              "a slow clock still writes after the revision it replaces")
         let exact = try XCTUnwrap(SupabaseBackend.revisionDate("2026-12-06T04:40:14.123Z")).addingTimeInterval(0.000456)
         XCTAssertGreaterThan(writtenDate, exact, "after the revision's microseconds too")
@@ -731,8 +832,9 @@ final class SyncWritePathTests: XCTestCase {
         } catch SyncError.conflict {}
     }
 
-    /// Where the database keeps a `revision` counter, the write is conditional on the one
-    /// pulled and must come back exactly one on; a database without it gets `updated_at` alone.
+    /// Where the database keeps the `version` counter, the write is conditional on the one
+    /// pulled and must come back exactly one on. A database without it can't promise one writer
+    /// per version, so nothing syncs until it's updated.
     func testThePushIsConditionalOnTheRevisionCounter() async throws {
         let seen = RequestLog()
         let bump = Box(Int64(1))
@@ -740,12 +842,12 @@ final class SyncWritePathTests: XCTestCase {
             guard request.url?.path.hasPrefix("/rest/") == true else { return (200, Data("{}".utf8)) }
             seen.append(request)
             if request.httpMethod == "GET" {
-                return (200, Data(#"[{"favorites":[],"recents":[],"updated_at":"2026-12-06T04:40:14.123456+00:00","revision":7}]"#.utf8))
+                return (200, Data(#"[{"favorites":[],"recents":[],"updated_at":"2026-12-06T04:40:14.123456+00:00","version":7}]"#.utf8))
             }
             let sent = (try? JSONSerialization.jsonObject(with: request.bodyData ?? Data()) as? [String: Any])?["updated_at"] as? String ?? ""
-            return (200, Data(#"[{"updated_at":"\#(sent)","revision":\#(7 + bump.value)}]"#.utf8))
+            return (200, Data(#"[{"updated_at":"\#(sent)","version":\#(7 + bump.value)}]"#.utf8))
         }
-        let backend = SupabaseBackend(client: Self.client(sessionFor: Self.u1), appAccountID: { Self.u1 })
+        let backend = SupabaseBackend(connection: Self.connection(sessionFor: Self.u1), appAccountID: { Self.u1 })
         let account = Account(id: Self.u1, provider: .apple)
         var pulled = try await backend.pull(for: account)
         XCTAssertEqual(pulled.revision, "2026-12-06T04:40:14.123456Z#7")
@@ -753,7 +855,7 @@ final class SyncWritePathTests: XCTestCase {
         try await backend.push(pulled, for: account)
         let write = try XCTUnwrap(seen.all.last)
         let query = try XCTUnwrap(write.url?.query(percentEncoded: false))
-        XCTAssertTrue(query.contains("revision=eq.7"), query)
+        XCTAssertTrue(query.contains("version=eq.7"), query)
         XCTAssertTrue(query.contains("updated_at=eq.2026-12-06T04:40:14.123456Z"), query)
 
         bump.value = 2
@@ -767,14 +869,21 @@ final class SyncWritePathTests: XCTestCase {
         StubbedURLProtocol.handler = { request in
             guard request.url?.path.hasPrefix("/rest/") == true else { return (200, Data("{}".utf8)) }
             old.append(request)
-            if request.url?.query?.contains("revision") == true {
-                return (400, Data(#"{"code":"42703","message":"column sync_snapshots.revision does not exist"}"#.utf8))
+            if request.url?.query?.contains("version") == true {
+                return (400, Data(#"{"code":"42703","message":"column sync_snapshots.version does not exist"}"#.utf8))
             }
             return (200, Data(#"[{"favorites":[],"recents":[],"updated_at":"2026-12-06T04:40:14.123456+00:00"}]"#.utf8))
         }
-        let plain = try await backend.pull(for: account)
-        XCTAssertEqual(plain.revision, "2026-12-06T04:40:14.123456Z")
-        XCTAssertEqual(old.count, 2)
+        do {
+            _ = try await backend.pull(for: account)
+            XCTFail("no counter: no sync")
+        } catch SyncError.serverOutdated {}
+        do {
+            try await backend.push(SyncSnapshot(favorites: [], recents: [], updatedAt: Date(), revision: "2026-12-06T04:40:14.123456Z"),
+                                   for: account)
+            XCTFail("a time-only revision is never written against")
+        } catch SyncError.serverOutdated {}
+        XCTAssertEqual(old.count, 1, "and nothing was written")
     }
 
     /// The newest-wins trigger refuses an older write (40001): a conflict, so the coordinator
@@ -784,8 +893,8 @@ final class SyncWritePathTests: XCTestCase {
             guard request.url?.path.hasPrefix("/rest/") == true else { return (200, Data("{}".utf8)) }
             return (400, Data(#"{"code":"40001","message":"stale snapshot: the stored copy is newer"}"#.utf8))
         }
-        let backend = SupabaseBackend(client: Self.client(sessionFor: Self.u1), appAccountID: { Self.u1 })
-        for revision in ["2026-12-06T04:40:14.123456Z", nil] {
+        let backend = SupabaseBackend(connection: Self.connection(sessionFor: Self.u1), appAccountID: { Self.u1 })
+        for revision in ["2026-12-06T04:40:14.123456Z#7", nil] {
             do {
                 try await backend.push(SyncSnapshot(favorites: [], recents: [], updatedAt: Date(), revision: revision),
                                        for: Account(id: Self.u1, provider: .apple))
@@ -794,10 +903,12 @@ final class SyncWritePathTests: XCTestCase {
         }
     }
 
-    /// A clock more than five minutes fast (23514): once more just after the pulled row's time;
-    /// refused again, or with no row to go by, the person is told to fix the clock.
+    /// A clock more than five minutes fast (23514): once more at the database's time from the
+    /// refusal (never at or before the pulled row's); refused again, or with neither time to go
+    /// by, the person is told to fix the clock.
     func testAFastClockRetriesOnceThenAsksForTheClock() async throws {
-        let revision = "2026-12-06T04:40:14.123456Z"
+        let time = "2026-12-06T04:40:14.123456Z"
+        let revision = time + "#7"
         let refuseAll = Box(false)
         let times = Box<[String]>([])
         StubbedURLProtocol.handler = { request in
@@ -807,9 +918,9 @@ final class SyncWritePathTests: XCTestCase {
             if times.value.count == 1 || refuseAll.value {
                 return (400, Data(#"{"code":"23514","message":"sync_snapshots.updated_at is in the future (check the device clock)"}"#.utf8))
             }
-            return (200, Data(#"[{"updated_at":"\#(sent)"}]"#.utf8))
+            return (200, Data(#"[{"updated_at":"\#(sent)","version":8}]"#.utf8))
         }
-        let backend = SupabaseBackend(client: Self.client(sessionFor: Self.u1), appAccountID: { Self.u1 })
+        let backend = SupabaseBackend(connection: Self.connection(sessionFor: Self.u1), appAccountID: { Self.u1 })
         let account = Account(id: Self.u1, provider: .apple)
         let fast = SyncSnapshot(favorites: [], recents: [], updatedAt: Date().addingTimeInterval(3600), revision: revision)
 
@@ -818,7 +929,7 @@ final class SyncWritePathTests: XCTestCase {
         let retried = try XCTUnwrap(times.value.last)
         let zoned = retried.hasSuffix("Z") ? retried : retried + "Z"
         let retriedDate = try XCTUnwrap(Formatters.iso8601FractionalSeconds.date(from: zoned))
-        let pulled = try XCTUnwrap(SupabaseBackend.revisionDate(revision))
+        let pulled = try XCTUnwrap(SupabaseBackend.revisionDate(time))
         XCTAssertEqual(retriedDate.timeIntervalSince(pulled), 0.001, accuracy: 0.0005, "just after the row it replaces")
 
         refuseAll.value = true
@@ -836,6 +947,30 @@ final class SyncWritePathTests: XCTestCase {
         } catch SyncError.clockAhead {}
         XCTAssertEqual(times.value.count, 1)
         XCTAssertNotNil(SyncError.clockAhead.errorDescription?.range(of: "Date & Time"))
+
+        // The refusal carries the database's time (kova-web 20261205140000): the retry uses it.
+        let serverTime = "2026-12-06T05:00:00.000Z"
+        StubbedURLProtocol.handler = { request in
+            guard request.url?.path.hasPrefix("/rest/") == true else { return (200, Data("{}".utf8)) }
+            let sent = (try? JSONSerialization.jsonObject(with: request.bodyData ?? Data()) as? [String: Any])?["updated_at"] as? String ?? ""
+            times.value.append(sent)
+            if times.value.count == 1 {
+                return (400, Data(#"{"code":"23514","details":"server_time=\#(serverTime)","message":"sync_snapshots.updated_at is in the future (check the device clock)"}"#.utf8))
+            }
+            return (200, Data(#"[{"updated_at":"\#(sent)","version":\#(request.httpMethod == "POST" ? 1 : 8)}]"#.utf8))
+        }
+        for snapshot in [fast, SyncSnapshot(favorites: [], recents: [], updatedAt: Date().addingTimeInterval(3600))] {
+            times.value = []
+            try await backend.push(snapshot, for: account)
+            XCTAssertEqual(times.value.count, 2)
+            let stamped = try XCTUnwrap(times.value.last)
+            let date = try XCTUnwrap(Formatters.iso8601FractionalSeconds.date(from: stamped.hasSuffix("Z") ? stamped : stamped + "Z"))
+            XCTAssertEqual(date.timeIntervalSince(try XCTUnwrap(Formatters.iso8601FractionalSeconds.date(from: serverTime))), 0, accuracy: 0.0005,
+                           "stamped by the database's clock")
+        }
+        XCTAssertEqual(SupabaseBackend.serverTime("server_time=2026-12-06T05:00:00.000Z"),
+                       Formatters.iso8601FractionalSeconds.date(from: serverTime))
+        XCTAssertNil(SupabaseBackend.serverTime("nothing here"))
     }
 
     func testTheServersEchoOfTheWriteTimeIsRecognised() throws {
@@ -853,12 +988,12 @@ final class SyncWritePathTests: XCTestCase {
             seen.append(request)
             return (500, Data())
         }
-        let backend = SupabaseBackend(client: Self.client(), appAccountID: { Self.u1 })
+        let backend = SupabaseBackend(connection: Self.connection(), appAccountID: { Self.u1 })
         do {
             try await backend.deleteAccount(userID: Self.u1, appleAuthorizationCode: nil)
             XCTFail("no session: nothing may be deleted")
         } catch {}
-        let other = SupabaseBackend(client: Self.client(sessionFor: "bbbbbbbb-1111-4222-8333-444455556666"), appAccountID: { Self.u1 })
+        let other = SupabaseBackend(connection: Self.connection(sessionFor: "bbbbbbbb-1111-4222-8333-444455556666"), appAccountID: { Self.u1 })
         do {
             try await other.deleteAccount(userID: Self.u1, appleAuthorizationCode: "code")
             XCTFail("someone else's session: nothing may be deleted")
@@ -872,36 +1007,43 @@ final class SyncWritePathTests: XCTestCase {
             seen.append(request)
             return (200, Data(#"{"deleted":true}"#.utf8))
         }
-        let client = Self.client(sessionFor: Self.u1)
-        let backend = SupabaseBackend(client: client, appAccountID: { Self.u1 })
+        let connection = Self.connection(sessionFor: Self.u1)
+        let backend = SupabaseBackend(connection: connection, appAccountID: { Self.u1 })
         try await backend.deleteAccount(userID: Self.u1, appleAuthorizationCode: "apple-code")
         let request = try XCTUnwrap(seen.first)
         XCTAssertEqual(request.url?.path, "/functions/v1/delete-account")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.bodyData)) as? [String: Any])
         XCTAssertEqual(body["appleAuthorizationCode"] as? String, "apple-code")
         XCTAssertEqual(body["appleClientId"] as? String, Bundle.main.bundleIdentifier)
-        XCTAssertNil(client.auth.currentSession, "the deleted account's session is gone from this device")
+        XCTAssertNil(connection.client.auth.currentSession, "the deleted account's session is gone from this device")
     }
 
-    /// A client whose keychain (here, memory) holds a session for `userID`, valid for an hour.
-    static func client(sessionFor userID: String? = nil) -> SupabaseClient {
+    /// A connection whose keychain (here, memory) holds a session for `userID`, valid for
+    /// `expiresIn` seconds (negative: already expired, so using it means a refresh).
+    static func connection(sessionFor userID: String? = nil, expiresIn: TimeInterval = 3600) -> SupabaseBackend.Connection {
         let storage = MemoryAuthStorage()
-        if let userID {
-            let user = User(id: UUID(uuidString: userID)!, appMetadata: [:], userMetadata: [:], aud: "authenticated",
-                            createdAt: Date(), updatedAt: Date())
-            let session = Session(accessToken: "token-of-\(userID)", tokenType: "bearer", expiresIn: 3600,
-                                  expiresAt: Date().addingTimeInterval(3600).timeIntervalSince1970,
-                                  refreshToken: "refresh-\(userID)", user: user)
-            try? storage.store(key: "sb-test-ref-auth-token", value: JSONEncoder().encode(session))
-        }
+        if let userID { storeSession(for: userID, in: storage, expiresIn: expiresIn) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubbedURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
-        return SupabaseClient(
-            supabaseURL: URL(string: "https://test-ref.supabase.co")!,
+        let transport = URLSession(configuration: configuration)
+        let url = URL(string: "https://test-ref.supabase.co")!
+        let client = SupabaseClient(
+            supabaseURL: url,
             supabaseKey: "anon-key",
             options: SupabaseClientOptions(auth: .init(storage: storage, autoRefreshToken: false, emitLocalSessionAsInitialSession: true),
-                                           global: .init(session: URLSession(configuration: configuration)))
+                                           global: .init(session: transport))
         )
+        return .init(client: client, projectURL: url, authStorage: storage, transport: transport)
+    }
+
+    /// Writes a session for `userID` where the SDK keeps it (as a sign-in would).
+    static func storeSession(for userID: String, in storage: any AuthLocalStorage, expiresIn: TimeInterval = 3600) {
+        let user = User(id: UUID(uuidString: userID)!, appMetadata: [:], userMetadata: [:], aud: "authenticated",
+                        createdAt: Date(), updatedAt: Date())
+        let session = Session(accessToken: "token-of-\(userID)", tokenType: "bearer", expiresIn: expiresIn,
+                              expiresAt: Date().addingTimeInterval(expiresIn).timeIntervalSince1970,
+                              refreshToken: "refresh-\(userID)", user: user)
+        try? storage.store(key: "sb-test-ref-auth-token", value: JSONEncoder().encode(session))
     }
 }
 
@@ -929,7 +1071,7 @@ final class ForeignSessionTests: XCTestCase {
     }
 
     private func assertNothingWentAs(_ userID: String, _ seen: RequestLog, file: StaticString = #filePath, line: UInt = #line) {
-        for request in seen.all where !(request.url?.path.hasPrefix("/auth/v1/logout") ?? false) {
+        for request in seen.all {
             let authorization = request.value(forHTTPHeaderField: "Authorization") ?? ""
             XCTAssertFalse(authorization.contains(userID), "\(request.url?.absoluteString ?? "") went as \(userID)", file: file, line: line)
         }
@@ -939,7 +1081,7 @@ final class ForeignSessionTests: XCTestCase {
     func testNothingGoesOutAsALeftoverSession() async throws {
         for appAccount in [nil, Self.current] {
             let seen = log()
-            let backend = SupabaseBackend(client: SyncWritePathTests.client(sessionFor: Self.previous), appAccountID: { appAccount })
+            let backend = SupabaseBackend(connection: SyncWritePathTests.connection(sessionFor: Self.previous), appAccountID: { appAccount })
 
             if case .foreign = await backend.sessionOwner() {} else { XCTFail("a session the app doesn't have open is foreign") }
             let caller = await backend.caller()
@@ -949,10 +1091,6 @@ final class ForeignSessionTests: XCTestCase {
             do {
                 try await backend.postTrafficReport(kind: "Hazard", latitude: 40.7, longitude: -73.9)
                 XCTFail("no report filed as the previous account")
-            } catch SyncError.accountChanged {}
-            do {
-                try await backend.sendFeedback(FeedbackReport(kind: .bug, message: "hi"))
-                XCTFail("no feedback as the previous account")
             } catch SyncError.accountChanged {}
             do {
                 _ = try await backend.appMessagesData()
@@ -970,16 +1108,30 @@ final class ForeignSessionTests: XCTestCase {
                 } catch SyncError.accountChanged {}
             }
             XCTAssertEqual(seen.count, 0, "not one request while the session is someone else's")
+
+            // Feedback written signed out, or by the previous account, still goes: as nobody.
+            var theirs = FeedbackReport(kind: .bug, message: "hi")
+            theirs.accountID = Self.previous
+            for report in [FeedbackReport(kind: .bug, message: "hi"), theirs] {
+                try await backend.sendFeedback(report)
+            }
+            XCTAssertEqual(seen.count, 2)
+            for request in seen.all {
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key")
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.bodyData)) as? [String: Any])
+                XCTAssertTrue(body["user_id"] == nil || body["user_id"] is NSNull, "attributed to nobody")
+            }
         }
     }
 
     /// At launch the leftover session is removed from this device; then requests go signed out.
     func testLaunchDropsALeftoverSession() async throws {
         let seen = log()
-        let client = SyncWritePathTests.client(sessionFor: Self.previous)
-        let backend = SupabaseBackend(client: client, appAccountID: { nil })
+        let connection = SyncWritePathTests.connection(sessionFor: Self.previous)
+        let backend = SupabaseBackend(connection: connection, appAccountID: { nil })
         await backend.endSessionNotOwned(by: nil)
-        XCTAssertNil(client.auth.currentSession)
+        XCTAssertNil(connection.client.auth.currentSession)
+        XCTAssertEqual(seen.count, 0, "dropped from storage: not even a /logout carries its token")
         if case .none = await backend.sessionOwner() {} else { XCTFail("no session left") }
         _ = try await backend.appMessagesData()
         XCTAssertGreaterThan(seen.count, 0)
@@ -988,13 +1140,92 @@ final class ForeignSessionTests: XCTestCase {
         XCTAssertEqual(messages?.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key", "signed out: the public key only")
     }
 
+    /// The SDK reads its session again when a request is sent. A sign-in finishing between the
+    /// check and the send must not put its token on a request authorized for someone else.
+    func testTheBearerIsFixedWhenTheRequestIsAuthorized() async throws {
+        let seen = log()
+        // Guest checked, then Bob's sign-in lands before the request goes.
+        let guest = SyncWritePathTests.connection()
+        let asGuest = SupabaseBackend(connection: guest, appAccountID: { nil }, afterAuthorization: {
+            SyncWritePathTests.storeSession(for: Self.previous, in: guest.authStorage)
+        })
+        _ = try await asGuest.appMessagesData()
+        XCTAssertEqual(guest.client.auth.currentSession?.user.id.uuidString.lowercased(), Self.previous, "the swap happened")
+        XCTAssertEqual(seen.all.last?.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key")
+
+        // Signed in as the current account, someone else's session replaces it mid-way.
+        let mine = SyncWritePathTests.connection(sessionFor: Self.current)
+        let asMe = SupabaseBackend(connection: mine, appAccountID: { Self.current }, afterAuthorization: {
+            SyncWritePathTests.storeSession(for: Self.previous, in: mine.authStorage)
+        })
+        try await asMe.postTrafficReport(kind: "Hazard", latitude: 40.7, longitude: -73.9)
+        XCTAssertEqual(seen.all.last?.value(forHTTPHeaderField: "Authorization"), "Bearer token-of-\(Self.current)")
+        assertNothingWentAs(Self.previous, seen)
+    }
+
+    /// Offline with an expired token: requests fail as the network error, never as "signed out"
+    /// or signed out, and the session isn't taken for ended.
+    func testAnOfflineRefreshIsANetworkErrorNotASignOut() async throws {
+        let seen = RequestLog()
+        StubbedURLProtocol.handler = { request in
+            seen.append(request)
+            return request.url?.path.hasPrefix("/auth/") == true ? (-1, Data()) : (200, Data("[]".utf8))
+        }
+        let connection = SyncWritePathTests.connection(sessionFor: Self.current, expiresIn: -60)
+        let backend = SupabaseBackend(connection: connection, appAccountID: { Self.current })
+        if case .unavailable = await backend.sessionOwner() {} else { XCTFail("the open account's session, unrefreshed") }
+        do {
+            _ = try await backend.appMessagesData()
+            XCTFail("not sent signed out")
+        } catch is URLError {}
+        do {
+            try await backend.postTrafficReport(kind: "Hazard", latitude: 40.7, longitude: -73.9)
+            XCTFail("offline")
+        } catch is URLError {}
+        let caller = await backend.caller()
+        XCTAssertEqual(caller?.token, "token-of-\(Self.current)", "the proxy refuses it as expired; it isn't dropped to signed out")
+        let state = await backend.sessionState(for: Account(id: Self.current, provider: .apple))
+        XCTAssertEqual(state, .unknown)
+        XCTAssertNotNil(connection.client.auth.currentSession)
+        XCTAssertFalse(seen.all.contains { $0.url?.path.hasPrefix("/rest/") == true })
+    }
+
+    /// Before the first unlock the keychain reads as empty: that's not an ended session.
+    func testALockedKeychainIsNotAnEndedSession() async {
+        let backend = SupabaseBackend(connection: SyncWritePathTests.connection(), appAccountID: { Self.current },
+                                      protectedDataAvailable: { false })
+        let state = await backend.sessionState(for: Account(id: Self.current, provider: .apple))
+        XCTAssertEqual(state, .unknown)
+    }
+
+    /// Feedback goes as the account that wrote it, only while that account is open.
+    func testFeedbackGoesAsItsWriterOnly() async throws {
+        let seen = log()
+        let backend = SupabaseBackend(connection: SyncWritePathTests.connection(sessionFor: Self.current), appAccountID: { Self.current })
+        var mine = FeedbackReport(kind: .bug, message: "mine")
+        mine.accountID = Self.current.uppercased()
+        try await backend.sendFeedback(mine)
+        var request = try XCTUnwrap(seen.all.last)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer token-of-\(Self.current)")
+        var body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.bodyData)) as? [String: Any])
+        XCTAssertEqual((body["user_id"] as? String)?.lowercased(), Self.current)
+
+        var queuedEarlier = FeedbackReport(kind: .bug, message: "written signed out")
+        queuedEarlier.accountID = nil
+        try await backend.sendFeedback(queuedEarlier)
+        request = try XCTUnwrap(seen.all.last)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key", "never as whoever is signed in now")
+        body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.bodyData)) as? [String: Any])
+        XCTAssertTrue(body["user_id"] == nil || body["user_id"] is NSNull)
+    }
+
     /// The open account's own session is kept, and used.
     func testTheOpenAccountsSessionIsKept() async throws {
         let seen = log()
-        let client = SyncWritePathTests.client(sessionFor: Self.current)
-        let backend = SupabaseBackend(client: client, appAccountID: { Self.current.uppercased() })
+        let connection = SyncWritePathTests.connection(sessionFor: Self.current)
+        let backend = SupabaseBackend(connection: connection, appAccountID: { Self.current.uppercased() })
         await backend.endSessionNotOwned(by: Self.current.uppercased())
-        XCTAssertNotNil(client.auth.currentSession)
+        XCTAssertNotNil(connection.client.auth.currentSession)
         let caller = await backend.caller()
         XCTAssertEqual(caller?.userID, Self.current)
         try await backend.postTrafficReport(kind: "Hazard", latitude: 40.7, longitude: -73.9)
@@ -1006,13 +1237,13 @@ final class ForeignSessionTests: XCTestCase {
 
     /// Signed out elsewhere (or deleted): the SDK holds no session, so the account's is over.
     func testASessionGoneFromTheSDKIsEnded() async {
-        let backend = SupabaseBackend(client: SyncWritePathTests.client(), appAccountID: { Self.current })
+        let backend = SupabaseBackend(connection: SyncWritePathTests.connection(), appAccountID: { Self.current })
         let none = await backend.sessionState(for: Account(id: Self.current, provider: .apple))
         XCTAssertEqual(none, .ended)
-        let other = SupabaseBackend(client: SyncWritePathTests.client(sessionFor: Self.previous), appAccountID: { Self.current })
+        let other = SupabaseBackend(connection: SyncWritePathTests.connection(sessionFor: Self.previous), appAccountID: { Self.current })
         let foreign = await other.sessionState(for: Account(id: Self.current, provider: .apple))
         XCTAssertEqual(foreign, .ended)
-        let unconfigured = await SupabaseBackend(client: nil, appAccountID: { Self.current }).sessionState(for: Account(id: Self.current, provider: .apple))
+        let unconfigured = await SupabaseBackend(connection: nil, appAccountID: { Self.current }).sessionState(for: Account(id: Self.current, provider: .apple))
         XCTAssertEqual(unconfigured, .unknown)
     }
 
@@ -1026,7 +1257,7 @@ final class ForeignSessionTests: XCTestCase {
             let who = reporter.map { #""user_id":"\#($0)","# } ?? ""
             return #"{"id":"\#(id)",\#(who)"kind":"Hazard","latitude":40.7,"longitude":-73.9,"created_at":"2026-12-06T10:00:00Z"}"#
         }
-        let backend = SupabaseBackend(client: SyncWritePathTests.client(sessionFor: me), appAccountID: { me })
+        let backend = SupabaseBackend(connection: SyncWritePathTests.connection(sessionFor: me), appAccountID: { me })
         func read() async throws -> [String: Bool] {
             let reports = try await backend.trafficReports(minLatitude: 40, maxLatitude: 41, minLongitude: -74, maxLongitude: -73, since: Date(timeIntervalSince1970: 0))
             return Dictionary(uniqueKeysWithValues: reports.map { ($0.id.uuidString.lowercased(), $0.isMine) })

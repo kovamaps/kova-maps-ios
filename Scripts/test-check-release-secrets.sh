@@ -33,15 +33,23 @@ expect fail "service_role JWT as the anon key, escaped" "SUPABASE_ANON_KEY = $(j
 expect fail "secret key as the anon key, escaped" "SUPABASE_ANON_KEY = sb_secret_abc\$()defghijkl"
 expect fail "a reference can't be shown to be public" "SUPABASE_SERVICE_ROLE_KEY = \$(OTHER_SETTING)"
 expect fail "Mapbox secret token" "MAPBOX_ACCESS_TOKEN = sk.eyJ1IjoieCJ9.abcdefghijkl"
+fake_p8_body="MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+expect fail "Apple .p8 key pasted into a setting" "APPLE_KEY = -----BEGIN PRIVATE KEY-----\$()$fake_p8_body"
+expect fail "a .p8 body without its PEM lines" "SOMETHING = $fake_p8_body"
 
 mkdir -p "$dir/Clean.app" "$dir/Leaky.app"
 plutil -create xml1 "$dir/Clean.app/Info.plist" 2>/dev/null || printf '<?xml version="1.0"?><plist version="1.0"><dict/></plist>' > "$dir/Clean.app/Info.plist"
 plutil -insert SUPABASE_ANON_KEY -string "$(jwt anon)" "$dir/Clean.app/Info.plist"
 cp "$dir/Clean.app/Info.plist" "$dir/Leaky.app/Info.plist"
 plutil -insert MTA_BUS_TIME_API_KEY -string "real-looking-key" "$dir/Leaky.app/Info.plist"
-for app in Clean Leaky; do
+mkdir -p "$dir/KeyFile.app" "$dir/PemInside.app"
+cp "$dir/Clean.app/Info.plist" "$dir/KeyFile.app/Info.plist"
+cp "$dir/Clean.app/Info.plist" "$dir/PemInside.app/Info.plist"
+printf 'x' > "$dir/KeyFile.app/AuthKey_ABC123.p8"
+printf -- '-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----\n' > "$dir/PemInside.app/config.txt"
+for app in Clean Leaky KeyFile PemInside; do
     if sh "$check" --app "$dir/$app.app" >/dev/null 2>&1; then got=pass; else got=fail; fi
-    want=pass; [ "$app" = Leaky ] && want=fail
+    want=fail; [ "$app" = Clean ] && want=pass
     if [ "$got" = "$want" ]; then echo "ok   $app.app"; else echo "FAIL $app.app (expected $want, got $got)"; failures=$((failures + 1)); fi
 done
 

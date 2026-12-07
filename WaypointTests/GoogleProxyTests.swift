@@ -206,6 +206,25 @@ final class GoogleProxyTests: XCTestCase {
         XCTAssertEqual(seen.values, ["Bearer stale.jwt", "Bearer anon-key"])
     }
 
+    /// A reply that arrives after the account changed is dropped, so nothing caches the
+    /// previous person's place cards for the next one.
+    func testAReplyAfterAnAccountChangeIsDropped() async throws {
+        StubbedURLProtocol.handler = { _ in
+            AccountSession.advance()
+            return (200, Data(#"{"places":[]}"#.utf8))
+        }
+        do {
+            _ = try await GoogleProxy.signedIn("user.jwt").send(.placeDetails(id: "ChIJabcdefgh", fieldMask: "id"), kind: .details,
+                                                               gated: false, session: stubbedSession())
+            XCTFail("the account changed while it was in flight")
+        } catch is CancellationError {}
+
+        StubbedURLProtocol.handler = { _ in (200, Data(#"{"places":[]}"#.utf8)) }
+        let data = try await GoogleProxy.signedIn("user.jwt").send(.placeDetails(id: "ChIJabcdefgh", fieldMask: "id"), kind: .details,
+                                                                  gated: false, session: stubbedSession())
+        XCTAssertEqual(String(data: data, encoding: .utf8), #"{"places":[]}"#, "no change: kept")
+    }
+
     func testOverBudgetPausesThatAPIAndDegrades() async {
         StubbedURLProtocol.handler = { _ in (429, Data(#"{"error":"Google features are paused for today"}"#.utf8)) }
         do {

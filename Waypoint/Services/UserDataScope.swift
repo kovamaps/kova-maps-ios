@@ -159,23 +159,72 @@ enum UserDataVault {
     /// How long the quarantine waits for a decision before it's deleted.
     static let legacyLifetime: TimeInterval = 30 * 24 * 3600
 
-    /// The quarantined list, if any is left and `scope` may be offered it: the guest, or the
-    /// account signed in at the upgrade. Past `legacyLifetime` it's deleted instead.
+    /// The quarantined list, if any is left, it hasn't expired, and `scope` may be offered it:
+    /// the guest, or the account signed in at the upgrade. Reads only; `expireLegacy` deletes.
     static func legacySnapshot(for scope: UserDataScope, flags: UserDefaults = .standard, now: Date = Date()) -> SyncSnapshot? {
         guard let data = flags.data(forKey: legacyQuarantineKey) else { return nil }
-        // A quarantine with no date (made by an earlier round of this build) starts its clock now.
-        guard let made = flags.object(forKey: legacyQuarantinedAtKey) as? Date else {
-            flags.set(now, forKey: legacyQuarantinedAtKey)
-            return legacySnapshot(for: scope, flags: flags, now: now)
-        }
-        guard now.timeIntervalSince(made) < legacyLifetime else {
-            discardLegacy(flags: flags)
+        if let made = flags.object(forKey: legacyQuarantinedAtKey) as? Date, now.timeIntervalSince(made) >= legacyLifetime {
             return nil
         }
         guard mayImportLegacy(scope, flags: flags),
               let snapshot = try? JSONDecoder().decode(SyncSnapshot.self, from: data),
               !snapshot.favorites.isEmpty || !snapshot.recents.isEmpty else { return nil }
         return snapshot
+    }
+
+    /// Deletes the quarantine once it's past `legacyLifetime` (at launch and on returning to the
+    /// foreground). A quarantine with no date (made by an earlier round of this build) starts
+    /// its clock now.
+    static func expireLegacy(flags: UserDefaults = .standard, now: Date = Date()) {
+        guard flags.data(forKey: legacyQuarantineKey) != nil else { return }
+        guard let made = flags.object(forKey: legacyQuarantinedAtKey) as? Date else {
+            flags.set(now, forKey: legacyQuarantinedAtKey)
+            return
+        }
+        if now.timeIntervalSince(made) >= legacyLifetime { discardLegacy(flags: flags) }
+    }
+
+    /// Deleting an account deletes the quarantine it was being offered (as the account signed in
+    /// at the upgrade).
+    static func discardLegacy(ownedBy accountID: String, flags: UserDefaults = .standard) {
+        guard let owner = flags.string(forKey: legacyOwnerKey),
+              UserDataScope.account(owner).key("legacy") == UserDataScope.account(accountID).key("legacy") else { return }
+        discardLegacy(flags: flags)
+    }
+
+    // MARK: - Held places
+
+    /// Accounts whose copy was kept on this device at a sign-out because it held places the
+    /// server never got (a session that ended elsewhere, an edit during sign-out), and when.
+    static let heldAccountsKey = "userData.heldAccounts"
+    /// How long a held copy waits for its account to sign in again.
+    static let heldLifetime: TimeInterval = 30 * 24 * 3600
+
+    static func markHeld(_ accountID: String, flags: UserDefaults = .standard, now: Date = Date()) {
+        var held = flags.dictionary(forKey: heldAccountsKey) ?? [:]
+        held[accountID] = now
+        flags.set(held, forKey: heldAccountsKey)
+    }
+
+    /// The account synced: nothing of it is held any more.
+    static func releaseHeld(_ accountID: String, flags: UserDefaults = .standard) {
+        guard var held = flags.dictionary(forKey: heldAccountsKey), held[accountID] != nil else { return }
+        held[accountID] = nil
+        flags.set(held, forKey: heldAccountsKey)
+    }
+
+    static func heldAccounts(flags: UserDefaults = .standard) -> [String: Date] {
+        (flags.dictionary(forKey: heldAccountsKey) ?? [:]).compactMapValues { $0 as? Date }
+    }
+
+    /// Deletes held copies past `heldLifetime` (never the account open now), with `clear`
+    /// (`clearAccount`, which also forgets the mark).
+    static func expireHeld(except openAccount: String?, flags: UserDefaults = .standard, now: Date = Date(),
+                           clear: (String) -> Void) {
+        for (id, since) in heldAccounts(flags: flags) where id != openAccount && now.timeIntervalSince(since) >= heldLifetime {
+            clear(id)
+            releaseHeld(id, flags: flags)
+        }
     }
 
     /// The guest, or the account that was signed in when the list was quarantined.
@@ -240,5 +289,6 @@ enum UserDataVault {
         let scope = UserDataScope.account(accountID)
         for base in dataKeys { location.accounts.removeObject(forKey: scope.key(base)) }
         flags.removeObject(forKey: syncBaseKey(for: accountID))
+        releaseHeld(accountID, flags: flags)
     }
 }

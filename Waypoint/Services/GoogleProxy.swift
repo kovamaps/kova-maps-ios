@@ -245,6 +245,7 @@ struct GoogleProxy: Sendable {
     /// remains pauses that API for the server's `Retry-After` (see `GoogleCallGate`) and
     /// throws `.disabled`, which every caller already treats as "use the free fallback".
     func send(_ route: Route, kind: GoogleCallGate.Kind, gated: Bool = true, session: URLSession = .shared) async throws -> Data {
+        let started = AccountSession.generation
         let caller = await caller()
         var user = caller?.userID
         if gated { try GoogleCallGate.spend(kind, user: user) }
@@ -257,7 +258,16 @@ struct GoogleProxy: Sendable {
             user = nil
         }
         try Self.check(http, api: route.api, kind: kind, user: user, body: data)
+        try Self.stillSameAccount(since: started)
         return data
+    }
+
+    /// A reply to a request made before the account changed is dropped, so nothing caches the
+    /// previous person's place cards, lists, routes or photos for the next one
+    /// (`CacheMaintenance.clearPlaceData` runs at the change). Callers treat it like any
+    /// failure: the free fallback, nothing stored.
+    static func stillSameAccount(since generation: Int) throws {
+        guard AccountSession.generation == generation else { throw CancellationError() }
     }
 
     // MARK: - MTA Bus Time
@@ -299,6 +309,7 @@ struct GoogleProxy: Sendable {
     /// Fetches a proxy URL (a photo) with the contract's headers. Same degradation as `send`.
     func fetch(_ url: URL, session: URLSession = .shared) async throws -> Data {
         guard owns(url) else { throw URLError(.badURL) }
+        let started = AccountSession.generation
         let caller = await caller()
         var user = caller?.userID
         var request = URLRequest(url: url)
@@ -314,9 +325,11 @@ struct GoogleProxy: Sendable {
         // refusal there says nothing about Kova's budgets, so it fails this photo only.
         guard isProxyResponse(http) else {
             guard (200..<300).contains(http.statusCode) else { throw GooglePlacesError.requestFailed(http.statusCode) }
+            try Self.stillSameAccount(since: started)
             return data
         }
         try Self.check(http, api: .places, kind: .photo, user: user, body: data)
+        try Self.stillSameAccount(since: started)
         return data
     }
 

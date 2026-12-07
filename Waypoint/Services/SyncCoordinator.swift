@@ -34,7 +34,7 @@ final class SyncCoordinator {
     private var pushTask: Task<Void, Never>?
     private let pushDebounce: Duration = .seconds(2)
     /// True while a pass is running; `needsAnotherPass` records edits that arrived during it.
-    private var isSyncing = false
+    private(set) var isSyncing = false
     private var needsAnotherPass = false
     /// Per-device, so plain `UserDefaults` — the base must not ride iCloud to the user's other
     /// devices, or every device would share one idea of "what I last saw".
@@ -49,6 +49,9 @@ final class SyncCoordinator {
     /// A fresh Sign in with Apple authorization code, for the deletion to revoke Kova's Apple
     /// tokens with (`AppleSignIn.freshAuthorizationCode`; a stub in tests).
     private let appleAuthorizationCode: () async throws -> String
+    /// Place cards, nearby lists, routes and photos looked up while someone had the phone open
+    /// say where they've been: cleared at every account change, before it's over.
+    private let clearPlaceData: () async -> Void
 
     init(
         favoritesStore: FavoritesStore,
@@ -61,10 +64,8 @@ final class SyncCoordinator {
             NavigationWidgetDataStore.clearAll()
             // The resumable copy of a trip is the outgoing account's destination too.
             ActiveTripStore.shared.clear()
-            // Place cards, nearby lists, routes and photos looked up while signed in say where
-            // that person has been: they go with the account.
-            Task.detached(priority: .utility) { await CacheMaintenance.clearPlaceData() }
         },
+        clearPlaceData: @escaping () async -> Void = { await CacheMaintenance.clearPlaceData() },
         appleAuthorizationCode: @escaping () async throws -> String = { try await AppleSignIn.freshAuthorizationCode() }
     ) {
         self.favoritesStore = favoritesStore
@@ -77,6 +78,7 @@ final class SyncCoordinator {
         self.clearAccountData = { UserDataVault.clearAccount($0, location: location, flags: baseDefaults) }
         self.clearWidget = clearWidget
         self.appleAuthorizationCode = appleAuthorizationCode
+        self.clearPlaceData = clearPlaceData
 
         favoritesStore.onChange = { [weak self] in self?.schedulePush() }
         recentsStore.onChange = { [weak self] in self?.schedulePush() }
@@ -88,11 +90,12 @@ final class SyncCoordinator {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.sweepExpired()
                 Task { await self.sync() }
             }
         }
 
-        refreshLegacyPlaces()
+        sweepExpired()
         if backend.isConfigured {
             // At launch: a session the SDK kept in the keychain for anyone but the account the
             // app has open (a reinstall, a sign-out that never reached the SDK) is dropped before
@@ -136,10 +139,30 @@ final class SyncCoordinator {
         clearDeviceCopy(of: account, keepingPlaces: holding)
         GoogleAccountSignIn.signOut()
         status = .error(holding ? Self.sessionEndedHoldingMessage : Self.sessionEndedMessage)
+        await clearPlaceData()
     }
 
     static let sessionEndedMessage = "You were signed out because your session ended. Sign in again to sync your places."
-    static let sessionEndedHoldingMessage = "You were signed out because your session ended. Places you saved that hadn't synced are kept on this iPhone and sync when you sign in again."
+    static let sessionEndedHoldingMessage = "You were signed out because your session ended. Places you saved that hadn't synced are kept on this iPhone for 30 days and sync when you sign in again."
+
+    /// Launch and every return to the foreground: an expired quarantine and held places past
+    /// their 30 days are deleted.
+    func sweepExpired(now: Date = Date()) {
+        UserDataVault.expireHeld(except: accountStore.account?.id, flags: baseDefaults, now: now, clear: clearAccountData)
+        refreshLegacyPlaces(now: now)
+    }
+
+    /// Whether the account's session ended outside the app (then it signs out here). Asked twice
+    /// a moment apart: one empty read (the keychain mid-write, a refresh rotating the tokens) is
+    /// not an ending. A locked keychain reads as `.unknown`, never `.ended`.
+    private func sessionHasEnded(for account: Account) async -> Bool {
+        guard await backend.sessionState(for: account) == .ended else { return false }
+        try? await Task.sleep(for: .milliseconds(500))
+        guard accountStore.account?.id == account.id, await backend.sessionState(for: account) == .ended else { return false }
+        // During a sign-in, sign-out or deletion, that flow decides.
+        await sessionEnded(for: account)
+        return true
+    }
 
     // MARK: - Account changes, one at a time
 
@@ -227,6 +250,7 @@ final class SyncCoordinator {
             clearWidget()
             accountStore.signIn(account)
             offerGuestImport(guest)
+            await clearPlaceData()
             await sync()
         } catch {
             GoogleAccountSignIn.signOut()
@@ -326,7 +350,9 @@ final class SyncCoordinator {
     /// Bumped when the quarantine changes, so Profile reads `legacyPlaces` again.
     private var legacyRevision = 0
 
-    func refreshLegacyPlaces() {
+    /// Deletes the quarantine once it has expired, then has Profile read `legacyPlaces` again.
+    func refreshLegacyPlaces(now: Date = Date()) {
+        UserDataVault.expireLegacy(flags: baseDefaults, now: now)
         legacyRevision &+= 1
     }
 
@@ -373,6 +399,9 @@ final class SyncCoordinator {
         guard beginAccountChange() else { return .busy }
         defer { isChangingAccount = false }
         pushTask?.cancel()
+        // What the person agreed to lose by confirming: the places as they were then. Anything
+        // that changes after it is held, not erased.
+        var consented = discardingUnsynced ? accountStore.account.flatMap(localCopy(of:)) : nil
         if let account = accountStore.account {
             var synced = await syncNow()
             // An edit made while that pass was talking to the server is still only here: one
@@ -384,31 +413,41 @@ final class SyncCoordinator {
             // Checked whatever the passes said: only what matches the last agreed copy is safe
             // to remove from this phone.
             if !discardingUnsynced, hasUnsyncedChanges(for: account) { return .wouldDiscardUnsynced }
+            // Nothing unsynced (or the person chose to discard it): this is what may go.
+            if !discardingUnsynced { consented = localCopy(of: account) }
         }
         // The session goes before the change is announced: the SDK drops it on this device
         // before its network call, so a Tower fetch or proxy call the announcement sets off goes
         // signed out, never as the outgoing account.
         GoogleAccountSignIn.signOut()
         let leaving = accountStore.account
-        let agreed = leaving.map { !hasUnsyncedChanges(for: $0) } ?? true
         try? await backend.signOut()
         // Checked again under the account-change lock, after the last await: an edit made
-        // while the session was being removed never reached the server and can't now, so the
-        // account's copy is held on this device for its next sign-in instead of deleted.
-        // (Unless the person chose to discard unsynced places, and nothing was unsynced then.)
-        let raced = leaving.map { hasUnsyncedChanges(for: $0) } ?? false
-        clearDeviceCopy(of: leaving, keepingPlaces: raced && (agreed || !discardingUnsynced))
+        // after the check (or after the person agreed to discard) never reached the server and
+        // can't now, so the account's copy is held on this device for its next sign-in instead
+        // of deleted.
+        let changed = leaving.map { account in
+            guard let consented, let now = localCopy(of: account) else { return false }
+            return !now.hasSameContent(as: consented)
+        } ?? false
+        clearDeviceCopy(of: leaving, keepingPlaces: changed)
         status = .idle
+        await clearPlaceData()
         return .signedOut
     }
 
     /// Whether this device holds anything for `account` that differs from what it last agreed on
     /// with the server. With no server, any place at all.
     func hasUnsyncedChanges(for account: Account) -> Bool {
-        let scope = UserDataScope.account(account.id)
-        guard favoritesStore.scope == scope, recentsStore.scope == scope else { return false }
-        let local = SyncSnapshot(favorites: favoritesStore.favorites, recents: recentsStore.recents, updatedAt: Date())
+        guard let local = localCopy(of: account) else { return false }
         return !local.hasSameContent(as: base(for: account))
+    }
+
+    /// The account's places on this device, while the stores hold its copy.
+    private func localCopy(of account: Account) -> SyncSnapshot? {
+        let scope = UserDataScope.account(account.id)
+        guard favoritesStore.scope == scope, recentsStore.scope == scope else { return nil }
+        return SyncSnapshot(favorites: favoritesStore.favorites, recents: recentsStore.recents, updatedAt: Date())
     }
 
     /// App Review requires that an account created in the app can be deleted in the app. Server
@@ -426,10 +465,20 @@ final class SyncCoordinator {
         defer { isChangingAccount = false }
         pushTask?.cancel()
         if backend.isConfigured {
+            // Apple accounts confirm with Apple once more, so the server can revoke Kova's Apple
+            // tokens too. Backing out of that prompt cancels the deletion, with no error shown.
+            var appleCode: String?
+            if account.provider == .apple {
+                do {
+                    appleCode = try await appleAuthorizationCode()
+                } catch {
+                    if !Self.isCancellation(error), accountStore.account?.id == account.id {
+                        status = .error(error.localizedDescription)
+                    }
+                    throw error
+                }
+            }
             do {
-                // Apple accounts confirm with Apple once more, so the server can revoke Kova's
-                // Apple tokens too. Backing out of that prompt cancels the deletion.
-                let appleCode = account.provider == .apple ? try await appleAuthorizationCode() : nil
                 status = .syncing
                 try await backend.deleteAccount(userID: account.id, appleAuthorizationCode: appleCode)
             } catch {
@@ -437,6 +486,9 @@ final class SyncCoordinator {
                 throw error
             }
         }
+        // The old shared list it was offered at the upgrade goes with it.
+        UserDataVault.discardLegacy(ownedBy: account.id, flags: baseDefaults)
+        refreshLegacyPlaces()
         guard accountStore.account?.id == account.id else {
             // Someone else's account is open now: only the deleted one's copy goes.
             clearAccountData(account.id)
@@ -445,6 +497,12 @@ final class SyncCoordinator {
         clearDeviceCopy(of: account)
         GoogleAccountSignIn.signOut()
         status = .idle
+        await clearPlaceData()
+    }
+
+    /// The person backed out of Apple's confirmation.
+    static func isCancellation(_ error: any Error) -> Bool {
+        (error as? ASAuthorizationError)?.code == .canceled || error is CancellationError
     }
 
     /// `keepingPlaces`: the account's favorites, recents and sync base stay on this device
@@ -461,7 +519,13 @@ final class SyncCoordinator {
         // The widget first: switching to the guest list below republishes the guest's own Home.
         clearWidget()
         accountStore.signOut()
-        if let account, !keepingPlaces { clearAccountData(account.id) }
+        if let account {
+            if keepingPlaces {
+                UserDataVault.markHeld(account.id, flags: baseDefaults)
+            } else {
+                clearAccountData(account.id)
+            }
+        }
     }
 
     /// Bumped whenever the device copy is cleared; a sync pass only writes while it's unchanged.
@@ -494,18 +558,16 @@ final class SyncCoordinator {
     /// True when the pass (and any follow-up) completed.
     @discardableResult
     func sync() async -> Bool {
-        guard let account = accountStore.account, backend.isConfigured, RemoteFlags.allows(.sync) else { return false }
+        guard let account = accountStore.account, backend.isConfigured else { return false }
         guard !isSyncing else {
             needsAnotherPass = true
             return false
         }
         isSyncing = true
         defer { isSyncing = false }
-        if await backend.sessionState(for: account) == .ended {
-            // Ended outside the app. During a sign-in, sign-out or deletion, that flow decides.
-            if accountStore.account?.id == account.id { await sessionEnded(for: account) }
-            return false
-        }
+        // Checked even while Tower has sync switched off: an ended session still signs out.
+        if await sessionHasEnded(for: account) { return false }
+        guard RemoteFlags.allows(.sync) else { return false }
         let startedIn = generation
         /// Still the same account, and nothing cleared since this pass began.
         func stillCurrent() -> Bool { generation == startedIn && accountStore.account?.id == account.id }
@@ -558,6 +620,8 @@ final class SyncCoordinator {
                     recentsStore.applySynced(applied.recents)
                 }
                 saveBase(merged, for: account)
+                // Places held after a sign-out are on the server now.
+                UserDataVault.releaseHeld(account.id, flags: baseDefaults)
                 finishGuestRemoval(for: account, agreed: merged)
                 status = .idle
             } catch SyncError.conflict where conflicts < 3 {

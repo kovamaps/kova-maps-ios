@@ -11,7 +11,7 @@ import Foundation
 /// default and it fails loudly instead of pretending to sync, so no screen can ever show a
 /// "Synced" state that didn't happen.
 protocol SyncBackend: Sendable {
-    /// Whatever the server currently holds for this account, with its `revision`.
+    /// Whatever the server currently holds for this account, with its revision (`updated_at` and `version`).
     func pull(for account: Account) async throws -> SyncSnapshot
     /// Replaces the server's copy with this one, but only if the server still holds
     /// `snapshot.revision` (nil: no copy at all). Otherwise throws `SyncError.conflict`: another
@@ -151,8 +151,11 @@ enum SyncError: LocalizedError {
     /// Another sign-in, sign-out or deletion is still finishing.
     case busy
     /// The server refused the write's time as too far ahead of its own clock (23514 from the
-    /// `sync_snapshots_newest_wins` trigger) even after one retry at the earliest valid time.
+    /// `sync_snapshots_newest_wins` trigger) even after one retry at the database's own time.
     case clockAhead
+    /// The server's `sync_snapshots` has no `version` column yet (supabase/schema.sql), so a
+    /// write couldn't be guaranteed to replace only the version it merged with.
+    case serverOutdated
 
     var errorDescription: String? {
         switch self {
@@ -168,6 +171,8 @@ enum SyncError: LocalizedError {
             "The account changed while this was in progress. Nothing was done."
         case .busy:
             "Kova Maps is still finishing the last sign-in or sign-out. Try again in a moment."
+        case .serverOutdated:
+            "Sync is waiting for a Kova server update. Your places are safe on this iPhone."
         case .clockAhead:
             "Your places couldn't sync because this iPhone's clock is ahead. Turn on Set Automatically in Settings → General → Date & Time."
         }

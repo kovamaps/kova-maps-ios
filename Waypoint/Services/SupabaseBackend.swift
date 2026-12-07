@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Supabase
+import UIKit
 
 /// Talks to Supabase: Auth for turning an Apple identity token into a session, and the
 /// `sync_snapshots` table (see `supabase/schema.sql`) for the actual data.
@@ -12,31 +13,65 @@ import Supabase
 final class SupabaseBackend: AccountBackend, Sendable {
     static let shared = SupabaseBackend()
 
-    /// `nil` until `SUPABASE_URL`/`SUPABASE_ANON_KEY` in `Secrets.xcconfig` hold real values —
-    /// see `Secrets.xcconfig.example`.
-    private let client: SupabaseClient?
+    /// The SDK client (for Auth: signing in, the stored session, refreshing it) and what the
+    /// app's own requests are built from. `nil` until `SUPABASE_URL`/`SUPABASE_ANON_KEY` in
+    /// `Secrets.xcconfig` hold real values — see `Secrets.xcconfig.example`.
+    struct Connection: Sendable {
+        let client: SupabaseClient
+        let projectURL: URL
+        /// Where the SDK keeps its session (the keychain in the app), so a session that isn't
+        /// the open account's can be dropped without a network call made with its token.
+        let authStorage: any AuthLocalStorage
+        let transport: URLSession
+
+        /// The SDK's storage key for this project's session (`sb-<ref>-auth-token`).
+        var sessionKey: String {
+            "sb-\(projectURL.host(percentEncoded: false)?.split(separator: ".").first ?? "")-auth-token"
+        }
+    }
+
+    private let connection: Connection?
+    private var client: SupabaseClient? { connection?.client }
 
     /// The account the app has open (`AccountStore`'s saved one), read on any thread. The SDK
     /// keeps its session in the keychain, which outlives the app's own record (a reinstall, a
     /// sign-out that never reached the SDK): a session that isn't this account's is never used.
     private let appAccountID: @Sendable () -> String?
+    /// Whether the keychain can be read (false before the first unlock after a restart, when
+    /// the session reads as missing though it's there).
+    private let protectedDataAvailable: @Sendable () async -> Bool
+    /// Tests: runs after a request was authorized and before it's sent.
+    private let afterAuthorization: (@Sendable () -> Void)?
 
-    var isConfigured: Bool { client != nil }
+    var isConfigured: Bool { connection != nil }
 
     private init() {
         appAccountID = { AccountStore.persistedAccount(in: UserDefaults.standard)?.id }
+        protectedDataAvailable = { await MainActor.run { UIApplication.shared.isProtectedDataAvailable } }
+        afterAuthorization = nil
         guard let url = Self.configuredProjectURL, let anonKey = Self.configuredAnonKey else {
-            client = nil
+            connection = nil
             return
         }
-        client = SupabaseClient(supabaseURL: url, supabaseKey: anonKey)
+        // The SDK's own default storage (same keychain service and key), named so it can be
+        // reached for `dropStoredSession`.
+        let storage = KeychainLocalStorage()
+        connection = Connection(
+            client: SupabaseClient(supabaseURL: url, supabaseKey: anonKey,
+                                   options: SupabaseClientOptions(auth: .init(storage: storage))),
+            projectURL: url, authStorage: storage, transport: .shared
+        )
     }
 
-    /// A backend on a given client (tests: a client whose session is stubbed, and the account
+    /// A backend on a given connection (tests: a stubbed session and transport, and the account
     /// the app is meant to have open).
-    init(client: SupabaseClient?, appAccountID: @escaping @Sendable () -> String?) {
-        self.client = client
+    init(connection: Connection?, appAccountID: @escaping @Sendable () -> String?,
+         protectedDataAvailable: @escaping @Sendable () async -> Bool = { true },
+         afterAuthorization: (@Sendable () -> Void)? = nil) {
+        self.connection = connection
         self.appAccountID = appAccountID
+        self.protectedDataAvailable = protectedDataAvailable
+        self.afterAuthorization = afterAuthorization
     }
 
     // MARK: - Whose session
@@ -47,9 +82,11 @@ final class SupabaseBackend: AccountBackend, Sendable {
         case none
         /// The open account's own session.
         case app(Session)
+        /// The open account's session, expired, and the refresh couldn't reach the server
+        /// (offline): requests fail with that error instead of going signed out.
+        case unavailable(Session, any Error)
         /// A session for someone the app doesn't have open (left in the keychain by an earlier
         /// install or a sign-out that never reached the SDK, or one a sign-in is still finishing).
-        /// The SDK would put its token on every request, so nothing is sent while it's there.
         case foreign
     }
 
@@ -60,55 +97,135 @@ final class SupabaseBackend: AccountBackend, Sendable {
     func sessionOwner() async -> SessionOwner {
         guard let client, let stored = client.auth.currentSession else { return .none }
         guard let expected = appAccountID(), Self.sameUser(stored.user.id.uuidString, expected) else { return .foreign }
-        guard let session = try? await client.auth.session else { return .none }
-        return Self.sameUser(session.user.id.uuidString, expected) ? .app(session) : .foreign
+        do {
+            let session = try await client.auth.session
+            return Self.sameUser(session.user.id.uuidString, expected) ? .app(session) : .foreign
+        } catch {
+            // The server refused the refresh and the SDK dropped the session: signed out.
+            // Otherwise it's still there, unrefreshed.
+            guard let still = client.auth.currentSession, Self.sameUser(still.user.id.uuidString, expected) else { return .none }
+            return .unavailable(still, error)
+        }
     }
 
-    /// The client, for a request that may go signed in or signed out: refused while a foreign
-    /// session is stored (it would go as that user).
-    private func clientForAnyCaller() async throws -> (SupabaseClient, Session?) {
-        guard let client else { throw SyncError.notConfigured }
-        switch await sessionOwner() {
-        case .none: return (client, nil)
-        case .app(let session): return (client, session)
+    /// One request's own clients, built with a fixed `Authorization`: the validated session's
+    /// token, or the public key for nobody. The SDK's shared clients read the session again when
+    /// each request is sent, so a sign-in finishing in between would put the incoming account's
+    /// token on a request authorized for someone else; these can't change.
+    struct Bound: Sendable {
+        let rest: PostgrestClient
+        let functions: FunctionsClient
+        let storage: SupabaseStorageClient
+        /// The account the requests go as; nil: nobody (the public key).
+        let userID: UUID?
+        let token: String?
+        /// `AccountSession.generation` when it was authorized.
+        let generation: Int
+
+        /// Before each further stage (an upload then an insert, a retry, a fallback): still the
+        /// same account on the phone.
+        func checkCurrent() throws {
+            guard AccountSession.generation == generation else { throw SyncError.accountChanged }
+        }
+    }
+
+    private func bind(_ connection: Connection, session: Session?) -> Bound {
+        var headers = connection.client.headers.filter { $0.key.lowercased() != "authorization" }
+        let anonKey = headers.first { $0.key.lowercased() == "apikey" }?.value ?? ""
+        var functionsHeaders = headers
+        if let session {
+            headers["Authorization"] = "Bearer \(session.accessToken)"
+            functionsHeaders = headers
+        } else {
+            headers["Authorization"] = "Bearer \(anonKey)"
+            // A new-format publishable key isn't a JWT; Functions takes it as `apikey` only.
+            if !(anonKey.hasPrefix("sb_publishable_") || anonKey.hasPrefix("sb_secret_")) { functionsHeaders = headers }
+        }
+        let transport = connection.transport
+        let fetch: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { try await transport.data(for: $0) }
+        let base = connection.projectURL
+        let bound = Bound(
+            rest: PostgrestClient(url: base.appendingPathComponent("rest/v1"), headers: headers, fetch: fetch),
+            functions: FunctionsClient(url: base.appendingPathComponent("functions/v1"), headers: functionsHeaders, fetch: fetch),
+            storage: SupabaseStorageClient(configuration: StorageClientConfiguration(
+                url: base.appendingPathComponent("storage/v1"), headers: headers,
+                session: StorageHTTPSession(fetch: fetch, upload: { try await transport.upload(for: $0, from: $1) }))),
+            userID: session?.user.id,
+            token: session?.accessToken,
+            generation: AccountSession.generation
+        )
+        afterAuthorization?()
+        return bound
+    }
+
+    /// For a request that may go signed in or signed out: the open account's session, or the
+    /// public key. Refused while a foreign session is stored, and while the open account's
+    /// session can't be refreshed (offline: it fails as the network error it is).
+    private func forAnyCaller() async throws -> Bound {
+        guard let connection else { throw SyncError.notConfigured }
+        let generation = AccountSession.generation
+        let owner = await sessionOwner()
+        guard AccountSession.generation == generation else { throw SyncError.accountChanged }
+        switch owner {
+        case .none: return bind(connection, session: nil)
+        case .app(let session): return bind(connection, session: session)
+        case .unavailable(_, let error): throw error
         case .foreign: throw SyncError.accountChanged
         }
     }
 
-    /// The client and the open account's session, for a request only that account may make.
-    private func clientForApp() async throws -> (SupabaseClient, Session) {
-        guard let client else { throw SyncError.notConfigured }
-        switch await sessionOwner() {
-        case .app(let session): return (client, session)
+    /// Nobody's: the public key, whatever the SDK holds.
+    private func anonymous() throws -> Bound {
+        guard let connection else { throw SyncError.notConfigured }
+        return bind(connection, session: nil)
+    }
+
+    /// For a request only the open account may make.
+    private func forApp() async throws -> Bound {
+        guard let connection else { throw SyncError.notConfigured }
+        let generation = AccountSession.generation
+        let owner = await sessionOwner()
+        guard AccountSession.generation == generation else { throw SyncError.accountChanged }
+        switch owner {
+        case .app(let session): return bind(connection, session: session)
         case .none: throw SyncError.notSignedIn
+        case .unavailable(_, let error): throw error
         case .foreign: throw SyncError.accountChanged
         }
     }
 
     /// Whether `account` still has a session here: `.ended` when the SDK holds none (revoked,
     /// deleted elsewhere, refresh refused) or holds someone else's; `.unknown` when it couldn't
-    /// tell (offline while refreshing).
+    /// tell (offline while refreshing, or the keychain locked before the first unlock).
     func sessionState(for account: Account) async -> AccountSessionState {
         guard let client else { return .unknown }
-        guard let stored = client.auth.currentSession else { return .ended }
+        guard let stored = client.auth.currentSession else {
+            return await protectedDataAvailable() ? .ended : .unknown
+        }
         guard Self.sameUser(stored.user.id.uuidString, account.id) else { return .ended }
         do {
             let session = try await client.auth.session
             return Self.sameUser(session.user.id.uuidString, account.id) ? .current : .ended
-        } catch AuthError.sessionMissing {
-            return .ended
         } catch {
-            return client.auth.currentSession == nil ? .ended : .unknown
+            guard client.auth.currentSession == nil else { return .unknown }
+            return await protectedDataAvailable() ? .ended : .unknown
         }
     }
 
     /// Drops (on this device only) a stored session that isn't `accountID`'s: at launch, the
     /// keychain can hold a session from before a reinstall, or one whose sign-out never reached
-    /// the SDK, while the app shows a guest or another account.
+    /// the SDK, while the app shows a guest or another account. Removed from storage directly:
+    /// the SDK's sign-out would send its token to the server one last time.
     func endSessionNotOwned(by accountID: String?) async {
-        guard let client, let stored = client.auth.currentSession else { return }
+        guard let connection, let stored = connection.client.auth.currentSession else { return }
         if let accountID, Self.sameUser(stored.user.id.uuidString, accountID) { return }
-        try? await client.auth.signOut(scope: .local)
+        Self.dropStoredSession(connection)
+    }
+
+    private static func dropStoredSession(_ connection: Connection) {
+        try? connection.authStorage.remove(key: connection.sessionKey)
+        // The SDK's pre-2.0 key, which it would otherwise move back on its next read.
+        try? connection.authStorage.remove(key: "supabase.session")
     }
 
     /// The project URL from the build settings, or nil when unset or a placeholder.
@@ -134,9 +251,16 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// (so a pause for one account's budget is keyed to the account that was refused).
     /// Only the open account's session: a foreign one is never sent (the proxy call goes signed
     /// out instead, with nobody's token).
+    ///
+    /// Offline with an expired token, that token is still sent (the proxy refuses it as expired,
+    /// which `GoogleProxy` handles), so the call isn't made signed out under the person's nose.
     func caller() async -> GoogleProxy.Caller? {
-        guard case .app(let session) = await sessionOwner() else { return nil }
-        return GoogleProxy.Caller(token: session.accessToken, userID: session.user.id.uuidString.lowercased())
+        switch await sessionOwner() {
+        case .app(let session), .unavailable(let session, _):
+            return GoogleProxy.Caller(token: session.accessToken, userID: session.user.id.uuidString.lowercased())
+        case .none, .foreign:
+            return nil
+        }
     }
 
     /// Turns whatever the build settings actually produced into a project URL, or nothing.
@@ -218,21 +342,25 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// deployed (404), `delete_my_account` is called directly: the data goes, the Apple grant
     /// stays until the person removes it in Settings.
     func deleteAccount(userID: String, appleAuthorizationCode: String?) async throws {
-        guard let client else { throw SyncError.notConfigured }
-        guard try await Self.isSession(of: userID, client) else { throw SyncError.accountChanged }
+        guard let connection else { throw SyncError.notConfigured }
+        // Bound to `userID`'s own token for both stages: neither the function nor the fallback
+        // can run as an account that signed in meanwhile.
+        let bound = try await forApp()
+        guard let id = bound.userID, Self.sameUser(id.uuidString, userID) else { throw SyncError.accountChanged }
         do {
-            try await client.functions.invoke(
+            try await bound.functions.invoke(
                 "delete-account",
                 options: FunctionInvokeOptions(body: DeleteAccountRequest(appleAuthorizationCode: appleAuthorizationCode))
             )
         } catch FunctionsError.httpError(code: 404, _) {
-            try await client.rpc("delete_my_account").execute()
+            try bound.checkCurrent()
+            try await bound.rest.rpc("delete_my_account").execute()
         }
-        if (try? await Self.isSession(of: userID, client)) == true { try? await client.auth.signOut(scope: .local) }
-    }
-
-    private static func isSession(of userID: String, _ client: SupabaseClient) async throws -> Bool {
-        try await client.auth.session.user.id.uuidString.lowercased() == userID.lowercased()
+        // The account is gone on the server; its session goes from this device, from storage
+        // (no request with its token), and only if it's still that account's.
+        if let stored = connection.client.auth.currentSession, Self.sameUser(stored.user.id.uuidString, userID) {
+            Self.dropStoredSession(connection)
+        }
     }
 
     // MARK: - Traffic reports
@@ -240,11 +368,11 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// Files a report against the signed-in account. Reports are per-user rows rather than an
     /// anonymous firehose so the table can be moderated later and a single device can't flood it.
     func postTrafficReport(kind: String, latitude: Double, longitude: Double) async throws {
-        let (client, session) = try await clientForApp()
-        let userID = session.user.id
+        let bound = try await forApp()
+        guard let userID = bound.userID else { throw SyncError.notSignedIn }
         // The id and the time are the server's (an INSERT trigger sets them); `user_id` is sent
         // only because the table's insert policy still checks it before the hardening migration.
-        try await client
+        try await bound.rest
             .from("traffic_reports")
             .insert(NewTrafficReport(
                 userID: userID.uuidString.lowercased(),
@@ -267,9 +395,10 @@ final class SupabaseBackend: AccountBackend, Sendable {
         maxLongitude: Double,
         since: Date
     ) async throws -> [(id: UUID, kind: String, latitude: Double, longitude: Double, createdAt: Date, isMine: Bool)] {
-        let (client, session) = try await clientForAnyCaller()
+        let bound = try await forAnyCaller()
         func query(_ columns: String) async throws -> [TrafficReportRow] {
-            try await client
+            try bound.checkCurrent()
+            return try await bound.rest
                 .from("traffic_reports")
                 .select(columns)
                 .gte("latitude", value: minLatitude)
@@ -291,7 +420,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
         } catch let error as PostgrestError where Self.isColumnRefused(error) {
             rows = try await query("id,kind,latitude,longitude,created_at")
         }
-        let me = session?.user.id
+        let me = bound.userID
         return rows.map { row in
             (row.id, row.kind, row.latitude, row.longitude, row.createdAt, Self.isMine(reporter: row.userID, me: me))
         }
@@ -319,16 +448,27 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// table and bucket allow anonymous inserts and nothing else, see `supabase/schema.sql`.
     /// A retry of a report whose insert already landed fails on the primary key, which counts as
     /// delivered.
+    ///
+    /// A report goes as the account that wrote it (`FeedbackReport.accountID`) only while that
+    /// account is the one open; otherwise (written signed out, by an earlier build, or retried
+    /// from the queue after its writer signed out) it goes as nobody, never as whoever is
+    /// signed in now.
     func sendFeedback(_ report: FeedbackReport) async throws {
-        let (client, session) = try await clientForAnyCaller()
-        let userID = session?.user.id.uuidString
+        let bound: Bound
+        if let writer = report.accountID, let open = appAccountID(), Self.sameUser(writer, open) {
+            bound = try await forApp()
+            guard let id = bound.userID, Self.sameUser(id.uuidString, writer) else { throw SyncError.accountChanged }
+        } else {
+            bound = try anonymous()
+        }
+        let userID = bound.userID?.uuidString
         let proof = userID == nil ? report.screenshotProof.map(Self.screenshotProofHeader) : nil
         var screenshotPath: String?
         if let screenshot = report.screenshot, userID != nil || proof != nil {
             let path = Self.screenshotPath(for: report.id)
             let metadata: [String: AnyJSON]? = proof.map { ["kova_feedback_proof": .string(Self.screenshotProofDigest($0))] }
             do {
-                try await client.storage.from("feedback-screenshots")
+                try await bound.storage.from("feedback-screenshots")
                     .upload(path, data: screenshot, options: FileOptions(contentType: "image/jpeg", metadata: metadata))
                 screenshotPath = path
             } catch {
@@ -342,8 +482,10 @@ final class SupabaseBackend: AccountBackend, Sendable {
                 }
             }
         }
+        // Signed in, the insert must still be that account's (the upload was).
+        if bound.userID != nil { try bound.checkCurrent() }
         do {
-            let insert = try client.from("feedback")
+            let insert = try bound.rest.from("feedback")
                 .insert(FeedbackRow(
                     id: report.id,
                     createdAt: report.createdAt,
@@ -416,24 +558,23 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// Tower's switches: the raw `[{key, value}]` rows from the public `app_config` table.
     /// Parsing lives in `RemoteConfig.parse` so a bad value is dropped there, not here.
     func appConfigData() async throws -> Data {
-        let (client, _) = try await clientForAnyCaller()
-        return try await client.from("app_config").select("key,value").execute().data
+        let bound = try await forAnyCaller()
+        return try await bound.rest.from("app_config").select("key,value").execute().data
     }
 
     /// Messages for everyone plus this user's own. Row-level security already hides anything
     /// withdrawn, scheduled for later, expired or addressed to someone else.
     func appMessagesData() async throws -> Data {
-        let (client, _) = try await clientForAnyCaller()
-        return try await client.from("app_messages").select("id,title,body,level,url,created_at").limit(20).execute().data
+        let bound = try await forAnyCaller()
+        return try await bound.rest.from("app_messages").select("id,title,body,level,url,created_at").limit(20).execute().data
     }
 
     /// Tells Tower this user saw a message. Signed out there's nobody to attribute it to, so the
     /// local "seen" list is all there is.
     func markMessageRead(_ id: UUID) async throws {
-        guard let app = try? await clientForApp() else { return }
-        let (client, userID) = (app.0, app.1.user.id)
+        guard let bound = try? await forApp(), let userID = bound.userID else { return }
         do {
-            try await client.from("app_message_reads")
+            try await bound.rest.from("app_message_reads")
                 .insert(["message_id": id.uuidString.lowercased(), "user_id": userID.uuidString.lowercased()], returning: .minimal)
                 .execute()
         } catch let error as PostgrestError where error.code == "23505" {
@@ -445,8 +586,8 @@ final class SupabaseBackend: AccountBackend, Sendable {
     func reportClient(installID: UUID, version: String, build: String?, osVersion: String,
                       channel: String = ClientCheckIn.channel, configKeys: [String] = ClientCheckIn.configKeys) async throws {
         guard client != nil else { return }
-        let (client, _) = try await clientForAnyCaller()
-        try await client.rpc("report_client", params: ClientReport(
+        let bound = try await forAnyCaller()
+        try await bound.rest.rpc("report_client", params: ClientReport(
             installID: installID.uuidString.lowercased(), platform: "ios", appVersion: version, build: build, osVersion: osVersion,
             channel: channel, configKeys: configKeys
         )).execute()
@@ -455,28 +596,27 @@ final class SupabaseBackend: AccountBackend, Sendable {
     // MARK: - SyncBackend
 
     func pull(for account: Account) async throws -> SyncSnapshot {
-        let client = try await clientForSync(account)
-        func select(_ columns: String) async throws -> [PulledSyncRow] {
-            try await client.from("sync_snapshots").select(columns).eq("user_id", value: account.id).limit(1).execute().value
-        }
+        let bound = try await bound(forSync: account)
         let rows: [PulledSyncRow]
         do {
-            rows = try await select("favorites,recents,updated_at,revision")
+            rows = try await bound.rest.from("sync_snapshots").select("favorites,recents,updated_at,version")
+                .eq("user_id", value: account.id).limit(1).execute().value
         } catch let error as PostgrestError where Self.isColumnRefused(error) {
-            // A database without the `revision` counter yet (supabase/schema.sql): the write is
-            // conditional on `updated_at` alone.
-            rows = try await select("favorites,recents,updated_at")
+            // A database without the `version` counter (supabase/schema.sql, kova-web
+            // 20261205140000). A write conditional on the time alone can't promise one writer
+            // per version, so nothing is written.
+            throw SyncError.serverOutdated
         }
         guard let row = rows.first else { return .empty }
         return SyncSnapshot(favorites: row.favorites, recents: row.recents,
                             updatedAt: Formatters.iso8601FractionalSeconds.date(from: row.updatedAt) ?? Formatters.iso8601.date(from: row.updatedAt) ?? Date(),
-                            revision: PulledRevision(updatedAt: Self.revision(row.updatedAt), counter: row.revision).encoded)
+                            revision: PulledRevision(updatedAt: Self.revision(row.updatedAt), counter: row.version).encoded)
     }
 
-    /// What a push must find on the server to replace it: the row's `revision` counter (bumped by
-    /// the database on every write, so it can't repeat or be chosen by a client) and its
-    /// `updated_at`. Carried in `SyncSnapshot.revision` as `<updated_at>#<counter>`, or the time
-    /// alone from a database without the counter.
+    /// What a push must find on the server to replace it: the row's `version` (issued by the
+    /// database: 1 on insert, +1 on every changing write, so it can't repeat or be chosen by a
+    /// client) and its `updated_at`. Carried in `SyncSnapshot.revision` as
+    /// `<updated_at>#<version>`.
     struct PulledRevision: Equatable {
         let updatedAt: String
         let counter: Int64?
@@ -533,40 +673,60 @@ final class SupabaseBackend: AccountBackend, Sendable {
         return roundUp ? date.addingTimeInterval(0.001) : date
     }
 
-    /// The client, only while its session is `account`'s and that's the account the app has open.
-    private func clientForSync(_ account: Account) async throws -> SupabaseClient {
-        let (client, session) = try await clientForApp()
-        guard Self.sameUser(session.user.id.uuidString, account.id) else { throw SyncError.accountChanged }
-        return client
+    /// Requests bound to `account`'s own token, only while that's the account the app has open.
+    private func bound(forSync account: Account) async throws -> Bound {
+        let bound = try await forApp()
+        guard let id = bound.userID, Self.sameUser(id.uuidString, account.id) else { throw SyncError.accountChanged }
+        return bound
     }
 
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
-        let client = try await clientForSync(account)
+        let bound = try await bound(forSync: account)
         let time = Self.writeTime(for: snapshot)
         do {
-            try await write(snapshot, at: time, for: account, client)
+            try await write(snapshot, at: time, for: account, bound)
         } catch let error as PostgrestError where error.code == Self.futureTimeCode {
-            // The clock here runs more than five minutes ahead of the database's. Once more at
-            // the earliest time that still moves the revision on (just after the row pulled,
-            // which the database wrote by its own clock); without a row to go by, or refused
-            // again, the person is told to fix the clock.
-            guard let revision = snapshot.revision, let replaced = Self.revisionDate(PulledRevision(revision).updatedAt),
-                  replaced.addingTimeInterval(0.001) < time else { throw SyncError.clockAhead }
+            // The clock here runs more than five minutes ahead of the database's. Once more,
+            // stamped by the database's clock (the refusal's `server_time=` detail), never at or
+            // before the row pulled; refused again, the change stays pending and the person is
+            // told to fix the clock.
+            guard let retry = Self.retryTime(after: error, replacing: snapshot), retry < time else { throw SyncError.clockAhead }
             do {
-                try await write(snapshot, at: replaced.addingTimeInterval(0.001), for: account, client)
+                try bound.checkCurrent()
+                try await write(snapshot, at: retry, for: account, bound)
             } catch let error as PostgrestError where error.code == Self.futureTimeCode {
                 throw SyncError.clockAhead
             }
         }
     }
 
+    /// The retry time after a 23514: max(the database's time from the refusal, the pulled
+    /// row's time + 1 ms). Without either, nil.
+    static func retryTime(after error: PostgrestError, replacing snapshot: SyncSnapshot) -> Date? {
+        let server = error.details.flatMap(serverTime)
+        let afterPulled = snapshot.revision.flatMap { revisionDate(PulledRevision($0).updatedAt) }?.addingTimeInterval(0.001)
+        switch (server, afterPulled) {
+        case let (server?, after?): return max(server, after)
+        case let (server?, nil): return server
+        case let (nil, after?): return after
+        case (nil, nil): return nil
+        }
+    }
+
+    /// `server_time=<ISO time>` from the newest-wins trigger's 23514 DETAIL.
+    static func serverTime(_ details: String) -> Date? {
+        guard let match = details.firstMatch(of: /server_time=(\S+)/) else { return nil }
+        let text = String(match.1)
+        return Formatters.iso8601FractionalSeconds.date(from: text) ?? Formatters.iso8601.date(from: text)
+    }
+
     /// `sync_snapshots_newest_wins` (supabase/schema.sql, kova-web 20261205140000): an older
-    /// write than the stored row is refused with 40001, a time over five minutes ahead of the
-    /// database's clock with 23514.
+    /// write than the stored row, or a different one at the same time, is refused with 40001; a
+    /// time over five minutes ahead of the database's clock with 23514 (`server_time=` detail).
     static let staleWriteCode = "40001"
     static let futureTimeCode = "23514"
 
-    private func write(_ snapshot: SyncSnapshot, at time: Date, for account: Account, _ client: SupabaseClient) async throws {
+    private func write(_ snapshot: SyncSnapshot, at time: Date, for account: Account, _ bound: Bound) async throws {
         let row = SyncRow(userID: account.id, favorites: snapshot.favorites, recents: snapshot.recents, updatedAt: time)
         // A conditional write, so two devices syncing at once can't overwrite each other's
         // additions: only the row this device pulled is replaced. Lost the race: pull and
@@ -577,33 +737,38 @@ final class SupabaseBackend: AccountBackend, Sendable {
         // database's newest-wins trigger, or another time is a conflict, never an
         // acknowledgement.
         //
-        // The condition is the row's `revision` counter where the database has one (it moves on
-        // with every write, whoever makes it, so two writes can never share it the way two
-        // times can), and its `updated_at` as well.
+        // The condition is the row's `version` (the database moves it on with every changing
+        // write, whoever makes it, so two writes can never share it the way two times can), and
+        // its `updated_at` as well.
         let written: [SyncRowStamp]
         let pulled = snapshot.revision.map(PulledRevision.init)
         do {
             if let pulled {
-                var update = try client
+                guard let counter = pulled.counter else { throw SyncError.serverOutdated }
+                written = try await bound.rest
                     .from("sync_snapshots")
                     .update(row)
                     .eq("user_id", value: account.id)
                     .eq("updated_at", value: pulled.updatedAt)
-                if let counter = pulled.counter { update = update.eq("revision", value: String(counter)) }
-                written = try await update
-                    .select(pulled.counter == nil ? "updated_at" : "updated_at,revision")
+                    .eq("version", value: String(counter))
+                    .select("updated_at,version")
                     .execute()
                     .value
             } else {
-                written = try await client.from("sync_snapshots").insert(row).select("updated_at").execute().value
+                written = try await bound.rest.from("sync_snapshots").insert(row).select("updated_at,version").execute().value
             }
         } catch let error as PostgrestError where error.code == "23505" || error.code == Self.staleWriteCode {
             // 23505: another device made the row first. 40001: the stored copy is newer.
             throw SyncError.conflict
+        } catch let error as PostgrestError where Self.isColumnRefused(error) {
+            // No `version` column: PostgREST refuses the select and the write rolls back.
+            throw SyncError.serverOutdated
         }
         guard written.count == 1, Self.isSameWrite(written[0].updatedAt, time) else { throw SyncError.conflict }
-        // Exactly one write landed on the row pulled: this one.
-        if let counter = pulled?.counter, let now = written[0].revision, now != counter + 1 { throw SyncError.conflict }
+        // Exactly one write landed on the row pulled: this one. (Its time is always after the
+        // pulled row's, so the database moved the version on.)
+        let expected = pulled?.counter.map { $0 + 1 } ?? 1
+        guard written[0].version == expected else { throw SyncError.conflict }
     }
 }
 
@@ -678,8 +843,8 @@ private struct FeedbackRow: Encodable {
 /// What a sync write returned: the `updated_at` the row holds now.
 private struct SyncRowStamp: Decodable {
     let updatedAt: String
-    let revision: Int64?
-    enum CodingKeys: String, CodingKey { case updatedAt = "updated_at", revision }
+    let version: Int64?
+    enum CodingKeys: String, CodingKey { case updatedAt = "updated_at", version }
 }
 
 /// The `delete-account` server function's body.
@@ -695,13 +860,13 @@ private struct PulledSyncRow: Decodable {
     let recents: [RecentSearch]
     let updatedAt: String
     /// nil on a database without the counter.
-    let revision: Int64?
+    let version: Int64?
 
     enum CodingKeys: String, CodingKey {
         case favorites
         case recents
         case updatedAt = "updated_at"
-        case revision
+        case version
     }
 }
 

@@ -93,7 +93,11 @@ final class StubBackend: AccountBackend, @unchecked Sendable {
         }
     }
     func releaseSignOut() { heldSignOut?.resume(); heldSignOut = nil }
-    func sessionState(for account: Account) async -> AccountSessionState { sessionState }
+    /// Answers for the next calls, in order, before `sessionState` takes over.
+    var sessionStates: [AccountSessionState] = []
+    func sessionState(for account: Account) async -> AccountSessionState {
+        sessionStates.isEmpty ? sessionState : sessionStates.removeFirst()
+    }
     func endSessionNotOwned(by accountID: String?) async {
         events.append("endSessionNotOwned(\(accountID ?? "nil"))")
         if sessionOwner != accountID { sessionOwner = nil }
@@ -818,6 +822,10 @@ final class LegacyQuarantineTests: XCTestCase {
         quarantine(owner: nil, at: now.addingTimeInterval(-UserDataVault.legacyLifetime + 60))
         XCTAssertNotNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now))
         XCTAssertNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now.addingTimeInterval(120)))
+        XCTAssertNotNil(flags.data(forKey: UserDataVault.legacyQuarantineKey), "reading never deletes")
+        UserDataVault.expireLegacy(flags: flags, now: now)
+        XCTAssertNotNil(flags.data(forKey: UserDataVault.legacyQuarantineKey), "not yet")
+        UserDataVault.expireLegacy(flags: flags, now: now.addingTimeInterval(120))
         XCTAssertNil(flags.data(forKey: UserDataVault.legacyQuarantineKey), "expired: deleted, not just hidden")
         XCTAssertNil(flags.object(forKey: UserDataVault.legacyQuarantinedAtKey))
     }
@@ -826,6 +834,8 @@ final class LegacyQuarantineTests: XCTestCase {
         let now = Date()
         quarantine(owner: nil, at: nil)
         XCTAssertNotNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now))
+        XCTAssertNil(flags.object(forKey: UserDataVault.legacyQuarantinedAtKey), "reading never writes")
+        UserDataVault.expireLegacy(flags: flags, now: now)
         XCTAssertEqual(flags.object(forKey: UserDataVault.legacyQuarantinedAtKey) as? Date, now)
         XCTAssertNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now.addingTimeInterval(UserDataVault.legacyLifetime + 1)))
     }

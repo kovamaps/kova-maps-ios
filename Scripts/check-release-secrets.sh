@@ -12,7 +12,8 @@
 #   - SUPABASE_ANON_KEY is a `sb_secret_` key, a JWT whose role isn't `anon`, or anything else
 #     that isn't a publishable key;
 #   - the app holds a Google API key (AIza…), a Supabase secret key, a Mapbox secret token (sk.…),
-#     or a JWT whose role isn't `anon`, anywhere in any file of the bundle.
+#     a JWT whose role isn't `anon`, or a private key (a PEM `BEGIN … PRIVATE KEY` block, such as
+#     a Sign in with Apple `.p8`, or any `.p8`/`.pem`/`.key` file), anywhere in the bundle.
 set -eu
 
 if [ $# -ne 2 ] || { [ "$1" != "--config" ] && [ "$1" != "--app" ]; }; then
@@ -32,6 +33,11 @@ GOOGLE_KEY = re.compile(rb'AIza[0-9A-Za-z_\-]{35}')
 SUPABASE_SECRET = re.compile(rb'sb_secret_[0-9A-Za-z_\-]{8,}')
 MAPBOX_SECRET = re.compile(rb'\bsk\.eyJ[0-9A-Za-z_\-]{10,}')
 JWT = re.compile(rb'eyJ[0-9A-Za-z_\-]{8,}\.eyJ[0-9A-Za-z_\-]{8,}\.[0-9A-Za-z_\-]{8,}')
+PRIVATE_KEY = re.compile(rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----')
+# A PKCS#8 EC key's DER as base64 (what a .p8 holds between its PEM lines), in case the lines
+# were stripped: the ASN.1 header of a P-256 private key.
+P8_BODY = re.compile(rb'MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg')
+PRIVATE_KEY_FILE = re.compile(r'\.(p8|pem|key|p12)$', re.I)
 
 def jwt_role(token):
     try:
@@ -82,6 +88,8 @@ def scan_bytes(data, where):
         problems.append(f'{where}: contains a Supabase secret key (sb_secret_…)')
     if MAPBOX_SECRET.search(data):
         problems.append(f'{where}: contains a Mapbox secret token (sk.…)')
+    if PRIVATE_KEY.search(data) or P8_BODY.search(data):
+        problems.append(f'{where}: contains a private key (PEM / .p8)')
     for match in set(JWT.findall(data)):
         role = jwt_role(match.decode('ascii', 'ignore'))
         if role != 'anon':
@@ -109,6 +117,8 @@ else:
                 continue
             rel = os.path.relpath(path, target)
             files += 1
+            if PRIVATE_KEY_FILE.search(name):
+                problems.append(f'{rel}: a key file has no place in the app')
             with open(path, 'rb') as f:
                 data = f.read()
             scan_bytes(data, rel)

@@ -155,6 +155,11 @@ final class StubbedURLProtocol: URLProtocol {
             return
         }
         let (status, data) = handler(request)
+        // A negative status: no answer at all (offline).
+        guard status >= 0 else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil
         )!

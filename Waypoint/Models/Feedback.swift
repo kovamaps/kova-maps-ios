@@ -162,4 +162,8 @@ struct FeedbackReport: Codable, Equatable, Identifiable, Sendable {
     /// Random and stable across retries. Older queued reports decode this as nil.
     var screenshotProof: UUID? = UUID()
     var attempts: Int = 0
+    /// Who wrote it: the account open when it was submitted, nil signed out. Sent as that
+    /// account only while it's still the one open; otherwise as nobody (older queued reports
+    /// decode this as nil and go as nobody too).
+    var accountID: String? = nil
 }

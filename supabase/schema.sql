@@ -1,6 +1,10 @@
--- Run this once in your Supabase project's SQL editor (Project -> SQL Editor -> New query).
+-- Run this in your Supabase project's SQL editor (Project -> SQL Editor -> New query). Safe to
+-- run again: every statement is guarded, and it all applies in one transaction, so a failure
+-- leaves the project as it was (the checks at the end refuse a result that leaks reporters).
 -- Backs Waypoint's account sync: one row per signed-in user, holding their whole Favorites +
 -- Recents snapshot as JSON. See Waypoint/Services/SupabaseBackend.swift and SyncCoordinator.swift.
+
+begin;
 
 create table if not exists public.sync_snapshots (
     user_id uuid primary key references auth.users (id) on delete cascade,
@@ -12,6 +16,7 @@ create table if not exists public.sync_snapshots (
 alter table public.sync_snapshots enable row level security;
 
 -- Each user can only ever read or write their own row — enforced in Postgres, not just in the app.
+drop policy if exists "Users manage their own sync snapshot" on public.sync_snapshots;
 create policy "Users manage their own sync snapshot"
     on public.sync_snapshots
     for all
@@ -167,6 +172,11 @@ create policy "Anyone can upload feedback screenshots"
 -- roles cannot touch directly. It only ever deletes the caller: auth.uid() is the session's
 -- user and nothing else is accepted. The foreign keys above remove the user's sync snapshot
 -- and traffic reports (cascade) and detach their feedback (set null).
+--
+-- Not for Sign in with Apple accounts: Apple asks that deleting one also revokes the app's Apple
+-- tokens, which needs the server's Apple key, so those go through the `delete-account` edge
+-- function (supabase/functions/delete-account, docs/account-deletion.md). Deploy that function
+-- before applying this, or Apple accounts can't be deleted in the meantime.
 -- ---------------------------------------------------------------------------
 
 create or replace function public.delete_my_account()
@@ -179,9 +189,29 @@ begin
     if auth.uid() is null then
         raise exception 'not signed in';
     end if;
+    if exists (select 1 from auth.identities where user_id = auth.uid() and provider = 'apple') then
+        raise exception 'Sign in with Apple accounts are deleted through the delete-account function'
+            using errcode = '42501';
+    end if;
     delete from auth.users where id = auth.uid();
 end;
 $$;
+
+-- Apple revocations the delete-account function couldn't complete (Apple unreachable) after
+-- deleting the account: retried by the function (`{"retryPending": true}` with the service
+-- role key; see docs/account-deletion.md). Only the service role reaches it: row-level security
+-- with no policy, and no grant to the browser roles.
+create table if not exists public.pending_apple_revocations (
+    id uuid primary key default gen_random_uuid(),
+    client_id text not null,
+    refresh_token text not null,
+    attempts integer not null default 0,
+    last_error text,
+    created_at timestamptz not null default now()
+);
+alter table public.pending_apple_revocations enable row level security;
+revoke all on public.pending_apple_revocations from public, anon, authenticated;
+grant all on public.pending_apple_revocations to service_role;
 
 revoke all on function public.delete_my_account() from public;
 grant execute on function public.delete_my_account() to authenticated;
@@ -708,45 +738,27 @@ do $mask$ begin
 end $mask$;
 
 -- ---------------------------------------------------------------------------------------------
--- Synced places: a revision counter. The database moves it on with every write (a client can't
--- set it), so a write conditional on the counter it pulled (`SupabaseBackend.push`) replaces
--- exactly that version: two writes can never share it, the way two timestamps can. Apps that
--- don't know the column (the web, Android, older iOS builds) still bump it with their writes, so
--- a conditional write after theirs fails and merges as it should.
+-- Synced places: the newest write wins in the database too, and the database issues `version`.
+-- Copied verbatim from kova-web supabase/migrations/20261205140000_sync_snapshots_newest_wins.sql
+-- (commit 5959b81), so the web, Android and iOS share one contract:
+-- - 40001: an older write than the stored row, or a different one at the same time. The app
+--   treats it as a conflict: pull, apply its unsent edits to the server copy, push again.
+-- - 23514: a time more than 5 minutes ahead of the database clock; DETAIL `server_time=<ISO>`.
+--   The app retries once stamped max(server_time, pulled row + 1 ms), then asks the person to
+--   fix the phone's clock and keeps the change pending.
+-- - `version`: 1 on insert, +1 on every update that changes the row (an identical rewrite keeps
+--   it); whatever a client sends is ignored. iOS writes `where version = <pulled>` (and
+--   `updated_at = <pulled>`) and counts a write only when the row comes back one version on
+--   holding exactly its time (`SupabaseBackend.push`).
+-- An earlier draft of this file (never applied to production) used a `revision` column and a
+-- `sync_snapshots_bump_revision` trigger; both are removed here if a test database has them.
 -- ---------------------------------------------------------------------------------------------
-alter table public.sync_snapshots add column if not exists revision bigint not null default 1;
-
-create or replace function public.sync_snapshots_bump_revision()
-returns trigger
-language plpgsql
-set search_path = ''
-as $$
-begin
-    if tg_op = 'INSERT' then
-        new.revision := 1;
-    else
-        new.revision := old.revision + 1;
-    end if;
-    return new;
-end;
-$$;
-
 drop trigger if exists sync_snapshots_bump_revision on public.sync_snapshots;
-create trigger sync_snapshots_bump_revision
-    before insert or update on public.sync_snapshots
-    for each row execute function public.sync_snapshots_bump_revision();
+drop function if exists public.sync_snapshots_bump_revision();
+alter table public.sync_snapshots drop column if exists revision;
 
--- ---------------------------------------------------------------------------------------------
--- Synced places: the newest write wins in the database too (kova-web migration
--- 20261205140000_sync_snapshots_newest_wins, the same function):
--- - a write older than the stored row is refused with 40001 (stale snapshot): the app treats it
---   as a conflict, pulls the newer copy, merges and writes again;
--- - a time more than 5 minutes ahead of the database clock is refused with 23514: the app tries
---   once more just after the row it pulled, then asks the person to fix the phone's clock;
--- - equal times are allowed (a retry of the same write).
--- The apps also write conditionally on the `updated_at` they pulled, and count a write only when
--- the row comes back holding exactly their time (`SupabaseBackend.push`).
--- ---------------------------------------------------------------------------------------------
+alter table public.sync_snapshots add column if not exists version bigint not null default 1;
+
 create or replace function public.sync_snapshots_newest_wins()
 returns trigger
 language plpgsql
@@ -757,19 +769,66 @@ begin
         raise exception 'sync_snapshots.updated_at is required' using errcode = '23502';
     end if;
     if new.updated_at > now() + interval '5 minutes' then
-        raise exception 'sync_snapshots.updated_at is in the future (check the device clock)' using errcode = '23514';
+        raise exception 'sync_snapshots.updated_at is in the future (check the device clock)'
+            using errcode = '23514', detail = 'server_time=' || to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
     end if;
-    if tg_op = 'UPDATE' and old.updated_at is not null and new.updated_at < old.updated_at then
+    if tg_op = 'INSERT' then
+        new.version := 1;
+        return new;
+    end if;
+    if old.updated_at is not null and new.updated_at < old.updated_at then
         raise exception 'stale snapshot: the stored copy is newer' using errcode = '40001';
     end if;
+    if old.updated_at is not null and new.updated_at = old.updated_at then
+        if new.favorites is distinct from old.favorites or new.recents is distinct from old.recents then
+            raise exception 'stale snapshot: a different copy has the same time' using errcode = '40001';
+        end if;
+        new.version := old.version; -- the same write again: nothing changes
+        return new;
+    end if;
+    new.version := old.version + 1;
     return new;
 end;
 $$;
 
 drop trigger if exists sync_snapshots_newest_wins on public.sync_snapshots;
--- Rows already stamped in the future (a fast clock, before this check) come back to now, or no
--- correct device could write until then. Done with the trigger off: it would refuse the move.
+-- Rows already stamped in the future (by a fast clock before this check existed) are brought back
+-- to now, or no correct device could write until then. Done with the trigger off (it would refuse
+-- moving a row's time back); the whole migration runs as one transaction in the SQL editor.
 update public.sync_snapshots set updated_at = now() where updated_at > now() + interval '5 minutes';
 create trigger sync_snapshots_newest_wins
     before insert or update on public.sync_snapshots
     for each row execute function public.sync_snapshots_newest_wins();
+
+-- ---------------------------------------------------------------------------------------------
+-- Checks, as the browser roles would see it. Any failure aborts the whole transaction above.
+-- ---------------------------------------------------------------------------------------------
+do $verify$
+declare
+    role_name text;
+begin
+    if (select relkind from pg_class where oid = to_regclass('public.traffic_reports')) is distinct from 'v' then
+        raise exception 'check failed: public.traffic_reports must be the masking view';
+    end if;
+    if not coalesce((select 'security_barrier=true' = any (reloptions) from pg_class where oid = 'public.traffic_reports'::regclass), false) then
+        raise exception 'check failed: the traffic_reports view must be a security barrier';
+    end if;
+    if position('00000000-0000-0000-0000-000000000000' in pg_get_viewdef('public.traffic_reports'::regclass)) = 0 then
+        raise exception 'check failed: the traffic_reports view must mask other reporters';
+    end if;
+    foreach role_name in array array['anon', 'authenticated'] loop
+        if has_schema_privilege(role_name, 'kova_private', 'usage') then
+            raise exception 'check failed: % can reach schema kova_private', role_name;
+        end if;
+        if has_table_privilege(role_name, 'kova_private.traffic_reports', 'select,insert,update,delete')
+           or has_table_privilege(role_name, 'public.pending_apple_revocations', 'select,insert,update,delete') then
+            raise exception 'check failed: % can touch a kova_private table', role_name;
+        end if;
+    end loop;
+    if not exists (select 1 from pg_trigger where tgrelid = 'public.sync_snapshots'::regclass and tgname = 'sync_snapshots_newest_wins')
+       or not exists (select 1 from pg_attribute where attrelid = 'public.sync_snapshots'::regclass and attname = 'version' and not attisdropped) then
+        raise exception 'check failed: sync_snapshots is missing its version column or newest-wins trigger';
+    end if;
+end $verify$;
+
+commit;
