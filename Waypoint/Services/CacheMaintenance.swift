@@ -61,6 +61,33 @@ enum CacheMaintenance {
         return problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
     }
 
+    /// The caches that hold places someone looked at: place cards, nearby lists, transit and bike
+    /// routes, menu-photo verdicts and Kova's street places. Road data (cameras, lanes, speed
+    /// limits, signals, tree cover, floor plans) says nothing about a person and stays.
+    static let placeDataCaches: Set<String> = [
+        "details-v2", "details-by-id-v2", "nearby", "nearby-longlived",
+        "transit-routes", "bicycle-routes", "menu-photo-verdicts",
+        "street-places", "street-places-empty-until",
+    ]
+
+    /// At sign-out (and account deletion or a session that ended): the place data and photos
+    /// looked up while that account was open, so the next person on the phone doesn't inherit
+    /// them. Unopened caches' files go first, then the open ones empty themselves (the same
+    /// order as `clear()`), then the photos and the URL cache that photo responses pass through.
+    static func clearPlaceData() async {
+        let files = Set(placeDataCaches.map { DiskCache<Int>.fileName(for: $0) })
+        let opened = DiskCacheRegistry.registeredFileNames
+        await Task.detached(priority: .utility) {
+            guard let caches = cachesDirectory else { return }
+            for name in files where !opened.contains(name) {
+                _ = remove(caches.appendingPathComponent(name))
+            }
+        }.value
+        _ = await DiskCacheRegistry.clear(fileNames: files)
+        _ = await PhotoCache.shared.removeAll()
+        URLCache.shared.removeAllCachedResponses()
+    }
+
     /// Removes a file or folder; true if it's gone, including when it was never there.
     nonisolated static func remove(_ url: URL) -> Bool {
         do {

@@ -186,14 +186,14 @@ actor DiskCache<Value: Codable> {
 enum DiskCacheRegistry {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var flushers: [@Sendable () async -> Void] = []
-    nonisolated(unsafe) private static var clearers: [@Sendable () async -> Bool] = []
+    nonisolated(unsafe) private static var clearers: [(fileName: String, clear: @Sendable () async -> Bool)] = []
     nonisolated(unsafe) private static var fileNames: Set<String> = []
 
     static func register(fileName: String, flush: @escaping @Sendable () async -> Void,
                          clear: @escaping @Sendable () async -> Bool) {
         lock.withLock {
             flushers.append(flush)
-            clearers.append(clear)
+            clearers.append((fileName, clear))
             fileNames.insert(fileName)
         }
     }
@@ -204,9 +204,18 @@ enum DiskCacheRegistry {
 
     /// Empties every cache open this launch, in memory and on disk. False if any file stayed.
     static func clearAll() async -> Bool {
-        let all = lock.withLock { clearers }
+        await clear(where: { _ in true })
+    }
+
+    /// Empties the caches open this launch whose file is one of `fileNames`. False if any stayed.
+    static func clear(fileNames names: Set<String>) async -> Bool {
+        await clear(where: names.contains)
+    }
+
+    private static func clear(where included: (String) -> Bool) async -> Bool {
+        let chosen = lock.withLock { clearers.filter { included($0.fileName) }.map(\.clear) }
         var cleared = true
-        for clear in all {
+        for clear in chosen {
             if !(await clear()) { cleared = false }
         }
         return cleared

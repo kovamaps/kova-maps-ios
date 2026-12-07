@@ -118,6 +118,10 @@ enum UserDataVault {
     /// then they're not in Favorites, Recents, Spotlight, CarPlay or the widget, for a guest or
     /// for any account; an account's own places come back from the server.
     ///
+    /// The import is offered only to the guest (whoever has the phone signed out) and to the
+    /// account that was signed in when the upgrade ran (`legacyOwnerKey`), never to an account
+    /// that signed in later, and the quarantine is deleted after `legacyLifetime`.
+    ///
     /// The original keys are only read, never removed: they're shared through iCloud with this
     /// person's other devices, which may still run an older build. Runs once per device; safe to
     /// call often.
@@ -128,10 +132,17 @@ enum UserDataVault {
         let legacy = SyncSnapshot(favorites: decode(location.guest.data(forKey: favoritesKey)),
                                   recents: decode(location.guest.data(forKey: recentsKey)),
                                   updatedAt: Date())
+        let upgradeAccount = AccountStore.persistedAccount(in: flags)
         if !legacy.favorites.isEmpty || !legacy.recents.isEmpty, let data = try? JSONEncoder().encode(legacy) {
             flags.set(data, forKey: legacyQuarantineKey)
+            flags.set(Date(), forKey: legacyQuarantinedAtKey)
+            if let upgradeAccount {
+                flags.set(upgradeAccount.id.lowercased(), forKey: legacyOwnerKey)
+            } else {
+                flags.removeObject(forKey: legacyOwnerKey)
+            }
         }
-        if let account = AccountStore.persistedAccount(in: flags) {
+        if let account = upgradeAccount {
             // The account's copy starts empty. With no base, the first sync is a plain union:
             // nothing on the server is taken for a deletion made on this device.
             flags.removeObject(forKey: syncBaseKey(for: account.id))
@@ -142,17 +153,47 @@ enum UserDataVault {
     /// The upgrade's quarantine of the old shared list (see `migrateIfNeeded`), on this device.
     static let legacyQuarantineKey = "userData.legacyQuarantine.v1"
 
-    /// The quarantined list, if any is left.
-    static func legacySnapshot(flags: UserDefaults = .standard) -> SyncSnapshot? {
-        guard let data = flags.data(forKey: legacyQuarantineKey),
+    /// When the quarantine was made, and the account signed in then (absent: nobody was).
+    static let legacyQuarantinedAtKey = "userData.legacyQuarantine.at"
+    static let legacyOwnerKey = "userData.legacyQuarantine.owner"
+    /// How long the quarantine waits for a decision before it's deleted.
+    static let legacyLifetime: TimeInterval = 30 * 24 * 3600
+
+    /// The quarantined list, if any is left and `scope` may be offered it: the guest, or the
+    /// account signed in at the upgrade. Past `legacyLifetime` it's deleted instead.
+    static func legacySnapshot(for scope: UserDataScope, flags: UserDefaults = .standard, now: Date = Date()) -> SyncSnapshot? {
+        guard let data = flags.data(forKey: legacyQuarantineKey) else { return nil }
+        // A quarantine with no date (made by an earlier round of this build) starts its clock now.
+        guard let made = flags.object(forKey: legacyQuarantinedAtKey) as? Date else {
+            flags.set(now, forKey: legacyQuarantinedAtKey)
+            return legacySnapshot(for: scope, flags: flags, now: now)
+        }
+        guard now.timeIntervalSince(made) < legacyLifetime else {
+            discardLegacy(flags: flags)
+            return nil
+        }
+        guard mayImportLegacy(scope, flags: flags),
               let snapshot = try? JSONDecoder().decode(SyncSnapshot.self, from: data),
               !snapshot.favorites.isEmpty || !snapshot.recents.isEmpty else { return nil }
         return snapshot
     }
 
+    /// The guest, or the account that was signed in when the list was quarantined.
+    static func mayImportLegacy(_ scope: UserDataScope, flags: UserDefaults = .standard) -> Bool {
+        switch scope {
+        case .guest:
+            return true
+        case .account:
+            guard let owner = flags.string(forKey: legacyOwnerKey) else { return false }
+            return scope.key("legacy") == UserDataScope.account(owner).key("legacy")
+        }
+    }
+
     /// Drops the quarantined list from this device without importing it.
     static func discardLegacy(flags: UserDefaults = .standard) {
         flags.removeObject(forKey: legacyQuarantineKey)
+        flags.removeObject(forKey: legacyQuarantinedAtKey)
+        flags.removeObject(forKey: legacyOwnerKey)
     }
 
     private static func decode<Item: Decodable>(_ data: Data?) -> [Item] {

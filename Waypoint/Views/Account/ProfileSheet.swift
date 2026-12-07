@@ -125,7 +125,13 @@ struct ProfileSheet: View {
                     Button("Delete Account", role: .destructive) {
                         isDeletingAccount = true
                         Task {
-                            do { try await coordinator.deleteAccount() } catch { deleteError = error.localizedDescription }
+                            do {
+                                try await coordinator.deleteAccount()
+                            } catch ASAuthorizationError.canceled {
+                                // Backed out at Apple's confirmation: nothing was deleted.
+                            } catch {
+                                deleteError = error.localizedDescription
+                            }
                             isDeletingAccount = false
                         }
                     }

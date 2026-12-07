@@ -54,8 +54,12 @@ final class StubBackend: AccountBackend, @unchecked Sendable {
         return pulled
     }
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
-        pushStarted = true
-        if holdPush { await withCheckedContinuation { held = $0 } }
+        // "Started" only once the hold is in place, so a release right after can't miss it.
+        if holdPush {
+            await withCheckedContinuation { held = $0; pushStarted = true }
+        } else {
+            pushStarted = true
+        }
         if failPush { throw URLError(.notConnectedToInternet) }
         if let interfere { self.interfere = nil; interfere() }
         guard snapshot.revision == revision.map(String.init) else { throw SyncError.conflict }
@@ -67,10 +71,41 @@ final class StubBackend: AccountBackend, @unchecked Sendable {
     func releasePush() { held?.resume(); held = nil }
     func signInWithApple(idToken: String, nonce: String) async throws -> Account { Account(id: "x", provider: .apple) }
     func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account { Account(id: "x", provider: .google) }
-    func signOut() async throws {}
-    func deleteAccount(userID: String) async throws {
-        deleteStarted = true
-        if holdDelete { await withCheckedContinuation { heldDelete = $0 } }
+    /// What the server says of the stored session (`sessionState(for:)`).
+    var sessionState = AccountSessionState.current
+    /// The account the stored session belongs to; `signOut` and `endSessionNotOwned` remove it.
+    var sessionOwner: String?
+    /// Calls in order: "signOut", "endSessionNotOwned(<id or nil>)", "delete(<id>)".
+    var events: [String] = []
+    /// The Apple codes `deleteAccount` received.
+    var appleCodes: [String?] = []
+    /// Parks `signOut` (after the session is gone, like the SDK) until `releaseSignOut()`.
+    var holdSignOut = false
+    var signOutStarted = false
+    private var heldSignOut: CheckedContinuation<Void, Never>?
+    func signOut() async throws {
+        events.append("signOut")
+        sessionOwner = nil
+        if holdSignOut {
+            await withCheckedContinuation { heldSignOut = $0; signOutStarted = true }
+        } else {
+            signOutStarted = true
+        }
+    }
+    func releaseSignOut() { heldSignOut?.resume(); heldSignOut = nil }
+    func sessionState(for account: Account) async -> AccountSessionState { sessionState }
+    func endSessionNotOwned(by accountID: String?) async {
+        events.append("endSessionNotOwned(\(accountID ?? "nil"))")
+        if sessionOwner != accountID { sessionOwner = nil }
+    }
+    func deleteAccount(userID: String, appleAuthorizationCode: String?) async throws {
+        events.append("delete(\(userID))")
+        appleCodes.append(appleAuthorizationCode)
+        if holdDelete {
+            await withCheckedContinuation { heldDelete = $0; deleteStarted = true }
+        } else {
+            deleteStarted = true
+        }
         deleted.append(userID)
     }
     func releaseDelete() { heldDelete?.resume(); heldDelete = nil }
@@ -150,7 +185,8 @@ final class UserDataScopeTests: XCTestCase {
                         "the original keys stay: iCloud shares them with this person's devices that haven't migrated")
         XCTAssertNil(flags.data(forKey: UserDataVault.syncBaseKey(for: bob.id)),
                      "no base: the first sync is a union, Bob's places come back from the server")
-        let quarantined = try XCTUnwrap(UserDataVault.legacySnapshot(flags: flags))
+        XCTAssertEqual(flags.string(forKey: UserDataVault.legacyOwnerKey), bob.id, "offered only to who was signed in then")
+        let quarantined = try XCTUnwrap(UserDataVault.legacySnapshot(for: .account(bob.id), flags: flags))
         XCTAssertEqual(quarantined.favorites, alicesOld)
         XCTAssertEqual(quarantined.recents, alicesRecents)
         XCTAssertTrue(flags.bool(forKey: UserDataVault.migrationFlag))
@@ -173,21 +209,33 @@ final class UserDataScopeTests: XCTestCase {
         XCTAssertTrue(favorites.favorites.isEmpty)
         XCTAssertTrue(recents.recents.isEmpty)
 
-        // Alice signs in: only her own choice brings the list in.
-        let alice = Account(id: "aaaaaaaa-1111-4222-8333-444455556666", provider: .google)
-        accountStore.signIn(alice)
+        // Carol, who signs in later, is never offered it and can't import it.
+        let carol = Account(id: "cccccccc-1111-4222-8333-444455556666", provider: .google)
+        accountStore.signIn(carol)
+        XCTAssertNil(coordinator.legacyPlaces, "not offered to an account that signed in after the upgrade")
+        coordinator.importLegacyPlaces()
+        XCTAssertTrue(favorites.favorites.isEmpty)
+        XCTAssertNotNil(flags.data(forKey: UserDataVault.legacyQuarantineKey), "still waiting for its owner")
+        accountStore.signOut()
+
+        // Signed out, the person holding the phone may take it (the guest list stays theirs alone).
+        XCTAssertEqual(coordinator.legacyPlaces, .init(favorites: 2, recents: 1))
+
+        // Alice's list was on Bob's phone under Bob: Bob may take it, by his own choice.
+        accountStore.signIn(bob)
         XCTAssertTrue(favorites.favorites.isEmpty)
         coordinator.importLegacyPlaces()
         XCTAssertEqual(favorites.favorites.map(\.title), ["Alice's home", "Alice's gym"])
         XCTAssertEqual(recents.recents.map(\.title), ["Alice's cafe"])
-        XCTAssertNil(UserDataVault.legacySnapshot(flags: flags), "imported once, then gone")
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .account(bob.id), flags: flags), "imported once, then gone")
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .guest, flags: flags))
         XCTAssertNil(coordinator.legacyPlaces)
         accountStore.signOut()
 
         // Once only: places saved later are never quarantined.
         guest.set(encode([favorite("Later")]), forKey: UserDataVault.favoritesKey)
         UserDataVault.migrateIfNeeded(location: location, flags: flags)
-        XCTAssertNil(UserDataVault.legacySnapshot(flags: flags))
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .guest, flags: flags))
     }
 
     func testMigrationNeverOverwritesAnAccountCopy() throws {
@@ -211,7 +259,10 @@ final class UserDataScopeTests: XCTestCase {
         XCTAssertNil(guest.data(forKey: guestKey(UserDataVault.favoritesKey)), "not the guest list: the guest may not be its owner")
         XCTAssertNotNil(guest.data(forKey: UserDataVault.favoritesKey), "the original is left alone")
         XCTAssertTrue(accounts.storage.isEmpty)
-        XCTAssertEqual(UserDataVault.legacySnapshot(flags: flags)?.favorites, old)
+        XCTAssertEqual(UserDataVault.legacySnapshot(for: .guest, flags: flags)?.favorites, old)
+        XCTAssertNil(flags.string(forKey: UserDataVault.legacyOwnerKey))
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .account("someone-later"), flags: flags),
+                     "nobody was signed in at the upgrade: only the guest is offered it")
 
         // The guest says they're theirs: into the guest list. Or deletes them.
         let favorites = FavoritesStore(location: location, scope: .guest, followsAccount: false)
@@ -220,7 +271,7 @@ final class UserDataScopeTests: XCTestCase {
                                           backend: StubBackend(configured: false), baseDefaults: flags, location: location, clearWidget: {})
         XCTAssertTrue(favorites.favorites.isEmpty)
         coordinator.discardLegacyPlaces()
-        XCTAssertNil(UserDataVault.legacySnapshot(flags: flags))
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .guest, flags: flags))
         XCTAssertNil(coordinator.legacyPlaces)
         XCTAssertTrue(favorites.favorites.isEmpty, "discarded, never shown")
     }
@@ -547,7 +598,7 @@ final class WidgetOwnerTests: XCTestCase {
         let suite = "WidgetOwnerTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let trip = NavigationWidgetDataStore.TripSnapshot(destinationName: "Office", arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
+        let trip = NavigationWidgetDataStore.TripSnapshot(arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
 
         NavigationWidgetDataStore.publish(trip, defaults: defaults)
         XCTAssertNil(NavigationWidgetDataStore.currentSnapshot(defaults: defaults), "nobody set as owner yet: nothing published")
@@ -555,7 +606,7 @@ final class WidgetOwnerTests: XCTestCase {
         NavigationWidgetDataStore.setOwner(UserDataScope.guest.widgetOwner, newSession: true, defaults: defaults)
         NavigationWidgetDataStore.publish(trip, defaults: defaults)
         NavigationWidgetDataStore.setHomeSaved(true, defaults: defaults)
-        XCTAssertEqual(NavigationWidgetDataStore.currentSnapshot(defaults: defaults)?.destinationName, "Office")
+        XCTAssertEqual(NavigationWidgetDataStore.currentSnapshot(defaults: defaults)?.remainingMinutes, 10)
         XCTAssertTrue(NavigationWidgetDataStore.isHomeSaved(defaults: defaults))
 
         // Signed in: the guest's trip and Home stop showing at once, cleared or not.
@@ -696,5 +747,93 @@ final class FileProtectionTests: XCTestCase {
         if let level = FileProtection.protection(of: strong) {
             XCTAssertEqual(level, .complete, "a stronger class is left alone")
         }
+    }
+}
+
+// MARK: - Round 4: what's left on the phone
+
+final class WidgetTripPrivacyTests: XCTestCase {
+    /// The App Group holds only what the widget shows: the arrival time, not where to.
+    func testTheWidgetsTripHoldsNoDestination() throws {
+        let suite = "WidgetTripPrivacyTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // An older build's trip, with the name.
+        defaults.set(Data(#"{"destinationName":"Alice's home","arrivalDate":0,"remainingMinutes":5}"#.utf8),
+                     forKey: "com.danielguzman.waypoint.widget.activeTrip")
+        NavigationWidgetDataStore.setOwner(UserDataScope.guest.widgetOwner, newSession: true, defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "com.danielguzman.waypoint.widget.activeTrip"), "the old copy is deleted")
+
+        NavigationWidgetDataStore.publish(.init(arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10), defaults: defaults)
+        XCTAssertEqual(NavigationWidgetDataStore.currentSnapshot(defaults: defaults)?.remainingMinutes, 10)
+        for case let data as Data in defaults.dictionaryRepresentation().values {
+            XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("destinationName"))
+        }
+    }
+}
+
+final class PlaceDataClearingTests: XCTestCase {
+    /// Sign-out takes the place cards, nearby lists and routes looked up while signed in;
+    /// road data (cameras, limits) says nothing about the person and stays.
+    func testSignOutClearsPlaceCachesButNotRoadData() async throws {
+        let caches = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+        let place = caches.appendingPathComponent(DiskCache<Int>.fileName(for: "nearby-longlived"))
+        let road = caches.appendingPathComponent(DiskCache<Int>.fileName(for: "test-road-data-\(UUID().uuidString)"))
+        try Data("{}".utf8).write(to: place)
+        try Data("{}".utf8).write(to: road)
+        defer { try? FileManager.default.removeItem(at: road) }
+
+        await CacheMaintenance.clearPlaceData()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: place.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: road.path))
+        XCTAssertTrue(CacheMaintenance.placeDataCaches.isSuperset(of: ["details-v2", "details-by-id-v2", "nearby", "transit-routes", "bicycle-routes"]))
+        XCTAssertFalse(CacheMaintenance.placeDataCaches.contains("speed-cameras-v3"))
+    }
+}
+
+final class LegacyQuarantineTests: XCTestCase {
+    private var flags: UserDefaults!
+    private var suite: String!
+
+    override func setUp() {
+        super.setUp()
+        suite = "LegacyQuarantineTests-\(UUID().uuidString)"
+        flags = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() {
+        flags.removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private func quarantine(owner: String?, at date: Date?) {
+        flags.set(encode(SyncSnapshot(favorites: [favorite("Old")], recents: [], updatedAt: Date())), forKey: UserDataVault.legacyQuarantineKey)
+        if let date { flags.set(date, forKey: UserDataVault.legacyQuarantinedAtKey) }
+        if let owner { flags.set(owner, forKey: UserDataVault.legacyOwnerKey) }
+    }
+
+    func testItIsDeletedAfterItsLifetime() {
+        let now = Date()
+        quarantine(owner: nil, at: now.addingTimeInterval(-UserDataVault.legacyLifetime + 60))
+        XCTAssertNotNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now))
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now.addingTimeInterval(120)))
+        XCTAssertNil(flags.data(forKey: UserDataVault.legacyQuarantineKey), "expired: deleted, not just hidden")
+        XCTAssertNil(flags.object(forKey: UserDataVault.legacyQuarantinedAtKey))
+    }
+
+    func testAnUndatedQuarantineStartsItsClockNow() {
+        let now = Date()
+        quarantine(owner: nil, at: nil)
+        XCTAssertNotNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now))
+        XCTAssertEqual(flags.object(forKey: UserDataVault.legacyQuarantinedAtKey) as? Date, now)
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .guest, flags: flags, now: now.addingTimeInterval(UserDataVault.legacyLifetime + 1)))
+    }
+
+    func testOnlyTheGuestOrTheUpgradeAccountIsOfferedIt() {
+        quarantine(owner: "6f1c0a2e-1111-4222-8333-444455556666", at: Date())
+        XCTAssertNotNil(UserDataVault.legacySnapshot(for: .guest, flags: flags))
+        XCTAssertNotNil(UserDataVault.legacySnapshot(for: .account("6F1C0A2E-1111-4222-8333-444455556666"), flags: flags))
+        XCTAssertNil(UserDataVault.legacySnapshot(for: .account("aaaaaaaa-1111-4222-8333-444455556666"), flags: flags))
     }
 }

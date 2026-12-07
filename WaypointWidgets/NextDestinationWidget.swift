@@ -14,7 +14,7 @@ struct NextDestinationProvider: TimelineProvider {
     func placeholder(in context: Context) -> NextDestinationEntry {
         NextDestinationEntry(
             date: .now,
-            snapshot: .init(destinationName: "", arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
+            snapshot: .init(arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
         )
     }
 

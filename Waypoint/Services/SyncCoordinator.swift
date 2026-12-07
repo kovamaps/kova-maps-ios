@@ -46,6 +46,9 @@ final class SyncCoordinator {
     private let removeFromGuest: (SyncSnapshot) -> Void
     private let clearAccountData: (String) -> Void
     private let clearWidget: () -> Void
+    /// A fresh Sign in with Apple authorization code, for the deletion to revoke Kova's Apple
+    /// tokens with (`AppleSignIn.freshAuthorizationCode`; a stub in tests).
+    private let appleAuthorizationCode: () async throws -> String
 
     init(
         favoritesStore: FavoritesStore,
@@ -58,7 +61,11 @@ final class SyncCoordinator {
             NavigationWidgetDataStore.clearAll()
             // The resumable copy of a trip is the outgoing account's destination too.
             ActiveTripStore.shared.clear()
-        }
+            // Place cards, nearby lists, routes and photos looked up while signed in say where
+            // that person has been: they go with the account.
+            Task.detached(priority: .utility) { await CacheMaintenance.clearPlaceData() }
+        },
+        appleAuthorizationCode: @escaping () async throws -> String = { try await AppleSignIn.freshAuthorizationCode() }
     ) {
         self.favoritesStore = favoritesStore
         self.recentsStore = recentsStore
@@ -69,6 +76,7 @@ final class SyncCoordinator {
         self.removeFromGuest = { UserDataVault.removeFromGuest($0, location: location) }
         self.clearAccountData = { UserDataVault.clearAccount($0, location: location, flags: baseDefaults) }
         self.clearWidget = clearWidget
+        self.appleAuthorizationCode = appleAuthorizationCode
 
         favoritesStore.onChange = { [weak self] in self?.schedulePush() }
         recentsStore.onChange = { [weak self] in self?.schedulePush() }
@@ -85,10 +93,53 @@ final class SyncCoordinator {
         }
 
         refreshLegacyPlaces()
-        if accountStore.isSignedIn {
-            Task { await sync() }
+        if backend.isConfigured {
+            // At launch: a session the SDK kept in the keychain for anyone but the account the
+            // app has open (a reinstall, a sign-out that never reached the SDK) is dropped before
+            // anything goes out with it. Sign-in, sign-out and deletion wait for this first, so
+            // it can never remove the session a new sign-in just made. Then the open account syncs.
+            let backend = backend, openAccount = accountStore.account?.id
+            let reconcile = Task { await backend.endSessionNotOwned(by: openAccount) }
+            launchReconcile = reconcile
+            Task { [weak self] in
+                await reconcile.value
+                guard let self, self.accountStore.isSignedIn else { return }
+                await self.sync()
+            }
         }
     }
+
+    /// The launch check above, until it has finished.
+    private var launchReconcile: Task<Void, Never>?
+
+    /// Waits for the launch check (immediate once it has run).
+    private func launchReconciled() async {
+        await launchReconcile?.value
+    }
+
+    /// The account's session ended outside the app (revoked, the account deleted on another
+    /// device, a refresh the server refused): the app signs out here too, rather than failing
+    /// every sync while still showing the account. Nobody chose to lose anything, so places that
+    /// never reached the server are held on this device (in the account's own copy, which no
+    /// one else's list reads) and sync when the account signs in again; with nothing unsynced
+    /// the copy goes, as at any sign-out.
+    private func sessionEnded(for account: Account) async {
+        guard !isChangingAccount, accountStore.account?.id == account.id else { return }
+        isChangingAccount = true
+        defer { isChangingAccount = false }
+        pushTask?.cancel()
+        // Whatever the SDK still holds goes first, so nothing runs as anyone once the change
+        // is announced.
+        await backend.endSessionNotOwned(by: nil)
+        guard accountStore.account?.id == account.id else { return }
+        let holding = hasUnsyncedChanges(for: account)
+        clearDeviceCopy(of: account, keepingPlaces: holding)
+        GoogleAccountSignIn.signOut()
+        status = .error(holding ? Self.sessionEndedHoldingMessage : Self.sessionEndedMessage)
+    }
+
+    static let sessionEndedMessage = "You were signed out because your session ended. Sign in again to sync your places."
+    static let sessionEndedHoldingMessage = "You were signed out because your session ended. Places you saved that hadn't synced are kept on this iPhone and sync when you sign in again."
 
     // MARK: - Account changes, one at a time
 
@@ -151,6 +202,7 @@ final class SyncCoordinator {
     /// nobody is signed in. A provider identity nobody verified is not an account. Only a build
     /// with no backend at all keeps a local-only identity, which has nothing to reach.
     private func finishSignIn(localAccount: Account, remote: () async throws -> Account) async {
+        await launchReconciled()
         guard beginAccountChange() else {
             status = .error(SyncError.busy.localizedDescription)
             return
@@ -261,21 +313,30 @@ final class SyncCoordinator {
     // MARK: - Places from an earlier version
 
     /// The list older builds kept for whoever used the phone, quarantined at the upgrade
-    /// (`UserDataVault.migrateIfNeeded`): its size, or nil when there is none. Profile offers it;
-    /// nothing is imported unless the person chooses to.
-    private(set) var legacyPlaces: GuestImport?
-
-    func refreshLegacyPlaces() {
-        legacyPlaces = UserDataVault.legacySnapshot(flags: baseDefaults).map {
+    /// (`UserDataVault.migrateIfNeeded`): its size, or nil when there is none or it isn't
+    /// offered to whoever has the phone open now (only the guest, or the account signed in at
+    /// the upgrade). Profile offers it; nothing is imported unless the person chooses to.
+    var legacyPlaces: GuestImport? {
+        _ = legacyRevision
+        return UserDataVault.legacySnapshot(for: UserDataScope.scope(for: accountStore.account), flags: baseDefaults).map {
             GuestImport(favorites: $0.favorites.count, recents: $0.recents.count)
         }
     }
 
-    /// Adds the quarantined list to whoever has the phone open (the account, or the guest
-    /// places), because they said these are theirs, and drops the quarantine. Recents past the
-    /// newest ten don't fit and are dropped with it.
+    /// Bumped when the quarantine changes, so Profile reads `legacyPlaces` again.
+    private var legacyRevision = 0
+
+    func refreshLegacyPlaces() {
+        legacyRevision &+= 1
+    }
+
+    /// Adds the quarantined list to whoever has the phone open (the guest places, or the account
+    /// signed in at the upgrade), because they said these are theirs, and drops the quarantine.
+    /// Recents past the newest ten don't fit and are dropped with it.
     func importLegacyPlaces() {
-        guard !isChangingAccount, let legacy = UserDataVault.legacySnapshot(flags: baseDefaults) else { return }
+        let scope = UserDataScope.scope(for: accountStore.account)
+        guard !isChangingAccount, favoritesStore.scope == scope, recentsStore.scope == scope,
+              let legacy = UserDataVault.legacySnapshot(for: scope, flags: baseDefaults) else { return }
         favoritesStore.importFavorites(legacy.favorites)
         recentsStore.importRecents(legacy.recents)
         UserDataVault.discardLegacy(flags: baseDefaults)
@@ -308,6 +369,7 @@ final class SyncCoordinator {
     /// debounce reaches the server. If that can't happen and the device holds places the server
     /// never got, nothing is cleared unless `discardingUnsynced`.
     func signOut(discardingUnsynced: Bool = false) async -> SignOutOutcome {
+        await launchReconciled()
         guard beginAccountChange() else { return .busy }
         defer { isChangingAccount = false }
         pushTask?.cancel()
@@ -323,10 +385,20 @@ final class SyncCoordinator {
             // to remove from this phone.
             if !discardingUnsynced, hasUnsyncedChanges(for: account) { return .wouldDiscardUnsynced }
         }
-        clearDeviceCopy(of: accountStore.account)
-        status = .idle
+        // The session goes before the change is announced: the SDK drops it on this device
+        // before its network call, so a Tower fetch or proxy call the announcement sets off goes
+        // signed out, never as the outgoing account.
         GoogleAccountSignIn.signOut()
+        let leaving = accountStore.account
+        let agreed = leaving.map { !hasUnsyncedChanges(for: $0) } ?? true
         try? await backend.signOut()
+        // Checked again under the account-change lock, after the last await: an edit made
+        // while the session was being removed never reached the server and can't now, so the
+        // account's copy is held on this device for its next sign-in instead of deleted.
+        // (Unless the person chose to discard unsynced places, and nothing was unsynced then.)
+        let raced = leaving.map { hasUnsyncedChanges(for: $0) } ?? false
+        clearDeviceCopy(of: leaving, keepingPlaces: raced && (agreed || !discardingUnsynced))
+        status = .idle
         return .signedOut
     }
 
@@ -348,14 +420,18 @@ final class SyncCoordinator {
     /// happened meanwhile, but the sign-out and the switch to the guest list only happen while
     /// it is still the account open. No other sign-in or sign-out can start until it's done.
     func deleteAccount() async throws {
+        await launchReconciled()
         guard let account = accountStore.account else { return }
         guard beginAccountChange() else { throw SyncError.busy }
         defer { isChangingAccount = false }
         pushTask?.cancel()
         if backend.isConfigured {
-            status = .syncing
             do {
-                try await backend.deleteAccount(userID: account.id)
+                // Apple accounts confirm with Apple once more, so the server can revoke Kova's
+                // Apple tokens too. Backing out of that prompt cancels the deletion.
+                let appleCode = account.provider == .apple ? try await appleAuthorizationCode() : nil
+                status = .syncing
+                try await backend.deleteAccount(userID: account.id, appleAuthorizationCode: appleCode)
             } catch {
                 if accountStore.account?.id == account.id { status = .error(error.localizedDescription) }
                 throw error
@@ -371,7 +447,10 @@ final class SyncCoordinator {
         status = .idle
     }
 
-    func clearDeviceCopy(of account: Account?) {
+    /// `keepingPlaces`: the account's favorites, recents and sync base stay on this device
+    /// (under its own keys, read only by that account) for places that never reached the server;
+    /// its next sign-in merges them up. Everything else still goes.
+    func clearDeviceCopy(of account: Account?, keepingPlaces: Bool = false) {
         pushTask?.cancel()
         // Any sync pass still awaiting the server finds the generation moved on and writes
         // nothing back: no stale base, no places applied to a list that's been cleared.
@@ -382,7 +461,7 @@ final class SyncCoordinator {
         // The widget first: switching to the guest list below republishes the guest's own Home.
         clearWidget()
         accountStore.signOut()
-        if let account { clearAccountData(account.id) }
+        if let account, !keepingPlaces { clearAccountData(account.id) }
     }
 
     /// Bumped whenever the device copy is cleared; a sync pass only writes while it's unchanged.
@@ -422,6 +501,11 @@ final class SyncCoordinator {
         }
         isSyncing = true
         defer { isSyncing = false }
+        if await backend.sessionState(for: account) == .ended {
+            // Ended outside the app. During a sign-in, sign-out or deletion, that flow decides.
+            if accountStore.account?.id == account.id { await sessionEnded(for: account) }
+            return false
+        }
         let startedIn = generation
         /// Still the same account, and nothing cleared since this pass began.
         func stillCurrent() -> Bool { generation == startedIn && accountStore.account?.id == account.id }

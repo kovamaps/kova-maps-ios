@@ -41,9 +41,16 @@ def jwt_role(token):
     except Exception:
         return None
 
+def unescape(value):
+    # ci_post_clone.sh (and the README's instructions) break `//` with an empty expansion,
+    # `/$()/`, so xcconfig doesn't read the rest as a comment. Xcode expands `$()` to nothing, so
+    # the value checked is the one the app gets. A real reference (`$(OTHER)`) is left in, and
+    # then counts as a value: it can't be shown to be public.
+    return value.replace('$()', '').strip()
+
 def check_anon_key(value, where):
-    value = value.strip()
-    if not value or value.startswith('YOUR_') or '$(' in value:
+    value = unescape(value)
+    if not value or value.startswith('YOUR_'):
         return
     if value.startswith('sb_publishable_'):
         return
@@ -60,10 +67,10 @@ def check_settings(settings, where):
     for name, value in settings.items():
         if not isinstance(value, str):
             continue
-        value = value.strip()
+        value = unescape(value)
         if name == 'SUPABASE_ANON_KEY':
             check_anon_key(value, where)
-        elif SERVER_KEY_NAME.search(name) and value and not value.startswith('YOUR_') and '$(' not in value:
+        elif SERVER_KEY_NAME.search(name) and value and not value.startswith('YOUR_'):
             problems.append(f'{where}: {name} has a value; server keys belong on the server')
         elif name == 'MAPBOX_ACCESS_TOKEN' and value.startswith('sk.'):
             problems.append(f'{where}: MAPBOX_ACCESS_TOKEN is a secret sk. token')
@@ -89,7 +96,10 @@ if mode == '--config':
             if m:
                 settings[m.group(1)] = m.group(2)
     check_settings(settings, os.path.basename(target))
-    scan_bytes(open(target, 'rb').read(), os.path.basename(target))
+    raw = open(target, 'rb').read()
+    scan_bytes(raw, os.path.basename(target))
+    # A key split by an empty expansion (`AIza$()…`) is whole again once Xcode expands it.
+    scan_bytes(raw.replace(b'$()', b''), os.path.basename(target))
 else:
     files = 0
     for root, dirs, names in os.walk(target):

@@ -10,10 +10,13 @@ import WidgetKit
 enum NavigationWidgetDataStore {
     static let appGroupID = "group.com.danielguzman.waypoint.mapbox"
     static let widgetKind = "NextDestinationWidget"
-    private static let storageKey = "com.danielguzman.waypoint.widget.activeTrip"
+    /// v2: no destination name. The App Group is readable by the widget extension and outlives
+    /// a sign-out until the app clears it, so it holds only what the widget shows (the arrival
+    /// time). v1 (with the name) is deleted at launch (`setOwner`).
+    private static let storageKey = "com.danielguzman.waypoint.widget.activeTrip.v2"
+    private static let legacyStorageKey = "com.danielguzman.waypoint.widget.activeTrip"
 
     struct TripSnapshot: Codable {
-        let destinationName: String
         let arrivalDate: Date
         let remainingMinutes: Int
         /// Whose trip it is (`owner` when it was published). Shown only while that is still who
@@ -36,6 +39,7 @@ enum NavigationWidgetDataStore {
     static func setOwner(_ owner: String, newSession: Bool,
                          defaults: UserDefaults? = UserDefaults(suiteName: appGroupID)) {
         guard let defaults else { return }
+        defaults.removeObject(forKey: legacyStorageKey)
         let current = defaults.string(forKey: ownerKey)
         if !newSession, let current, Self.who(current) == owner { return }
         defaults.set("\(owner)|\(UUID().uuidString.lowercased())", forKey: ownerKey)
@@ -63,6 +67,7 @@ enum NavigationWidgetDataStore {
 
     static func clear() {
         UserDefaults(suiteName: appGroupID)?.removeObject(forKey: storageKey)
+        UserDefaults(suiteName: appGroupID)?.removeObject(forKey: legacyStorageKey)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
@@ -90,6 +95,7 @@ enum NavigationWidgetDataStore {
     static func clearAll() {
         guard let defaults = UserDefaults(suiteName: appGroupID) else { return }
         defaults.removeObject(forKey: storageKey)
+        defaults.removeObject(forKey: legacyStorageKey)
         defaults.removeObject(forKey: homeKey)
         defaults.removeObject(forKey: homeOwnerKey)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)

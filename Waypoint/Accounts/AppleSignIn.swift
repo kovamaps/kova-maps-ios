@@ -34,4 +34,43 @@ enum AppleSignIn {
         let state = try? await provider.credentialState(forUserID: account.id)
         return state == .authorized
     }
+
+    /// Asks Apple to confirm the person once more and hands back a fresh authorization code,
+    /// which the `delete-account` server function exchanges to revoke Kova's access with Apple
+    /// (Apple asks apps that offer account deletion to revoke their tokens). Codes are single-use
+    /// and last five minutes, so it's fetched right at the moment of deletion. Throws if the
+    /// person cancels, which cancels the deletion with it.
+    @MainActor
+    static func freshAuthorizationCode() async throws -> String {
+        let request = ASAuthorizationAppleIDProvider().createRequest()
+        let controller = ASAuthorizationController(authorizationRequests: [request])
+        let delegate = CodeDelegate()
+        controller.delegate = delegate
+        let authorization: ASAuthorization = try await withCheckedThrowingContinuation { continuation in
+            delegate.continuation = continuation
+            controller.performRequests()
+        }
+        // Keeps the delegate alive until Apple answers; the controller only holds it weakly.
+        withExtendedLifetime(delegate) {}
+        guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+              let data = credential.authorizationCode,
+              let code = String(data: data, encoding: .utf8) else {
+            throw ASAuthorizationError(.failed)
+        }
+        return code
+    }
+
+    private final class CodeDelegate: NSObject, ASAuthorizationControllerDelegate {
+        var continuation: CheckedContinuation<ASAuthorization, Error>?
+
+        func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+            continuation?.resume(returning: authorization)
+            continuation = nil
+        }
+
+        func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+            continuation?.resume(throwing: error)
+            continuation = nil
+        }
+    }
 }

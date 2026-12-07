@@ -46,11 +46,19 @@ create table if not exists public.traffic_reports (
     created_at timestamptz not null default now()
 );
 
--- A table created before those checks were added keeps its old shape, because "if not exists"
--- skips it. Add them here; run once, the guard makes it safe to run again. Any existing row that
--- breaks one needs deleting first.
+-- Everything from here to the sweep note applies only while public.traffic_reports is still this
+-- table. Once it's masked behind a view (Tower's 0027, or "Traffic reports, masked" at the end of
+-- this file) the table lives in kova_private with its checks, index and access rules, and these
+-- statements would fail on the view, so they're skipped.
+--
+-- A table created before the checks were added keeps its old shape, because "if not exists" skips
+-- it. They're added here; the guards make it safe to run again. Any existing row that breaks one
+-- needs deleting first.
 do $$
 begin
+    if (select relkind from pg_class where oid = to_regclass('public.traffic_reports')) is distinct from 'r' then
+        return;
+    end if;
     if not exists (select 1 from pg_constraint where conname = 'traffic_reports_kind_check') then
         alter table public.traffic_reports add constraint traffic_reports_kind_check
             check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));
@@ -63,38 +71,31 @@ begin
         alter table public.traffic_reports add constraint traffic_reports_longitude_check
             check (longitude between -180 and 180);
     end if;
+
+    -- The app asks for a bounding box of recent reports, so that's what gets indexed.
+    create index if not exists traffic_reports_area_idx
+        on public.traffic_reports (created_at desc, latitude, longitude);
+
+    alter table public.traffic_reports enable row level security;
+
+    -- Signed-in users see the reports (the masking at the end of this file hides who filed them),
+    -- file them only as themselves, and delete only their own.
+    drop policy if exists "Signed-in users read all reports" on public.traffic_reports;
+    create policy "Signed-in users read all reports"
+        on public.traffic_reports for select to authenticated using (true);
+    drop policy if exists "Users file their own reports" on public.traffic_reports;
+    create policy "Users file their own reports"
+        on public.traffic_reports for insert to authenticated with check (auth.uid() = user_id);
+    drop policy if exists "Users delete their own reports" on public.traffic_reports;
+    create policy "Users delete their own reports"
+        on public.traffic_reports for delete to authenticated using (auth.uid() = user_id);
 end $$;
-
--- The app asks for a bounding box of recent reports, so that's what gets indexed.
-create index if not exists traffic_reports_area_idx
-    on public.traffic_reports (created_at desc, latitude, longitude);
-
-alter table public.traffic_reports enable row level security;
-
--- Anyone signed in can see everyone's reports — that's the entire point of the layer.
-create policy "Signed-in users read all reports"
-    on public.traffic_reports
-    for select
-    to authenticated
-    using (true);
-
--- But you can only file one as yourself, and only delete your own.
-create policy "Users file their own reports"
-    on public.traffic_reports
-    for insert
-    to authenticated
-    with check (auth.uid() = user_id);
-
-create policy "Users delete their own reports"
-    on public.traffic_reports
-    for delete
-    to authenticated
-    using (auth.uid() = user_id);
 
 -- Reports go stale fast and the app already ignores anything older than two hours. Sweeping them
 -- server-side keeps the table from growing forever; run it on a schedule (Database -> Cron) or by
 -- hand.
 --   delete from public.traffic_reports where created_at < now() - interval '1 day';
+-- (Once the reports are masked, sweep the table itself: kova_private.traffic_reports.)
 
 -- ---------------------------------------------------------------------------
 -- Feedback: the Profile sheet's "Send Feedback" form (and shake-to-report).
@@ -451,9 +452,14 @@ on conflict (short_name) do update set
     radius_m = excluded.radius_m, kind = excluded.kind, sources = excluded.sources, updated_at = now();
 
 -- Speed traps joined the report kinds (Nov 2026). Existing databases carry the old check; swap it.
-alter table public.traffic_reports drop constraint if exists traffic_reports_kind_check;
-alter table public.traffic_reports add constraint traffic_reports_kind_check
-    check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));
+-- Only while public.traffic_reports is still the table (see "Traffic reports, masked" below).
+do $$ begin
+    if (select relkind from pg_class where oid = to_regclass('public.traffic_reports')) = 'r' then
+        alter table public.traffic_reports drop constraint if exists traffic_reports_kind_check;
+        alter table public.traffic_reports add constraint traffic_reports_kind_check
+            check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));
+    end if;
+end $$;
 
 -- Public WZDx coverage grows through rows without shipping a new app binary.
 create table if not exists public.incident_feeds (
@@ -623,3 +629,147 @@ alter table public.tree_cover_tiles enable row level security;
 drop policy if exists "Anyone reads tree cover" on public.tree_cover_tiles;
 create policy "Anyone reads tree cover" on public.tree_cover_tiles for select using (true);
 grant select on public.tree_cover_tiles to anon, authenticated;
+
+-- ---------------------------------------------------------------------------------------------
+-- Traffic reports, masked. Nobody reads another driver's id.
+--
+-- In production this is Tower's migration 0027_security_hardening (kova-admin repo, section 2):
+-- the table moves to kova_private.traffic_reports, browser roles lose every privilege on it, and
+-- public.traffic_reports becomes an owner-run, security-barrier view: signed out, no rows; signed
+-- in, your own reports and other people's under two hours old with `user_id` replaced by the
+-- all-zero UUID (admins see real ids); writes go through INSTEAD OF triggers that take the
+-- reporter and the time from the server. The iOS, Android and web apps all read it that way.
+--
+-- This block records that contract here and gives a project without Tower the same masking. It
+-- does nothing where 0027 already ran (kova_private.traffic_reports exists), so it never
+-- replaces Tower's fuller version (admin access, rate limits, flags and blocked reporters).
+-- The app copes with all three shapes: masked ids, real ids (a project still on the plain
+-- table: it only ever compares the id to the caller's own), and no `user_id` column at all.
+-- ---------------------------------------------------------------------------------------------
+do $mask$ begin
+    if to_regclass('kova_private.traffic_reports') is not null then
+        return;  -- Tower's 0027 owns it
+    end if;
+    create schema if not exists kova_private;
+    alter table public.traffic_reports set schema kova_private;
+    revoke all on kova_private.traffic_reports from public, anon, authenticated;
+    grant all on kova_private.traffic_reports to service_role;
+    revoke all on schema kova_private from public, anon, authenticated;
+    grant usage on schema kova_private to service_role;
+
+    execute $view$
+        create view public.traffic_reports with (security_barrier = true) as
+        select r.id,
+               case when r.user_id = (select auth.uid()) then r.user_id
+                    else '00000000-0000-0000-0000-000000000000'::uuid end as user_id,
+               r.kind, r.latitude, r.longitude, r.created_at
+        from kova_private.traffic_reports r
+        where (select auth.uid()) is not null
+          and (r.user_id = (select auth.uid())
+               or (r.created_at > now() - interval '2 hours' and r.created_at <= now() + interval '5 minutes'))
+    $view$;
+
+    execute $fn$
+        create or replace function public.traffic_reports_insert()
+        returns trigger language plpgsql security definer set search_path = ''
+        as $body$
+        declare uid uuid := auth.uid();
+        begin
+            if uid is null then raise exception 'Sign in to report' using errcode = '42501'; end if;
+            if new.user_id is not null and new.user_id <> uid then
+                raise exception 'Reports are filed as yourself' using errcode = '42501';
+            end if;
+            insert into kova_private.traffic_reports (id, user_id, kind, latitude, longitude, created_at)
+            values (gen_random_uuid(), uid, new.kind, new.latitude, new.longitude, now())
+            returning id, user_id, kind, latitude, longitude, created_at
+                 into new.id, new.user_id, new.kind, new.latitude, new.longitude, new.created_at;
+            return new;
+        end $body$
+    $fn$;
+    execute $fn$
+        create or replace function public.traffic_reports_delete()
+        returns trigger language plpgsql security definer set search_path = ''
+        as $body$
+        begin
+            delete from kova_private.traffic_reports r where r.id = old.id and r.user_id = auth.uid();
+            if not found then return null; end if;
+            return old;
+        end $body$
+    $fn$;
+    create trigger traffic_reports_insert instead of insert on public.traffic_reports
+        for each row execute function public.traffic_reports_insert();
+    create trigger traffic_reports_delete instead of delete on public.traffic_reports
+        for each row execute function public.traffic_reports_delete();
+
+    revoke all on public.traffic_reports from public, anon, authenticated;
+    grant select, insert, delete on public.traffic_reports to authenticated;
+    grant select on public.traffic_reports to anon;  -- signed out: an empty list
+    grant all on public.traffic_reports to service_role;
+end $mask$;
+
+-- ---------------------------------------------------------------------------------------------
+-- Synced places: a revision counter. The database moves it on with every write (a client can't
+-- set it), so a write conditional on the counter it pulled (`SupabaseBackend.push`) replaces
+-- exactly that version: two writes can never share it, the way two timestamps can. Apps that
+-- don't know the column (the web, Android, older iOS builds) still bump it with their writes, so
+-- a conditional write after theirs fails and merges as it should.
+-- ---------------------------------------------------------------------------------------------
+alter table public.sync_snapshots add column if not exists revision bigint not null default 1;
+
+create or replace function public.sync_snapshots_bump_revision()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if tg_op = 'INSERT' then
+        new.revision := 1;
+    else
+        new.revision := old.revision + 1;
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists sync_snapshots_bump_revision on public.sync_snapshots;
+create trigger sync_snapshots_bump_revision
+    before insert or update on public.sync_snapshots
+    for each row execute function public.sync_snapshots_bump_revision();
+
+-- ---------------------------------------------------------------------------------------------
+-- Synced places: the newest write wins in the database too (kova-web migration
+-- 20261205140000_sync_snapshots_newest_wins, the same function):
+-- - a write older than the stored row is refused with 40001 (stale snapshot): the app treats it
+--   as a conflict, pulls the newer copy, merges and writes again;
+-- - a time more than 5 minutes ahead of the database clock is refused with 23514: the app tries
+--   once more just after the row it pulled, then asks the person to fix the phone's clock;
+-- - equal times are allowed (a retry of the same write).
+-- The apps also write conditionally on the `updated_at` they pulled, and count a write only when
+-- the row comes back holding exactly their time (`SupabaseBackend.push`).
+-- ---------------------------------------------------------------------------------------------
+create or replace function public.sync_snapshots_newest_wins()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if new.updated_at is null then
+        raise exception 'sync_snapshots.updated_at is required' using errcode = '23502';
+    end if;
+    if new.updated_at > now() + interval '5 minutes' then
+        raise exception 'sync_snapshots.updated_at is in the future (check the device clock)' using errcode = '23514';
+    end if;
+    if tg_op = 'UPDATE' and old.updated_at is not null and new.updated_at < old.updated_at then
+        raise exception 'stale snapshot: the stored copy is newer' using errcode = '40001';
+    end if;
+    return new;
+end;
+$$;
+
+drop trigger if exists sync_snapshots_newest_wins on public.sync_snapshots;
+-- Rows already stamped in the future (a fast clock, before this check) come back to now, or no
+-- correct device could write until then. Done with the trigger off: it would refuse the move.
+update public.sync_snapshots set updated_at = now() where updated_at > now() + interval '5 minutes';
+create trigger sync_snapshots_newest_wins
+    before insert or update on public.sync_snapshots
+    for each row execute function public.sync_snapshots_newest_wins();

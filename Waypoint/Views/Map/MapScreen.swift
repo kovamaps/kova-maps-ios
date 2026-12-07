@@ -628,7 +628,7 @@ struct MapScreen: View {
                             arrivalDate: arrival
                         )
                         NavigationWidgetDataStore.publish(
-                            .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
+                            .init(arrivalDate: arrival, remainingMinutes: minutes)
                         )
                     }
                     followTrip(location)
@@ -2118,7 +2118,7 @@ struct MapScreen: View {
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
                         arrivalDate: arrival
                     )
-                    NavigationWidgetDataStore.publish(.init(destinationName: name, arrivalDate: arrival, remainingMinutes: minutes))
+                    NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
                     lastLiveActivityUpdate = Date()
                     directionsViewModel.stop()
                     // Contextual, not upfront: this is the moment background tracking actually
@@ -2358,7 +2358,7 @@ struct MapScreen: View {
             arrivalDate: arrival
         )
         NavigationWidgetDataStore.publish(
-            .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
+            .init(arrivalDate: arrival, remainingMinutes: minutes)
         )
         lastLiveActivityUpdate = Date()
     }

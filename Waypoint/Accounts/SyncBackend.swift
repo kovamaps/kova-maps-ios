@@ -25,10 +25,27 @@ protocol AccountBackend: SyncBackend {
     var isConfigured: Bool { get }
     func signInWithApple(idToken: String, nonce: String) async throws -> Account
     func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account
+    /// Ends the session, on this device first (before any network call), then on the server.
     func signOut() async throws
     /// Deletes the account `userID`, and only that one: refused (`SyncError.accountChanged`)
-    /// when the session the backend holds belongs to anyone else.
-    func deleteAccount(userID: String) async throws
+    /// when the session the backend holds belongs to anyone else. `appleAuthorizationCode`, a
+    /// fresh one for Sign in with Apple accounts, lets the server revoke Kova's Apple tokens.
+    func deleteAccount(userID: String, appleAuthorizationCode: String?) async throws
+    /// Whether `account` still has a session (see `AccountSessionState`).
+    func sessionState(for account: Account) async -> AccountSessionState
+    /// Drops, on this device only, a stored session that isn't `accountID`'s (nil: any).
+    func endSessionNotOwned(by accountID: String?) async
+}
+
+/// What the backend knows of an account's session.
+enum AccountSessionState: Equatable, Sendable {
+    /// The account's own session is there (refreshed if it had to be).
+    case current
+    /// Gone: revoked, the account deleted elsewhere, a refresh refused, or replaced by another
+    /// account's. Signing in again is the only way back.
+    case ended
+    /// Couldn't tell (offline while refreshing): try again later.
+    case unknown
 }
 
 /// The user data worth carrying between devices. Deliberately just the two local stores — nothing
@@ -126,11 +143,16 @@ enum SyncError: LocalizedError {
     case noIdentityToken
     /// The server's copy changed since it was pulled (another device pushed): pull again.
     case conflict
+    /// Nobody is signed in, for a request only the signed-in account may make.
+    case notSignedIn
     /// The session isn't the account the request was made for (signed out, or into another
     /// account, while it was waiting).
     case accountChanged
     /// Another sign-in, sign-out or deletion is still finishing.
     case busy
+    /// The server refused the write's time as too far ahead of its own clock (23514 from the
+    /// `sync_snapshots_newest_wins` trigger) even after one retry at the earliest valid time.
+    case clockAhead
 
     var errorDescription: String? {
         switch self {
@@ -140,10 +162,14 @@ enum SyncError: LocalizedError {
             "Sign-in didn't return a usable identity token."
         case .conflict:
             "Your places changed on another device at the same time. Try again."
+        case .notSignedIn:
+            "Sign in to do that."
         case .accountChanged:
             "The account changed while this was in progress. Nothing was done."
         case .busy:
             "Kova Maps is still finishing the last sign-in or sign-out. Try again in a moment."
+        case .clockAhead:
+            "Your places couldn't sync because this iPhone's clock is ahead. Turn on Set Automatically in Settings → General → Date & Time."
         }
     }
 }
