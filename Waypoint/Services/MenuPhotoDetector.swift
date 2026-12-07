@@ -22,6 +22,7 @@ actor MenuPhotoDetector {
     /// Photo names (Google's photo resource names) that read as menus, in the place's order.
     func menuPhotoNames(placeID: String, photos: [(name: String, url: URL)]) async -> [String] {
         var menus: [String] = []
+        let started = AccountSession.generation
         for photo in photos {
             if Task.isCancelled { return menus }
             if let known = await cache.value(forKey: photo.name) {
@@ -31,7 +32,7 @@ actor MenuPhotoDetector {
             // Cache only: a photo not yet on the device is skipped, not bought.
             guard let image = await GooglePhotoLoader.cached(photo.url), let cgImage = image.cgImage else { continue }
             let isMenu = await Self.looksLikeMenu(cgImage)
-            await cache.store(isMenu, forKey: photo.name)
+            await cache.store(isMenu, forKey: photo.name, since: started)
             if isMenu { menus.append(photo.name) }
         }
         return menus

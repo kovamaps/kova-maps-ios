@@ -216,6 +216,43 @@ grant all on public.pending_apple_revocations to service_role;
 revoke all on function public.delete_my_account() from public;
 grant execute on function public.delete_my_account() to authenticated;
 
+-- The delete-account function's deletion (service role only): the account and, for a Sign in
+-- with Apple account, the job that revokes Kova's Apple grant, in ONE transaction. Either both
+-- happen or neither does, so an account is never deleted without a durable record of the token
+-- still to revoke. The function then revokes and removes the job; a job it couldn't finish
+-- stays for the retry call (docs/account-deletion.md). Returns the job's id (null without one).
+create or replace function public.delete_account_queuing_revocation(
+    target uuid, apple_client_id text default null, apple_refresh_token text default null)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    job uuid;
+begin
+    if target is null then
+        raise exception 'target is required' using errcode = '22004';
+    end if;
+    if (apple_refresh_token is null) <> (apple_client_id is null) then
+        raise exception 'a revocation needs both the client id and the refresh token' using errcode = '22023';
+    end if;
+    if apple_refresh_token is not null then
+        insert into public.pending_apple_revocations (client_id, refresh_token)
+        values (apple_client_id, apple_refresh_token)
+        returning id into job;
+    end if;
+    delete from auth.users where id = target;
+    if not found then
+        raise exception 'no such account' using errcode = 'P0002';
+    end if;
+    return job;
+end;
+$$;
+
+revoke all on function public.delete_account_queuing_revocation(uuid, text, text) from public, anon, authenticated;
+grant execute on function public.delete_account_queuing_revocation(uuid, text, text) to service_role;
+
 -- ---------------------------------------------------------------------------------------------
 -- Venues mapped inside: airports, stations and malls with floor plans. The app ships a bundled
 -- list and refreshes it from here, so adding a venue is a row, not an app update.
@@ -823,6 +860,11 @@ begin
         if has_table_privilege(role_name, 'kova_private.traffic_reports', 'select,insert,update,delete')
            or has_table_privilege(role_name, 'public.pending_apple_revocations', 'select,insert,update,delete') then
             raise exception 'check failed: % can touch a kova_private table', role_name;
+        end if;
+    end loop;
+    foreach role_name in array array['anon', 'authenticated'] loop
+        if has_function_privilege(role_name, 'public.delete_account_queuing_revocation(uuid, text, text)', 'execute') then
+            raise exception 'check failed: % can run delete_account_queuing_revocation', role_name;
         end if;
     end loop;
     if not exists (select 1 from pg_trigger where tgrelid = 'public.sync_snapshots'::regclass and tgname = 'sync_snapshots_newest_wins')

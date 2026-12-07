@@ -225,6 +225,39 @@ final class GoogleProxyTests: XCTestCase {
         XCTAssertEqual(String(data: data, encoding: .utf8), #"{"places":[]}"#, "no change: kept")
     }
 
+    /// The account changes after the reply was checked and decoded but before it's cached: the
+    /// place card and nearby list are returned to the screen that asked, and never cached for
+    /// the next person.
+    func testAnAccountChangeBeforeTheCacheWriteKeepsItOutOfTheCache() async throws {
+        let placeID = "ChIJcachebound" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let seen = Seen()
+        StubbedURLProtocol.handler = { request in
+            seen.append(request.url?.path() ?? "")
+            if request.url?.path().hasSuffix("/places/details") == true {
+                return (200, Data(#"{"id":"\#(placeID)","displayName":{"text":"Cafe"}}"#.utf8))
+            }
+            return (200, Data(#"{"places":[{"id":"\#(placeID)","displayName":{"text":"Cafe"}}]}"#.utf8))
+        }
+        let switching = GooglePlacesService(proxy: .signedIn("user.jwt"), session: stubbedSession(), gated: false,
+                                            beforeCaching: { AccountSession.advance() })
+        let place = try await switching.details(placeID: placeID)
+        XCTAssertEqual(place.id, placeID, "the screen that asked still gets it")
+        let center = CLLocationCoordinate2D(latitude: Double.random(in: 10...60), longitude: Double.random(in: 10...60))
+        _ = try await switching.searchNearby(includedTypes: ["cafe"], coordinate: center)
+
+        let plain = GooglePlacesService(proxy: .signedIn("user.jwt"), session: stubbedSession(), gated: false)
+        let before = seen.values.count
+        _ = try await plain.details(placeID: placeID)
+        _ = try await plain.searchNearby(includedTypes: ["cafe"], coordinate: center)
+        XCTAssertEqual(seen.values.count, before + 2, "nothing was cached: both are fetched again")
+
+        // Control: with no account change the same calls are cached.
+        let after = seen.values.count
+        _ = try await plain.details(placeID: placeID)
+        _ = try await plain.searchNearby(includedTypes: ["cafe"], coordinate: center)
+        XCTAssertEqual(seen.values.count, after, "cached once the account stayed the same")
+    }
+
     func testOverBudgetPausesThatAPIAndDegrades() async {
         StubbedURLProtocol.handler = { _ in (429, Data(#"{"error":"Google features are paused for today"}"#.utf8)) }
         do {

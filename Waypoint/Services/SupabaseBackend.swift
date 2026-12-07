@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Supabase
 import UIKit
 
@@ -19,10 +20,22 @@ final class SupabaseBackend: AccountBackend, Sendable {
     struct Connection: Sendable {
         let client: SupabaseClient
         let projectURL: URL
-        /// Where the SDK keeps its session (the keychain in the app), so a session that isn't
-        /// the open account's can be dropped without a network call made with its token.
+        /// Where the SDK keeps its session (the keychain in the app, behind
+        /// `OwnedSessionStorage`), so a session that isn't the open account's can be dropped
+        /// without a network call made with its token.
         let authStorage: any AuthLocalStorage
+        /// The same store as the SDK can't filter it: what's really there.
+        let rawStorage: any AuthLocalStorage
         let transport: URLSession
+
+        init(client: SupabaseClient, projectURL: URL, authStorage: any AuthLocalStorage,
+             rawStorage: (any AuthLocalStorage)? = nil, transport: URLSession) {
+            self.client = client
+            self.projectURL = projectURL
+            self.authStorage = authStorage
+            self.rawStorage = rawStorage ?? authStorage
+            self.transport = transport
+        }
 
         /// The SDK's storage key for this project's session (`sb-<ref>-auth-token`).
         var sessionKey: String {
@@ -46,20 +59,29 @@ final class SupabaseBackend: AccountBackend, Sendable {
     var isConfigured: Bool { connection != nil }
 
     private init() {
-        appAccountID = { AccountStore.persistedAccount(in: UserDefaults.standard)?.id }
+        let openAccount: @Sendable () -> String? = { AccountStore.persistedAccount(in: UserDefaults.standard)?.id }
+        appAccountID = openAccount
         protectedDataAvailable = { await MainActor.run { UIApplication.shared.isProtectedDataAvailable } }
         afterAuthorization = nil
         guard let url = Self.configuredProjectURL, let anonKey = Self.configuredAnonKey else {
             connection = nil
             return
         }
-        // The SDK's own default storage (same keychain service and key), named so it can be
-        // reached for `dropStoredSession`.
-        let storage = KeychainLocalStorage()
-        connection = Connection(
+        // The SDK's own default storage (same keychain service and key), behind a filter that
+        // shows it only a session it may use.
+        let storage = OwnedSessionStorage(inner: KeychainLocalStorage(), owner: openAccount)
+        connection = Self.makeConnection(url: url, anonKey: anonKey, storage: storage, transport: .shared)
+    }
+
+    /// The app's connection, with the production auth options (the SDK's defaults: it refreshes
+    /// on its own, and its client listens for auth changes from the moment it's made).
+    /// `storage` is in place before the client exists, so the SDK's first read already can't
+    /// see a session that isn't the open account's: nothing refreshes it, at launch or ever.
+    static func makeConnection(url: URL, anonKey: String, storage: OwnedSessionStorage, transport: URLSession) -> Connection {
+        Connection(
             client: SupabaseClient(supabaseURL: url, supabaseKey: anonKey,
-                                   options: SupabaseClientOptions(auth: .init(storage: storage))),
-            projectURL: url, authStorage: storage, transport: .shared
+                                   options: SupabaseClientOptions(auth: .init(storage: storage), global: .init(session: transport))),
+            projectURL: url, authStorage: storage, rawStorage: storage.inner, transport: transport
         )
     }
 
@@ -217,15 +239,22 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// the SDK, while the app shows a guest or another account. Removed from storage directly:
     /// the SDK's sign-out would send its token to the server one last time.
     func endSessionNotOwned(by accountID: String?) async {
-        guard let connection, let stored = connection.client.auth.currentSession else { return }
-        if let accountID, Self.sameUser(stored.user.id.uuidString, accountID) { return }
+        guard let connection else { return }
+        // What's really stored, including a session `OwnedSessionStorage` hides from the SDK.
+        let stored = [connection.sessionKey, Self.legacySessionKey].compactMap {
+            (try? connection.rawStorage.retrieve(key: $0)).flatMap { $0 }.flatMap(OwnedSessionStorage.userID(in:))
+        }
+        guard !stored.isEmpty else { return }
+        if let accountID, stored.allSatisfy({ Self.sameUser($0, accountID) }) { return }
         Self.dropStoredSession(connection)
     }
 
+    /// The SDK's pre-2.0 key, which it would otherwise move back on its next read.
+    static let legacySessionKey = "supabase.session"
+
     private static func dropStoredSession(_ connection: Connection) {
         try? connection.authStorage.remove(key: connection.sessionKey)
-        // The SDK's pre-2.0 key, which it would otherwise move back on its next read.
-        try? connection.authStorage.remove(key: "supabase.session")
+        try? connection.authStorage.remove(key: legacySessionKey)
     }
 
     /// The project URL from the build settings, or nil when unset or a placeholder.
@@ -881,5 +910,53 @@ private struct SyncRow: Codable {
         case favorites
         case recents
         case updatedAt = "updated_at"
+    }
+}
+
+/// The SDK's session storage, showing the SDK only a session it may use: the one belonging to
+/// the account the app has open (`AccountStore`'s saved one), or one written by this run of the
+/// app (a sign-in, or the SDK refreshing a session it could see). Anything else in the keychain
+/// (left by an earlier install, or by a sign-out that never reached the SDK) reads as no
+/// session, so the SDK never refreshes it or sends its token, not even in the moments after
+/// launch before `SupabaseBackend.endSessionNotOwned` removes it.
+///
+/// Hidden, never deleted here: before the first unlock after a restart the app's saved account
+/// can read as nobody, and deleting then would sign the real owner out.
+final class OwnedSessionStorage: AuthLocalStorage, Sendable {
+    let inner: any AuthLocalStorage
+    private let owner: @Sendable () -> String?
+    /// Keys this run of the app stored a session under.
+    private let written = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    init(inner: any AuthLocalStorage, owner: @escaping @Sendable () -> String?) {
+        self.inner = inner
+        self.owner = owner
+    }
+
+    func store(key: String, value: Data) throws {
+        try inner.store(key: key, value: value)
+        written.withLock { _ = $0.insert(key) }
+    }
+
+    func retrieve(key: String) throws -> Data? {
+        guard let data = try inner.retrieve(key: key) else { return nil }
+        // Not a session (the sign-in's code verifier, for one): passed through.
+        guard let user = Self.userID(in: data) else { return data }
+        if written.withLock({ $0.contains(key) }) { return data }
+        guard let owner = owner(), SupabaseBackend.sameUser(user, owner) else { return nil }
+        return data
+    }
+
+    func remove(key: String) throws {
+        try inner.remove(key: key)
+        written.withLock { _ = $0.remove(key) }
+    }
+
+    /// The user a stored session belongs to: the SDK's `Session` (`user.id`), or its pre-2.0
+    /// wrapper (`session.user.id`).
+    static func userID(in data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let user = (object["user"] as? [String: Any]) ?? ((object["session"] as? [String: Any])?["user"] as? [String: Any])
+        return user?["id"] as? String
     }
 }

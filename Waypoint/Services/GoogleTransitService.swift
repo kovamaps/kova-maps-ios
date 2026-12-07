@@ -53,6 +53,7 @@ struct GoogleTransitService {
         }
 
         guard let proxy else { throw GooglePlacesError.missingAPIKey }
+        let started = AccountSession.generation
         // Only a time still ahead is sent: Google refuses a departure in the past.
         let arrival = arrivalDate.flatMap { $0 > Date() ? $0 : nil }
         let departure = departureDate.flatMap { $0 > Date() ? $0 : nil }
@@ -66,7 +67,7 @@ struct GoogleTransitService {
         let parsed = (decoded.routes ?? []).map(ParsedRoute.init)
         guard !parsed.isEmpty else { return [] }
 
-        await Self.cache.store(CachedRoutes(routes: parsed), forKey: key)
+        await Self.cache.store(CachedRoutes(routes: parsed), forKey: key, since: started)
         return parsed.map(\.routeOption)
     }
 

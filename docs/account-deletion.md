@@ -19,11 +19,14 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
    - verifies the `id_token` Apple returns (signature against Apple's published keys, issuer
      `https://appleid.apple.com`, audience = the bundle id) and that its `sub` is the caller's
      own linked Apple identity. Any failure: 403, nothing deleted or revoked;
-   - deletes the account with the service role (`auth.admin.deleteUser`; the rows cascade).
-     Failure: 500, nothing revoked;
-   - revokes the refresh token, retried three times. If Apple still can't be reached, the token
-     is queued in `public.pending_apple_revocations` (service role only, no app access) for the
-     retry job below. The deletion stands either way.
+   - in **one database transaction** (`delete_account_queuing_revocation`, service role only),
+     records the revocation job (the refresh token, in `public.pending_apple_revocations`, which
+     the app's roles can't reach) and deletes the account (the rows cascade). Both or neither:
+     an account is never deleted without a stored job for its Apple grant. Failure: 500,
+     nothing deleted;
+   - revokes the refresh token (three tries) and removes the job. If Apple still can't be
+     reached, the job stays, with its error, for the retry job below. The answer is
+     `{ deleted: true, appleRevocation: "done" | "queued" }`.
 4. **Until the function is deployed** the call answers 404 and the app runs `delete_my_account`
    itself, which only works for accounts **without** an Apple identity: the schema refuses Apple
    accounts there (42501), so they can only be deleted through the function, with revocation.
@@ -51,9 +54,11 @@ Nothing here is deployed by the app's build or by any script in this repo.
    `APPLE_CLIENT_ID` lists every bundle id that signs in to the project. The Mapbox (Kova Maps)
    and MapKit apps share it, and a code can only be exchanged under the bundle id it was issued
    to. The app sends its own; an unlisted one is refused.
-3. **Deploy:** `supabase functions deploy delete-account` (JWT verification stays on). Deploy it
-   **before** applying the `supabase/schema.sql` that makes `delete_my_account` refuse Apple
-   accounts, or Apple accounts can't delete themselves in between.
+3. **Apply the schema, then deploy, back to back:** run `supabase/schema.sql` (it adds
+   `delete_account_queuing_revocation`, which the function calls, and makes `delete_my_account`
+   refuse Apple accounts), then `supabase functions deploy delete-account` (JWT verification
+   stays on). Between the two, an Apple account's deletion fails with an error and nothing is
+   deleted; the other order would fail the same way inside the function, so keep the gap short.
 4. **Retry job:** schedule a daily call that retries queued revocations, e.g. a Supabase cron
    (`pg_cron` + `pg_net`) or any scheduler you control:
    ```sh

@@ -53,11 +53,15 @@ struct GooglePlacesService {
     private let session: URLSession
     /// False only for tests that answer from a stubbed `URLProtocol` fixture.
     private let gated: Bool
+    /// Tests: runs after a reply was accepted and decoded, right before it's cached.
+    private let beforeCaching: (@Sendable () async -> Void)?
 
-    init(proxy: GoogleProxy? = GoogleProxy.shared, session: URLSession = .shared, gated: Bool = true) {
+    init(proxy: GoogleProxy? = GoogleProxy.shared, session: URLSession = .shared, gated: Bool = true,
+         beforeCaching: (@Sendable () async -> Void)? = nil) {
         self.proxy = proxy
         self.session = session
         self.gated = gated
+        self.beforeCaching = beforeCaching
     }
 
     var isConfigured: Bool { proxy != nil }
@@ -74,6 +78,7 @@ struct GooglePlacesService {
         guard isConfigured, place.isFromGoogle else { return place }
         if place.reviews != nil || place.editorialSummary != nil { return place }
         guard GoogleProxy.isPlaceID(place.id) else { return place }
+        let started = AccountSession.generation
         let data = try await send(.placeDetails(id: place.id, fieldMask: Self.reviewFields), .reviews)
         struct Extra: Decodable { let reviews: [DetailedPlace.Review]?; let editorialSummary: DetailedPlace.LocalizedText? }
         let extra = try JSONDecoder().decode(Extra.self, from: data)
@@ -81,7 +86,8 @@ struct GooglePlacesService {
         // An empty array, not nil, so a place with no reviews isn't asked again next time.
         merged.reviews = extra.reviews ?? []
         merged.editorialSummary = extra.editorialSummary
-        await DetailsCache.store(merged, forKey: nil)
+        await beforeCaching?()
+        await DetailsCache.store(merged, forKey: nil, since: started)
         return merged
     }
 
@@ -92,6 +98,7 @@ struct GooglePlacesService {
 
         let key = DetailsCache.lookupKey(name: name, coordinate: coordinate)
         if let cached = await DetailsCache.place(forKey: key) { return cached }
+        let started = AccountSession.generation
 
         // id only: this call exists purely to turn a name+coordinate into a place ID, so asking
         // for any other field here would be billed for nothing.
@@ -104,7 +111,8 @@ struct GooglePlacesService {
         guard Self.resolved(place, matches: name, near: coordinate) else {
             throw GooglePlacesError.noMatch
         }
-        await DetailsCache.store(place, forKey: key)
+        await beforeCaching?()
+        await DetailsCache.store(place, forKey: key, since: started)
         return place
     }
 
@@ -159,13 +167,17 @@ struct GooglePlacesService {
 
         // Two views asking for the same place at the same moment share one billed request.
         return try await Self.detailsInFlight.run(placeID) { [self] in
+            let started = AccountSession.generation
             let data = try await send(.placeDetails(id: placeID, fieldMask: Self.detailFields), .details)
             // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the
             // reply decodes straight into the model the place card is built against.
             var place = try JSONDecoder().decode(DetailedPlace.self, from: data)
             // An empty array, not nil, so a place with no reviews isn't asked for them again.
             place.reviews = place.reviews ?? []
-            await DetailsCache.store(place, forKey: nil)
+            // `send` dropped a reply from before an account change; this catches one that
+            // changes while the reply is decoded or the write waits for the cache.
+            await beforeCaching?()
+            await DetailsCache.store(place, forKey: nil, since: started)
             return place
         }
     }
@@ -210,9 +222,11 @@ struct GooglePlacesService {
         // A shelf asked to load twice before its first answer is back (the search sheet and the
         // home screen both ask) shares that one billed search.
         return try await Self.nearbyInFlight.run("\(key)|\(longLived)") { [self] in
+            let started = AccountSession.generation
             let data = try await send(route, .nearby)
             let places = try JSONDecoder().decode(SearchResponse.self, from: data).places ?? []
-            await NearbyCache.store(places, forKey: key, longLived: longLived)
+            await beforeCaching?()
+            await NearbyCache.store(places, forKey: key, longLived: longLived, since: started)
             return places
         }
     }
@@ -279,9 +293,9 @@ private enum DetailsCache {
         await byIDStore.value(forKey: id, allowingStale: NetworkMonitor.isOffline)
     }
 
-    static func store(_ place: DetailedPlace, forKey key: String?) async {
-        await byIDStore.store(place, forKey: place.id)
-        if let key { await store.store(place, forKey: key) }
+    static func store(_ place: DetailedPlace, forKey key: String?, since generation: Int) async {
+        await byIDStore.store(place, forKey: place.id, since: generation)
+        if let key { await store.store(place, forKey: key, since: generation) }
     }
 
     /// Name + coordinate rounded to ~11m, matching the Text Search bias radius, so two lookups of
@@ -307,8 +321,8 @@ private enum NearbyCache {
             .value(forKey: key, allowingStale: NetworkMonitor.isOffline)
     }
 
-    static func store(_ places: [DetailedPlace], forKey key: String, longLived: Bool) async {
-        await (longLived ? longLivedStore : store).store(places, forKey: key)
+    static func store(_ places: [DetailedPlace], forKey key: String, longLived: Bool, since generation: Int) async {
+        await (longLived ? longLivedStore : store).store(places, forKey: key, since: generation)
     }
 
     /// Coordinate rounded to ~1km: the search radius already spans multiple km, so finer

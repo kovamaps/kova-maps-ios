@@ -493,12 +493,13 @@ final class StreetPlacesViewModel {
                 deferred[job] = nil
                 lastRequest = Date()
                 searchTimes.append(lastRequest)
+                let started = AccountSession.generation
                 found = await search(job.center, job.radius)
                 // A failed search isn't remembered; an empty square (a park, the river) is, for
                 // a day, so it costs no search next time.
                 if let found {
-                    if found.isEmpty { await emptyCache?.store(Date().addingTimeInterval(emptyLifetime), forKey: job.cacheKey) }
-                    else { await cache?.store(found.map(SavedPlace.init), forKey: job.cacheKey) }
+                    if found.isEmpty { await emptyCache?.store(Date().addingTimeInterval(emptyLifetime), forKey: job.cacheKey, since: started) }
+                    else { await cache?.store(found.map(SavedPlace.init), forKey: job.cacheKey, since: started) }
                 }
             }
             loading.remove(job)

@@ -57,6 +57,7 @@ struct GoogleBicycleService {
         }
 
         guard let proxy else { throw GooglePlacesError.missingAPIKey }
+        let started = AccountSession.generation
         let data: Data
         do {
             // Google returns exactly one shape for a route with required waypoints, so asking
@@ -75,7 +76,7 @@ struct GoogleBicycleService {
         let parsed = (decoded.routes ?? []).compactMap(ParsedRoute.init)
         guard !parsed.isEmpty else { return [] }
 
-        await Self.cache.store(CachedRoutes(routes: parsed), forKey: key)
+        await Self.cache.store(CachedRoutes(routes: parsed), forKey: key, since: started)
         return parsed.map(\.routeOption)
     }
 

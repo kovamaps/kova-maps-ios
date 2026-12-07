@@ -21,10 +21,13 @@
 //      against Apple's keys, issuer, audience = the bundle id) and its `sub` must be the
 //      caller's linked Apple identity: nobody can revoke (or delete) with someone else's code.
 //      Any failure here: nothing is deleted or revoked.
-//   3. The account is deleted (cascades in schema.sql). Failure: nothing is revoked.
-//   4. The refresh token is revoked, retried; if Apple stays unreachable it's queued in
-//      public.pending_apple_revocations (service role only) and retried by `{"retryPending": true}` called with
-//      the service role key (owner cron), so a revocation is never silently lost.
+//   3. One database transaction (`delete_account_queuing_revocation`, schema.sql, service role
+//      only) records the revocation job (the refresh token, in public.pending_apple_revocations)
+//      AND deletes the account. Both or neither: an account is never gone without a durable
+//      record of the grant still to revoke. Failure: 500, nothing deleted, never "deleted".
+//   4. The refresh token is revoked (retried) and its job removed. If Apple stays unreachable the
+//      job stays, with the error, for `{"retryPending": true}` called with the service role key
+//      (owner cron). The answer says whether the revocation is done or still queued.
 // `delete_my_account` (schema.sql) refuses Apple accounts, so they can only go this way.
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
@@ -101,20 +104,31 @@ async function revokeWithRetries(refreshToken: string, clientID: string): Promis
 }
 
 // deno-lint-ignore no-explicit-any
+/** Revokes one queued job and settles its row: removed when done, its error recorded if not.
+ *  True only when the grant is revoked AND the row is gone (a row left behind is just revoked
+ *  again by the retry job, which Apple accepts). */
+// deno-lint-ignore no-explicit-any
+async function runJob(admin: any, job: { id: string; client_id: string; refresh_token: string; attempts: number }): Promise<boolean> {
+  const failure = await revokeWithRetries(job.refresh_token, job.client_id)
+  if (failure === undefined) {
+    const { error } = await admin.from('pending_apple_revocations').delete().eq('id', job.id)
+    if (error) console.error('Apple revoke done, job row left for the retry job')
+    return !error
+  }
+  console.error(`Apple revoke deferred: ${failure}`)
+  await admin.from('pending_apple_revocations')
+    .update({ attempts: job.attempts + 1, last_error: failure }).eq('id', job.id)
+  return false
+}
+
+// deno-lint-ignore no-explicit-any
 async function retryPending(admin: any): Promise<Response> {
   const { data: rows, error } = await admin.from('pending_apple_revocations')
     .select('id,client_id,refresh_token,attempts').order('created_at').limit(50)
   if (error) return json(500, { error: 'Could not read pending revocations' })
   let revoked = 0
   for (const row of rows ?? []) {
-    const failure = await revokeWithRetries(row.refresh_token, row.client_id)
-    if (failure === undefined) {
-      await admin.from('pending_apple_revocations').delete().eq('id', row.id)
-      revoked++
-    } else {
-      await admin.from('pending_apple_revocations')
-        .update({ attempts: row.attempts + 1, last_error: failure }).eq('id', row.id)
-    }
+    if (await runJob(admin, row)) revoked++
   }
   return json(200, { revoked, remaining: (rows?.length ?? 0) - revoked })
 }
@@ -161,18 +175,23 @@ Deno.serve(async (request) => {
     }
   }
 
-  // 3. The deletion: the caller's own row in auth.users, and everything that references it.
-  const { error: deleteError } = await admin.auth.admin.deleteUser(user.id)
-  if (deleteError) return json(500, { error: 'Deletion failed' })
-
-  // 4. Then Apple's grant, queued for the retry job if Apple can't be reached.
-  if (appleRevocation) {
-    const failure = await revokeWithRetries(appleRevocation.refreshToken, appleRevocation.clientID)
-    if (failure !== undefined) {
-      console.error(`Apple revoke deferred: ${failure}`)
-      await admin.from('pending_apple_revocations')
-        .insert({ client_id: appleRevocation.clientID, refresh_token: appleRevocation.refreshToken, last_error: failure })
-    }
+  // 3. The revocation job and the deletion (the caller's own row in auth.users, and everything
+  //    that references it), in one transaction.
+  const { data: jobID, error: deleteError } = await admin.rpc('delete_account_queuing_revocation', {
+    target: user.id,
+    apple_client_id: appleRevocation?.clientID ?? null,
+    apple_refresh_token: appleRevocation?.refreshToken ?? null,
+  })
+  if (deleteError) {
+    console.error(`Deletion failed: ${deleteError.code ?? 'unknown'}`)
+    return json(500, { error: 'Deletion failed' })
   }
-  return json(200, { deleted: true })
+  // A successful call means the transaction committed: the job (whose id it returns) is stored.
+
+  // 4. Apple's grant, from the job just recorded.
+  if (!appleRevocation) return json(200, { deleted: true })
+  const done = await runJob(admin, {
+    id: jobID as string, client_id: appleRevocation.clientID, refresh_token: appleRevocation.refreshToken, attempts: 0,
+  })
+  return json(200, { deleted: true, appleRevocation: done ? 'done' : 'queued' })
 })

@@ -1,6 +1,7 @@
 import AuthenticationServices
 import CoreSpotlight
 import Supabase
+import UIKit
 import XCTest
 @testable import Waypoint
 
@@ -1023,9 +1024,7 @@ final class SyncWritePathTests: XCTestCase {
     static func connection(sessionFor userID: String? = nil, expiresIn: TimeInterval = 3600) -> SupabaseBackend.Connection {
         let storage = MemoryAuthStorage()
         if let userID { storeSession(for: userID, in: storage, expiresIn: expiresIn) }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [StubbedURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
-        let transport = URLSession(configuration: configuration)
+        let transport = stubTransport()
         let url = URL(string: "https://test-ref.supabase.co")!
         let client = SupabaseClient(
             supabaseURL: url,
@@ -1034,6 +1033,12 @@ final class SyncWritePathTests: XCTestCase {
                                            global: .init(session: transport))
         )
         return .init(client: client, projectURL: url, authStorage: storage, transport: transport)
+    }
+
+    static func stubTransport() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubbedURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
+        return URLSession(configuration: configuration)
     }
 
     /// Writes a session for `userID` where the SDK keeps it (as a sign-in would).
@@ -1217,6 +1222,88 @@ final class ForeignSessionTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key", "never as whoever is signed in now")
         body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.bodyData)) as? [String: Any])
         XCTAssertTrue(body["user_id"] == nil || body["user_id"] is NSNull)
+    }
+
+    /// A cold launch with the production auth options (`SupabaseBackend.makeConnection`: the
+    /// SDK refreshes on its own, and its client listens for auth changes from construction):
+    /// an expired session someone else left in the keychain is never refreshed or sent, before
+    /// or after the launch check, which then removes it. The control, the open account's own
+    /// expired session, is refreshed by the same setup: the silence means something.
+    @MainActor
+    func testAColdLaunchNeverRefreshesSomeoneElsesExpiredSession() async throws {
+        let key = "sb-test-ref-auth-token"
+        func launch(storedFor user: String, open: String?, log: RequestLog) -> (SupabaseBackend, MemoryAuthStorage, SupabaseBackend.Connection) {
+            StubbedURLProtocol.handler = { request in
+                log.append(request)
+                return request.url?.path.hasPrefix("/auth/") == true ? (-1, Data()) : (200, Data("[]".utf8))
+            }
+            let inner = MemoryAuthStorage()
+            SyncWritePathTests.storeSession(for: user, in: inner, expiresIn: -60)
+            let connection = SupabaseBackend.makeConnection(
+                url: URL(string: "https://test-ref.supabase.co")!, anonKey: "anon-key",
+                storage: OwnedSessionStorage(inner: inner, owner: { open }), transport: SyncWritePathTests.stubTransport())
+            return (SupabaseBackend(connection: connection, appAccountID: { open }), inner, connection)
+        }
+
+        for open in [Self.current, nil] as [String?] {
+            let seen = RequestLog()
+            let (backend, inner, connection) = launch(storedFor: Self.previous, open: open, log: seen)
+            // The app comes to the foreground (the SDK starts refreshing) and runs as usual.
+            NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+            try await Task.sleep(for: .milliseconds(300))
+            if case .none = await backend.sessionOwner() {} else { XCTFail("someone else's session is not seen") }
+            XCTAssertNil(connection.client.auth.currentSession)
+            _ = try await backend.appMessagesData()
+            let caller = await backend.caller()
+            XCTAssertNil(caller)
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertFalse(seen.all.contains { $0.url?.path.hasPrefix("/auth/") == true }, "never refreshed (open: \(open ?? "guest"))")
+            assertNothingWentAs(Self.previous, seen)
+            XCTAssertTrue(seen.all.contains { $0.url?.path.hasPrefix("/rest/") == true }, "the app's own requests went, as nobody")
+
+            await backend.endSessionNotOwned(by: open)
+            XCTAssertNil(try inner.retrieve(key: key), "the launch check removes it")
+            XCTAssertFalse(seen.all.contains { $0.url?.path.hasPrefix("/auth/") == true }, "without a /logout either")
+        }
+
+        // Control: the open account's own expired session is visible and refreshed.
+        let seen = RequestLog()
+        let (backend, inner, connection) = launch(storedFor: Self.current, open: Self.current, log: seen)
+        if case .unavailable = await backend.sessionOwner() {} else { XCTFail("its own session, offline") }
+        XCTAssertTrue(seen.all.contains { $0.url?.path.hasPrefix("/auth/v1/token") == true }, "the same setup does refresh")
+        await backend.endSessionNotOwned(by: Self.current)
+        XCTAssertNotNil(try inner.retrieve(key: key), "the owner's session stays")
+        await connection.client.auth.stopAutoRefresh()
+        StubbedURLProtocol.handler = nil
+    }
+
+    /// What `OwnedSessionStorage` shows the SDK: the open account's session, or one this run
+    /// stored (a sign-in); never one left by someone else, which stays in the keychain until
+    /// the launch check removes it.
+    func testTheSDKSeesOnlyTheOpenAccountsOrItsOwnSession() throws {
+        let key = "sb-test-ref-auth-token"
+        let inner = MemoryAuthStorage()
+        let open = AccountIDBox(nil)
+        let storage = OwnedSessionStorage(inner: inner, owner: { open.id })
+        SyncWritePathTests.storeSession(for: Self.previous, in: inner)
+        open.id = Self.current
+        XCTAssertNil(try storage.retrieve(key: key), "someone else's")
+        XCTAssertNotNil(try inner.retrieve(key: key), "hidden, not deleted")
+        open.id = Self.previous.uppercased()
+        XCTAssertNotNil(try storage.retrieve(key: key), "the open account's")
+        open.id = nil
+        XCTAssertNil(try storage.retrieve(key: key), "signed out: nobody's is shown")
+
+        // A sign-in in this run stores its session before the app records the account.
+        SyncWritePathTests.storeSession(for: Self.current, in: storage)
+        XCTAssertNotNil(try storage.retrieve(key: key))
+        try storage.remove(key: key)
+        SyncWritePathTests.storeSession(for: Self.previous, in: inner)
+        XCTAssertNil(try storage.retrieve(key: key), "removed: back to the owner check")
+
+        // Not a session: passed through.
+        try inner.store(key: "sb-test-ref-auth-token-code-verifier", value: Data(#""abc""#.utf8))
+        XCTAssertNotNil(try storage.retrieve(key: "sb-test-ref-auth-token-code-verifier"))
     }
 
     /// The open account's own session is kept, and used.

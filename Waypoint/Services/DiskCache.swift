@@ -104,6 +104,16 @@ actor DiskCache<Value: Codable> {
         schedulePersist()
     }
 
+    /// For data looked up for a person (place cards, nearby lists, routes): stored only while
+    /// the account open when the lookup began (`AccountSession.generation`) is still open.
+    /// Checked here, inside the cache, at the moment of the write: the account change advances
+    /// the generation before `CacheMaintenance.clearPlaceData` empties this cache, so a write
+    /// either lands before the clear (and is cleared) or after the advance (and is dropped).
+    func store(_ value: Value, forKey key: String, since generation: Int) {
+        guard AccountSession.generation == generation else { return }
+        store(value, forKey: key)
+    }
+
     /// Writing on every `store` meant re-encoding *the whole cache* and rewriting the whole file
     /// once per entry. Loading the search page stores ~13 nearby results back to back, so that
     /// was 13 full re-encodes of a growing file in a burst. Debouncing collapses a burst into one
