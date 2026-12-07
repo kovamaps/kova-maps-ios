@@ -34,7 +34,16 @@ import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
-const appleKeys = createRemoteJWKSet(new URL('https://appleid.apple.com/auth/keys'))
+/** Every request to Apple is bounded, so a hung connection can't hold the function (or the
+ *  retry job) until the platform kills it. */
+const APPLE_TIMEOUT_MS = 10_000
+const appleKeys = createRemoteJWKSet(new URL('https://appleid.apple.com/auth/keys'), { timeoutDuration: APPLE_TIMEOUT_MS })
+
+/** Retry backoff for a revocation Apple didn't take: 5 minutes, doubling, at most a day. */
+const RETRY_BASE_MS = 5 * 60_000
+const RETRY_MAX_MS = 24 * 60 * 60_000
+const nextAttempt = (attempts: number) =>
+  new Date(Date.now() + Math.min(RETRY_BASE_MS * 2 ** Math.max(attempts - 1, 0), RETRY_MAX_MS)).toISOString()
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -66,6 +75,7 @@ const form = (fields: Record<string, string>) => ({
   method: 'POST',
   headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
   body: new URLSearchParams(fields),
+  signal: AbortSignal.timeout(APPLE_TIMEOUT_MS),
 })
 
 /** Exchanges the code and returns the refresh token, only if Apple's id_token is `appleSub`'s. */
@@ -116,21 +126,25 @@ async function runJob(admin: any, job: { id: string; client_id: string; refresh_
     return !error
   }
   console.error(`Apple revoke deferred: ${failure}`)
+  const attempts = job.attempts + 1
   await admin.from('pending_apple_revocations')
-    .update({ attempts: job.attempts + 1, last_error: failure }).eq('id', job.id)
+    .update({ attempts, last_error: failure, next_attempt_at: nextAttempt(attempts) }).eq('id', job.id)
   return false
 }
 
 // deno-lint-ignore no-explicit-any
 async function retryPending(admin: any): Promise<Response> {
+  // Only the jobs that are due, oldest due first: one Apple won't take waits its backoff
+  // instead of being retried on every run.
   const { data: rows, error } = await admin.from('pending_apple_revocations')
-    .select('id,client_id,refresh_token,attempts').order('created_at').limit(50)
+    .select('id,client_id,refresh_token,attempts').lte('next_attempt_at', new Date().toISOString())
+    .order('next_attempt_at').limit(50)
   if (error) return json(500, { error: 'Could not read pending revocations' })
   let revoked = 0
   for (const row of rows ?? []) {
     if (await runJob(admin, row)) revoked++
   }
-  return json(200, { revoked, remaining: (rows?.length ?? 0) - revoked })
+  return json(200, { revoked, deferred: (rows?.length ?? 0) - revoked })
 }
 
 Deno.serve(async (request) => {

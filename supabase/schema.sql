@@ -209,6 +209,10 @@ create table if not exists public.pending_apple_revocations (
     last_error text,
     created_at timestamptz not null default now()
 );
+-- When the retry job next tries a row: now at first, then later after each failure
+-- (exponential backoff, capped at a day; `delete-account`'s `runJob`).
+alter table public.pending_apple_revocations add column if not exists next_attempt_at timestamptz not null default now();
+create index if not exists pending_apple_revocations_due on public.pending_apple_revocations (next_attempt_at);
 alter table public.pending_apple_revocations enable row level security;
 revoke all on public.pending_apple_revocations from public, anon, authenticated;
 grant all on public.pending_apple_revocations to service_role;

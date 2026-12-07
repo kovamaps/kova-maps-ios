@@ -240,21 +240,26 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// the SDK's sign-out would send its token to the server one last time.
     func endSessionNotOwned(by accountID: String?) async {
         guard let connection else { return }
-        // What's really stored, including a session `OwnedSessionStorage` hides from the SDK.
-        let stored = [connection.sessionKey, Self.legacySessionKey].compactMap {
-            (try? connection.rawStorage.retrieve(key: $0)).flatMap { $0 }.flatMap(OwnedSessionStorage.userID(in:))
+        // Key by key: the open account's session under one key stays even when the other holds
+        // someone else's. One that can't be read can't be shown to be the account's: it goes.
+        Self.removeStoredSessions(connection) { user in
+            guard let accountID, let user else { return true }
+            return !Self.sameUser(user, accountID)
         }
-        guard !stored.isEmpty else { return }
-        if let accountID, stored.allSatisfy({ Self.sameUser($0, accountID) }) { return }
-        Self.dropStoredSession(connection)
     }
 
     /// The SDK's pre-2.0 key, which it would otherwise move back on its next read.
     static let legacySessionKey = "supabase.session"
 
-    private static func dropStoredSession(_ connection: Connection) {
-        try? connection.authStorage.remove(key: connection.sessionKey)
-        try? connection.authStorage.remove(key: legacySessionKey)
+    /// Removes, key by key, each stored session whose user (nil: unreadable) `shouldRemove`
+    /// picks. Read from what's really stored, including one `OwnedSessionStorage` hides.
+    private static func removeStoredSessions(_ connection: Connection, where shouldRemove: (String?) -> Bool) {
+        for key in [connection.sessionKey, legacySessionKey] {
+            guard let data = (try? connection.rawStorage.retrieve(key: key)) ?? nil else { continue }
+            if shouldRemove(OwnedSessionStorage.userID(in: data)) {
+                try? connection.authStorage.remove(key: key)
+            }
+        }
     }
 
     /// The project URL from the build settings, or nil when unset or a placeholder.
@@ -386,10 +391,8 @@ final class SupabaseBackend: AccountBackend, Sendable {
             try await bound.rest.rpc("delete_my_account").execute()
         }
         // The account is gone on the server; its session goes from this device, from storage
-        // (no request with its token), and only if it's still that account's.
-        if let stored = connection.client.auth.currentSession, Self.sameUser(stored.user.id.uuidString, userID) {
-            Self.dropStoredSession(connection)
-        }
+        // (no request with its token): only that account's, key by key.
+        Self.removeStoredSessions(connection) { user in user.map { Self.sameUser($0, userID) } ?? false }
     }
 
     // MARK: - Traffic reports

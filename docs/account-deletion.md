@@ -66,7 +66,9 @@ Nothing here is deployed by the app's build or by any script in this repo.
      -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" -H "Content-Type: application/json" \
      -d '{"retryPending": true}'
    ```
-   It answers `{ revoked, remaining }`. `select count(*) from public.pending_apple_revocations`
+   It tries only the jobs that are due (`next_attempt_at`): one Apple refuses waits 5 minutes,
+   then twice as long after each failure, up to a day. Every request to Apple times out after
+   10 seconds. It answers `{ revoked, deferred }`. `select count(*) from public.pending_apple_revocations`
    should be 0 most days; rows with a growing `attempts` mean Apple refuses the token (check
    `last_error`).
 5. **Check** with a throwaway Apple account on a TestFlight build: delete the account, then

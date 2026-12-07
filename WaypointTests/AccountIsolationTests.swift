@@ -1306,6 +1306,42 @@ final class ForeignSessionTests: XCTestCase {
         XCTAssertNotNil(try storage.retrieve(key: "sb-test-ref-auth-token-code-verifier"))
     }
 
+    /// The two keys the SDK reads a session from are judged one by one: the open account's
+    /// session under one stays when the other holds someone else's, either way round.
+    func testLeftoverSessionsAreRemovedKeyByKey() async throws {
+        let key = "sb-test-ref-auth-token", legacy = SupabaseBackend.legacySessionKey
+        func legacyEntry(for user: String) throws -> Data {
+            let scratch = MemoryAuthStorage()
+            SyncWritePathTests.storeSession(for: user, in: scratch)
+            let session = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(scratch.retrieve(key: key))))
+            return try JSONSerialization.data(withJSONObject: ["session": session, "expirationDate": 0])
+        }
+        let seen = log()
+
+        // Current key: the open account's. Legacy key: the previous account's.
+        var connection = SyncWritePathTests.connection(sessionFor: Self.current)
+        try connection.rawStorage.store(key: legacy, value: legacyEntry(for: Self.previous))
+        var backend = SupabaseBackend(connection: connection, appAccountID: { Self.current })
+        await backend.endSessionNotOwned(by: Self.current)
+        XCTAssertNotNil(try connection.rawStorage.retrieve(key: key), "the open account's session stays")
+        XCTAssertNil(try connection.rawStorage.retrieve(key: legacy), "the other account's goes")
+
+        // The other way round.
+        connection = SyncWritePathTests.connection(sessionFor: Self.previous)
+        try connection.rawStorage.store(key: legacy, value: legacyEntry(for: Self.current))
+        backend = SupabaseBackend(connection: connection, appAccountID: { Self.current })
+        await backend.endSessionNotOwned(by: Self.current)
+        XCTAssertNil(try connection.rawStorage.retrieve(key: key))
+        XCTAssertNotNil(try connection.rawStorage.retrieve(key: legacy))
+
+        // Signed out: both go; an unreadable entry can't be shown to be anyone's, so it goes too.
+        try connection.rawStorage.store(key: key, value: Data("not a session".utf8))
+        await backend.endSessionNotOwned(by: nil)
+        XCTAssertNil(try connection.rawStorage.retrieve(key: key))
+        XCTAssertNil(try connection.rawStorage.retrieve(key: legacy))
+        XCTAssertEqual(seen.count, 0, "storage only, no requests")
+    }
+
     /// The open account's own session is kept, and used.
     func testTheOpenAccountsSessionIsKept() async throws {
         let seen = log()

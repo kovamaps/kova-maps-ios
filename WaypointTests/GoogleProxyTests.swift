@@ -226,8 +226,7 @@ final class GoogleProxyTests: XCTestCase {
     }
 
     /// The account changes after the reply was checked and decoded but before it's cached: the
-    /// place card and nearby list are returned to the screen that asked, and never cached for
-    /// the next person.
+    /// place card and nearby list are neither cached for the next person nor handed back.
     func testAnAccountChangeBeforeTheCacheWriteKeepsItOutOfTheCache() async throws {
         let placeID = "ChIJcachebound" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         let seen = Seen()
@@ -240,10 +239,15 @@ final class GoogleProxyTests: XCTestCase {
         }
         let switching = GooglePlacesService(proxy: .signedIn("user.jwt"), session: stubbedSession(), gated: false,
                                             beforeCaching: { AccountSession.advance() })
-        let place = try await switching.details(placeID: placeID)
-        XCTAssertEqual(place.id, placeID, "the screen that asked still gets it")
+        do {
+            _ = try await switching.details(placeID: placeID)
+            XCTFail("the account changed before it was handed back")
+        } catch is CancellationError {}
         let center = CLLocationCoordinate2D(latitude: Double.random(in: 10...60), longitude: Double.random(in: 10...60))
-        _ = try await switching.searchNearby(includedTypes: ["cafe"], coordinate: center)
+        do {
+            _ = try await switching.searchNearby(includedTypes: ["cafe"], coordinate: center)
+            XCTFail("the account changed before it was handed back")
+        } catch is CancellationError {}
 
         let plain = GooglePlacesService(proxy: .signedIn("user.jwt"), session: stubbedSession(), gated: false)
         let before = seen.values.count
@@ -256,6 +260,56 @@ final class GoogleProxyTests: XCTestCase {
         _ = try await plain.details(placeID: placeID)
         _ = try await plain.searchNearby(includedTypes: ["cafe"], coordinate: center)
         XCTAssertEqual(seen.values.count, after, "cached once the account stayed the same")
+    }
+
+    /// Two screens asking for the same place share one request, but never across an account
+    /// change: a lookup A started, still in flight when B's account opens, isn't shared with B
+    /// (B makes its own request and gets its own answer), and A's caller gets nothing back.
+    func testInFlightLookupsAreNeverSharedAcrossAnAccountChange() async throws {
+        let placeID = "ChIJinflight" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let center = CLLocationCoordinate2D(latitude: Double.random(in: 10...60), longitude: Double.random(in: 10...60))
+        let seen = Seen()
+        StubbedURLProtocol.handler = { request in
+            seen.append(request.url?.path() ?? "")
+            let who = seen.values.count % 2 == 1 ? "A" : "B"
+            if request.url?.path().hasSuffix("/places/details") == true {
+                return (200, Data(#"{"id":"\#(placeID)","displayName":{"text":"\#(who)"}}"#.utf8))
+            }
+            return (200, Data(#"{"places":[{"id":"\#(placeID)","displayName":{"text":"\#(who)"}}]}"#.utf8))
+        }
+        let gate = Gate()
+        let asA = GooglePlacesService(proxy: .signedIn("a.jwt"), session: stubbedSession(), gated: false,
+                                      beforeCaching: { await gate.wait() })
+        let asB = GooglePlacesService(proxy: .signedIn("b.jwt"), session: stubbedSession(), gated: false)
+
+        // Place details.
+        let a = Task { try await asA.details(placeID: placeID) }
+        for _ in 0..<5000 where !(await gate.entered) { await Task.yield() }
+        AccountSession.advance()
+        let b = try await asB.details(placeID: placeID)
+        XCTAssertEqual(b.displayName?.text, "B", "B's own request, not A's flight")
+        await gate.release()
+        do {
+            _ = try await a.value
+            XCTFail("A's lookup finished after the change: nothing handed back")
+        } catch is CancellationError {}
+        XCTAssertEqual(seen.values.count, 2)
+
+        // Nearby lists.
+        let gate2 = Gate()
+        let nearbyA = GooglePlacesService(proxy: .signedIn("a.jwt"), session: stubbedSession(), gated: false,
+                                          beforeCaching: { await gate2.wait() })
+        let shelfA = Task { try await nearbyA.searchNearby(includedTypes: ["cafe"], coordinate: center) }
+        for _ in 0..<5000 where !(await gate2.entered) { await Task.yield() }
+        AccountSession.advance()
+        let shelfB = try await asB.searchNearby(includedTypes: ["cafe"], coordinate: center)
+        XCTAssertEqual(shelfB.first?.displayName?.text, "B")
+        await gate2.release()
+        do {
+            _ = try await shelfA.value
+            XCTFail("A's list isn't handed back after the change")
+        } catch is CancellationError {}
+        XCTAssertEqual(seen.values.count, 4)
     }
 
     func testOverBudgetPausesThatAPIAndDegrades() async {
@@ -445,4 +499,23 @@ private final class Seen: @unchecked Sendable {
     private var items: [String] = []
     func append(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
     var values: [String] { lock.lock(); defer { lock.unlock() }; return items }
+}
+
+/// Parks a caller until released.
+private actor Gate {
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var isOpen = false
+    private(set) var entered = false
+
+    func wait() async {
+        guard !isOpen else { return }
+        entered = true
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func release() {
+        isOpen = true
+        waiter?.resume()
+        waiter = nil
+    }
 }

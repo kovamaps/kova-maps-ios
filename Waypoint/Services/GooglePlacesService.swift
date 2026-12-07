@@ -165,9 +165,11 @@ struct GooglePlacesService {
         if let cached = await DetailsCache.place(forID: placeID) { return cached }
         guard GoogleProxy.isPlaceID(placeID) else { throw URLError(.badURL) }
 
-        // Two views asking for the same place at the same moment share one billed request.
-        return try await Self.detailsInFlight.run(placeID) { [self] in
-            let started = AccountSession.generation
+        // Two views asking for the same place at the same moment share one billed request, only
+        // within one account: a lookup started before an account change is never shared with,
+        // or handed to, a caller after it.
+        let started = AccountSession.generation
+        let place = try await Self.detailsInFlight.run("\(started)|\(placeID)") { [self] in
             let data = try await send(.placeDetails(id: placeID, fieldMask: Self.detailFields), .details)
             // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the
             // reply decodes straight into the model the place card is built against.
@@ -180,6 +182,8 @@ struct GooglePlacesService {
             await DetailsCache.store(place, forKey: nil, since: started)
             return place
         }
+        try GoogleProxy.stillSameAccount(since: started)
+        return place
     }
 
     private static let detailsInFlight = InFlight<DetailedPlace>()
@@ -221,14 +225,17 @@ struct GooglePlacesService {
                                              fieldMask: Self.nearbyFields)
         // A shelf asked to load twice before its first answer is back (the search sheet and the
         // home screen both ask) shares that one billed search.
-        return try await Self.nearbyInFlight.run("\(key)|\(longLived)") { [self] in
-            let started = AccountSession.generation
+        // Shared within one account only, like `details(placeID:)`.
+        let started = AccountSession.generation
+        let places = try await Self.nearbyInFlight.run("\(started)|\(key)|\(longLived)") { [self] in
             let data = try await send(route, .nearby)
             let places = try JSONDecoder().decode(SearchResponse.self, from: data).places ?? []
             await beforeCaching?()
             await NearbyCache.store(places, forKey: key, longLived: longLived, since: started)
             return places
         }
+        try GoogleProxy.stillSameAccount(since: started)
+        return places
     }
 
     /// Deliberately unauthenticated: this returns the photo's address on Kova's proxy, not a
