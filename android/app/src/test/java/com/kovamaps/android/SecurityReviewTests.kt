@@ -134,6 +134,8 @@ class SecurityReviewTests {
     private inner class Hostile(private val replies: List<String>, private val details: String = "{}") : HttpFetcher {
         val gemini = java.util.concurrent.CopyOnWriteArrayList<String>()
         val places = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val searchBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val routeBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
         val routes = java.util.concurrent.atomic.AtomicInteger()
         override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = error("GET")
         override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String = when {
@@ -144,8 +146,8 @@ class SecurityReviewTests {
                 """{"candidates":[{"content":{"role":"model","parts":$parts},"finishReason":"STOP"}]}"""
             }
             url.endsWith("/places/details") -> { places += url; details }
-            url.contains("/places/") -> { places += url; """{"places":[]}""" }
-            else -> { routes.incrementAndGet(); """{"routes":[]}""" }
+            url.contains("/places/") -> { places += url; searchBodies += body; """{"places":[]}""" }
+            else -> { routes.incrementAndGet(); routeBodies += body; """{"routes":[]}""" }
         }
     }
 
@@ -433,6 +435,31 @@ class SecurityReviewTests {
         assertTrue(fake.places.isEmpty())
         val back = Json.parseToJsonElement(fake.gemini[1]).jsonObject["contents"].toString()
         assertFalse("the list was not read out", back.contains("Secret Spot"))
+    }
+
+    @Test fun onlyNearbySearchAndDirectionsGetTheCurrentCoordinates() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("search_places", """{"query":"coffee"}""")}]",
+            """[{"text":"Here."}]""",
+            "[${call("get_directions", """{"latitude":40.73,"longitude":-74.01}""")}]",
+            """[{"text":"No route found."}]""",
+            """[{"text":"Hi."}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.712776, -74.005974) }
+        a.send("find coffee near me")
+        a.send("get directions to 40.73,-74.01")
+        a.send("hello")
+
+        assertEquals(5, fake.gemini.size)
+        for (request in fake.gemini) {
+            assertFalse(request.contains("40.712776"))
+            assertFalse(request.contains("-74.005974"))
+        }
+        for (body in listOf(fake.searchBodies.single(), fake.routeBodies.single())) {
+            assertTrue(body.contains("40.712776"))
+            assertTrue(body.contains("-74.005974"))
+        }
     }
 
     @Test fun aTurnThatResolvedANamedFavoriteIsPrivateForFavorites() = runTest {

@@ -80,14 +80,14 @@ fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text("Ask Kova", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Powered by Gemini · knows what's around you", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Powered by Gemini", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (messages.isNotEmpty()) TextButton(onClick = assistant::reset) { Text("New chat") }
         }
         Spacer(Modifier.height(8.dp))
         if (messages.isEmpty()) {
             Text(
-                "Try asking for a kind of place, how long it takes to get somewhere, or to save a spot. I'll use live Google data and show results on the map.",
+                "Try asking for a kind of place, how long it takes to get somewhere, or to save a spot. I'll use live Google data and show results on the map. Kova uses your exact location for nearby searches and routes. Gemini receives the results, with your current coordinates kept out of the chat request.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )

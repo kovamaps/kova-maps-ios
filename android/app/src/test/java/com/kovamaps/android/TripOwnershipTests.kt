@@ -17,6 +17,9 @@ import com.kovamaps.android.data.places.PlacesService
 import com.kovamaps.android.data.routes.RoutesService
 import com.kovamaps.android.ui.map.MapViewModel
 import com.kovamaps.android.ui.map.Sheet
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -110,6 +113,20 @@ class TripOwnershipTests {
         vm.directions(Place.bare("Museum", null, museum), TravelMode.DRIVE)
         idle { (vm.sheet.value as? Sheet.Directions)?.selected != null }
         return (vm.sheet.value as Sheet.Directions).selected!!
+    }
+
+    @Test fun frozenFavoriteToggleShowsSignOutToast() {
+        val vm = located()
+        val store = app.graph.store
+        val place = Place.bare("Museum", "1 A St", museum)
+        runBlocking {
+            store.switchTo("user-1")
+            assertNotNull(store.freeze("user-1"))
+            val toast = async(start = CoroutineStart.UNDISPATCHED) { vm.toast.first() }
+            assertFalse(vm.toggleFavorite(place))
+            assertFalse(vm.isFavorite(place))
+            assertEquals("Can't change favorites while signing out", kotlinx.coroutines.withTimeout(1_000) { toast.await() })
+        }
     }
 
     // MARK: - Billed lookups wait for the person

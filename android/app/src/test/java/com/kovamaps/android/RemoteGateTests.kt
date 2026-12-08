@@ -758,17 +758,17 @@ class RemoteGateTests {
         sync.start()
         eventually("the sign-in pass") { backend.pushes >= 1 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
-        var lateAccepted: Boolean? = null
+        var lateResult: LocalStore.FavoriteToggle? = null
         backend.onSignOut = {
             // Mid sign-out (the network call): the lists are read-only.
-            lateAccepted = store.toggleFavorite("Late edit", "9 J St", LatLng(40.7, -74.0)) ||
-                store.favorites.value.any { it.title == "Late edit" }
+            lateResult = store.toggleFavorite("Late edit", "9 J St", LatLng(40.7, -74.0))
+            assertFalse(store.favorites.value.any { it.title == "Late edit" })
         }
         assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut())
-        assertEquals(false, lateAccepted)
+        assertEquals(LocalStore.FavoriteToggle.REJECTED, lateResult)
         assertFalse(disk.data.first().privateJsonValues().contains("Late edit"))
         // The guest's lists, now on screen, are editable as usual.
-        assertTrue(store.toggleFavorite("Guest edit", "", LatLng(40.7, -74.0)))
+        assertEquals(LocalStore.FavoriteToggle.ADDED, store.toggleFavorite("Guest edit", "", LatLng(40.7, -74.0)))
     }
 
     @Test fun discardConfirmationFromAnEarlierSignInCannotSignOutTheNewSession() = runTest {

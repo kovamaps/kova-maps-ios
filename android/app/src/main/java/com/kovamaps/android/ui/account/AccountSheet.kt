@@ -76,7 +76,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         }
     }
 
-    discardUnreadable?.let { target ->
+    discardUnreadable?.takeIf { it == placesTarget && sync.hasUnreadablePlaces(it) }?.let { target ->
         AlertDialog(
             onDismissRequest = { discardUnreadable = null },
             title = { Text("Discard unreadable data?") },
@@ -84,7 +84,11 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             confirmButton = {
                 TextButton(onClick = {
                     discardUnreadable = null
-                    changePlaces { sync.discardUnreadablePlaces(target) }
+                    changePlaces {
+                        if (!sync.discardUnreadablePlaces(target)) {
+                            placesNotice = "Nothing was discarded because the account changed. Try again."
+                        }
+                    }
                 }) { Text("Discard") }
             },
             dismissButton = { TextButton(onClick = { discardUnreadable = null }) { Text("Cancel") } },
@@ -179,7 +183,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             if (!sync.accountUnconfirmed) TextButton(onClick = { deleteError = null; confirmDelete = sync.confirmationTarget() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
         }
         deleteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-        if (unreadablePlaces > 0) {
+        if (unreadablePlaces > 0 && placesTarget != null && sync.hasUnreadablePlaces(placesTarget)) {
             Spacer(Modifier.height(12.dp))
             Text(
                 "Some saved places on this device couldn't be opened. Kova kept the unreadable data apart from your places.",
@@ -196,10 +200,10 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                                 else "The data still can't be opened."
                         }
                     }
-                }, enabled = placesTarget != null && !importing) {
+                }, enabled = !importing) {
                     Text("Try again")
                 }
-                TextButton(onClick = { discardUnreadable = placesTarget }, enabled = placesTarget != null && !importing) {
+                TextButton(onClick = { discardUnreadable = placesTarget }, enabled = !importing) {
                     Text("Discard unreadable data")
                 }
             }

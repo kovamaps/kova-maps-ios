@@ -71,39 +71,45 @@ data class SyncSnapshot(
          * older ones coming back.
          */
         fun restored(recovered: SyncSnapshot, current: SyncSnapshot, base: SyncSnapshot, now: String): SyncSnapshot {
-            val favorites = restoreItems(recovered.favorites, current.favorites, base.favorites) { it.id }
-                .distinctBy { "${it.title}\u0001${it.subtitle}" }
+            val favorites = restoreItems(recovered.favorites, current.favorites, base.favorites, { it.id }) { it.title to it.subtitle }
             // Deduplicated before the time sort: [restoreItems] lists the entries current holds
             // first, so a current recent beats a recovered one for the same place (title and
             // address) whatever their timestamps. Sorting first would let an older copy's clock
             // pick the winner.
-            val recents = restoreItems(recovered.recents, current.recents, base.recents) { it.id }
-                .distinctBy { "${it.title}\u0001${it.subtitle}" }
+            val recents = restoreItems(recovered.recents, current.recents, base.recents, { it.id }) { it.title to it.subtitle }
                 .sortedByDescending { it.date }
                 .take(MAX_RECENTS)
             return SyncSnapshot(favorites, recents, now)
         }
 
-        private fun <T> restoreItems(recovered: List<T>, current: List<T>, base: List<T>, id: (T) -> String): List<T> {
+        private fun <T> restoreItems(
+            recovered: List<T>, current: List<T>, base: List<T>,
+            id: (T) -> String, place: (T) -> Pair<String, String>,
+        ): List<T> {
             val baseById = base.associateBy(id)
             val recoveredById = recovered.associateBy(id)
             val currentIds = current.map(id).toSet()
+            val recoveredIdsByPlace = recovered.groupBy(place).mapValues { (_, items) -> items.map(id).toSet() }
+            val currentPlaces = current.map(place).toSet()
             val result = ArrayList<T>()
             // In the current order: current's own value when it changed since the base, else
             // recovered's (which may be a deletion).
             for (item in current) {
                 val key = id(item)
-                if (item != baseById[key]) result += item
-                else recoveredById[key]?.let { result += it }
+                val recreated = recoveredIdsByPlace[place(item)].orEmpty().any { it != key }
+                if (recreated || item != baseById[key]) result += item
+                else recoveredById[key]?.let {
+                    if (place(it) == place(item) || place(it) !in currentPlaces) result += it
+                }
             }
             // Items current does not have: added in recovered (current never had them), or
             // deleted by current since the base (current wins).
             for (item in recovered) {
                 val key = id(item)
-                if (key in currentIds || key in baseById) continue
+                if (place(item) in currentPlaces || key in currentIds || key in baseById) continue
                 result += item
             }
-            return result
+            return result.distinctBy(place)
         }
 
         private fun <T> mergeItems(local: List<T>, remote: List<T>, base: List<T>, id: (T) -> String): List<T> {

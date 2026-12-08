@@ -578,8 +578,16 @@ class SyncCoordinator(
     val placesLoaded: StateFlow<Boolean> get() = store.loaded
     val unreadablePlaces: StateFlow<Int> get() = store.unreadableCount
 
-    suspend fun discardUnreadablePlaces(target: PlacesTarget?) = accountLock.withLock {
-        if (target != null && stillShows(target)) store.discardUnreadablePlaces()
+    fun hasUnreadablePlaces(target: PlacesTarget): Boolean =
+        stillShows(target) && store.unreadableCountFor(target.owner) > 0
+
+    /**
+     * Deletes the unreadable data of the owner the person saw (the signed-in account's, or the
+     * guest's when signed out) and nobody else's. True when deleted.
+     */
+    suspend fun discardUnreadablePlaces(target: PlacesTarget?): Boolean = accountLock.withLock {
+        if (target == null || !stillShows(target)) return false
+        store.discardUnreadablePlaces(target.owner) { stillShows(target) }
     }
 
     /**

@@ -9,6 +9,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Offer and discard unreadable saved places only for the current account or the signed-out guest.
+- Keep current coordinates out of Gemini requests. Nearby search and directions use precise location through their own tools.
+- Keep current favorites and recents when recovery finds the same title and address under a recreated ID.
+- Show a sign-out message when a favorite toggle is rejected while the account's lists are frozen.
+
 - Keep unreadable account, guest, and set-aside lists separate. Preserve the unreadable ciphertext until it is discarded or the account is removed. Restore a damaged signed-in account from the server without uploading its local copy.
 - Report saved-trip errors, and remove the saved trip if a stop update fails so navigation cannot resume with stale stops.
 - Bind guest imports and recovery of set-aside places to the account and session shown when the person taps.

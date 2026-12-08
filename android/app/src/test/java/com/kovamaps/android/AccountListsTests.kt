@@ -232,10 +232,12 @@ class AccountListsTests {
         assertTrue(store.favorites.value.isEmpty())
         assertEquals(1, store.guestCount.value)
         assertEquals(1, store.earlierCount.value)
-        assertEquals(3, store.unreadableCount.value)
+        assertEquals("one batch, the account's", 1, store.unreadableCount.value)
         assertTrue(ds.data.first().asMap().filterKeys { it.name.startsWith("quarantine.") }.values.any { it == sealed[favorites] })
         assertTrue(store.syncInput("user-1").recovering)
-        store.discardUnreadablePlaces()
+        assertFalse("not the owner on screen", store.discardUnreadablePlaces(null))
+        assertEquals(1, store.unreadableCount.value)
+        assertTrue(store.discardUnreadablePlaces("user-1"))
         assertEquals(0, store.unreadableCount.value)
         assertFalse(ds.data.first().asMap().keys.any { it.name.startsWith("quarantine.") })
         assertTrue("discard does not clear the server recovery requirement", store.syncInput("user-1").recovering)
@@ -257,8 +259,12 @@ class AccountListsTests {
         assertEquals(listOf("Readable"), store.titles())
         assertEquals(0, store.guestCount.value)
         assertEquals(0, store.earlierCount.value)
-        assertEquals(2, store.unreadableCount.value)
+        assertEquals("the guest's and earlier batches are not this account's to see", 0, store.unreadableCount.value)
         assertFalse(store.syncInput("user-1").recovering)
+        store.switchTo(null)
+        assertEquals("signed out: only the guest batch", 1, store.unreadableCount.value)
+        assertTrue(store.discardUnreadablePlaces(null))
+        assertTrue(quarantined(ds.data.first()).single().name.contains("earlier"))
     }
 
     /** [testPlacesBox], except that opening fails with [failure] (all values) or a bad tag ([badValues] only). */
@@ -275,6 +281,31 @@ class AccountListsTests {
     private fun quarantined(prefs: androidx.datastore.preferences.core.Preferences) = prefs.asMap().keys.filter { it.name.startsWith("quarantine.") }
 
     private fun place(title: String) = com.kovamaps.android.data.model.FavoritePlace(title, title, "", 40.7, -74.0)
+
+    @Test fun aSignedOutSheetCannotSeeOrDiscardAnAccountsUnreadableData() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = store(file, ds, owner = "user-1")
+        store.toggleFavorite("Mine", "", here)
+        store.guestLists()
+        ds.edit { it[stringPreferencesKey("recents@user-1")] = "aesgcm:v1:invalid" }
+        store.switchTo("user-1")
+        assertEquals(1, store.unreadableCount.value)
+        // The session ended on its own: the account's lists are hidden, not removed.
+        store.switchTo(null, removeOtherAccounts = false)
+        assertEquals("not offered to whoever holds the phone signed out", 0, store.unreadableCount.value)
+        ds.edit { it[stringPreferencesKey("recents")] = "aesgcm:v1:invalid" }
+        store.switchTo(null, removeOtherAccounts = false)
+        assertEquals("only the guest batch is counted", 1, store.unreadableCount.value)
+        assertTrue(store.discardUnreadablePlaces(null))
+        assertEquals(0, store.unreadableCount.value)
+        assertEquals(0, store.retryUnreadablePlaces())
+        val kept = quarantined(ds.data.first())
+        assertTrue("user-1's batch is still there", kept.isNotEmpty() && kept.all { it.name.endsWith("@user-1") })
+        assertFalse("nor can a stale sheet name the account", store.discardUnreadablePlaces("user-1"))
+        store.switchTo("user-1")
+        assertEquals("back for its own account", 1, store.unreadableCount.value)
+    }
 
     @Test fun aKeystoreErrorFailsTheReadAndSetsNothingAside() = runTest {
         val file = newFile()
@@ -311,10 +342,10 @@ class AccountListsTests {
         val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
         store.switchTo(null)
         assertTrue(store.titles().isEmpty())
-        assertEquals(2, store.unreadableCount.value)
+        assertEquals(1, store.unreadableCount.value)
         store.toggleFavorite("Guest B", "", here)
         assertEquals("still unreadable: kept aside", 0, store.retryUnreadablePlaces())
-        assertEquals(2, store.unreadableCount.value)
+        assertEquals(1, store.unreadableCount.value)
         box.badValues = emptySet()
         assertEquals(1, store.retryUnreadablePlaces())
         assertEquals(setOf("Guest A", "Guest B"), store.titles().toSet())
@@ -413,6 +444,21 @@ class AccountListsTests {
             SyncSnapshot.empty, "now",
         ).recents
         assertEquals(listOf("now-1", "old-2"), out.map { it.id })
+    }
+
+    @Test fun restoredKeepsUnchangedCurrentEntriesWhenRecoveredIdsWereRecreated() {
+        val favorite = place("Cafe").copy(subtitle = "1 A St")
+        val recent = com.kovamaps.android.data.model.RecentSearch("recent", "Cafe", "1 A St", 40.7, -74.0, "2026-12-01")
+        val current = SyncSnapshot(listOf(favorite), listOf(recent), "t")
+        val recovered = SyncSnapshot(
+            listOf(favorite.copy(id = "recreated-favorite", emoji = "old")),
+            listOf(recent.copy(id = "recreated-recent", date = "2026-12-07")),
+            "t",
+        )
+
+        val restored = SyncSnapshot.restored(recovered, current, current, "now")
+        assertEquals(listOf(favorite), restored.favorites)
+        assertEquals(listOf(recent), restored.recents)
     }
 
     @Test fun restoredLetsTheCurrentListsWinEveryConflict() {

@@ -147,12 +147,13 @@ class LocalStore(
     fun favoriteFor(title: String, subtitle: String): FavoritePlace? =
         _favorites.value.firstOrNull { it.title == title && it.subtitle == subtitle }
 
-    /** Returns whether the place is now a favorite. */
-    fun toggleFavorite(title: String, subtitle: String, coordinate: LatLng): Boolean {
-        var added = false
-        edit { now ->
+    enum class FavoriteToggle { ADDED, REMOVED, REJECTED, UNAVAILABLE }
+
+    fun toggleFavorite(title: String, subtitle: String, coordinate: LatLng): FavoriteToggle {
+        var result = FavoriteToggle.UNAVAILABLE
+        edit(onFrozen = { result = FavoriteToggle.REJECTED }) { now ->
             val existing = now.favorites.firstOrNull { it.title == title && it.subtitle == subtitle }
-            added = existing == null
+            result = if (existing == null) FavoriteToggle.ADDED else FavoriteToggle.REMOVED
             now.copy(favorites = if (existing != null) now.favorites - existing else now.favorites + FavoritePlace(
                 id = FavoritePlace.newId(),
                 title = title,
@@ -161,7 +162,7 @@ class LocalStore(
                 longitude = coordinate.longitude,
             ))
         }
-        return added
+        return result
     }
 
     /**
@@ -230,10 +231,14 @@ class LocalStore(
      * A local edit: [change] gets the lists as they are and returns them as they should be (or
      * null for no change). Refused before the first [switchTo] and while a switch is under way.
      */
-    private fun edit(change: (Lists) -> Lists?) {
+    private fun edit(onFrozen: () -> Unit = {}, change: (Lists) -> Lists?) {
         val changed = synchronized(lock) {
             val now = lists
-            if (!now.ready || now.recovering || now.frozen) return@synchronized false
+            if (now.frozen) {
+                onFrozen()
+                return@synchronized false
+            }
+            if (!now.ready || now.recovering) return@synchronized false
             val next = change(now)?.takeIf { it != now }?.copy(revision = ++revisions) ?: return@synchronized false
             lists = next
             publish(next)
@@ -283,6 +288,7 @@ class LocalStore(
     /** Puts [next] on screen. Call with [lock] held. */
     private fun publish(next: Lists) {
         _owner.value = next.owner
+        refreshUnreadableCount(next.owner)
         _favorites.value = next.favorites
         _recents.value = next.recents
         if (next.owner == null) _guestCount.value = next.favorites.size + next.recents.size
@@ -661,19 +667,42 @@ class LocalStore(
 
     private val earlierScope = PlaceScope(null, listOf(EARLIER_FAVORITES, EARLIER_RECENTS))
     private val _unreadableCount = MutableStateFlow(0)
+    /** Unreadable batches belonging to the current account or guest. */
     val unreadableCount: StateFlow<Int> = _unreadableCount
 
-    suspend fun discardUnreadablePlaces() {
+    private var unreadableBatchKeys: List<Set<Preferences.Key<String>>> = emptyList()
+
+    private fun belongsTo(keys: Set<Preferences.Key<String>>, owner: String?): Boolean =
+        scopeOf(owner).keys.containsAll(keys)
+
+    fun unreadableCountFor(owner: String?): Int = synchronized(lock) {
+        if (lists.ready && lists.owner == owner) _unreadableCount.value else 0
+    }
+
+    /** Deletes the set-aside batches of [owner], only while [owner]'s lists are the ones on screen. */
+    suspend fun discardUnreadablePlaces(owner: String?, canCommit: () -> Boolean = { true }): Boolean = ownerLock.withLock {
+        if (synchronized(lock) { !lists.ready || lists.owner != owner }) return@withLock false
+        var confirmed = false
         writeInOrder {
             val prefs = dataStore.edit { current ->
-                current.asMap().keys.filter { it.name.startsWith(QUARANTINE) }.forEach { current.remove(it) }
+                confirmed = canCommit()
+                if (!confirmed) return@edit
+                quarantinedBatches(current).values.filter { belongsTo(it.keys, owner) }
+                    .forEach { batch -> batch.values.forEach { (quarantineKey, _) -> current.remove(quarantineKey) } }
             }
             updateUnreadableCount(prefs)
         }
+        confirmed
     }
 
-    private fun updateUnreadableCount(prefs: Preferences) {
-        _unreadableCount.value = prefs.asMap().keys.count { it.name.startsWith(QUARANTINE) }
+    private fun updateUnreadableCount(prefs: Preferences) = synchronized(lock) {
+        unreadableBatchKeys = quarantinedBatches(prefs).values.map { it.keys }
+        refreshUnreadableCount(lists.owner)
+    }
+
+    /** Recounts for [owner], the owner now on screen (also when it changes, [publish]). */
+    private fun refreshUnreadableCount(owner: String?) {
+        _unreadableCount.value = unreadableBatchKeys.count { belongsTo(it, owner) }
     }
 
     /**
@@ -711,7 +740,9 @@ class LocalStore(
      */
     suspend fun retryUnreadablePlaces(): Int = ownerLock.withLock {
         val prefs = readPreferences()
-        val opened = quarantinedBatches(prefs).mapNotNull { (batch, values) ->
+        val onScreen = synchronized(lock) { lists.owner }
+        // Only the owner on screen's batches: another account's are not this person's to open.
+        val opened = quarantinedBatches(prefs).filterValues { belongsTo(it.keys, onScreen) }.mapNotNull { (batch, values) ->
             try {
                 batch to (values to values.mapValues { (key, value) -> sealed.open(value.second, "kova/datastore/${key.name}") })
             } catch (e: Exception) {

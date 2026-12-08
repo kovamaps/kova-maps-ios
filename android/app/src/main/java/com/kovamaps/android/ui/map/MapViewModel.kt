@@ -5,6 +5,7 @@ import android.app.Application
 import android.location.Location
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.kovamaps.android.data.store.LocalStore
 import com.kovamaps.android.KovaApp
 import com.kovamaps.android.data.gemini.KovaAssistant
 import com.kovamaps.android.data.geo.Geo
@@ -595,9 +596,14 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavorite(place: Place): Boolean {
         val coordinate = place.coordinate ?: return false
-        val saved = store.toggleFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", coordinate)
-        _toast.tryEmit(if (saved) "Saved to Favorites" else "Removed from Favorites")
-        return saved
+        val result = store.toggleFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", coordinate)
+        _toast.tryEmit(when (result) {
+            LocalStore.FavoriteToggle.ADDED -> "Saved to Favorites"
+            LocalStore.FavoriteToggle.REMOVED -> "Removed from Favorites"
+            LocalStore.FavoriteToggle.REJECTED -> "Can't change favorites while signing out"
+            LocalStore.FavoriteToggle.UNAVAILABLE -> "Favorites aren't available yet"
+        })
+        return result == LocalStore.FavoriteToggle.ADDED
     }
 
     fun isFavorite(place: Place): Boolean = store.isFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "")
