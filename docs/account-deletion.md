@@ -24,9 +24,12 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
      the app's roles can't reach) and deletes the account (the rows cascade). Both or neither:
      an account is never deleted without a stored job for its Apple grant. Failure: 500,
      nothing deleted;
-   - revokes the refresh token (three tries) and removes the job. If Apple still can't be
-     reached, the job stays, with its error, for the retry job below. The answer is
-     `{ deleted: true, appleRevocation: "done" | "queued" }`.
+   - revokes the refresh token (three tries) and removes the job. The job is stored claimed
+     for ten minutes, so the retry job leaves it to this request unless the request dies. If
+     Apple still can't be reached, the job stays, with its error, for the retry job below. The
+     answer is `{ deleted: true, appleRevocation: "done" | "queued" }`, plus
+     `queueRecord: "failed"` if the database refused recording the result (the job is still
+     stored and comes due when its claim ends).
 4. **Until the function is deployed** the call answers 404 and the app runs `delete_my_account`
    itself, which only works for accounts **without** an Apple identity: the schema refuses Apple
    accounts there (42501), so they can only be deleted through the function, with revocation.
@@ -66,11 +69,21 @@ Nothing here is deployed by the app's build or by any script in this repo.
      -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" -H "Content-Type: application/json" \
      -d '{"retryPending": true}'
    ```
-   It tries only the jobs that are due (`next_attempt_at`): one Apple refuses waits 5 minutes,
-   then twice as long after each failure, up to a day. Every request to Apple times out after
-   10 seconds. It answers `{ revoked, deferred }`. `select count(*) from public.pending_apple_revocations`
-   should be 0 most days; rows with a growing `attempts` mean Apple refuses the token (check
-   `last_error`).
+   It tries only the jobs that are due (`next_attempt_at`), one attempt each:
+   - each job is **claimed** first (its `next_attempt_at` moved ten minutes ahead, only if no
+     other run moved it first), so a run killed mid-attempt doesn't leave it due at once, and
+     two runs never try the same job;
+   - one Apple refuses waits 5 minutes, then twice as long after each failure, up to a day;
+   - every request to Apple times out after 10 seconds, and the run stops claiming jobs after
+     35 seconds, leaving the rest for the next run. A shared 50-second timeout bounds the
+     retry run’s database and Apple requests;
+   - it answers `{ revoked, deferred, skipped, notReached, bookkeepingErrors }`, with status
+     **500** when the database refused a read, claim or record, so the scheduler shows it.
+
+   `select count(*) from public.pending_apple_revocations` should be 0 most days; rows with a
+   growing `attempts` mean Apple refuses the token (check `last_error`). The queue's logic is
+   `supabase/functions/delete-account/queue.ts`, tested with
+   `node --test supabase/functions/delete-account/queue.test.ts` (Node 22.6 or later).
 5. **Check** with a throwaway Apple account on a TestFlight build: delete the account, then
    Settings → [your name] → Sign-In & Security → Sign in with Apple should no longer list Kova
    Maps. The function's logs must show no `Apple revoke failed` line.

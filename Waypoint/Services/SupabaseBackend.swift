@@ -220,9 +220,10 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// deleted elsewhere, refresh refused) or holds someone else's; `.unknown` when it couldn't
     /// tell (offline while refreshing, or the keychain locked before the first unlock).
     func sessionState(for account: Account) async -> AccountSessionState {
-        guard let client else { return .unknown }
+        guard let connection else { return .unknown }
+        let client = connection.client
         guard let stored = client.auth.currentSession else {
-            return await protectedDataAvailable() ? .ended : .unknown
+            return await missingSessionState(connection)
         }
         guard Self.sameUser(stored.user.id.uuidString, account.id) else { return .ended }
         do {
@@ -230,7 +231,20 @@ final class SupabaseBackend: AccountBackend, Sendable {
             return Self.sameUser(session.user.id.uuidString, account.id) ? .current : .ended
         } catch {
             guard client.auth.currentSession == nil else { return .unknown }
-            return await protectedDataAvailable() ? .ended : .unknown
+            return await missingSessionState(connection)
+        }
+    }
+
+    private func missingSessionState(_ connection: Connection) async -> AccountSessionState {
+        guard await protectedDataAvailable() else { return .unknown }
+        do {
+            // The SDK's synchronous session accessor can report nil when its storage throws.
+            for key in [connection.sessionKey, Self.legacySessionKey] {
+                _ = try connection.rawStorage.retrieve(key: key)
+            }
+            return .ended
+        } catch {
+            return .unknown
         }
     }
 
@@ -238,11 +252,13 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// keychain can hold a session from before a reinstall, or one whose sign-out never reached
     /// the SDK, while the app shows a guest or another account. Removed from storage directly:
     /// the SDK's sign-out would send its token to the server one last time.
-    func endSessionNotOwned(by accountID: String?) async {
-        guard let connection else { return }
+    @discardableResult
+    func endSessionNotOwned(by accountID: String?) async -> Bool {
+        guard let connection else { return true }
         // Key by key: the open account's session under one key stays even when the other holds
-        // someone else's. One that can't be read can't be shown to be the account's: it goes.
-        Self.removeStoredSessions(connection) { user in
+        // someone else's. One that can't be read as a session can't be shown to be the
+        // account's: it goes. A keychain that can't be read at all is unresolved, not empty.
+        return Self.removeStoredSessions(connection) { user in
             guard let accountID, let user else { return true }
             return !Self.sameUser(user, accountID)
         }
@@ -251,14 +267,41 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// The SDK's pre-2.0 key, which it would otherwise move back on its next read.
     static let legacySessionKey = "supabase.session"
 
-    /// Removes, key by key, each stored session whose user (nil: unreadable) `shouldRemove`
-    /// picks. Read from what's really stored, including one `OwnedSessionStorage` hides.
-    private static func removeStoredSessions(_ connection: Connection, where shouldRemove: (String?) -> Bool) {
+    /// Removes, key by key, each stored session whose user (nil: not a readable session)
+    /// `shouldRemove` picks. Read from what's really stored, including one `OwnedSessionStorage`
+    /// hides. False when it couldn't be settled: a key that couldn't be read (the keychain
+    /// locked, or failing), a removal that failed, or a session that changed between the read
+    /// and the removal (a sign-in storing its own), which is left alone.
+    @discardableResult
+    private static func removeStoredSessions(_ connection: Connection, where shouldRemove: (String?) -> Bool) -> Bool {
+        var settled = true
         for key in [connection.sessionKey, legacySessionKey] {
-            guard let data = (try? connection.rawStorage.retrieve(key: key)) ?? nil else { continue }
-            if shouldRemove(OwnedSessionStorage.userID(in: data)) {
-                try? connection.authStorage.remove(key: key)
+            let data: Data?
+            do {
+                data = try connection.rawStorage.retrieve(key: key)
+            } catch {
+                settled = false
+                continue
             }
+            guard let data, shouldRemove(OwnedSessionStorage.userID(in: data)) else { continue }
+            if !removeIfUnchanged(connection, key: key, expected: data) { settled = false }
+        }
+        return settled
+    }
+
+    /// Removes `key` only if it still holds exactly `expected`. Behind `OwnedSessionStorage`
+    /// (the app) the compare and the removal are one step against the SDK's own writes;
+    /// otherwise it's read again right before removing.
+    private static func removeIfUnchanged(_ connection: Connection, key: String, expected: Data) -> Bool {
+        if let owned = connection.authStorage as? OwnedSessionStorage {
+            return owned.removeIfUnchanged(key: key, expected: expected)
+        }
+        guard (try? connection.rawStorage.retrieve(key: key)) == expected else { return false }
+        do {
+            try connection.authStorage.remove(key: key)
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -930,6 +973,9 @@ final class OwnedSessionStorage: AuthLocalStorage, Sendable {
     private let owner: @Sendable () -> String?
     /// Keys this run of the app stored a session under.
     private let written = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// Serializes writes and removals, so `removeIfUnchanged` can't remove a session the SDK
+    /// stored after it was checked.
+    private let mutation = NSLock()
 
     init(inner: any AuthLocalStorage, owner: @escaping @Sendable () -> String?) {
         self.inner = inner
@@ -937,8 +983,10 @@ final class OwnedSessionStorage: AuthLocalStorage, Sendable {
     }
 
     func store(key: String, value: Data) throws {
-        try inner.store(key: key, value: value)
-        written.withLock { _ = $0.insert(key) }
+        try mutation.withLock {
+            try inner.store(key: key, value: value)
+            written.withLock { _ = $0.insert(key) }
+        }
     }
 
     func retrieve(key: String) throws -> Data? {
@@ -951,8 +999,25 @@ final class OwnedSessionStorage: AuthLocalStorage, Sendable {
     }
 
     func remove(key: String) throws {
-        try inner.remove(key: key)
-        written.withLock { _ = $0.remove(key) }
+        try mutation.withLock {
+            try inner.remove(key: key)
+            written.withLock { _ = $0.remove(key) }
+        }
+    }
+
+    /// Removes `key` only if it still holds `expected`, as one step against `store`. False if
+    /// it changed (or couldn't be read or removed).
+    func removeIfUnchanged(key: String, expected: Data) -> Bool {
+        mutation.withLock {
+            guard (try? inner.retrieve(key: key)) == expected else { return false }
+            do {
+                try inner.remove(key: key)
+            } catch {
+                return false
+            }
+            written.withLock { _ = $0.remove(key) }
+            return true
+        }
     }
 
     /// The user a stored session belongs to: the SDK's `Session` (`user.id`), or its pre-2.0

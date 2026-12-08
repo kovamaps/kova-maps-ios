@@ -5,6 +5,30 @@ import XCTest
 /// and reads with a separate one — an in-memory-only cache passes a same-instance test and still
 /// re-bills every call on the next launch, which is the bug this replaced.
 final class DiskCacheTests: XCTestCase {
+    /// A cache of what a person looked up empties itself the first time it's touched after an
+    /// account change, before it answers: no window in which the next person is served the
+    /// previous one's entries. Other caches keep theirs.
+    func testAnAccountBoundCacheEmptiesOnAnAccountChange() async {
+        let bound = DiskCache<String>(name: "test-bound-\(UUID().uuidString)", ttl: 3600, accountBound: true)
+        let shared = DiskCache<String>(name: "test-shared-\(UUID().uuidString)", ttl: 3600)
+        await bound.store("A's place", forKey: "k")
+        await shared.store("road data", forKey: "k")
+        let before = AccountSession.generation
+        AccountSession.advance()
+        let read = await bound.value(forKey: "k")
+        XCTAssertNil(read, "the previous account's entry is gone")
+        let kept = await shared.value(forKey: "k")
+        XCTAssertEqual(kept, "road data")
+
+        // A write from a lookup started before the change is dropped; one after it is kept.
+        await bound.store("late", forKey: "late", since: before)
+        let late = await bound.value(forKey: "late")
+        XCTAssertNil(late)
+        await bound.store("B's place", forKey: "k", since: AccountSession.generation)
+        let fresh = await bound.value(forKey: "k")
+        XCTAssertEqual(fresh, "B's place")
+    }
+
     func testValueSurvivesANewCacheInstance() async {
         let name = "test-\(UUID().uuidString)"
         let writer = DiskCache<[String]>(name: name, ttl: 3600)

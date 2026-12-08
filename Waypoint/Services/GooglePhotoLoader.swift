@@ -22,10 +22,15 @@ enum GooglePhotoLoader {
 
     /// The photo, from the cache or the network, decoded and ready to draw.
     static func image(at url: URL) async -> UIImage? {
-        if let cached = await cached(url) { return cached }
-        return try? await inFlight.run(url.absoluteString) {
+        // Bound to the account open now: a photo is never shared with, or handed to, a screen
+        // after an account change (the change clears the photo cache too).
+        let started = AccountSession.generation
+        if let cached = await cached(url) {
+            return AccountSession.generation == started ? cached : nil
+        }
+        let image = try? await inFlight.run("\(started)|\(url.absoluteString)") {
             if let cached = await cached(url) { return cached }
-            guard let proxy = GoogleProxy.shared, proxy.owns(url) else { return nil }
+            guard AccountSession.generation == started, let proxy = GoogleProxy.shared, proxy.owns(url) else { return nil }
             let user = await proxy.caller()?.userID
             guard (try? GoogleCallGate.spend(.photo, user: user)) != nil else { return nil }
             // Taken before the download, so a photo fetched across a Clear Cache is shown but
@@ -37,10 +42,14 @@ enum GooglePhotoLoader {
                   let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.
-            let ready = await PhotoCache.shared.store(data, image: image, for: url, startedAt: generation)
-            await MainActor.run { NotificationCenter.default.post(name: didLoad, object: url) }
+            let ready = await PhotoCache.shared.store(data, image: image, for: url, startedAt: generation, account: started)
+            await MainActor.run {
+                guard AccountSession.generation == started else { return }
+                NotificationCenter.default.post(name: didLoad, object: url)
+            }
             return ready
         }
+        return AccountSession.generation == started ? image : nil
     }
 
     /// The same photo at the bucket widths above this one (see `GooglePlacesService.photoWidth`).

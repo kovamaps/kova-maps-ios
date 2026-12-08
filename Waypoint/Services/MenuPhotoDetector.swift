@@ -17,7 +17,7 @@ actor MenuPhotoDetector {
     static let shared = MenuPhotoDetector()
 
     /// A month: a place's photo set barely changes, and re-reading costs only CPU.
-    private let cache = DiskCache<Bool>(name: "menu-photo-verdicts", ttl: 30 * 24 * 3600)
+    private let cache = DiskCache<Bool>(name: "menu-photo-verdicts", ttl: 30 * 24 * 3600, accountBound: true)
 
     /// Photo names (Google's photo resource names) that read as menus, in the place's order.
     func menuPhotoNames(placeID: String, photos: [(name: String, url: URL)]) async -> [String] {

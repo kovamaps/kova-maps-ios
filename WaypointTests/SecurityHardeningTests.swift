@@ -98,9 +98,13 @@ final class StubBackend: AccountBackend, @unchecked Sendable {
     func sessionState(for account: Account) async -> AccountSessionState {
         sessionStates.isEmpty ? sessionState : sessionStates.removeFirst()
     }
-    func endSessionNotOwned(by accountID: String?) async {
+    /// What the next `endSessionNotOwned` calls answer, in order (then true: settled).
+    var reconcileResults: [Bool] = []
+    @discardableResult
+    func endSessionNotOwned(by accountID: String?) async -> Bool {
         events.append("endSessionNotOwned(\(accountID ?? "nil"))")
         if sessionOwner != accountID { sessionOwner = nil }
+        return reconcileResults.isEmpty ? true : reconcileResults.removeFirst()
     }
     func deleteAccount(userID: String, appleAuthorizationCode: String?) async throws {
         events.append("delete(\(userID))")

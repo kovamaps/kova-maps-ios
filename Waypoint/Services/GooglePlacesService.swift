@@ -88,6 +88,7 @@ struct GooglePlacesService {
         merged.editorialSummary = extra.editorialSummary
         await beforeCaching?()
         await DetailsCache.store(merged, forKey: nil, since: started)
+        try GoogleProxy.stillSameAccount(since: started)
         return merged
     }
 
@@ -97,8 +98,11 @@ struct GooglePlacesService {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
 
         let key = DetailsCache.lookupKey(name: name, coordinate: coordinate)
-        if let cached = await DetailsCache.place(forKey: key) { return cached }
         let started = AccountSession.generation
+        if let cached = await DetailsCache.place(forKey: key) {
+            try GoogleProxy.stillSameAccount(since: started)
+            return cached
+        }
 
         // id only: this call exists purely to turn a name+coordinate into a place ID, so asking
         // for any other field here would be billed for nothing.
@@ -113,6 +117,7 @@ struct GooglePlacesService {
         }
         await beforeCaching?()
         await DetailsCache.store(place, forKey: key, since: started)
+        try GoogleProxy.stillSameAccount(since: started)
         return place
     }
 
@@ -162,13 +167,16 @@ struct GooglePlacesService {
 
     func details(placeID: String) async throws -> DetailedPlace {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
-        if let cached = await DetailsCache.place(forID: placeID) { return cached }
+        let started = AccountSession.generation
+        if let cached = await DetailsCache.place(forID: placeID) {
+            try GoogleProxy.stillSameAccount(since: started)
+            return cached
+        }
         guard GoogleProxy.isPlaceID(placeID) else { throw URLError(.badURL) }
 
         // Two views asking for the same place at the same moment share one billed request, only
         // within one account: a lookup started before an account change is never shared with,
         // or handed to, a caller after it.
-        let started = AccountSession.generation
         let place = try await Self.detailsInFlight.run("\(started)|\(placeID)") { [self] in
             let data = try await send(.placeDetails(id: placeID, fieldMask: Self.detailFields), .details)
             // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the
@@ -218,7 +226,11 @@ struct GooglePlacesService {
             maxResults: maxResults,
             primaryTypesOnly: primaryTypesOnly
         )
-        if let cached = await NearbyCache.places(forKey: key, longLived: longLived) { return cached }
+        let started = AccountSession.generation
+        if let cached = await NearbyCache.places(forKey: key, longLived: longLived) {
+            try GoogleProxy.stillSameAccount(since: started)
+            return cached
+        }
 
         let route = GoogleProxy.Route.nearby(types: includedTypes, center: coordinate, radius: radius,
                                              maxResults: maxResults, primaryTypesOnly: primaryTypesOnly,
@@ -226,7 +238,6 @@ struct GooglePlacesService {
         // A shelf asked to load twice before its first answer is back (the search sheet and the
         // home screen both ask) shares that one billed search.
         // Shared within one account only, like `details(placeID:)`.
-        let started = AccountSession.generation
         let places = try await Self.nearbyInFlight.run("\(started)|\(key)|\(longLived)") { [self] in
             let data = try await send(route, .nearby)
             let places = try JSONDecoder().decode(SearchResponse.self, from: data).places ?? []
@@ -287,8 +298,8 @@ actor InFlight<Value: Sendable> {
 private enum DetailsCache {
     /// 6 hours: long enough that reopening the same place all day is free, short enough that
     /// ratings and opening hours don't drift far.
-    private static let store = DiskCache<DetailedPlace>(name: "details-v2", ttl: 6 * 3600)
-    private static let byIDStore = DiskCache<DetailedPlace>(name: "details-by-id-v2", ttl: 6 * 3600)
+    private static let store = DiskCache<DetailedPlace>(name: "details-v2", ttl: 6 * 3600, accountBound: true)
+    private static let byIDStore = DiskCache<DetailedPlace>(name: "details-by-id-v2", ttl: 6 * 3600, accountBound: true)
 
     /// With no network there is nothing to refresh from, so an expired card is served rather
     /// than dropped — see `DiskCache.value(forKey:allowingStale:)`.
@@ -318,10 +329,10 @@ private enum DetailsCache {
 /// billed Nearby Search volume and their contents barely move hour to hour, so 2 hours keeps a
 /// relaunch free without letting open/closed state drift badly.
 private enum NearbyCache {
-    private static let store = DiskCache<[DetailedPlace]>(name: "nearby", ttl: 2 * 3600)
+    private static let store = DiskCache<[DetailedPlace]>(name: "nearby", ttl: 2 * 3600, accountBound: true)
     /// City guides search fixed city-centre coordinates for landmarks and museums — that answer
     /// is the same next week. Re-billing 6 searches every 2 hours for it was pure waste.
-    private static let longLivedStore = DiskCache<[DetailedPlace]>(name: "nearby-longlived", ttl: 7 * 24 * 3600)
+    private static let longLivedStore = DiskCache<[DetailedPlace]>(name: "nearby-longlived", ttl: 7 * 24 * 3600, accountBound: true)
 
     static func places(forKey key: String, longLived: Bool) async -> [DetailedPlace]? {
         await (longLived ? longLivedStore : store)

@@ -242,8 +242,10 @@ begin
         raise exception 'a revocation needs both the client id and the refresh token' using errcode = '22023';
     end if;
     if apple_refresh_token is not null then
-        insert into public.pending_apple_revocations (client_id, refresh_token)
-        values (apple_client_id, apple_refresh_token)
+        -- Stored claimed (leased): the function revokes it right after this; the retry run
+        -- takes it only if that request dies, once the lease ends.
+        insert into public.pending_apple_revocations (client_id, refresh_token, next_attempt_at)
+        values (apple_client_id, apple_refresh_token, now() + interval '10 minutes')
         returning id into job;
     end if;
     delete from auth.users where id = target;

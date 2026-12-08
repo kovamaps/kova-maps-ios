@@ -33,8 +33,11 @@ protocol AccountBackend: SyncBackend {
     func deleteAccount(userID: String, appleAuthorizationCode: String?) async throws
     /// Whether `account` still has a session (see `AccountSessionState`).
     func sessionState(for account: Account) async -> AccountSessionState
-    /// Drops, on this device only, a stored session that isn't `accountID`'s (nil: any).
-    func endSessionNotOwned(by accountID: String?) async
+    /// Drops, on this device only, a stored session that isn't `accountID`'s (nil: any). False
+    /// when that couldn't be settled (the keychain couldn't be read, or a session changed while
+    /// it was being checked): try again later, never read it as "no session".
+    @discardableResult
+    func endSessionNotOwned(by accountID: String?) async -> Bool
 }
 
 /// What the backend knows of an account's session.

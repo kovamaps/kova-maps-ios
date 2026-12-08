@@ -312,6 +312,55 @@ final class GoogleProxyTests: XCTestCase {
         XCTAssertEqual(seen.values.count, 4)
     }
 
+    /// Name resolution and review enrichment check the account again after their cache write:
+    /// a change while they finish hands nothing back. And a cached card isn't served across a
+    /// change: the next lookup goes to the network.
+    func testNameResolutionReviewsAndCacheHitsStayWithinOneAccount() async throws {
+        let placeID = "ChIJresolve" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let seen = Seen()
+        StubbedURLProtocol.handler = { request in
+            let path = request.url?.path() ?? ""
+            seen.append(path)
+            if path.hasSuffix("/places/textsearch") { return (200, Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)) }
+            return (200, Data(#"{"id":"\#(placeID)","displayName":{"text":"Cafe"},"reviews":[]}"#.utf8))
+        }
+        // The hook runs at each cache write; the second is name resolution's own (the first is
+        // the details lookup inside it).
+        let writes = Box(0)
+        let switchingOnSecond = GooglePlacesService(proxy: .signedIn("a.jwt"), session: stubbedSession(), gated: false,
+                                                    beforeCaching: { writes.value += 1; if writes.value == 2 { AccountSession.advance() } })
+        let name = "Cafe \(UUID().uuidString.prefix(8))"
+        let center = CLLocationCoordinate2D(latitude: Double.random(in: 10...60), longitude: Double.random(in: 10...60))
+        do {
+            _ = try await switchingOnSecond.details(name: name, coordinate: center)
+            XCTFail("the account changed before the resolved place was handed back")
+        } catch is CancellationError {}
+
+        let place = try JSONDecoder().decode(DetailedPlace.self, from: Data(#"{"id":"\#(placeID)","googleMapsUri":"https://maps.google.com/?cid=1"}"#.utf8))
+        let switching = GooglePlacesService(proxy: .signedIn("a.jwt"), session: stubbedSession(), gated: false,
+                                            beforeCaching: { AccountSession.advance() })
+        do {
+            _ = try await switching.reviews(for: place)
+            XCTFail("the account changed before the reviews were handed back")
+        } catch is CancellationError {}
+
+        // Cached under one account, then the account changes: fetched again, not served.
+        let plain = GooglePlacesService(proxy: .signedIn("b.jwt"), session: stubbedSession(), gated: false)
+        let otherID = "ChIJcachehit" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        StubbedURLProtocol.handler = { request in
+            seen.append(request.url?.path() ?? "")
+            return (200, Data(#"{"id":"\#(otherID)","displayName":{"text":"Cafe"}}"#.utf8))
+        }
+        _ = try await plain.details(placeID: otherID)
+        var count = seen.values.count
+        _ = try await plain.details(placeID: otherID)
+        XCTAssertEqual(seen.values.count, count, "cached within the account")
+        AccountSession.advance()
+        count = seen.values.count
+        _ = try await plain.details(placeID: otherID)
+        XCTAssertEqual(seen.values.count, count + 1, "not served across the change")
+    }
+
     func testOverBudgetPausesThatAPIAndDegrades() async {
         StubbedURLProtocol.handler = { _ in (429, Data(#"{"error":"Google features are paused for today"}"#.utf8)) }
         do {

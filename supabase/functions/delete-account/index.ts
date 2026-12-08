@@ -28,22 +28,19 @@
 //   4. The refresh token is revoked (retried) and its job removed. If Apple stays unreachable the
 //      job stays, with the error, for `{"retryPending": true}` called with the service role key
 //      (owner cron). The answer says whether the revocation is done or still queued.
+// The queue itself (claiming, backoff, the run's deadline) is queue.ts, tested with
+// `node --test supabase/functions/delete-account/queue.test.ts`.
 // `delete_my_account` (schema.sql) refuses Apple accounts, so they can only go this way.
 
-import { createClient } from 'jsr:@supabase/supabase-js@2'
+import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
+import { BATCH_DEADLINE_MS, type Job, type JobStore, retryDue, settle } from './queue.ts'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
 /** Every request to Apple is bounded, so a hung connection can't hold the function (or the
  *  retry job) until the platform kills it. */
 const APPLE_TIMEOUT_MS = 10_000
 const appleKeys = createRemoteJWKSet(new URL('https://appleid.apple.com/auth/keys'), { timeoutDuration: APPLE_TIMEOUT_MS })
-
-/** Retry backoff for a revocation Apple didn't take: 5 minutes, doubling, at most a day. */
-const RETRY_BASE_MS = 5 * 60_000
-const RETRY_MAX_MS = 24 * 60 * 60_000
-const nextAttempt = (attempts: number) =>
-  new Date(Date.now() + Math.min(RETRY_BASE_MS * 2 ** Math.max(attempts - 1, 0), RETRY_MAX_MS)).toISOString()
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -91,11 +88,13 @@ async function exchangeForCaller(code: string, clientID: string, appleSub: strin
   return refreshToken
 }
 
-async function revoke(refreshToken: string, clientID: string): Promise<void> {
-  const response = await fetch(`${APPLE_ISSUER}/auth/revoke`, form({
+async function revoke(refreshToken: string, clientID: string, deadline?: AbortSignal): Promise<void> {
+  const request = form({
     client_id: clientID, client_secret: await appleClientSecret(clientID), token: refreshToken,
     token_type_hint: 'refresh_token',
-  }))
+  })
+  const signal = deadline ? AbortSignal.any([deadline, request.signal]) : request.signal
+  const response = await fetch(`${APPLE_ISSUER}/auth/revoke`, { ...request, signal })
   if (!response.ok) throw new Error(`Apple revoke failed: ${response.status}`)
 }
 
@@ -113,38 +112,33 @@ async function revokeWithRetries(refreshToken: string, clientID: string): Promis
   return last
 }
 
-// deno-lint-ignore no-explicit-any
-/** Revokes one queued job and settles its row: removed when done, its error recorded if not.
- *  True only when the grant is revoked AND the row is gone (a row left behind is just revoked
- *  again by the retry job, which Apple accepts). */
-// deno-lint-ignore no-explicit-any
-async function runJob(admin: any, job: { id: string; client_id: string; refresh_token: string; attempts: number }): Promise<boolean> {
-  const failure = await revokeWithRetries(job.refresh_token, job.client_id)
-  if (failure === undefined) {
-    const { error } = await admin.from('pending_apple_revocations').delete().eq('id', job.id)
-    if (error) console.error('Apple revoke done, job row left for the retry job')
-    return !error
-  }
-  console.error(`Apple revoke deferred: ${failure}`)
-  const attempts = job.attempts + 1
-  await admin.from('pending_apple_revocations')
-    .update({ attempts, last_error: failure, next_attempt_at: nextAttempt(attempts) }).eq('id', job.id)
-  return false
-}
+const JOBS = 'pending_apple_revocations'
 
-// deno-lint-ignore no-explicit-any
-async function retryPending(admin: any): Promise<Response> {
-  // Only the jobs that are due, oldest due first: one Apple won't take waits its backoff
-  // instead of being retried on every run.
-  const { data: rows, error } = await admin.from('pending_apple_revocations')
-    .select('id,client_id,refresh_token,attempts').lte('next_attempt_at', new Date().toISOString())
-    .order('next_attempt_at').limit(50)
-  if (error) return json(500, { error: 'Could not read pending revocations' })
-  let revoked = 0
-  for (const row of rows ?? []) {
-    if (await runJob(admin, row)) revoked++
+/** The queue's database calls (queue.ts), on the service-role client. */
+function jobStore(admin: SupabaseClient, signal?: AbortSignal): JobStore {
+  const withDeadline = <T extends { abortSignal(signal: AbortSignal): T }>(query: T): T =>
+    signal ? query.abortSignal(signal) : query
+  return {
+    async due(now, limit) {
+      const { data, error } = await withDeadline(admin.from(JOBS).select('id,client_id,refresh_token,attempts,next_attempt_at')
+        .lte('next_attempt_at', now.toISOString()).order('next_attempt_at').limit(limit))
+      return { data: data ?? [], error }
+    },
+    async claim(job, until) {
+      const { data, error } = await withDeadline(admin.from(JOBS).update({ next_attempt_at: until.toISOString() })
+        .eq('id', job.id).eq('next_attempt_at', job.next_attempt_at).select('id'))
+      return { data: (data ?? []).length === 1, error }
+    },
+    async done(id) {
+      const { error } = await withDeadline(admin.from(JOBS).delete().eq('id', id))
+      return { error }
+    },
+    async failed(id, attempts, lastError, next) {
+      const { error } = await withDeadline(admin.from(JOBS)
+        .update({ attempts, last_error: lastError, next_attempt_at: next.toISOString() }).eq('id', id))
+      return { error }
+    },
   }
-  return json(200, { revoked, deferred: (rows?.length ?? 0) - revoked })
 }
 
 Deno.serve(async (request) => {
@@ -160,7 +154,11 @@ Deno.serve(async (request) => {
   // The owner's retry job for revocations Apple couldn't take at the time.
   if (body?.retryPending === true) {
     if (token !== env('SUPABASE_SERVICE_ROLE_KEY')) return json(403, { error: 'Service role only' })
-    return await retryPending(admin)
+    // One attempt per due job (the queue's backoff is the retry), within the run's deadline.
+    const deadline = AbortSignal.timeout(BATCH_DEADLINE_MS)
+    const report = await retryDue(jobStore(admin, deadline), (token, clientID) => revoke(token, clientID, deadline))
+    for (const problem of report.body.bookkeepingErrors) console.error(`Revocation queue: ${problem}`)
+    return json(report.status, report.body)
   }
 
   // 1. Who is asking comes from their own session token, never from the body.
@@ -202,10 +200,22 @@ Deno.serve(async (request) => {
   }
   // A successful call means the transaction committed: the job (whose id it returns) is stored.
 
-  // 4. Apple's grant, from the job just recorded.
+  // 4. Apple's grant, from the job just recorded. The job was stored claimed (leased for ten
+  //    minutes), so the retry run leaves it to this request.
   if (!appleRevocation) return json(200, { deleted: true })
-  const done = await runJob(admin, {
-    id: jobID as string, client_id: appleRevocation.clientID, refresh_token: appleRevocation.refreshToken, attempts: 0,
+  const job: Job = {
+    id: jobID as string, client_id: appleRevocation.clientID, refresh_token: appleRevocation.refreshToken,
+    attempts: 0, next_attempt_at: '',
+  }
+  const failure = await revokeWithRetries(job.refresh_token, job.client_id)
+  if (failure !== undefined) console.error(`Apple revoke deferred: ${failure}`)
+  const result = await settle(jobStore(admin), job, failure, new Date())
+  if (result.bookkeepingError) console.error(`Revocation queue: ${result.bookkeepingError}`)
+  // The account is deleted either way. A job whose record failed is still stored (from step 3)
+  // and comes due when its lease ends.
+  return json(200, {
+    deleted: true,
+    appleRevocation: result.revoked ? 'done' : 'queued',
+    ...(result.bookkeepingError ? { queueRecord: 'failed' } : {}),
   })
-  return json(200, { deleted: true, appleRevocation: done ? 'done' : 'queued' })
 })

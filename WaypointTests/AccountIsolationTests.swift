@@ -357,6 +357,29 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertTrue(r.accountStore.isSignedIn)
     }
 
+    /// A launch check that couldn't settle (the keychain unreadable) runs again when the
+    /// keychain becomes readable and on returning to the foreground, until it settles.
+    func testAnUnsettledLaunchCheckRunsAgain() async {
+        let backend = StubBackend()
+        backend.reconcileResults = [false, false]
+        let r = rig(backend: backend, signedIn: alice)
+        let calls = { backend.events.filter { $0.hasPrefix("endSessionNotOwned") }.count }
+        await waitUntil { calls() == 1 && r.coordinator.reconcileUnsettled }
+
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        await waitUntil { calls() == 2 && !r.coordinator.isChangingAccount }
+        XCTAssertTrue(r.coordinator.reconcileUnsettled, "still couldn't settle")
+
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        await waitUntil { calls() == 3 && !r.coordinator.reconcileUnsettled && !r.coordinator.isChangingAccount }
+        XCTAssertEqual(backend.events.filter { $0.hasPrefix("endSessionNotOwned") }.last, "endSessionNotOwned(\(alice.id))",
+                       "for the account open now")
+
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        for _ in 0..<200 { await Task.yield() }
+        XCTAssertEqual(calls(), 3, "settled: not run again")
+    }
+
     /// At launch a leftover session (a reinstall, a sign-out that never reached the SDK) is
     /// dropped unless it's the open account's.
     func testLaunchDropsASessionThatIsntTheOpenAccounts() async {
@@ -1342,6 +1365,63 @@ final class ForeignSessionTests: XCTestCase {
         XCTAssertEqual(seen.count, 0, "storage only, no requests")
     }
 
+    /// A connection whose session storage the test controls, apart from the SDK client's own
+    /// (so nothing but the code under test reads it).
+    private func hookedConnection(_ storage: HookedAuthStorage) -> SupabaseBackend.Connection {
+        let base = SyncWritePathTests.connection()
+        return .init(client: base.client, projectURL: base.projectURL, authStorage: storage, rawStorage: storage,
+                     transport: base.transport)
+    }
+
+    /// A keychain that can't be read (locked before the first unlock, or failing) is not "no
+    /// session": the check says it didn't settle, removes nothing, and settles once it can read.
+    func testAnUnreadableKeychainLeavesTheCheckUnsettled() async throws {
+        let key = "sb-test-ref-auth-token"
+        let storage = HookedAuthStorage()
+        SyncWritePathTests.storeSession(for: Self.previous, in: storage.inner)
+        let backend = SupabaseBackend(connection: hookedConnection(storage), appAccountID: { Self.current })
+        storage.failReads = true
+        let unsettled = await backend.endSessionNotOwned(by: Self.current)
+        XCTAssertFalse(unsettled)
+        let state = await backend.sessionState(for: Account(id: Self.current, provider: .apple))
+        XCTAssertEqual(state, .unknown)
+        XCTAssertNotNil(try storage.inner.retrieve(key: key), "nothing removed on a failed read")
+        storage.failReads = false
+        let settled = await backend.endSessionNotOwned(by: Self.current)
+        XCTAssertTrue(settled)
+        XCTAssertNil(try storage.inner.retrieve(key: key))
+    }
+
+    /// A session stored between the check's read and its removal (a sign-in landing) is left
+    /// alone, and the check reports it didn't settle.
+    func testASessionStoredDuringTheCheckIsNotRemoved() async throws {
+        let key = "sb-test-ref-auth-token"
+        let storage = HookedAuthStorage()
+        SyncWritePathTests.storeSession(for: Self.previous, in: storage.inner)
+        storage.afterRead = { readKey in
+            guard readKey == key else { return false }
+            SyncWritePathTests.storeSession(for: Self.current, in: storage.inner)
+            return true
+        }
+        let backend = SupabaseBackend(connection: hookedConnection(storage), appAccountID: { nil })
+        let settled = await backend.endSessionNotOwned(by: nil)
+        XCTAssertFalse(settled)
+        let stored = try XCTUnwrap(storage.inner.retrieve(key: key))
+        XCTAssertEqual(OwnedSessionStorage.userID(in: stored)?.lowercased(), Self.current, "the new sign-in's session stays")
+
+        // Behind the app's storage the compare and the removal are one step against the SDK's writes.
+        let inner = MemoryAuthStorage()
+        let owned = OwnedSessionStorage(inner: inner, owner: { nil })
+        SyncWritePathTests.storeSession(for: Self.previous, in: inner)
+        let checked = try XCTUnwrap(inner.retrieve(key: key))
+        SyncWritePathTests.storeSession(for: Self.current, in: owned)
+        XCTAssertFalse(owned.removeIfUnchanged(key: key, expected: checked))
+        XCTAssertNotNil(try inner.retrieve(key: key))
+        let now = try XCTUnwrap(inner.retrieve(key: key))
+        XCTAssertTrue(owned.removeIfUnchanged(key: key, expected: now))
+        XCTAssertNil(try inner.retrieve(key: key))
+    }
+
     /// The open account's own session is kept, and used.
     func testTheOpenAccountsSessionIsKept() async throws {
         let seen = log()
@@ -1536,6 +1616,22 @@ final class AccountIDBox: @unchecked Sendable {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
     }
+}
+
+/// Session storage a test can make fail, or change right after a read.
+final class HookedAuthStorage: AuthLocalStorage, @unchecked Sendable {
+    let inner = MemoryAuthStorage()
+    var failReads = false
+    /// Runs after a read with its key; returns true once it has done its job (then it's removed).
+    var afterRead: ((String) -> Bool)?
+    func store(key: String, value: Data) throws { try inner.store(key: key, value: value) }
+    func retrieve(key: String) throws -> Data? {
+        if failReads { throw NSError(domain: NSOSStatusErrorDomain, code: -25308) } // errSecInteractionNotAllowed
+        let data = try inner.retrieve(key: key)
+        if let hook = afterRead, hook(key) { afterRead = nil }
+        return data
+    }
+    func remove(key: String) throws { try inner.remove(key: key) }
 }
 
 final class MemoryAuthStorage: AuthLocalStorage, @unchecked Sendable {

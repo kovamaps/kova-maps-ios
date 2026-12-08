@@ -40,6 +40,7 @@ final class SyncCoordinator {
     /// devices, or every device would share one idea of "what I last saw".
     private let baseDefaults: UserDefaults
     private var foregroundObserver: NSObjectProtocol?
+    private var protectedDataObserver: NSObjectProtocol?
 
     /// Device storage the account flows touch, injectable for tests.
     private let guestSnapshot: () -> SyncSnapshot
@@ -91,8 +92,18 @@ final class SyncCoordinator {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.sweepExpired()
+                self.reconcileIfUnsettled()
                 Task { await self.sync() }
             }
+        }
+        // The keychain becomes readable after the first unlock: a launch check it blocked
+        // runs again then.
+        protectedDataObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconcileIfUnsettled() }
         }
 
         sweepExpired()
@@ -102,7 +113,10 @@ final class SyncCoordinator {
             // anything goes out with it. Sign-in, sign-out and deletion wait for this first, so
             // it can never remove the session a new sign-in just made. Then the open account syncs.
             let backend = backend, openAccount = accountStore.account?.id
-            let reconcile = Task { await backend.endSessionNotOwned(by: openAccount) }
+            let reconcile = Task { [weak self] in
+                let settled = await backend.endSessionNotOwned(by: openAccount)
+                self?.reconcileUnsettled = !settled
+            }
             launchReconcile = reconcile
             Task { [weak self] in
                 await reconcile.value
@@ -112,8 +126,25 @@ final class SyncCoordinator {
         }
     }
 
-    /// The launch check above, until it has finished.
+    /// The launch check above (or its re-run), until it has finished.
     private var launchReconcile: Task<Void, Never>?
+    /// The launch check couldn't settle what the keychain holds (it couldn't be read: before
+    /// the first unlock, or failing). Not taken as "no session": it runs again on returning to
+    /// the foreground and when the keychain becomes readable.
+    private(set) var reconcileUnsettled = false
+
+    /// Runs the launch check again if it didn't settle, as an account change of its own, so no
+    /// sign-in can store a session while it decides what to remove (one waiting starts after).
+    func reconcileIfUnsettled() {
+        guard reconcileUnsettled, backend.isConfigured, beginAccountChange() else { return }
+        let backend = backend, openAccount = accountStore.account?.id
+        launchReconcile = Task { [weak self] in
+            let settled = await backend.endSessionNotOwned(by: openAccount)
+            guard let self else { return }
+            self.reconcileUnsettled = !settled
+            self.isChangingAccount = false
+        }
+    }
 
     /// Waits for the launch check (immediate once it has run).
     private func launchReconciled() async {

@@ -38,7 +38,7 @@ struct GoogleBicycleService {
 
     /// Bike routes don't depend on live traffic, so unlike transit these cache for a while — the
     /// roads and bike lanes between two points don't change over a coffee.
-    private static let cache = DiskCache<CachedRoutes>(name: "bicycle-routes", ttl: 900)
+    private static let cache = DiskCache<CachedRoutes>(name: "bicycle-routes", ttl: 900, accountBound: true)
 
     func routes(
         from origin: CLLocationCoordinate2D,

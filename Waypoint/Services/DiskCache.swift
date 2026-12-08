@@ -35,6 +35,15 @@ actor DiskCache<Value: Codable> {
     /// False for data the app may hold only while running (Apple's MapKit places): entries live
     /// in memory for the session and are never read from or written to disk.
     private let persistent: Bool
+    /// For what a person looked up (place cards, nearby lists, routes): the entries belong to
+    /// the account open when they were written, and the cache empties itself the first time
+    /// it's touched after the account changes (`AccountSession.generation`), before it answers.
+    /// So a lookup made just after a switch can't be served the previous person's entries in the
+    /// moments before `CacheMaintenance.clearPlaceData` gets to them.
+    private let accountBound: Bool
+    /// The account generation the entries here belong to. 0: the one the app launched with,
+    /// whose entries are the ones on disk.
+    private var entriesGeneration = 0
 
     /// `retention` is how long an entry survives past its TTL to answer offline. Leave it at the
     /// default for anything that's cheap to re-fetch; raise it for data that barely changes and is
@@ -43,11 +52,12 @@ actor DiskCache<Value: Codable> {
     /// `persistent: false` keeps the same API and TTL but in memory only, and deletes any file an
     /// older build left under this name.
     init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention,
-         persistent: Bool = true) {
+         persistent: Bool = true, accountBound: Bool = false) {
         self.name = name
         self.ttl = ttl
         self.retention = max(ttl, retention)
         self.persistent = persistent
+        self.accountBound = accountBound
         if !persistent, let old = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent(Self.fileName(for: name)) {
             try? FileManager.default.removeItem(at: old)
@@ -79,6 +89,7 @@ actor DiskCache<Value: Codable> {
     /// itself, partly to stay testable and partly because `NetworkMonitor` is main-actor-bound
     /// and this is an actor.
     func value(forKey key: String, allowingStale: Bool = false) -> Value? {
+        followAccount()
         loadIfNeeded()
         guard let entry = memory[key] else { return nil }
         if isFresh(entry) { return entry.value }
@@ -93,12 +104,18 @@ actor DiskCache<Value: Codable> {
     /// since a junction whose markings were repainted last month should still draw immediately
     /// while the new ones are fetched.
     func cached(forKey key: String) -> (value: Value, isFresh: Bool)? {
+        followAccount()
         loadIfNeeded()
         guard let entry = memory[key], isWorthKeeping(entry) else { return nil }
         return (entry.value, isFresh(entry))
     }
 
     func store(_ value: Value, forKey key: String) {
+        followAccount()
+        storeCurrent(value, forKey: key)
+    }
+
+    private func storeCurrent(_ value: Value, forKey key: String) {
         loadIfNeeded()
         memory[key] = Entry(value: value, cachedAt: Date())
         schedulePersist()
@@ -111,7 +128,8 @@ actor DiskCache<Value: Codable> {
     /// either lands before the clear (and is cleared) or after the advance (and is dropped).
     func store(_ value: Value, forKey key: String, since generation: Int) {
         guard AccountSession.generation == generation else { return }
-        store(value, forKey: key)
+        followAccount(generation)
+        storeCurrent(value, forKey: key)
     }
 
     /// Writing on every `store` meant re-encoding *the whole cache* and rewriting the whole file
@@ -131,11 +149,21 @@ actor DiskCache<Value: Codable> {
     /// Flushes any debounced write immediately — for app backgrounding, where the 500ms window
     /// might otherwise be cut short by suspension.
     func flush() {
+        followAccount()
         // An untouched cache has no pending data; do not overwrite its on-disk contents.
         guard loaded else { return }
         pendingWrite?.cancel()
         pendingWrite = nil
         persist()
+    }
+
+    /// An account-bound cache whose entries are from an earlier account: emptied, here and on
+    /// disk, before anything is read or written.
+    private func followAccount(_ current: Int = AccountSession.generation) {
+        guard accountBound else { return }
+        guard current != entriesGeneration else { return }
+        entriesGeneration = current
+        _ = removeAll()
     }
 
     private func isFresh(_ entry: Entry) -> Bool {

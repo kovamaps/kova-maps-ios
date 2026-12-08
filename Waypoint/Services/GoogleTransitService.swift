@@ -31,7 +31,7 @@ struct GoogleTransitService {
     /// Transit results are time-sensitive — a cached departure time goes wrong fast — so this is
     /// a much shorter TTL than the place caches. It still collapses the repeat calls you get from
     /// toggling between modes in the directions card.
-    private static let cache = DiskCache<CachedRoutes>(name: "transit-routes", ttl: 180)
+    private static let cache = DiskCache<CachedRoutes>(name: "transit-routes", ttl: 180, accountBound: true)
 
     func routes(
         from origin: CLLocationCoordinate2D,
