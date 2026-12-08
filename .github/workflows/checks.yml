@@ -14,13 +14,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Scripts tests
-        run: python -m unittest discover -s Scripts -p "test_*.py" -v
-      - name: Supabase import tests
-        run: |
-          if ls supabase/imports/test_*.py >/dev/null 2>&1; then
-            python -m unittest discover -s supabase/imports -p "test_*.py" -v
-          fi
+      - run: pip install pytest
+      - name: Scripts and Supabase import tests
+        run: python -m pytest -q Scripts supabase/imports
 
   edge-functions:
     name: Edge functions (Deno)

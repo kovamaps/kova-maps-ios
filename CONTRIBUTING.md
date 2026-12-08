@@ -22,5 +22,5 @@ open Waypoint.xcodeproj
 
 ## Tests
 - Swift: `WaypointTests` in Xcode, or `xcodebuild test -scheme Waypoint -only-testing:WaypointTests/<Class>`.
-- Data scripts: `python3 -m unittest discover -s Scripts -p "test_*.py"`.
+- Data scripts: `python3 -m pytest Scripts supabase/imports`.
 - Edge functions: `deno test supabase/functions`.
