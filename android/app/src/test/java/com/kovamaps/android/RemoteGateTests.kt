@@ -1,5 +1,6 @@
 package com.kovamaps.android
 
+import androidx.datastore.preferences.core.stringPreferencesKey
 import android.os.Looper
 import androidx.car.app.ScreenManager
 import androidx.car.app.testing.SessionController
@@ -181,7 +182,7 @@ class RemoteGateTests {
         val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
         val dataStore = HookedStore(androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
         disk = dataStore
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, dataStore)
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, dataStore, placesBox = testPlacesBox)
         // Each account the tests sign in as has a place of its own on this phone that no
         // earlier test (the store's file outlives a test) has ever synced, so every account's
         // first pass pushes. The lists on screen are user-1's, as after a launch signed in.
@@ -196,7 +197,7 @@ class RemoteGateTests {
     /** [place] is in no list on screen and in nothing saved on this phone, for any account. */
     private suspend fun assertNeverReached(message: String, place: com.kovamaps.android.data.model.FavoritePlace) {
         assertFalse(message, store.favorites.value.any { it.id == place.id })
-        val saved = disk.data.first().asMap().values.joinToString()
+        val saved = disk.data.first().privateJsonValues()
         assertFalse("$message (on disk)", saved.contains("\"${place.id}\""))
     }
 
@@ -291,7 +292,7 @@ class RemoteGateTests {
         sync.requestSync()
         sync.status.first { it is SyncCoordinator.Status.Error }
         // A later pass (the next launch reads the same base from disk) still knows R came from the server.
-        val again = SyncCoordinator(LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk), backend, backgroundScope)
+        val again = SyncCoordinator(LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox), backend, backgroundScope)
         val pushesBefore = backend.pushes
         again.start()
         eventually("the next launch's push") { backend.pushes > pushesBefore }
@@ -476,7 +477,7 @@ class RemoteGateTests {
         assertTrue("the account's places are off the screen", store.favorites.value.none { it in mine })
         // The session ended without the person signing out here (it was revoked, or expired):
         // its places are hidden, not deleted, so edits not yet pushed survive until it is back.
-        assertTrue("kept on the phone for the same account", mine.all { m -> disk.data.first().asMap().values.joinToString().contains(m.id) })
+        assertTrue("kept on the phone for the same account", mine.all { m -> disk.data.first().privateJson(stringPreferencesKey("favorites@user-1")).orEmpty().contains(m.id) })
         assertEquals(0, backend.pushes)
     }
 
@@ -669,7 +670,7 @@ class RemoteGateTests {
         sync.signOut()
         assertEquals(null, store.owner.value)
         assertEquals(listOf("Guest cafe"), store.favorites.value.map { it.title })
-        val saved = disk.data.first().asMap().values.joinToString()
+        val saved = disk.data.first().privateJsonValues()
         assertTrue("the account's places are gone from disk", mine.none { saved.contains(it.id) })
         assertEquals(SyncSnapshot.empty, store.syncBase("user-1"))
     }
@@ -684,7 +685,7 @@ class RemoteGateTests {
         sync.deleteAccount(sync.confirmationTarget()!!)
         assertEquals(1, backend.deletes)
         assertEquals(null, store.owner.value)
-        val saved = disk.data.first().asMap().values.joinToString()
+        val saved = disk.data.first().privateJsonValues()
         assertTrue(mine.none { saved.contains(it.id) })
     }
 
@@ -705,7 +706,7 @@ class RemoteGateTests {
         assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, discardUnsynced = true))
         assertEquals(null, sync.account.value)
         assertEquals(null, store.owner.value)
-        assertFalse(disk.data.first().asMap().values.joinToString().contains("Unsynced"))
+        assertFalse(disk.data.first().privateJsonValues().contains("Unsynced"))
     }
 
     @Test fun discardConfirmationFromAnEarlierSignInCannotSignOutTheNewSession() = runTest {
@@ -747,7 +748,7 @@ class RemoteGateTests {
         backend.held = null
         backend.session.value = SessionStatus.NotAuthenticated(isSignOut = false)
         // The next launch: a new store over the same file, the session already known to be gone.
-        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
         assertTrue("nothing is shown before the session is heard", again.favorites.value.isEmpty())
         val sync = SyncCoordinator(again, backend, backgroundScope)
         sync.start()
@@ -764,7 +765,7 @@ class RemoteGateTests {
         backend.held = null
         backend.stored = "user-1" // kept on disk, not refreshed
         backend.session.value = SessionStatus.RefreshFailure(io.github.jan.supabase.auth.status.RefreshFailureCause.NetworkError(java.io.IOException("offline")))
-        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
         SyncCoordinator(again, backend, backgroundScope).start()
         again.loaded.first { it }
         assertEquals("user-1", again.owner.value)
@@ -785,7 +786,7 @@ class RemoteGateTests {
         backend.held = null
         backend.stored = "user-1"
         backend.session.value = SessionStatus.RefreshFailure(io.github.jan.supabase.auth.status.RefreshFailureCause.NetworkError(java.io.IOException("offline")))
-        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
         val relaunched = SyncCoordinator(again, backend, backgroundScope)
         relaunched.start()
         eventually("the kept account shown") { again.owner.value == "user-1" && relaunched.account.value?.id == "user-1" }
@@ -1111,7 +1112,7 @@ class RemoteGateTests {
         val mine = store.favorites.value
         // The app died after the sign-out was noted and before anything else happened.
         store.markForRemoval("user-1")
-        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
         val sync = SyncCoordinator(again, backend, backgroundScope)
         val removed = java.util.concurrent.CopyOnWriteArrayList<String>()
         sync.onAccountRemoved { removed += it.id }
@@ -1120,7 +1121,7 @@ class RemoteGateTests {
         eventually("the session to be heard gone") { sync.account.value == null }
         assertEquals("the kept session left", 1, backend.signOuts)
         assertEquals(null, again.owner.value)
-        val saved = disk.data.first().asMap().values.joinToString()
+        val saved = disk.data.first().privateJsonValues()
         assertTrue("the account's places are gone from disk", mine.none { saved.contains(it.id) })
         assertTrue(again.pendingRemovals().isEmpty())
         assertEquals(listOf("user-1"), removed.toList())
@@ -1142,7 +1143,7 @@ class RemoteGateTests {
                 throw SupabaseBackend.CredentialsKept()
             }
         }
-        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk)
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
         val sync = SyncCoordinator(again, backend, backgroundScope)
         sync.start()
         sync.status.first { it is SyncCoordinator.Status.Error }
@@ -1181,7 +1182,7 @@ class RemoteGateTests {
         eventually("the edit is pushed") { backend.pushes >= 2 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
         assertTrue("still on screen: ${store.favorites.value.map { it.title }}", store.favorites.value.any { it.title == "Added mid-merge" })
-        assertTrue("and on disk", disk.data.first().asMap().values.joinToString().contains("Added mid-merge"))
+        assertTrue("and on disk", disk.data.first().privateJson(stringPreferencesKey("favorites@user-1")).orEmpty().contains("Added mid-merge"))
         assertTrue("and on the server", backend.pullResult.favorites.any { it.title == "Added mid-merge" })
     }
 

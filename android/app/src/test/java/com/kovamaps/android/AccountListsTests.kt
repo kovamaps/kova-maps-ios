@@ -31,7 +31,7 @@ class AccountListsTests {
     /** A store as after a launch where the session turned out to be [owner]'s (null: signed out). */
     private suspend fun TestScope.store(file: java.io.File, dataStore: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>? = null, owner: String? = null): LocalStore {
         val ds = dataStore ?: PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
-        return LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds).also { it.switchTo(owner) }
+        return LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox).also { it.switchTo(owner) }
     }
 
     /** A DataStore whose writes can be held, like a slow disk. */
@@ -76,7 +76,7 @@ class AccountListsTests {
         first.guestLists() // waits for the writes
         // The next launch: the store knows whose lists were last shown, but shows none of them
         // (a widget, the car, the map) until the session has been heard.
-        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
         assertFalse(again.loaded.value)
         assertTrue(again.favorites.value.isEmpty())
         again.toggleFavorite("Before the session", "x", here)
@@ -108,7 +108,7 @@ class AccountListsTests {
         store.toggleFavorite("Guest cafe", "1 A St", here)
         store.switchTo("user-2")
         val saved = ds.data.first().asMap()
-        assertFalse("user-1's lists left with user-2's sign-in: $saved", saved.values.joinToString().contains("Work"))
+        assertFalse("user-1's lists left with user-2's sign-in: $saved", saved.keys.any { LocalStore.accountOf(it.name) == "user-1" })
         assertEquals(SyncSnapshot.empty, store.syncBase("user-1"))
         assertEquals("the guest's stay", 1, store.guestCount.value)
     }
@@ -132,7 +132,7 @@ class AccountListsTests {
         store.guestLists()
         val saved = ds.data.first().asMap()
         assertFalse("nothing of user-1 is on disk: $saved", saved.keys.any { it.name.endsWith("@user-1") })
-        assertFalse(saved.values.joinToString().contains("Late"))
+        assertFalse(ds.data.first().privateJsonValues().contains("Late"))
         assertNull(store.owner.value)
     }
 
@@ -144,8 +144,8 @@ class AccountListsTests {
         val at = store.snapshot()!!.revision
         val base = SyncSnapshot(listOf(pulled), emptyList(), LocalStore.isoNow(), version = 4)
         assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", at, base.favorites, base.recents, base))
-        assertTrue("written, not just queued", ds.data.first()[stringPreferencesKey("favorites@user-1")].orEmpty().contains("P1"))
-        assertTrue(ds.data.first()[stringPreferencesKey("syncBase.user-1")].orEmpty().contains("P1"))
+        assertTrue("written, not just queued", ds.data.first().privateJson(stringPreferencesKey("favorites@user-1")).orEmpty().contains("P1"))
+        assertTrue(ds.data.first().privateJson(stringPreferencesKey("syncBase.user-1")).orEmpty().contains("P1"))
         assertEquals("another account's sync is refused", LocalStore.Applied.NOT_ON_SCREEN, store.applySynced("user-2", store.snapshot()!!.revision, emptyList(), emptyList()))
         assertEquals(listOf("Pulled"), store.titles())
     }
@@ -175,7 +175,7 @@ class AccountListsTests {
         ds.edit { it.remove(stringPreferencesKey("favorites@user-1")) } // as if that write had failed
         val now = store.snapshot()!!
         assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", now.revision, now.favorites, now.recents))
-        assertTrue(ds.data.first()[stringPreferencesKey("favorites@user-1")].orEmpty().contains("Kept"))
+        assertTrue(ds.data.first().privateJson(stringPreferencesKey("favorites@user-1")).orEmpty().contains("Kept"))
     }
 
     private val legacyJson = kotlinx.serialization.json.Json { encodeDefaults = true }
@@ -184,6 +184,54 @@ class AccountListsTests {
         titles.mapIndexed { i, t -> com.kovamaps.android.data.model.FavoritePlace(id = "L$i", title = t, subtitle = "x", latitude = 40.7, longitude = -74.0) },
     )
 
+    @Test fun legacyPrivateValuesAreSealedInPlaceBeforeTheyAreRead() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val favorites = stringPreferencesKey("favorites@user-1")
+        val recents = stringPreferencesKey("recents@user-1")
+        val syncBase = stringPreferencesKey("syncBase.user-1")
+        val earlier = stringPreferencesKey("earlier.favorites")
+        val owner = stringPreferencesKey("owner")
+        val oldFavorites = legacyList("Private favorite")
+        ds.edit {
+            it[owner] = "user-1"
+            it[favorites] = oldFavorites
+            it[recents] = "[]"
+            it[syncBase] = """{"favorites":$oldFavorites,"recents":[],"updatedAt":"2026-11-22T12:00:00Z","version":3}"""
+            it[earlier] = legacyList("Private legacy")
+        }
+        val unavailable = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun seal(plain: ByteArray, label: String): ByteArray = throw java.security.KeyStoreException("unavailable")
+        }
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val blocked = LocalStore(context, backgroundScope, ds, placesBox = unavailable)
+        try {
+            blocked.savedOwner()
+            org.junit.Assert.fail("first read must wait for a successful migration")
+        } catch (_: java.security.KeyStoreException) {
+            assertEquals(oldFavorites, ds.data.first()[favorites])
+        }
+
+        val store = LocalStore(context, backgroundScope, ds, placesBox = testPlacesBox)
+        assertEquals("user-1", store.savedOwner())
+        val sealed = ds.data.first()
+        for (key in listOf(favorites, recents, syncBase, earlier)) assertTrue(sealed[key]!!.startsWith("aesgcm:v1:"))
+        assertFalse(file.readBytes().decodeToString().contains("Private"))
+        assertEquals(oldFavorites, sealed.privateJson(favorites))
+        assertEquals(3L, store.syncBase("user-1").version)
+        store.switchTo("user-1")
+        assertEquals(listOf("Private favorite"), store.titles())
+
+        // Ciphertext is bound to the account and preference key.
+        ds.edit { it[recents] = sealed[favorites]!! }
+        try {
+            store.switchTo("user-1")
+            org.junit.Assert.fail("ciphertext copied from another key must fail authentication")
+        } catch (_: javax.crypto.AEADBadTagException) {
+            assertFalse(store.loaded.value)
+        }
+    }
+
     @Test fun anEarlierBuildsListWithUnprovenEditsIsSetAsideWhenSignedOut() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
@@ -191,7 +239,7 @@ class AccountListsTests {
             it[stringPreferencesKey("favorites")] = legacyList("Their home")
             it[stringPreferencesKey("syncBase.user-9")] = legacyJson.encodeToString(SyncSnapshot.serializer(), SyncSnapshot(emptyList(), emptyList(), "2026-11-01T00:00:00.000Z"))
         }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
         store.switchTo(null)
         assertTrue("signed out, the account's list is not shown", store.titles().isEmpty())
         assertEquals(0, store.guestCount.value)
@@ -203,7 +251,7 @@ class AccountListsTests {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = legacyList("Maybe someone else's") }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, signedInBefore = { true })
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox, signedInBefore = { true })
         store.switchTo(null)
         assertTrue(store.titles().isEmpty())
         assertEquals(1, store.earlierCount.value)
@@ -217,7 +265,7 @@ class AccountListsTests {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = legacyList("My cafe") }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, signedInBefore = { false })
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox, signedInBefore = { false })
         store.switchTo(null)
         assertEquals(1, store.guestCount.value)
         store.switchTo("user-1")
@@ -251,7 +299,7 @@ class AccountListsTests {
         assertEquals(listOf("Guest cafe"), store.titles())
         assertEquals(SyncSnapshot.empty, store.syncBase("user-1"))
         val saved = ds.data.first().asMap()
-        assertFalse("nothing of the account is left on disk: $saved", saved.values.joinToString().contains("Work"))
+        assertFalse("nothing of the account is left on disk: $saved", saved.keys.any { LocalStore.accountOf(it.name) == "user-1" })
         store.switchTo("user-1")
         assertTrue(store.favorites.value.isEmpty())
     }
@@ -264,7 +312,7 @@ class AccountListsTests {
         repeat(20) { store.toggleFavorite("Place $it", "x", here) }
         store.clearAccount("user-1")
         store.guestLists()
-        assertFalse(ds.data.first().asMap().values.joinToString().contains("Place "))
+        assertFalse(ds.data.first().asMap().keys.any { LocalStore.accountOf(it.name) == "user-1" })
     }
 
     @Test fun guestPlacesJoinAnAccountOnlyWhenAsked() = runTest {
@@ -297,7 +345,7 @@ class AccountListsTests {
             it[stringPreferencesKey("favorites")] = legacy
             it[stringPreferencesKey("syncBase.user-1")] = """{"favorites":$legacy,"recents":[],"updatedAt":"2026-11-22T12:00:00.000Z"}"""
         }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
         assertTrue("before the session is heard nothing shows", store.favorites.value.isEmpty())
         store.switchTo("user-1")
         assertEquals(listOf("Home"), store.titles())
@@ -311,7 +359,7 @@ class AccountListsTests {
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         // A current session by itself is not evidence of who wrote the previous list.
         ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
         store.switchTo("user-1")
         assertTrue(store.titles().isEmpty())
         assertEquals(1, store.earlierCount.value)
@@ -322,7 +370,7 @@ class AccountListsTests {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds)
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
         store.switchTo(null, settle = false) // a session is kept but could not be refreshed yet
         assertTrue(store.titles().isEmpty())
         assertEquals(1, store.earlierCount.value)

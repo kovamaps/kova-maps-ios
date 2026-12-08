@@ -31,6 +31,7 @@ class CarScreensTest {
     private lateinit var renderer: CarMapRenderer
 
     @Before fun setUp() {
+        app.graph.privatePlacesBox = testPlacesBox
         car = TestCarContext.createCarContext(ApplicationProvider.getApplicationContext())
         renderer = CarMapRenderer(car)
     }

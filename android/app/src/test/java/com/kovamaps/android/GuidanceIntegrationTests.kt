@@ -297,18 +297,23 @@ class GuidanceIntegrationTests {
         val stops = listOf(LatLng(28.5, -81.3), LatLng(28.6, -81.4))
         prefs.edit().putString("name", "Work").putString("address", "1 Main St").putFloat("lat", 28.7f).putFloat("lng", -81.5f)
             .putString("mode", "DRIVE").putString("stops", SavedTrip.encodeStops(stops)).putLong("at", now - 60_000).commit()
-        val saved = SavedTrip.snapshot(prefs, now)!!
+        val storage = SavedTrip.Storage(prefs, testPlacesBox)
+        val saved = storage.snapshot(now)!!
+        assertEquals(setOf("sealed_trip"), prefs.all.keys)
+        assertTrue(prefs.getString("sealed_trip", "")!!.startsWith("aesgcm:v1:"))
+        assertEquals(saved, SavedTrip.Storage(prefs, testPlacesBox).snapshot(now))
         // Another trip starts and writes its own stops: the snapshot still holds the first trip's, with its destination.
-        prefs.edit().putString("name", "Gym").putString("stops", SavedTrip.encodeStops(listOf(LatLng(1.0, 2.0)))).commit()
+        storage.save(saved.copy(name = "Gym", stops = listOf(LatLng(1.0, 2.0))))
+        assertEquals("Gym", storage.snapshot(now)?.name)
         assertEquals("Work", saved.name)
         assertEquals(stops, saved.stops)
         assertEquals(28.7, saved.destination.latitude, 1e-5)
         assertEquals("DRIVE", saved.mode)
         // Over three hours old, stamped in the future, or not there at all: nothing to resume.
-        assertNull(SavedTrip.snapshot(prefs, now + 4 * 3_600_000L))
-        assertNull(SavedTrip.snapshot(prefs, now - 3_600_000L))
+        assertNull(storage.snapshot(now + 4 * 3_600_000L))
+        assertNull(storage.snapshot(now - 3_600_000L))
         prefs.edit().clear().commit()
-        assertNull(SavedTrip.snapshot(prefs, now))
+        assertNull(storage.snapshot(now))
     }
 
     @Test fun endInTheNotificationAsksTheTripToEndAndNoLateTickPutsItBack() {

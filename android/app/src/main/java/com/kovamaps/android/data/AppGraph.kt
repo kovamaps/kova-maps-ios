@@ -61,13 +61,22 @@ class AppGraph(context: Context) {
     val routes: RoutesService get() = routesOverride ?: defaultRoutes
     val weather by lazy { WeatherService(http) }
     val location by lazy { LocationRepository(context) }
+    @androidx.annotation.VisibleForTesting
+    internal var privatePlacesBox: com.kovamaps.android.data.secure.SecretBox =
+        com.kovamaps.android.data.secure.KeystoreBox(com.kovamaps.android.data.secure.SealedValues.PLACES_KEY)
+    internal val savedTrip by lazy {
+        com.kovamaps.android.data.navigation.SavedTrip.Storage(
+            context.getSharedPreferences(com.kovamaps.android.data.navigation.SavedTrip.PREFS, Context.MODE_PRIVATE),
+            privatePlacesBox,
+        )
+    }
     private val localStore by lazy {
         LocalStore(context, appScope, signedInBefore = {
             // supabase-kt wrote the PKCE verifier (and the session) to this file in builds
             // before sealed storage; it exists only if a sign-in was ever started here.
             val name = com.kovamaps.android.data.secure.SecureSessionManager.legacyFile(context.packageName)
             java.io.File(context.applicationInfo.dataDir, "shared_prefs/$name.xml").exists()
-        })
+        }, placesBox = privatePlacesBox)
     }
     /**
      * Favorites and recents. Reading them starts the sync coordinator if nothing has yet (a

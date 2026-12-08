@@ -45,6 +45,7 @@ class ExternalNavigationTests {
     }
 
     @Before fun fakeTheRoutes() {
+        app.graph.privatePlacesBox = testPlacesBox
         app.graph.routesOverride = RoutesService(Http(app), GoogleProxy(fakeRoutes, "project.supabase.co", "anon"))
     }
 

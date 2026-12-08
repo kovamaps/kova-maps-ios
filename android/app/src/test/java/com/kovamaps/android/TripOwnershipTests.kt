@@ -64,6 +64,7 @@ class TripOwnershipTests {
     }
 
     @Before fun fakes() {
+        app.graph.privatePlacesBox = testPlacesBox
         val proxy = GoogleProxy(fakeGoogle, "project.supabase.co", "anon")
         app.graph.routesOverride = RoutesService(Http(app), proxy)
         app.graph.placesOverride = PlacesService(Http(app), proxy, java.io.File(app.cacheDir, "places-test"))
@@ -177,17 +178,18 @@ class TripOwnershipTests {
         idle(ms = 1_000) { false }
         assertNull(vm.navigation.value)
         assertFalse(vm.sheet.value is Sheet.Directions)
-        assertEquals(0L, trip.getLong("at", 0L))
+        assertTrue(trip.all.isEmpty())
     }
 
     @Test fun anAccountChangeEndsTheDriveAndItsSavedTrip() {
         val vm = located()
         drive(vm)
-        assertEquals(SavedTrip.ownerKey(null), trip.getString(SavedTrip.OWNER, null))
+        assertEquals(SavedTrip.ownerKey(null), app.graph.savedTrip.snapshot(System.currentTimeMillis())?.owner)
+        assertTrue(trip.all.keys == setOf("sealed_trip"))
         runBlocking { app.graph.store.switchTo("acct-2") }
         idle { vm.navigation.value == null }
         assertNull(vm.navigation.value)
-        assertEquals("the saved trip is gone", 0L, trip.getLong("at", 0L))
+        assertTrue("the saved trip is gone", trip.all.isEmpty())
         assertEquals(Sheet.Search, vm.sheet.value)
     }
 
@@ -197,7 +199,7 @@ class TripOwnershipTests {
         app.graph.sync.signedInAfreshForTesting()
         idle { vm.navigation.value == null }
         assertNull(vm.navigation.value)
-        assertEquals(0L, trip.getLong("at", 0L))
+        assertTrue(trip.all.isEmpty())
     }
 
     @Test fun anEpochChangeEndsTheDriveWhileListsAreStillHidden() {
@@ -208,7 +210,7 @@ class TripOwnershipTests {
         idle { vm.navigation.value == null }
         assertFalse(app.graph.store.loaded.value)
         assertNull(vm.navigation.value)
-        assertEquals(0L, trip.getLong("at", 0L))
+        assertTrue(trip.all.isEmpty())
     }
 
     @Test fun aFreshSignInWhileASavedTripIsResumingStartsNothing() {
@@ -236,7 +238,7 @@ class TripOwnershipTests {
         idle(ms = 1_000) { false }
         assertNull(vm.navigation.value)
         assertEquals(0, routeCalls)
-        assertEquals(0L, trip.getLong("at", 0L))
+        assertTrue(trip.all.isEmpty())
     }
 
     @Test fun aSavedTripWithoutAnOwnerIsNotResumed() {

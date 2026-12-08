@@ -158,16 +158,25 @@ dependencies {
 // publishes cannot skip it (scripts/check_release_secrets.py; see docs/security-hardening.md).
 // The Maps key it allows is the one this build put in the manifest. A failing scan fails the
 // build and deletes the archive; no archive to scan fails it too.
-val secretScanner = rootProject.file("scripts/check_release_secrets.py")
+val secretScanner = rootProject.layout.projectDirectory.file("scripts/check_release_secrets.py")
 val scannedMapsKey = secret("MAPS_API_KEY")
-listOf("assembleRelease" to "outputs/apk/release", "bundleRelease" to "outputs/bundle/release").forEach { (producer, dir) ->
-    val made = layout.buildDirectory.dir(dir)
-    val scan = tasks.register<Exec>("scan${producer.replaceFirstChar { it.uppercase() }}Secrets") {
+val releaseOutputs = mapOf(
+    "assembleRelease" to layout.buildDirectory.dir("outputs/apk/release"),
+    "bundleRelease" to layout.buildDirectory.dir("outputs/bundle/release"),
+)
+val checkReleaseScanner = tasks.register<ReleaseSecretScan>("checkReleaseScanner") {
+    group = "verification"
+    description = "Checks that python3 can start before producing a release."
+    releaseOutputs.values.forEach { archiveDirectories.add(it) }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseScanner) }
+releaseOutputs.forEach { (producer, outputs) ->
+    val scan = tasks.register<ReleaseSecretScan>("scan${producer.replaceFirstChar { it.uppercase() }}Secrets") {
         group = "verification"
         description = "Fails the build if the $producer output holds a server credential."
-        executable = "python3"
-        environment("KOVA_SCAN_MAPS_KEY", scannedMapsKey)
-        argumentProviders.add(ReleaseArchives(secretScanner, made))
+        scanner.set(secretScanner)
+        mapsKey.set(scannedMapsKey)
+        archiveDirectories.add(outputs)
     }
     tasks.matching { it.name == producer }.configureEach { finalizedBy(scan) }
 }

@@ -31,6 +31,8 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Accounts and sync, and places, routes and Ask Kova: those go through the project's `google` edge function (kova-web `docs/google-proxy.md`), which holds the Google key. No Places, Routes or Gemini key ships in the app. |
 
 Sign-in, session storage, backups and the App Link are described in `docs/android-app-links.md`.
+Apply the shared `sync_snapshots.version` migration before shipping this Android build. Release
+builds require `python3` for the archive scanner. [Release prerequisites](docs/security-hardening.md)
 
 ## Versions and releases
 

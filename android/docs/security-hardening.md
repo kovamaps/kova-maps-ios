@@ -34,10 +34,11 @@ the owner, never by an agent. In this order:
    Allow a few minutes after deleting.
 5. **Old builds stop asking.** Tower → Android `minimum_version` = this branch's first release
    build. They would fail against dead keys anyway; this shows them the update screen instead.
-6. **Every release is scanned, by Gradle.** `:app:assembleRelease` and `:app:bundleRelease` are
+6. **Every release is scanned, by Gradle.** `:app:checkReleaseScanner` requires a working
+   `python3` before release build tasks can produce archives. `:app:assembleRelease` and `:app:bundleRelease` are
    finalized by `:app:scanAssembleReleaseSecrets` / `:app:scanBundleReleaseSecrets`, which run
    `scripts/check_release_secrets.py` on what they just made; a finding (or no archive to scan)
-   fails the build and deletes the archive, so no publishing path can skip it. It reports a Google
+   fails the build. Gradle deletes unverified outputs even when Python cannot start. It reports a Google
    key anywhere except the value of `<meta-data android:name="com.google.android.geo.API_KEY">` in
    the app's own manifest (parsed: binary XML in an APK, aapt2 protobuf in an AAB; a manifest it
    cannot read is reported), a Supabase secret or service_role key, or a Mapbox secret token. The
@@ -51,7 +52,12 @@ the owner, never by an agent. In this order:
 ### B2. Stop handing every driver's account id to every reader (`traffic_reports.user_id`)
 Android does not select `user_id` (it knows its own reports from the ids it filed). iOS
 (`sec/hardening`) and web (kova-web `1147bbc`) still select it but only compare it with the
-signed-in user and tolerate a masked or missing value. Steps, in this order:
+signed-in user and tolerate a masked or missing value. For the shared backend, use the canonical
+iOS masking view over the private reports table. The Android standalone schema uses column grants
+instead and is for development databases where clients can omit `user_id` from their queries.
+
+For a shared project still on the old public table, the alternative column-grant rollout requires
+these steps in order:
 1. Ship iOS and web builds that stop selecting `user_id` and recognise their own reports from the
    ids they filed (as Android does), or that use the RPC below. Until they do, step 3 makes their
    report queries fail.
@@ -94,6 +100,29 @@ admin: find them with
 after which `is_blocked_reporter()` stops that account filing anything. Your own reports show
 **Remove**; a report you filed from another device shows Flag on Android (it is not in this
 phone's record), and flagging your own is refused by the policy.
+
+### B3. Apply the sync snapshot version migration before shipping this Android build
+
+The Android client selects `sync_snapshots.version` and conditions updates on the version it pulled.
+**Apply kova-web's `supabase/migrations/20261205140000_sync_snapshots_version.sql` before this
+Android build ships.** The database sets version 1 on insert and increments it only when a row
+changes. This migration works with older clients.
+
+The canonical iOS schema and kova-web's separate `supabase/after-mobile/20261205150000_sync_snapshots_newest_wins.sql`
+also describe the `40001` stale-write and `23514` clock-error contract. Follow kova-web's rollout
+order for the later trigger, after compatible mobile builds are live. The checked-in Android
+`supabase/schema.sql` installs the final contract for a standalone development database.
+[Canonical iOS schema](https://github.com/xDaniel1/waypoint-ios/blob/8596da233cd2e4ee76abbc2c9565614a66b94244/supabase/schema.sql)
+[Kova web version migration](https://github.com/xDaniel1/kova-web/blob/4621ab23edff5f6f392ef9d68b51785867a31ed9/supabase/migrations/20261205140000_sync_snapshots_version.sql)
+
+## Private places on disk
+
+Favorites, recents, older lists set aside for recovery, and sync bases are sealed in DataStore with
+AES-GCM under a device-local Android Keystore key. The associated data binds each value to its
+preference key, including the account when applicable. The saved trip uses the same Keystore key
+with a separate label and seals the destination, stops, owner and timestamp as one record. Existing
+plaintext is replaced on first read. A sealing failure leaves the prior data available for a later
+migration attempt. The files remain excluded from backup.
 
 ## Google keys
 1. See **B1** above (rotation is a release blocker).

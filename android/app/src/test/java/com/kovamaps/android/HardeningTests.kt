@@ -85,7 +85,7 @@ class HardeningTests {
         val http = Http(context)
         val proxy = GoogleProxy(fake, "project.supabase.co", "anon")
         val store = LocalStore(context, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
-            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create { java.io.File.createTempFile("kova-a", ".preferences_pb").also { it.delete() } })
+            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create { java.io.File.createTempFile("kova-a", ".preferences_pb").also { it.delete() } }, placesBox = testPlacesBox)
         return KovaAssistant(GeminiClient(http, proxy, models = listOf("m")), PlacesService(http, proxy, java.io.File(context.cacheDir, "p")), RoutesService(http, proxy), store)
     }
 

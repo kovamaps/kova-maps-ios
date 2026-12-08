@@ -1,21 +1,49 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.Directory
-import org.gradle.api.provider.Provider
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Internal
-import org.gradle.process.CommandLineArgumentProvider
-import java.io.File
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
 
-/**
- * The scanner's command line for one release output folder: scripts/check_release_secrets.py
- * over every APK and AAB in it, deleting them if the scan fails. Read when the task runs, so it
- * sees the archives the release task has just made. No archive makes the scanner fail.
- */
-class ReleaseArchives(
-    @get:Internal val script: File,
-    @get:Internal val outputs: Provider<Directory>,
-) : CommandLineArgumentProvider {
-    override fun asArguments(): Iterable<String> {
-        val archives = outputs.get().asFile.listFiles { f -> f.extension == "apk" || f.extension == "aab" }
-            .orEmpty().map { it.path }.sorted()
-        return listOf("-I", script.path, "--remove-on-failure") + archives
+/** Checks that Python launches, or scans the current release archives when a script is set. */
+abstract class ReleaseSecretScan : DefaultTask() {
+    @get:Inject
+    protected abstract val processes: ExecOperations
+
+    @get:Internal
+    abstract val archiveDirectories: ListProperty<Directory>
+
+    @get:Internal
+    abstract val scanner: RegularFileProperty
+
+    @get:Internal
+    abstract val mapsKey: Property<String>
+
+    @TaskAction
+    fun verify() {
+        val archives = archiveDirectories.get().flatMap { directory ->
+            directory.asFile.listFiles { file -> file.extension == "apk" || file.extension == "aab" }.orEmpty().asList()
+        }
+        try {
+            val script = scanner.orNull
+            processes.exec {
+                executable = "python3"
+                if (script == null) {
+                    args("--version")
+                } else {
+                    environment("KOVA_SCAN_MAPS_KEY", mapsKey.get())
+                    args(listOf("-I", script.asFile.path, "--remove-on-failure") + archives.map { it.path }.sorted())
+                }
+            }
+        } catch (failure: Exception) {
+            val retained = archives.count { it.exists() && !it.delete() }
+            val reason = if (scanner.isPresent) "Release archive scan failed." else "A working python3 is required before building a release."
+            val cleanup = if (retained > 0) " Could not delete $retained unverified archive(s)." else ""
+            throw GradleException(reason + cleanup, failure)
+        }
     }
 }

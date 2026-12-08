@@ -2,6 +2,7 @@ package com.kovamaps.android.data.store
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -11,6 +12,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.kovamaps.android.data.model.FavoritePlace
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.RecentSearch
+import com.kovamaps.android.data.secure.KeystoreBox
+import com.kovamaps.android.data.secure.SealedValues
+import com.kovamaps.android.data.secure.SecretBox
 import com.kovamaps.android.data.sync.SyncSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -60,7 +64,9 @@ class LocalStore(
      * signed-out account's places from one only a guest ever used.
      */
     private val signedInBefore: () -> Boolean = { false },
+    placesBox: SecretBox = KeystoreBox(SealedValues.PLACES_KEY),
 ) {
+    private val sealed = SealedValues(placesBox)
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
 
     /**
@@ -265,9 +271,9 @@ class LocalStore(
         // One DataStore edit: one atomic file write, so a crash keeps both or neither.
         return {
             dataStore.edit {
-                it[favoritesKey(owner)] = favorites
-                it[recentsKey(owner)] = recents
-                if (owner != null && encodedBase != null) it[syncBaseKey(owner)] = encodedBase
+                putPrivate(it, favoritesKey(owner), favorites)
+                putPrivate(it, recentsKey(owner), recents)
+                if (owner != null && encodedBase != null) putPrivate(it, syncBaseKey(owner), encodedBase)
             }
         }
     }
@@ -313,7 +319,7 @@ class LocalStore(
     // MARK: - Owners
 
     /** Whose lists were on screen when the app last closed, as saved; null for the guest. */
-    suspend fun savedOwner(): String? = dataStore.data.first()[OWNER]
+    suspend fun savedOwner(): String? = readPreferences()[OWNER]
 
     /**
      * Shows [owner]'s lists (null: the guest's). An account signing in also removes every other
@@ -329,6 +335,7 @@ class LocalStore(
             hold()
             writeInOrder {
                 dataStore.edit { prefs ->
+                    sealLegacy(prefs)
                     if (prefs[LEGACY_GUEST_HELD] == true) {
                         setAsideLegacy(prefs)
                         prefs.remove(LEGACY_GUEST_HELD)
@@ -359,19 +366,20 @@ class LocalStore(
      */
     private fun migrateLegacy(prefs: androidx.datastore.preferences.core.MutablePreferences, owner: String?, settle: Boolean) {
         if (!prefs.contains(favoritesKey(null)) && !prefs.contains(recentsKey(null))) return
-        val favorites = decode(prefs[favoritesKey(null)], FavoritePlace.serializer())
-        val recents = decode(prefs[recentsKey(null)], RecentSearch.serializer())
+        val favorites = decode(privateValue(prefs, favoritesKey(null)), FavoritePlace.serializer())
+        val recents = decode(privateValue(prefs, recentsKey(null)), RecentSearch.serializer())
         val syncedAccounts = prefs.asMap().keys.mapNotNull { k -> k.name.takeIf { it.startsWith("syncBase.") }?.removePrefix("syncBase.") }
         val proven = syncedAccounts.filter { owner == null || it == owner }
             .firstOrNull { id ->
-                val base = runCatching { json.decodeFromString(SyncSnapshot.serializer(), prefs[syncBaseKey(id)]!!) }.getOrNull()
+                val rawBase = privateValue(prefs, syncBaseKey(id)) ?: return@firstOrNull false
+                val base = runCatching { json.decodeFromString(SyncSnapshot.serializer(), rawBase) }.getOrNull()
                 base != null && base.favorites.toSet() == favorites.toSet() && base.recents.toSet() == recents.toSet()
             }
         when {
             proven != null -> {
                 if (!prefs.contains(favoritesKey(proven))) {
-                    prefs[favoritesKey(proven)] = prefs[favoritesKey(null)] ?: "[]"
-                    prefs[recentsKey(proven)] = prefs[recentsKey(null)] ?: "[]"
+                    putPrivate(prefs, favoritesKey(proven), privateValue(prefs, favoritesKey(null)) ?: "[]")
+                    putPrivate(prefs, recentsKey(proven), privateValue(prefs, recentsKey(null)) ?: "[]")
                 }
             }
             owner == null && settle && syncedAccounts.isEmpty() && !signedInBefore() -> return
@@ -382,8 +390,8 @@ class LocalStore(
     }
 
     private fun setAsideLegacy(prefs: androidx.datastore.preferences.core.MutablePreferences) {
-        prefs.remove(favoritesKey(null))?.let { prefs[EARLIER_FAVORITES] = it }
-        prefs.remove(recentsKey(null))?.let { prefs[EARLIER_RECENTS] = it }
+        movePrivate(prefs, favoritesKey(null), EARLIER_FAVORITES)
+        movePrivate(prefs, recentsKey(null), EARLIER_RECENTS)
     }
 
     private val _earlierCount = MutableStateFlow(0)
@@ -391,7 +399,7 @@ class LocalStore(
     val earlierCount: StateFlow<Int> = _earlierCount
 
     private fun earlierCountIn(prefs: Preferences): Int =
-        decode(prefs[EARLIER_FAVORITES], FavoritePlace.serializer()).size + decode(prefs[EARLIER_RECENTS], RecentSearch.serializer()).size
+        decode(privateValue(prefs, EARLIER_FAVORITES), FavoritePlace.serializer()).size + decode(privateValue(prefs, EARLIER_RECENTS), RecentSearch.serializer()).size
 
     /**
      * Adds the places set aside at the update to the lists on screen (the guest's or the
@@ -399,9 +407,9 @@ class LocalStore(
      * copy, in one write. Returns how many were added.
      */
     suspend fun recoverEarlierPlaces(): Int = ownerLock.withLock {
-        val prefs = dataStore.data.first()
-        val earlierFavorites = decode(prefs[EARLIER_FAVORITES], FavoritePlace.serializer())
-        val earlierRecents = decode(prefs[EARLIER_RECENTS], RecentSearch.serializer())
+        val prefs = readPreferences()
+        val earlierFavorites = decode(privateValue(prefs, EARLIER_FAVORITES), FavoritePlace.serializer())
+        val earlierRecents = decode(privateValue(prefs, EARLIER_RECENTS), RecentSearch.serializer())
         val added = commitMerged(earlierFavorites, earlierRecents) { it.remove(EARLIER_FAVORITES); it.remove(EARLIER_RECENTS) } ?: return@withLock 0
         _earlierCount.value = 0
         added
@@ -443,8 +451,8 @@ class LocalStore(
         try {
             writeInOrder {
                 dataStore.edit {
-                    it[favoritesKey(owner)] = favoritesJson
-                    it[recentsKey(owner)] = recentsJson
+                    putPrivate(it, favoritesKey(owner), favoritesJson)
+                    putPrivate(it, recentsKey(owner), recentsJson)
                     alsoInSameWrite(it)
                 }
             }
@@ -463,13 +471,17 @@ class LocalStore(
 
     /** Reads [owner]'s lists from disk and puts them on screen, editable. Call with [ownerLock] held. */
     private suspend fun show(owner: String?) {
-        val prefs = dataStore.data.first()
+        val prefs = readPreferences()
+        val favorites = decode(privateValue(prefs, favoritesKey(owner)), FavoritePlace.serializer())
+        val recents = decode(privateValue(prefs, recentsKey(owner)), RecentSearch.serializer())
+        val guestCount = guestCountIn(prefs)
+        val earlierCount = earlierCountIn(prefs)
         synchronized(lock) {
-            val next = Lists(owner, decode(prefs[favoritesKey(owner)], FavoritePlace.serializer()), decode(prefs[recentsKey(owner)], RecentSearch.serializer()), ready = true, revision = ++revisions)
+            val next = Lists(owner, favorites, recents, ready = true, revision = ++revisions)
             lists = next
             publish(next)
-            _guestCount.value = guestCountIn(prefs)
-            _earlierCount.value = earlierCountIn(prefs)
+            _guestCount.value = guestCount
+            _earlierCount.value = earlierCount
         }
         _loaded.value = true
     }
@@ -515,13 +527,13 @@ class LocalStore(
     }
 
     /** Accounts whose removal was asked for and has not finished. */
-    suspend fun pendingRemovals(): Set<String> = dataStore.data.first()[PENDING_REMOVAL].orEmpty()
+    suspend fun pendingRemovals(): Set<String> = readPreferences()[PENDING_REMOVAL].orEmpty()
 
     /** The guest's lists as saved, whoever is on screen. */
     suspend fun guestLists(): Pair<List<FavoritePlace>, List<RecentSearch>> {
         writeInOrder { }
-        val prefs = dataStore.data.first()
-        return decode(prefs[favoritesKey(null)], FavoritePlace.serializer()) to decode(prefs[recentsKey(null)], RecentSearch.serializer())
+        val prefs = readPreferences()
+        return decode(privateValue(prefs, favoritesKey(null)), FavoritePlace.serializer()) to decode(privateValue(prefs, recentsKey(null)), RecentSearch.serializer())
     }
 
     /**
@@ -541,12 +553,12 @@ class LocalStore(
     }
 
     private fun guestCountIn(prefs: Preferences): Int =
-        decode(prefs[favoritesKey(null)], FavoritePlace.serializer()).size + decode(prefs[recentsKey(null)], RecentSearch.serializer()).size
+        decode(privateValue(prefs, favoritesKey(null)), FavoritePlace.serializer()).size + decode(privateValue(prefs, recentsKey(null)), RecentSearch.serializer()).size
 
     // MARK: - Sync base (what this device last agreed on with the server)
 
     suspend fun syncBase(accountId: String): SyncSnapshot {
-        val raw = dataStore.data.first()[syncBaseKey(accountId)] ?: return SyncSnapshot.empty
+        val raw = privateValue(readPreferences(), syncBaseKey(accountId)) ?: return SyncSnapshot.empty
         return runCatching { json.decodeFromString(SyncSnapshot.serializer(), raw) }.getOrDefault(SyncSnapshot.empty)
     }
 
@@ -558,7 +570,7 @@ class LocalStore(
         val encoded = json.encodeToString(SyncSnapshot.serializer(), snapshot)
         val done = synchronized(lock) {
             if (lists.owner != accountId) return
-            queueAwaitable { dataStore.edit { it[syncBaseKey(accountId)] = encoded } }
+            queueAwaitable { dataStore.edit { putPrivate(it, syncBaseKey(accountId), encoded) } }
         }
         done.await()
     }
@@ -572,6 +584,38 @@ class LocalStore(
         val base = syncBase(accountId)
         fun <T> diff(a: List<T>, b: List<T>) = a.count { it !in b } + b.count { it !in a }
         return diff(now.favorites, base.favorites) + diff(now.recents, base.recents)
+    }
+
+    private fun putPrivate(prefs: MutablePreferences, key: Preferences.Key<String>, value: String) {
+        prefs[key] = sealed.seal(value, "kova/datastore/${key.name}")
+    }
+
+    private fun privateValue(prefs: Preferences, key: Preferences.Key<String>): String? =
+        prefs[key]?.let { sealed.open(it, "kova/datastore/${key.name}") }
+
+    private fun movePrivate(prefs: MutablePreferences, source: Preferences.Key<String>, target: Preferences.Key<String>) {
+        val value = privateValue(prefs, source) ?: return
+        putPrivate(prefs, target, value)
+        prefs.remove(source)
+    }
+
+    private fun legacyKeys(prefs: Preferences): List<Preferences.Key<String>> =
+        prefs.asMap().mapNotNull { (key, value) ->
+            val name = key.name
+            val isPrivate = name == "favorites" || name == "recents" || accountOf(name) != null ||
+                name == EARLIER_FAVORITES.name || name == EARLIER_RECENTS.name
+            if (isPrivate && value is String && !sealed.isSealed(value)) stringPreferencesKey(name) else null
+        }
+
+    private fun sealLegacy(prefs: MutablePreferences) {
+        for (key in legacyKeys(prefs)) putPrivate(prefs, key, checkNotNull(prefs[key]))
+    }
+
+    /** Publish the old contents only after their replacement ciphertext is on disk. */
+    private suspend fun readPreferences(): Preferences {
+        val prefs = dataStore.data.first()
+        if (legacyKeys(prefs).isEmpty()) return prefs
+        return dataStore.edit(::sealLegacy)
     }
 
     private fun <T> decode(raw: String?, serializer: kotlinx.serialization.KSerializer<T>): List<T> {

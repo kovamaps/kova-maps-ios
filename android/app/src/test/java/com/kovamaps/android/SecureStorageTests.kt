@@ -20,28 +20,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /** The session, the PKCE verifier and Tower's state are sealed at rest; sign-in callbacks match exactly. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class SecureStorageTests {
     private val context: Context = ApplicationProvider.getApplicationContext()
-
-    /** The same AES-GCM construction as [KeystoreBox], with a software key (Robolectric has no Keystore). */
-    private class SoftwareBox(private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()) : SecretBox {
-        override fun seal(plain: ByteArray, label: String): ByteArray {
-            val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.ENCRYPT_MODE, key); c.updateAAD(label.toByteArray())
-            return c.iv + c.doFinal(plain)
-        }
-        override fun open(sealed: ByteArray, label: String): ByteArray {
-            val c = Cipher.getInstance("AES/GCM/NoPadding"); c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, 12)); c.updateAAD(label.toByteArray())
-            return c.doFinal(sealed, 12, sealed.size - 12)
-        }
-    }
 
     private class BrokenBox : SecretBox {
         override fun seal(plain: ByteArray, label: String): ByteArray = throw java.security.KeyStoreException("no keystore")

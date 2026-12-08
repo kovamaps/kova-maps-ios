@@ -9,6 +9,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Ask Kova requires an explicit request for favorites or recents. Negation holds across punctuation, and place names such as History Museum do not grant access to private lists.
+- Seal favorites, recents, sync bases, and saved trips with Android Keystore-backed AES-GCM. Replace existing plaintext when first read.
+- Align the standalone database schema with the shared version and clock contract, and withhold reporter IDs through column grants. The version migration is required before this build ships.
+- Check that Python can start before a release build and remove unverified archives if the scanner cannot launch.
+
 - Ask Kova respects negated requests, matches favorite names against the full requested destination, and offers a one-time in-app button naming the action and destination. A typed reply cannot accept the offer.
 - Android Auto ignores favorites and recents tapped from a previous sign-in. Active trips end when the account epoch changes, including while the next account’s lists are loading.
 - Apply merged lists and their base in one DataStore transaction. Sync writes use the shared snapshot version, re-merge on a conflict, and retry clock errors using the server timestamp.

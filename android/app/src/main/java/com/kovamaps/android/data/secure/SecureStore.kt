@@ -69,6 +69,24 @@ class KeystoreBox(private val alias: String = DEFAULT_ALIAS) : SecretBox {
     }
 }
 
+/** A versioned ciphertext envelope for private values that used to be stored as plaintext. */
+internal class SealedValues(private val box: SecretBox) {
+    fun isSealed(value: String) = value.startsWith(PREFIX)
+
+    fun seal(value: String, label: String): String =
+        PREFIX + Base64.getEncoder().encodeToString(box.seal(value.toByteArray(Charsets.UTF_8), label))
+
+    fun open(value: String, label: String): String {
+        require(isSealed(value)) { "Unrecognized private storage format" }
+        return String(box.open(Base64.getDecoder().decode(value.removePrefix(PREFIX)), label), Charsets.UTF_8)
+    }
+
+    companion object {
+        const val PLACES_KEY = "kova.private-places.v1"
+        private const val PREFIX = "aesgcm:v1:"
+    }
+}
+
 /**
  * String values kept encrypted at rest: the sign-in session, the PKCE verifier between leaving
  * for the browser and coming back, and the app's install id and Tower state.

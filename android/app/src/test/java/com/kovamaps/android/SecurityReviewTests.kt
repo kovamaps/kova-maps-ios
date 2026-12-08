@@ -95,7 +95,7 @@ class SecurityReviewTests {
         val http = Http(context)
         val proxy = GoogleProxy(fetcher, "project.supabase.co", "anon")
         val store = LocalStore(context, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
-            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create { File.createTempFile("kova-r3", ".preferences_pb").also { it.delete() } })
+            androidx.datastore.preferences.core.PreferenceDataStoreFactory.create { File.createTempFile("kova-r3", ".preferences_pb").also { it.delete() } }, placesBox = testPlacesBox)
         store.switchTo(null)
         return KovaAssistant(GeminiClient(http, proxy, models = listOf("m")), PlacesService(http, proxy, File(context.cacheDir, "p3")), RoutesService(http, proxy), store) to store
     }
@@ -224,6 +224,33 @@ class SecurityReviewTests {
         assertFalse(ToolGrants.of("take me to Home Depot").mayResolveFavorite("Home"))
         assertTrue(ToolGrants.of("take me to Home Depot").mayResolveFavorite("Home Depot"))
         assertFalse("\"yes\" with nothing offered grants nothing", ToolGrants.of("yes").allows("get_directions", none))
+    }
+
+    @Test fun privateListsNeedAnExplicitRequestAcrossPunctuation() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("list_favorites")},${call("list_recents")}]",
+            """[{"text":"OK."}]""",
+            "[${call("list_favorites")},${call("list_recents")}]",
+            """[{"text":"OK."}]""",
+        ))
+        val (assistant, store) = assistantWith(fake)
+        store.toggleFavorite("Private Favorite", "", LatLng(40.7, -74.0))
+        store.addRecent("Private Recent", "", LatLng(40.7, -74.0))
+        assistant.send("Don't show: my favorites")
+        assistant.send("Search for History Museum")
+        val none = args("{}")
+        assertFalse(ToolGrants.of("Don't show: my favorites").allows("list_favorites", none))
+        assertFalse(ToolGrants.of("Search for History Museum").allows("list_recents", none))
+        assertFalse(ToolGrants.of("Find my History Museum ticket office").allows("list_recents", none))
+        assertFalse(ToolGrants.of("Search for Favorites Cafe").allows("list_favorites", none))
+        assertTrue(ToolGrants.of("my history").allows("list_recents", none))
+        assertTrue(ToolGrants.of("my recent places").allows("list_recents", none))
+        assertTrue(ToolGrants.of("show my favorites").allows("list_favorites", none))
+        for (request in listOf(fake.gemini[1], fake.gemini[3])) {
+            assertEquals(2, Regex("not_allowed").findAll(request.substringAfterLast("functionCall")).count())
+            assertFalse(request.contains("Private Favorite"))
+            assertFalse(request.contains("Private Recent"))
+        }
     }
 
     private val joe = """{"id":"ChIJjoe12345","displayName":{"text":"Joe's"},"location":{"latitude":40.73,"longitude":-74.0}}"""

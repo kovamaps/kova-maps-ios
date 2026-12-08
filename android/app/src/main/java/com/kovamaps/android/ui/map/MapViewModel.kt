@@ -722,32 +722,26 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (_sheet.value is Sheet.Directions || _sheet.value is Sheet.PlaceDetail || _sheet.value == Sheet.Navigating) _sheet.value = Sheet.Search
     }
 
-    private val tripPrefs: android.content.SharedPreferences get() = getApplication<Application>().getSharedPreferences(SavedTrip.PREFS, android.content.Context.MODE_PRIVATE)
-
     private fun saveTrip(destination: Place, mode: TravelMode) {
-        val c = destination.coordinate ?: return
-        tripPrefs.edit().putString("name", destination.name).putString("address", destination.formattedAddress)
-            .putFloat("lat", c.latitude.toFloat()).putFloat("lng", c.longitude.toFloat())
-            .putString("mode", mode.name).putLong("at", System.currentTimeMillis())
-            .putString(SavedTrip.OWNER, SavedTrip.ownerKey(currentOwner())).apply()
+        val coordinate = destination.coordinate ?: return
+        graph.savedTrip.save(SavedTrip.Snapshot(
+            destination.name, destination.formattedAddress, coordinate, mode.name,
+            engine?.remainingStops().orEmpty(), SavedTrip.ownerKey(currentOwner()), System.currentTimeMillis(),
+        ))
     }
 
     /** Keeps the saved trip's stops in step with the trip: the ones still ahead, in order. */
-    private fun saveStops() {
-        if (tripPrefs.getLong("at", 0L) == 0L) return
-        tripPrefs.edit().putString("stops", com.kovamaps.android.data.navigation.SavedTrip.encodeStops(engine?.remainingStops().orEmpty())).apply()
-    }
+    private fun saveStops() = graph.savedTrip.saveStops(engine?.remainingStops().orEmpty(), System.currentTimeMillis())
 
-    private fun clearTrip() = tripPrefs.edit().clear().apply()
+    private fun clearTrip() = SavedTrip.clear(getApplication<Application>())
 
     /** The owner of the lists on screen, or [UNSETTLED] before the app knows. */
     private fun currentOwner(): String? = if (store.loaded.value) store.owner.value else UNSETTLED
 
     private fun resumeSavedTrip() {
-        if (tripPrefs.getLong("at", 0L) == 0L) return
         // Read once, here: the destination and the stops still ahead when the app was closed
         // belong together. Read later, the stops could be those of a trip started meanwhile.
-        val saved = SavedTrip.snapshot(tripPrefs, System.currentTimeMillis()) ?: run { clearTrip(); return }
+        val saved = graph.savedTrip.snapshot(System.currentTimeMillis()) ?: return
         val dest = Place.bare(saved.name, saved.address, saved.destination)
         val mode = TravelMode.entries.firstOrNull { it.name == saved.mode } ?: TravelMode.DRIVE
         val token = trips.trip
@@ -786,7 +780,6 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         trips.tripChanged()
         spoken = HashSet()
         saveTrip(destination, mode)
-        saveStops()
         voice = voice ?: VoiceGuidance(getApplication())
         voice?.muted = !settingsRepo.current.voiceGuidance
         _navigation.value = NavigationState(destination, mode, route, progress = null, stopsRemaining = stops, muted = !settingsRepo.current.voiceGuidance)
