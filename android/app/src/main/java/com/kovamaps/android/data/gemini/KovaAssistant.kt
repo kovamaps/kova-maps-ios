@@ -91,9 +91,11 @@ class KovaAssistant(
      * An action Kova was refused because the person had not asked for it, offered back to them
      * by the app as a card in the chat that names it ([question], such as "Get directions from
      * your current location to Joe's?") with [confirm] and Cancel. Directions and navigation are
-     * always asked this way, since they send the exact position. Only a tap on [confirm]
-     * ([accept]) runs it, exactly as named, once; typing "yes" does not. Gone with Cancel
-     * ([dismiss]), the next message, a new conversation, or a session change.
+     * always asked this way, since they send the exact position: one card per destination the
+     * turn asked for (up to [MAX_CARDS]), whatever the message's wording, and the model is told a
+     * card is waiting only when one will be shown. Only a tap on [confirm] ([accept]) runs it,
+     * exactly as named, once; typing "yes" does not. Gone with Cancel ([dismiss]), the next
+     * message, a new conversation, or a session change.
      */
     data class Confirmation(
         val id: Long,
@@ -108,8 +110,9 @@ class KovaAssistant(
         val confirm: String = "Start",
     )
 
-    private val _confirmation = MutableStateFlow<Confirmation?>(null)
-    val confirmation: StateFlow<Confirmation?> = _confirmation
+    private val _confirmations = MutableStateFlow<List<Confirmation>>(emptyList())
+    /** The cards on screen, in the order the turn asked for them. */
+    val confirmations: StateFlow<List<Confirmation>> = _confirmations
     private val confirmationIds = java.util.concurrent.atomic.AtomicLong()
 
     private val _busy = MutableStateFlow(false)
@@ -155,7 +158,7 @@ class KovaAssistant(
     fun reset() {
         val ending = conversationCounter.incrementAndGet()
         turnOwner = null
-        _confirmation.value = null
+        _confirmations.value = emptyList()
         // The turn in the air stops now, at whatever it is waiting on.
         turn?.cancel()
         val clear = {
@@ -181,10 +184,10 @@ class KovaAssistant(
         // they change under it, it touches neither the old ones nor the new ones.
         turnOwner = store.snapshot()
         // What this message lets the tools do, from the person's words alone. A new message
-        // withdraws the last offer: it was for the question it answered.
-        _confirmation.value = null
+        // withdraws the last offers: they were for the question it answered.
+        _confirmations.value = emptyList()
         // The switch as it is when the message is sent: turning it on later does not reach back.
-        val limits = TurnLimits(ToolGrants.of(trimmed), shareArea = _useLocation.value)
+        val limits = TurnLimits(ToolGrants.of(trimmed), mine, shareArea = _useLocation.value)
         _busy.value = true
         _messages.value += Message(nextId++, fromUser = true, text = trimmed)
         val placeholderId = nextId++
@@ -221,8 +224,11 @@ class KovaAssistant(
                 stillMine()
             }
             // Offered only when this turn finished: a failed or ended turn offers nothing.
-            // Nor after a message that said not to: "don't start navigation" offers no Start button.
-            if (listsRead.isEmpty() && !limits.grants.negated && isCurrent(mine)) limits.refused?.let { (tool, args) -> offer(tool, args, mine) }
+            // A route card is always offered: the model was told it is waiting, and only a tap
+            // runs it, so a message that says "avoid tolls" or reads a list still gets its card.
+            // A save is offered as before: alone, to a plain message that read no private list.
+            val saveAllowed = limits.cards.size == 1 && listsRead.isEmpty() && !limits.grants.negated
+            if (isCurrent(mine)) _confirmations.value = limits.cards.filter { it.tool in ToolGrants.ROUTED || saveAllowed }
             val answer = reply.text.ifBlank { if (surfaced.isNotEmpty()) "Here's what I found." else "I couldn't come up with an answer for that." }
             history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
             // The tool results, later calls and the answer can all quote the list, whether this turn
@@ -300,14 +306,17 @@ class KovaAssistant(
             chip under the message box. ${if (_useLocation.value) "It is ON: a near_me search gets their approximate area (about 11 km), never their exact position." else "It is OFF: no search gets any location. When the user wants nearby results, tell them to turn on \"Use my location\" under the message box, or to name a neighborhood or city; never guess where they are."}
             get_directions and start_navigation route from the user's exact location, so the app
             first shows them a card asking to confirm; they run only when the user taps Start.
-            When you call one, say the card is waiting for them, not that it is done.
+            When you call one, follow what its result says: if a card is waiting, say so, never
+            that it is done; if no card is shown, ask the user what the result tells you to.
         """.trimIndent()
     }
 
     /** Runs one tool for conversation [mine]; the person's own places are read or written only while it is still the conversation. */
     /** One turn's grants and how many billed calls it has made. */
-    private class TurnLimits(
+    private inner class TurnLimits(
         val grants: ToolGrants,
+        /** The conversation the turn belongs to: what its cards are for. */
+        val conversation: Long,
         /** Whether "Use my location" was on when the message was sent ([useLocation]). */
         val shareArea: Boolean = false,
     ) {
@@ -318,47 +327,68 @@ class KovaAssistant(
          * that favorite, so the turn is private for the list as if it had been read.
          */
         val privateReads = mutableSetOf<String>()
-        /** The one offerable call refused this turn; several different ones offer nothing (ambiguous). */
-        var refused: Pair<String, JsonObject>? = null
-            private set
-        private var refusedTarget: ToolGrants.Offer? = null
-        private var refusedCount = 0
-        fun refuse(tool: String, args: JsonObject) {
-            val offer = ToolGrants.Offer(tool, ToolGrants.target(args))
-            if (offer == refusedTarget) return
-            refusedTarget = offer
-            refused = if (++refusedCount == 1) tool to args else null
+        /** One card per distinct refused call (tool and destination), in order, at most [MAX_CARDS] routes. */
+        val cards = ArrayList<Confirmation>()
+        private val offered = HashMap<ToolGrants.Offer, Confirmation>()
+
+        /**
+         * Records a refused offerable call and decides, before the model is told anything, what
+         * the app will show for it: the card ([Refusal.CARD]), no card because the app cannot name
+         * the destination itself ([Refusal.UNKNOWN_DESTINATION]), or no card because the turn
+         * already holds [MAX_CARDS] route cards ([Refusal.TOO_MANY]). A save never takes a
+         * route's place: it is shown only when it is the turn's one card.
+         */
+        fun refuse(tool: String, args: JsonObject): Refusal {
+            val key = ToolGrants.Offer(tool, ToolGrants.target(args))
+            if (key in offered) return Refusal.CARD
+            val card = cardFor(tool, args, conversation) ?: return Refusal.UNKNOWN_DESTINATION
+            if (tool in ToolGrants.ROUTED && cards.count { it.tool in ToolGrants.ROUTED } >= MAX_CARDS) return Refusal.TOO_MANY
+            offered[key] = card
+            cards += card
+            return Refusal.CARD
         }
     }
 
-    /** Offers [tool] with [args] as a button, when the app can name its destination truthfully. */
-    private fun offer(tool: String, args: JsonObject, mine: Long) {
+    private enum class Refusal { CARD, UNKNOWN_DESTINATION, TOO_MANY }
+
+    /** The card for [tool] with [args], or null when the app cannot name its destination truthfully. */
+    private fun cardFor(tool: String, args: JsonObject, mine: Long): Confirmation? {
         fun str(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
         fun num(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
         // Named from what the app itself knows: a place it fetched, the name asked for, or the point.
-        val where = str("place_id")?.let { id -> knownPlaces[id]?.name ?: return }
+        // A place_id the app never fetched names nothing it knows: no card, whatever else is passed.
+        val where = str("place_id")?.let { id -> knownPlaces[id]?.name ?: return null }
             ?: run {
                 val lat = num("latitude")
                 val lng = num("longitude")
                 if (lat != null && lng != null) String.format(java.util.Locale.US, "the point %.4f, %.4f", lat, lng)
-                else (str("name") ?: str("query"))?.let { "“${unfence(it)}”" } ?: return
+                else (str("name") ?: str("query"))?.let(::unfence)?.takeIf { it.isNotBlank() }?.let { "“$it”" } ?: return null
             }
         val place = where.replace(Regex("""\s+"""), " ")
         val id = confirmationIds.incrementAndGet()
-        _confirmation.value = when (tool) {
+        return when (tool) {
             "start_navigation" -> Confirmation(id, "Start navigation to $place", tool, args, mine,
                 question = "Start navigation from your current location to $place?", confirm = "Start")
             "get_directions" -> Confirmation(id, "Get directions to $place", tool, args, mine,
                 question = "Get directions from your current location to $place?", confirm = "Start")
             "save_favorite" -> Confirmation(id, "Save $place to favorites", tool, args, mine,
                 question = "Save $place to favorites?", confirm = "Save")
-            else -> return
+            else -> null
         }
     }
 
     /** Cancel on [confirmation]'s card: it goes, and nothing of it runs. */
     fun dismiss(confirmation: Confirmation) {
-        _confirmation.compareAndSet(confirmation, null)
+        take(confirmation)
+    }
+
+    /** Removes [confirmation] from the cards on screen; false when it was no longer there. */
+    private fun take(confirmation: Confirmation): Boolean {
+        while (true) {
+            val shown = _confirmations.value
+            if (shown.none { it.id == confirmation.id }) return false
+            if (_confirmations.compareAndSet(shown, shown.filterNot { it.id == confirmation.id })) return true
+        }
     }
 
     /**
@@ -367,13 +397,14 @@ class KovaAssistant(
      * map is still a proposal (Start / Add) like any other. True when it ran.
      */
     suspend fun accept(confirmation: Confirmation): Boolean {
-        if (!_confirmation.compareAndSet(confirmation, null)) return false
+        // That card only: the others the turn offered stay, each for its own tap.
+        if (!take(confirmation)) return false
         val mine = conversation
         if (confirmation.conversation != mine || !isCurrent(mine) || _busy.value) return false
         val previousOwner = turnOwner ?: return false
         if (store.snapshot()?.ownership != previousOwner.ownership) return false
         turn = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
-        val limits = TurnLimits(ToolGrants.confirmed(confirmation.tool, ToolGrants.target(confirmation.args)))
+        val limits = TurnLimits(ToolGrants.confirmed(confirmation.tool, ToolGrants.target(confirmation.args)), mine)
         _busy.value = true
         _messages.value += Message(nextId++, fromUser = true, text = confirmation.label)
         return try {
@@ -402,14 +433,13 @@ class KovaAssistant(
     private suspend fun execute(name: String, args: JsonObject, mine: Long, limits: TurnLimits): Pair<JsonObject, List<Place>> {
         // Checked in code before anything runs: the model's request, steered or not, is not enough.
         if (!limits.grants.allows(name, args)) {
-            if (name in ToolGrants.OFFERABLE) limits.refuse(name, args)
+            // Decided before the model hears anything, so what it says matches what is shown.
+            val refusal = if (name in ToolGrants.OFFERABLE) limits.refuse(name, args) else null
             return buildJsonObject {
                 put("error", "not_allowed")
-                put("reason", when (name) {
-                    in ToolGrants.ROUTED -> "This routes from the user's exact location, so the app asks them first: it shows a card asking to get directions from their current location, with Start and Cancel. Say it is waiting for them to tap Start. Do not call it again, and do not ask them to type yes."
-                    in ToolGrants.OFFERABLE -> "The user's message did not ask for this. The app may show the user a button to do it; say they can tap it if they want. Do not call it again, and do not ask them to type yes."
-                    else -> "The user's message did not ask for this. Do not retry."
-                })
+                // A route's card is shown whenever it is decided here; a save's also depends on the turn.
+                if (name in ToolGrants.ROUTED) put("card_shown", refusal == Refusal.CARD)
+                put("reason", refusalReason(name, refusal))
             } to emptyList()
         }
         if (name in ToolGrants.BILLED && ++limits.billed > ToolGrants.MAX_BILLED_CALLS) {
@@ -518,6 +548,22 @@ class KovaAssistant(
         }
     }
 
+    /** What the model is told about a refused [name]: a card is waiting only when [refusal] says one will be shown. */
+    private fun refusalReason(name: String, refusal: Refusal?): String {
+        val action = if (name == "start_navigation") "start navigation" else "get directions"
+        return when {
+            name in ToolGrants.ROUTED && refusal == Refusal.CARD ->
+                "This routes from the user's exact location, so the app asks them first: a card is waiting in the chat asking to $action from their current location, with Start and Cancel. Say it is waiting for them to tap Start. Do not call it again, and do not ask them to type yes."
+            refusal == Refusal.UNKNOWN_DESTINATION ->
+                "The app could not identify that destination, so no card is shown and nothing will run. Do not say a card or button is waiting. Ask the user to name the destination again, then call the tool with its name."
+            refusal == Refusal.TOO_MANY ->
+                "The app already shows $MAX_CARDS cards this turn, so no card is shown for this one. Do not say a card is waiting for it. Tell the user which cards are waiting, and ask which other destination they want."
+            name in ToolGrants.OFFERABLE ->
+                "The user's message did not ask for this. The app may show the user a button to do it; say they can tap it if they want. Do not call it again, and do not ask them to type yes."
+            else -> "The user's message did not ask for this. Do not retry."
+        }
+    }
+
     /** A place by id from this conversation, or by name through a fresh search. */
     private suspend fun resolvePlace(
         args: JsonObject, mine: Long, limits: TurnLimits, near: LatLng? = null,
@@ -623,6 +669,8 @@ class KovaAssistant(
 
     companion object {
         private const val MAX_TOOL_ROUNDS = 4
+        /** Cards one turn may offer: one per destination asked for. */
+        const val MAX_CARDS = 3
         const val UNTRUSTED = "untrusted_third_party_content"
         /** Stands in, in later requests, for a turn that read the person's favorites or recents. */
         private const val REDACTED_PRIVATE_TURN = "(Answered from the user's private list. Omitted here; read the list again only if the user asks.)"

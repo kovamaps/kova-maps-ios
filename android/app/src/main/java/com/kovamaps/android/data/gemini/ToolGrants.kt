@@ -23,7 +23,7 @@ import kotlinx.serialization.json.doubleOrNull
  *   message says that name. That reads the one place, not the list.
  * - Typed words never confirm anything: a bare "yes" grants nothing. An action refused for want of
  *   the person's say-so is offered by the app itself, as a button naming the action and the place
- *   ([KovaAssistant.confirmation]); tapping it runs exactly that one call ([confirmed]), once.
+ *   ([KovaAssistant.confirmations]); tapping it runs exactly that one call ([confirmed]), once.
  */
 data class ToolGrants(
     val favoritesList: Boolean = false,

@@ -830,4 +830,16 @@ class AccountListsTests {
         assertEquals(0, store.guestCount.value)
         assertEquals(1, store.earlierCount.value)
     }
+
+    @Test fun theEarlierPlacesPromptSaysWhichAccountGetsThemAndThatTheySync() {
+        val account = com.kovamaps.android.data.sync.Account("user-1", "dana@example.com", "Dana", "email")
+        val signedIn = com.kovamaps.android.ui.account.earlierPlacesPrompt(2, account)
+        assertTrue(signedIn, signedIn.startsWith("2 places from an earlier version of Kova are set aside on this phone."))
+        assertTrue(signedIn, signedIn.contains("Adding them puts them in the account you're signed in to now (dana@example.com) and syncs them to every device signed in to it."))
+        val one = com.kovamaps.android.ui.account.earlierPlacesPrompt(1, account.copy(email = null))
+        assertTrue(one, one.contains("Adding it puts it in the account you're signed in to now (Dana) and syncs it"))
+        val guest = com.kovamaps.android.ui.account.earlierPlacesPrompt(3, null)
+        assertTrue(guest, guest.endsWith("Adding them puts them in this phone's places only, not in any account."))
+        assertFalse(guest, guest.contains("sync"))
+    }
 }

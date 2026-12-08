@@ -339,12 +339,12 @@ class SecurityReviewTests {
         store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
         a.userLocation = { LatLng(40.7, -74.0) }
         a.send("tell me about Joe's")
-        val withdrawn = checkNotNull(a.confirmation.value)
+        val withdrawn = checkNotNull(a.confirmations.value.firstOrNull())
         assertEquals(0, fake.routes.get())
         a.send("yes")
         assertEquals(0, fake.routes.get())
         assertFalse(a.accept(withdrawn))
-        val offered = checkNotNull(a.confirmation.value)
+        val offered = checkNotNull(a.confirmations.value.firstOrNull())
         assertTrue(offered.label.contains("Joe's"))
         // The route service answers with zero routes, but exactly one request was attempted.
         assertFalse(a.accept(offered))
@@ -353,7 +353,7 @@ class SecurityReviewTests {
         assertTrue(fake.gemini.none { it.contains("Secret Spot") })
     }
 
-    @Test fun aNegatedMessageOffersNoAction() = runTest {
+    @Test fun aNegatedMessageStillGetsItsRouteCardButNoSave() = runTest {
         val fake = Hostile(listOf(
             "[${call("start_navigation", """{"name":"Joe's"}""")}]",
             """[{"text":"OK, I won't."}]""",
@@ -363,9 +363,98 @@ class SecurityReviewTests {
         val (a, _) = assistantWith(fake)
         a.userLocation = { LatLng(40.7, -74.0) }
         a.send("don't start navigation to Joe's")
-        assertNull("no Start button after \"don't\"", a.confirmation.value)
+        // The model was told a card waits, so one does; only its Start runs anything.
+        assertEquals("Start navigation from your current location to “Joe's”?", a.confirmations.value.single().question)
+        assertTrue(fake.gemini[1].contains("\"card_shown\":true"))
         a.send("Joe`s is fine but do not save it")
-        assertNull(a.confirmation.value)
+        assertNull("no Save button after \"do not\"", a.confirmations.value.firstOrNull())
+        assertEquals(0, fake.routes.get())
+    }
+
+    // MARK: - Route cards: what Kova says is waiting is what is shown
+
+    @Test fun takeMeToTheAirportAvoidTollsShowsTheCardKovaMentions() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("start_navigation", """{"name":"JFK Airport"}""")}]",
+            """[{"text":"A card is waiting: tap Start."}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("Take me to the airport, avoid tolls")
+        assertTrue("\"avoid\" reads as a negation", ToolGrants.of("Take me to the airport, avoid tolls").negated)
+        val told = fake.gemini[1]
+        assertTrue(told, told.contains("\"card_shown\":true"))
+        assertTrue(told, told.contains("a card is waiting"))
+        val card = a.confirmations.value.single()
+        assertEquals("Start navigation from your current location to “JFK Airport”?", card.question)
+        assertTrue("not even looked up before the tap", fake.searchBodies.isEmpty())
+        a.accept(card)
+        assertEquals("the tap ran it: the destination was looked up", 1, fake.searchBodies.size)
+    }
+
+    @Test fun aRouteCardIsOfferedAfterATurnThatReadAPrivateList() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("list_favorites")}]",
+            "[${call("start_navigation", """{"latitude":40.71,"longitude":-74.01}""")}]",
+            """[{"text":"Tap Start on the card."}]""",
+        ))
+        val (a, store) = assistantWith(fake)
+        store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("show my favorites")
+        assertTrue(fake.gemini[2].contains("\"card_shown\":true"))
+        assertEquals("Start navigation from your current location to the point 40.7100, -74.0100?", a.confirmations.value.single().question)
+    }
+
+    @Test fun twoDestinationsGetOneCardEach() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("get_directions", """{"latitude":40.73,"longitude":-74.0}""")},${call("get_directions", """{"latitude":40.78,"longitude":-73.96}""")}]",
+            """[{"text":"Two cards are waiting."}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("directions to Joe's and to the museum")
+        assertEquals("both refusals said a card waits", 2, Regex("\"card_shown\":true").findAll(fake.gemini[1]).count())
+        val cards = a.confirmations.value
+        assertEquals(listOf(
+            "Get directions from your current location to the point 40.7300, -74.0000?",
+            "Get directions from your current location to the point 40.7800, -73.9600?",
+        ), cards.map { it.question })
+        // Tapping one runs that one; the other stays for its own tap.
+        assertTrue("no route found, but it ran", !a.accept(cards[1]))
+        assertEquals(1, fake.routes.get())
+        assertEquals(listOf(cards[0]), a.confirmations.value)
+        assertFalse("each card runs once", a.accept(cards[1]))
+        assertEquals(1, fake.routes.get())
+    }
+
+    @Test fun moreDestinationsThanCardsTellsTheModelWhichHaveNone() = runTest {
+        val calls = (1..4).joinToString(",") { call("get_directions", """{"name":"Stop $it"}""") }
+        val fake = Hostile(listOf("[$calls]", """[{"text":"Which one?"}]"""))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("directions to all four stops")
+        assertEquals(KovaAssistant.MAX_CARDS, a.confirmations.value.size)
+        val told = fake.gemini[1]
+        assertEquals(KovaAssistant.MAX_CARDS, Regex("\"card_shown\":true").findAll(told).count())
+        assertEquals(1, Regex("\"card_shown\":false").findAll(told).count())
+        assertTrue(told, told.contains("no card is shown for this one"))
+    }
+
+    @Test fun anUnknownPlaceIdShowsNoCardAndKovaDoesNotSayOneWaits() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("get_directions", """{"place_id":"ChIJnever-fetched","name":"Joe's"}""")}]",
+            """[{"text":"Where to?"}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("directions to that place")
+        assertNull("no card for a place the app never fetched", a.confirmations.value.firstOrNull())
+        // What the tool answered, not the system instruction.
+        val told = Json.parseToJsonElement(fake.gemini[1]).jsonObject["contents"].toString()
+        assertTrue(told, told.contains("\"card_shown\":false"))
+        assertTrue(told, told.contains("Ask the user to name the destination again"))
+        assertFalse(told, told.contains("card is waiting"))
         assertEquals(0, fake.routes.get())
     }
 
@@ -435,7 +524,7 @@ class SecurityReviewTests {
         a.userLocation = { LatLng(40.7, -74.0) }
         a.send("take me home")
         assertEquals("nothing routed before the tap", 0, fake.routes.get())
-        val card = checkNotNull(a.confirmation.value)
+        val card = checkNotNull(a.confirmations.value.firstOrNull())
         assertEquals("Start navigation from your current location to “Home”?", card.question)
         a.accept(card)
         assertEquals("routed to Home without a place search", 1, fake.routes.get())
@@ -457,12 +546,12 @@ class SecurityReviewTests {
         assertEquals("a word about a bus is not a request for a route", 0, fake.routes.get())
         assertTrue(fake.routeBodies.isEmpty())
         assertTrue("the model is told the card waits for Start", fake.gemini[1].contains("tap Start"))
-        val card = checkNotNull(a.confirmation.value)
+        val card = checkNotNull(a.confirmations.value.firstOrNull())
         assertEquals("Get directions from your current location to “Transit Museum”?", card.question)
         assertEquals("Start", card.confirm)
         // Cancel: gone, and it can no longer run.
         a.dismiss(card)
-        assertNull(a.confirmation.value)
+        assertNull(a.confirmations.value.firstOrNull())
         assertFalse(a.accept(card))
         assertEquals(0, fake.routes.get())
         assertTrue("not even the destination was looked up", fake.searchBodies.isEmpty())
@@ -477,11 +566,11 @@ class SecurityReviewTests {
         a.userLocation = { LatLng(40.712776, -74.005974) }
         a.send("how long to drive to 40.73,-74.01?")
         assertEquals("not even a typed request for directions sends the fix", 0, fake.routes.get())
-        val card = checkNotNull(a.confirmation.value)
+        val card = checkNotNull(a.confirmations.value.firstOrNull())
         assertEquals("Get directions from your current location to the point 40.7300, -74.0100?", card.question)
         a.send("yes")
         assertEquals("typing yes is not the tap", 0, fake.routes.get())
-        assertNull("a new message withdraws the card", a.confirmation.value)
+        assertNull("a new message withdraws the card", a.confirmations.value.firstOrNull())
         assertFalse(a.accept(card))
         assertEquals(0, fake.routes.get())
     }
@@ -500,7 +589,7 @@ class SecurityReviewTests {
         a.send("find coffee near me")
         a.send("get directions to 40.73,-74.01")
         assertTrue(fake.routeBodies.isEmpty())
-        a.accept(checkNotNull(a.confirmation.value))
+        a.accept(checkNotNull(a.confirmations.value.firstOrNull()))
         a.send("hello")
 
         assertEquals(5, fake.gemini.size)
@@ -593,7 +682,7 @@ class SecurityReviewTests {
         a.userLocation = { LatLng(40.712776, -74.005974) }
         a.send("directions to Joe's Pizza")
         assertTrue("nothing looked up before the tap", fake.searchBodies.isEmpty())
-        a.accept(checkNotNull(a.confirmation.value))
+        a.accept(checkNotNull(a.confirmations.value.firstOrNull()))
         val lookup = fake.searchBodies.single()
         assertFalse(lookup.contains("40.712776") || lookup.contains("-74.005974"))
     }
@@ -609,7 +698,7 @@ class SecurityReviewTests {
         a.userLocation = { LatLng(40.7, -74.0) }
         a.send("take me home")
         assertEquals(0, fake.routes.get())
-        a.accept(checkNotNull(a.confirmation.value))
+        a.accept(checkNotNull(a.confirmations.value.firstOrNull()))
         assertEquals("the favorite was looked up and routed", 1, fake.routes.get())
         assertTrue(fake.places.isEmpty())
         a.send("Hello")

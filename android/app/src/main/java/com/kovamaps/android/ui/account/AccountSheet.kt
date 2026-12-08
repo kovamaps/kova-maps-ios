@@ -214,7 +214,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         if (earlierPlaces > 0) {
             Spacer(Modifier.height(12.dp))
             Text(
-                "$earlierPlaces place${if (earlierPlaces == 1) "" else "s"} from an earlier version of Kova ${if (earlierPlaces == 1) "is" else "are"} set aside on this phone. They may have been saved by someone else who used it.",
+                earlierPlacesPrompt(earlierPlaces, current),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row {
@@ -311,6 +311,19 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
         )
     }
+}
+
+/**
+ * What the person is told about places an earlier version left on this phone, and where adding
+ * them puts them: into the account signed in right now ([account]), which then syncs them to
+ * every device signed in to it, or into this phone's own places when no one is signed in.
+ */
+internal fun earlierPlacesPrompt(count: Int, account: com.kovamaps.android.data.sync.Account?): String {
+    val places = "$count place${if (count == 1) "" else "s"} from an earlier version of Kova ${if (count == 1) "is" else "are"} set aside on this phone. ${if (count == 1) "It" else "They"} may have been saved by someone else who used it."
+    val them = if (count == 1) "it" else "them"
+    val who = account?.email?.takeIf { it.isNotBlank() } ?: account?.displayName?.takeIf { it.isNotBlank() }
+    return if (account == null) "$places Adding $them puts $them in this phone's places only, not in any account."
+    else "$places Adding $them puts $them in the account you're signed in to now${who?.let { " ($it)" }.orEmpty()} and syncs $them to every device signed in to it."
 }
 
 @Composable

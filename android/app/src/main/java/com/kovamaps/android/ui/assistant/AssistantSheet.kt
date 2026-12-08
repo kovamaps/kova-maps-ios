@@ -63,7 +63,7 @@ import kotlinx.coroutines.launch
 fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
     val messages by assistant.messages.collectAsStateWithLifecycle()
     val busy by assistant.busy.collectAsStateWithLifecycle()
-    val confirmation by assistant.confirmation.collectAsStateWithLifecycle()
+    val confirmations by assistant.confirmations.collectAsStateWithLifecycle()
     val useLocation by assistant.useLocation.collectAsStateWithLifecycle()
     var draft by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -118,8 +118,13 @@ fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
                 items(messages, key = { it.id }) { message -> MessageBubble(message, onOpenPlace) }
             }
         }
-        // What Kova was not allowed to do unasked, named by the app: only Start runs it.
-        confirmation?.let { offer -> ConfirmationCard(offer, busy, onConfirm = { scope.launch { assistant.accept(offer) } }, onCancel = { assistant.dismiss(offer) }) }
+        // What Kova was not allowed to do unasked, named by the app, one card per destination:
+        // only Start runs it.
+        confirmations.forEach { offer ->
+            androidx.compose.runtime.key(offer.id) {
+                ConfirmationCard(offer, busy, onConfirm = { scope.launch { assistant.accept(offer) } }, onCancel = { assistant.dismiss(offer) })
+            }
+        }
         // Off until the person turns it on; while on it says so, filled and with a pin.
         Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             androidx.compose.material3.FilterChip(
