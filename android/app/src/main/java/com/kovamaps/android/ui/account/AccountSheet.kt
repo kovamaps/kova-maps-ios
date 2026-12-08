@@ -42,6 +42,12 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     val status by sync.status.collectAsStateWithLifecycle()
     val guestPlaces by sync.guestPlaces.collectAsStateWithLifecycle()
     val earlierPlaces by sync.earlierPlaces.collectAsStateWithLifecycle()
+    val unreadablePlaces by sync.unreadablePlaces.collectAsStateWithLifecycle()
+    val epoch by sync.accountEpoch.collectAsStateWithLifecycle()
+    val generation by sync.sessionGeneration.collectAsStateWithLifecycle()
+    val placesLoaded by sync.placesLoaded.collectAsStateWithLifecycle()
+    val placesTarget = if (placesLoaded) sync.placesTarget(account?.id)?.takeIf { it.epoch == epoch && it.generation == generation } else null
+    var discardUnreadable by remember { mutableStateOf<SyncCoordinator.PlacesTarget?>(null) }
     var importing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -51,6 +57,36 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     var unsynced by remember { mutableStateOf<SyncCoordinator.SignOutResult.Unsynced?>(null) }
     var deleteError by remember { mutableStateOf<String?>(null) }
     var signingOut by remember { mutableStateOf(false) }
+
+    fun changePlaces(action: suspend () -> Unit) {
+        importing = true
+        scope.launch {
+            try {
+                action()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                deleteError = com.kovamaps.android.data.net.SafeErrors.text(e, "Couldn't update the saved places.")
+            } finally {
+                importing = false
+            }
+        }
+    }
+
+    discardUnreadable?.let { target ->
+        AlertDialog(
+            onDismissRequest = { discardUnreadable = null },
+            title = { Text("Discard unreadable data?") },
+            text = { Text("This permanently removes the unreadable copies from this device.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    discardUnreadable = null
+                    changePlaces { sync.discardUnreadablePlaces(target) }
+                }) { Text("Discard") }
+            },
+            dismissButton = { TextButton(onClick = { discardUnreadable = null }) { Text("Cancel") } },
+        )
+    }
 
     Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
         Text("Account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -94,7 +130,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                     "$guestPlaces place${if (guestPlaces == 1) " was" else "s were"} saved on this phone while signed out.",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(onClick = { importing = true; scope.launch { try { sync.importGuestPlaces() } finally { importing = false } } }, enabled = !importing) {
+                TextButton(onClick = { changePlaces { sync.importGuestPlaces(placesTarget) } }, enabled = !importing && placesTarget != null) {
                     Text("Add them to this account")
                 }
             }
@@ -123,6 +159,16 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             if (!sync.accountUnconfirmed) TextButton(onClick = { deleteError = null; confirmDelete = sync.confirmationTarget() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
         }
         deleteError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        if (unreadablePlaces > 0) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Some saved places on this device couldn't be opened. Kova kept the unreadable data apart from your places.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+            )
+            TextButton(onClick = { discardUnreadable = placesTarget }, enabled = placesTarget != null && !importing) {
+                Text("Discard unreadable data")
+            }
+        }
         // What an earlier version left on this phone that no account could be shown to own:
         // only the person holding the phone decides where it goes.
         if (earlierPlaces > 0) {
@@ -132,7 +178,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row {
-                TextButton(onClick = { importing = true; scope.launch { try { sync.recoverEarlierPlaces() } finally { importing = false } } }, enabled = !importing) {
+                TextButton(onClick = { changePlaces { sync.recoverEarlierPlaces(placesTarget) } }, enabled = !importing && placesTarget != null) {
                     Text(if (current == null) "Add to this phone's places" else "Add to this account")
                 }
                 TextButton(onClick = { scope.launch { sync.discardEarlierPlaces() } }, enabled = !importing) { Text("Delete them") }

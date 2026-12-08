@@ -1,5 +1,6 @@
 package com.kovamaps.android
 
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import android.os.Looper
 import androidx.car.app.ScreenManager
@@ -347,7 +348,7 @@ class RemoteGateTests {
     @Test fun theServersRefusalsAreRecognised() {
         fun rest(message: String) = io.github.jan.supabase.exceptions.RestException(message, "", 400, message)
         assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("stale snapshot: the stored copy is newer")) is SupabaseBackend.SyncConflict)
-        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("sync_snapshots.updated_at is in the future (check the device clock)")) is SupabaseBackend.ClockAhead)
+        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("sync_snapshots.updated_at is in the future (check the device clock)")) is SupabaseBackend.SnapshotRejected)
         assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("code 40001")) is SupabaseBackend.SyncConflict)
         assertNull(com.kovamaps.android.data.sync.syncRefusal(rest("permission denied")))
         assertEquals("2026-12-06T12:00:00.001Z", SyncSnapshot.stamp("2026-12-06T11:00:00.000Z", "2026-12-06T12:00:00+00:00"))
@@ -819,16 +820,83 @@ class RemoteGateTests {
         store.switchTo(null)
         store.toggleFavorite("Guest cafe", "1 A St", LatLng(40.7, -74.0))
         store.switchTo("user-1")
-        assertEquals("signed out: nothing to add to", 0, sync.importGuestPlaces())
+        assertEquals("signed out: nothing to add to", 0, sync.importGuestPlaces(sync.placesTarget(null)))
         sync.start()
         eventually("the sign-in pass") { backend.pushes >= 1 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
         assertTrue("not added by signing in", store.favorites.value.none { it.title == "Guest cafe" })
         assertEquals(1, sync.guestPlaces.value)
-        assertEquals(1, sync.importGuestPlaces())
+        assertEquals(1, sync.importGuestPlaces(sync.placesTarget("user-1")))
         assertTrue(store.favorites.value.any { it.title == "Guest cafe" })
         eventually("the import is pushed") { backend.pushes >= 2 }
         assertEquals(0, sync.guestPlaces.value)
+    }
+
+    @Test fun stalePlacesActionsCannotCrossAnAccountOrEpoch() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        store.switchTo(null)
+        store.toggleFavorite("Guest stays here", "", LatLng(40.7, -74.0))
+        store.switchTo("user-1")
+        disk.edit { it[stringPreferencesKey("earlier.favorites")] = """[{"id":"legacy","title":"Earlier stays here","subtitle":"","latitude":40.7,"longitude":-74.0}]""" }
+        sync.start()
+        eventually("first sign-in") { sync.account.value?.id == "user-1" }
+        val first = checkNotNull(sync.placesTarget("user-1"))
+        sync.signedInAfreshForTesting()
+        assertEquals(0, sync.importGuestPlaces(first))
+        assertEquals(0, sync.recoverEarlierPlaces(first))
+
+        val second = checkNotNull(sync.placesTarget("user-1"))
+        backend.signIn("user-2")
+        eventually("second sign-in") { sync.account.value?.id == "user-2" }
+        assertEquals(0, sync.importGuestPlaces(second))
+        assertEquals(0, sync.recoverEarlierPlaces(second))
+        assertTrue(store.favorites.value.none { it.title.endsWith("stays here") })
+        assertEquals(1, sync.guestPlaces.value)
+        assertEquals(1, sync.earlierPlaces.value)
+    }
+
+    @Test fun aSessionChangeWhileTheGuestListIsReadAbortsImport() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        store.switchTo(null)
+        store.toggleFavorite("Guest stays here", "", LatLng(40.7, -74.0))
+        store.switchTo("user-1")
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        val target = checkNotNull(sync.placesTarget("user-1"))
+        disk.beforeRead = { backend.replaceSessionUnheard("user-2") }
+        assertEquals(0, sync.importGuestPlaces(target))
+        assertTrue(store.favorites.value.none { it.title == "Guest stays here" })
+        assertEquals(listOf("Guest stays here"), store.guestLists().first.map { it.title })
+    }
+
+    @Test fun anUnreadableBaseRestoresTheAccountFromTheServerWithoutPushingLocalData() = runTest {
+        val backend = FakeBackend().apply {
+            pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00Z", version = 4)
+        }
+        val sync = coordinator(backend)
+        store.guestLists()
+        disk.edit { it[stringPreferencesKey("syncBase.user-1")] = "aesgcm:v1:invalid" }
+        sync.start()
+        eventually("server copy recovered") { store.favorites.value == listOf(theirPlace) }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(0, backend.pushes)
+        assertEquals(listOf(theirPlace), store.syncBase("user-1").favorites)
+        assertFalse(store.syncInput("user-1").recovering)
+        assertTrue(sync.unreadablePlaces.value > 0)
+    }
+
+    @Test fun aCheckViolationWithoutServerTimeDoesNotRetryTheWrite() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        backend.pushRefusals += SupabaseBackend.SnapshotRejected()
+        sync.start()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertTrue(shown.contains("too large"))
+        assertEquals(1, backend.expectedVersions.size)
+        assertEquals(0, backend.pushes)
     }
 
     @Test fun someoneElseSigningInWhileTheBaseIsReadGetsNoneOfTheFirstOnesData() = runTest {

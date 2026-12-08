@@ -68,6 +68,7 @@ class AppGraph(context: Context) {
         com.kovamaps.android.data.navigation.SavedTrip.Storage(
             context.getSharedPreferences(com.kovamaps.android.data.navigation.SavedTrip.PREFS, Context.MODE_PRIVATE),
             privatePlacesBox,
+            deleteFile = { context.deleteSharedPreferences(com.kovamaps.android.data.navigation.SavedTrip.PREFS) },
         )
     }
     private val localStore by lazy {

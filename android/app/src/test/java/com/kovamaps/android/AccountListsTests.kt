@@ -222,14 +222,43 @@ class AccountListsTests {
         store.switchTo("user-1")
         assertEquals(listOf("Private favorite"), store.titles())
 
-        // Ciphertext is bound to the account and preference key.
-        ds.edit { it[recents] = sealed[favorites]!! }
-        try {
-            store.switchTo("user-1")
-            org.junit.Assert.fail("ciphertext copied from another key must fail authentication")
-        } catch (_: javax.crypto.AEADBadTagException) {
-            assertFalse(store.loaded.value)
+        // Ciphertext copied onto another key is quarantined with that account's other values.
+        ds.edit {
+            it[recents] = sealed[favorites]!!
+            it[stringPreferencesKey("favorites")] = legacyList("Guest")
         }
+        store.switchTo("user-1")
+        assertTrue(store.loaded.value)
+        assertTrue(store.favorites.value.isEmpty())
+        assertEquals(1, store.guestCount.value)
+        assertEquals(1, store.earlierCount.value)
+        assertEquals(3, store.unreadableCount.value)
+        assertTrue(ds.data.first().asMap().filterKeys { it.name.startsWith("quarantine.") }.values.any { it == sealed[favorites] })
+        assertTrue(store.syncInput("user-1").recovering)
+        store.discardUnreadablePlaces()
+        assertEquals(0, store.unreadableCount.value)
+        assertFalse(ds.data.first().asMap().keys.any { it.name.startsWith("quarantine.") })
+        assertTrue("discard does not clear the server recovery requirement", store.syncInput("user-1").recovering)
+    }
+
+    @Test fun unreadableGuestAndEarlierPlacesDoNotHideTheAccount() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = store(file, ds, owner = "user-1")
+        store.toggleFavorite("Readable", "", here)
+        store.guestLists()
+        ds.edit {
+            it[stringPreferencesKey("favorites")] = "aesgcm:v1:invalid"
+            it[stringPreferencesKey("earlier.recents")] = "aesgcm:v1:invalid"
+        }
+
+        store.switchTo("user-1")
+
+        assertEquals(listOf("Readable"), store.titles())
+        assertEquals(0, store.guestCount.value)
+        assertEquals(0, store.earlierCount.value)
+        assertEquals(2, store.unreadableCount.value)
+        assertFalse(store.syncInput("user-1").recovering)
     }
 
     @Test fun anEarlierBuildsListWithUnprovenEditsIsSetAsideWhenSignedOut() = runTest {

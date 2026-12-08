@@ -43,22 +43,33 @@ object SavedTrip {
     }
 
     /** One ciphertext holds the destination, owner, timestamp and stops together. */
-    internal class Storage(private val prefs: SharedPreferences, box: SecretBox) {
+    internal class Storage(
+        private val prefs: SharedPreferences,
+        box: SecretBox,
+        private val deleteFile: () -> Unit = {},
+    ) {
         private val sealed = SealedValues(box)
 
-        fun snapshot(now: Long): Snapshot? = synchronized(SavedTrip) {
-            runCatching { read(now) }.getOrNull()
+        fun snapshot(now: Long): Snapshot? = synchronized(SavedTrip) { read(now) }
+
+        fun save(trip: Snapshot): Boolean = synchronized(SavedTrip) {
+            keepOnlyOnSuccess { write(trip) }
         }
 
-        fun save(trip: Snapshot) = synchronized(SavedTrip) {
-            // A new trip should not leave an earlier destination resumable if sealing fails.
-            if (!runCatching { write(trip, durable = false) }.isSuccess) prefs.edit().clear().apply()
-        }
-
-        fun saveStops(stops: List<LatLng>, now: Long) {
-            synchronized(SavedTrip) {
-                runCatching { read(now)?.let { write(it.copy(stops = stops), durable = false) } }
+        fun saveStops(stops: List<LatLng>, now: Long): Boolean = synchronized(SavedTrip) {
+            keepOnlyOnSuccess {
+                val trip = read(now) ?: return@keepOnlyOnSuccess
+                write(trip.copy(stops = stops))
             }
+        }
+
+        private inline fun keepOnlyOnSuccess(writeRecord: () -> Unit): Boolean = try {
+            writeRecord()
+            true
+        } catch (_: Exception) {
+            // The record can no longer be trusted to resume the correct trip and stops.
+            if (!prefs.edit().clear().commit()) deleteFile()
+            false
         }
 
         private fun read(now: Long): Snapshot? {
@@ -78,14 +89,13 @@ object SavedTrip {
             val trip = Snapshot(name, prefs.getString("address", null), destination, prefs.getString("mode", null),
                 decodeStops(prefs.getString("stops", null)), prefs.getString(OWNER, null), savedAt)
             // Remove the plaintext and install its ciphertext in one commit.
-            write(trip, durable = true)
+            write(trip)
             return trip
         }
 
-        private fun write(trip: Snapshot, durable: Boolean) {
+        private fun write(trip: Snapshot) {
             val value = sealed.seal(Json.encodeToString(Snapshot.serializer(), trip), LABEL)
-            val edit = prefs.edit().clear().putString(RECORD, value)
-            if (durable) check(edit.commit()) { "Could not migrate the saved trip" } else edit.apply()
+            check(prefs.edit().clear().putString(RECORD, value).commit()) { "Could not save the trip" }
         }
 
         private companion object {

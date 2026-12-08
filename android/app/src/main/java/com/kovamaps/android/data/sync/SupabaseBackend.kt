@@ -131,7 +131,7 @@ open class SupabaseBackend(
                             val refusal = runCatching { syncErrorJson.decodeFromString<SyncErrorBody>(body) }.getOrNull()
                             write.error = when (refusal?.code) {
                                 "40001", "23505" -> SyncConflict()
-                                "23514" -> ClockAhead(serverTime(refusal.details))
+                                "23514" -> checkViolation(refusal.details)
                                 else -> null
                             }
                         }
@@ -466,8 +466,12 @@ open class SupabaseBackend(
     class SyncConflict : java.io.IOException("Your places changed on another device. Syncing again."), com.kovamaps.android.data.net.ShownToPerson
 
     /** The push was stamped more than 5 minutes ahead of the server's clock (SQLSTATE 23514). */
-    class ClockAhead(val serverTime: String? = null) : IllegalStateException(
+    class ClockAhead(val serverTime: String) : IllegalStateException(
         "Your phone's clock is ahead of the real time, so your places can't sync. Set the date and time to automatic.",
+    ), com.kovamaps.android.data.net.ShownToPerson
+
+    class SnapshotRejected : IllegalStateException(
+        "The server rejected these places. The saved data may be too large.",
     ), com.kovamaps.android.data.net.ShownToPerson
 
     // MARK: - Traffic reports
@@ -619,7 +623,7 @@ internal fun syncRefusal(e: io.github.jan.supabase.exceptions.RestException): Ex
         "40001" in text || "stale snapshot" in text -> SupabaseBackend.SyncConflict()
         // The insert of a first copy lost to another device's: same as a conflict.
         "23505" in text || "duplicate key" in text -> SupabaseBackend.SyncConflict()
-        "23514" in text || "updated_at is in the future" in text -> SupabaseBackend.ClockAhead(serverTime(e.description))
+        "23514" in text || "updated_at is in the future" in text -> checkViolation(e.description)
         else -> null
     }
 }
@@ -635,5 +639,9 @@ private val syncErrorJson = Json { ignoreUnknownKeys = true }
 @Serializable
 private data class SyncErrorBody(val code: String? = null, val details: String? = null)
 
-private fun serverTime(details: String?): String? =
-    details?.let { Regex("""server_time=(\S+)""").find(it)?.groupValues?.get(1) }
+private fun checkViolation(details: String?): Exception {
+    val time = details?.let { Regex("""server_time=(\S+)""").find(it)?.groupValues?.get(1) }
+    return if (SyncSnapshot.retryStamp(time, SyncSnapshot.empty.updatedAt) != null) {
+        SupabaseBackend.ClockAhead(checkNotNull(time))
+    } else SupabaseBackend.SnapshotRejected()
+}

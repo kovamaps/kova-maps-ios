@@ -205,6 +205,22 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
 
     LaunchedEffect(Unit) { viewModel.toast.collect { snackbar.showSnackbar(it) } }
 
+    val tripWarning by viewModel.tripStorageWarning.collectAsStateWithLifecycle()
+    LaunchedEffect(tripWarning) {
+        tripWarning?.let {
+            snackbar.showSnackbar(it)
+            viewModel.dismissTripStorageWarning(it)
+        }
+    }
+    val unreadablePlaces by viewModel.sync.unreadablePlaces.collectAsStateWithLifecycle()
+    LaunchedEffect(unreadablePlaces > 0) {
+        if (unreadablePlaces > 0 && snackbar.showSnackbar(
+                "Some saved places couldn't be opened.", actionLabel = "Account",
+                duration = androidx.compose.material3.SnackbarDuration.Long,
+            ) == androidx.compose.material3.SnackbarResult.ActionPerformed
+        ) showAccount = true
+    }
+
     // Read the camera inside a snapshotFlow so panning doesn't recompose the whole screen.
     LaunchedEffect(cameraPositionState) {
         androidx.compose.runtime.snapshotFlow { cameraPositionState.isMoving }.collect { moving ->

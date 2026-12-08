@@ -253,6 +253,47 @@ class SecurityReviewTests {
         }
     }
 
+    @Test fun privateListTurnsStayVisibleButAreNotSentInLaterHistory() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("list_favorites")}]",
+            """[{"text":"Your favorite is Private Favorite."}]""",
+            "[${call("list_recents")}]",
+            """[{"text":"Your recent place is Private Recent."}]""",
+            """[{"text":"Hello."}]""",
+        ))
+        val (assistant, store) = assistantWith(fake)
+        store.toggleFavorite("Private Favorite", "1 Hidden St", LatLng(40.7, -74.0))
+        store.addRecent("Private Recent", "2 Hidden St", LatLng(40.7, -74.0))
+        assistant.send("Show my favorites")
+        assistant.send("My history")
+        assistant.send("Hello")
+        assertTrue(fake.gemini[1].contains("1 Hidden St"))
+        assertTrue(fake.gemini[3].contains("2 Hidden St"))
+        assertFalse(fake.gemini[2].contains("Private Favorite"))
+        assertFalse(fake.gemini[4].contains("Private Favorite"))
+        assertFalse(fake.gemini[4].contains("Private Recent"))
+        assertTrue(assistant.messages.value.any { it.text.contains("Private Favorite") })
+    }
+
+    @Test fun aFreshGrantOfTheSameListMaySeeTheEarlierTurnAgain() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("list_favorites")}]",
+            """[{"text":"Your favorite is Private Favorite."}]""",
+            """[{"text":"Hello."}]""",
+            """[{"text":"Still Private Favorite."}]""",
+        ))
+        val (assistant, store) = assistantWith(fake)
+        store.toggleFavorite("Private Favorite", "1 Hidden St", LatLng(40.7, -74.0))
+        assistant.send("Show my favorites")
+        assistant.send("Hello")
+        assistant.send("Show my favorites")
+        assertFalse(fake.gemini[2].contains("1 Hidden St"))
+        assertFalse(fake.gemini[2].contains("Your favorite is"))
+        assertTrue(fake.gemini[2].contains("Omitted here"))
+        assertTrue(fake.gemini[2].contains("Show my favorites"))
+        assertTrue("the same list, freshly granted", fake.gemini[3].contains("1 Hidden St"))
+    }
+
     private val joe = """{"id":"ChIJjoe12345","displayName":{"text":"Joe's"},"location":{"latitude":40.73,"longitude":-74.0}}"""
 
     @Test fun onlyTheAppsButtonAcceptsTheNamedActionOnce() = runTest {

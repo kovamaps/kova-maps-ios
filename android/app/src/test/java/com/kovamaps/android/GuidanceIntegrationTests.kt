@@ -26,6 +26,7 @@ import kotlinx.coroutines.Job
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -314,6 +315,26 @@ class GuidanceIntegrationTests {
         assertNull(storage.snapshot(now - 3_600_000L))
         prefs.edit().clear().commit()
         assertNull(storage.snapshot(now))
+    }
+
+    @Test fun aFailedStopWriteDropsTheOldTripRatherThanResumingStaleStops() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("failed-trip-write", 0)
+        val now = System.currentTimeMillis()
+        val box = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            var blocked = false
+            override fun seal(plain: ByteArray, label: String): ByteArray {
+                if (blocked) throw java.security.KeyStoreException("unavailable")
+                return testPlacesBox.seal(plain, label)
+            }
+        }
+        val storage = SavedTrip.Storage(prefs, box)
+        val stop = LatLng(1.0, 2.0)
+        val trip = SavedTrip.Snapshot("Work", null, stop, "DRIVE", listOf(stop), "guest", now)
+        assertTrue(storage.save(trip))
+        box.blocked = true
+        assertFalse(storage.saveStops(emptyList(), now))
+        assertTrue(prefs.all.isEmpty())
+        assertNull(SavedTrip.Storage(prefs, testPlacesBox).snapshot(now))
     }
 
     @Test fun endInTheNotificationAsksTheTripToEndAndNoLateTickPutsItBack() {

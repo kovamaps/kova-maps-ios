@@ -81,6 +81,7 @@ class LocalStore(
         val ready: Boolean,
         /** Goes up with every change of the lists or their owner. */
         val revision: Long = 0,
+        val recovering: Boolean = false,
     )
 
     /** The lists on screen, read in one go, with the [revision] they were read at. */
@@ -212,7 +213,7 @@ class LocalStore(
     private fun edit(change: (Lists) -> Lists?) {
         val changed = synchronized(lock) {
             val now = lists
-            if (!now.ready) return@synchronized false
+            if (!now.ready || now.recovering) return@synchronized false
             val next = change(now)?.takeIf { it != now }?.copy(revision = ++revisions) ?: return@synchronized false
             lists = next
             publish(next)
@@ -252,6 +253,10 @@ class LocalStore(
             queueAwaitable(persistWrite(next, encodedBase))
         }
         done.await()
+        if (base != null) synchronized(lock) {
+            val now = lists
+            if (now.owner == accountId && now.ready && now.recovering) lists = now.copy(recovering = false)
+        }
         return Applied.DONE
     }
 
@@ -273,7 +278,10 @@ class LocalStore(
             dataStore.edit {
                 putPrivate(it, favoritesKey(owner), favorites)
                 putPrivate(it, recentsKey(owner), recents)
-                if (owner != null && encodedBase != null) putPrivate(it, syncBaseKey(owner), encodedBase)
+                if (owner != null && encodedBase != null) {
+                    putPrivate(it, syncBaseKey(owner), encodedBase)
+                    it.remove(repairKey(owner))
+                }
             }
         }
     }
@@ -336,6 +344,10 @@ class LocalStore(
             writeInOrder {
                 dataStore.edit { prefs ->
                     sealLegacy(prefs)
+                    if (prefs[LEGACY_GUEST_HELD] == true || prefs[MIGRATED] != true) {
+                        quarantineIfUnreadable(prefs, scopeOf(null))
+                        quarantineIfUnreadable(prefs, earlierScope)
+                    }
                     if (prefs[LEGACY_GUEST_HELD] == true) {
                         setAsideLegacy(prefs)
                         prefs.remove(LEGACY_GUEST_HELD)
@@ -371,6 +383,7 @@ class LocalStore(
         val syncedAccounts = prefs.asMap().keys.mapNotNull { k -> k.name.takeIf { it.startsWith("syncBase.") }?.removePrefix("syncBase.") }
         val proven = syncedAccounts.filter { owner == null || it == owner }
             .firstOrNull { id ->
+                if (quarantineIfUnreadable(prefs, scopeOf(id))) return@firstOrNull false
                 val rawBase = privateValue(prefs, syncBaseKey(id)) ?: return@firstOrNull false
                 val base = runCatching { json.decodeFromString(SyncSnapshot.serializer(), rawBase) }.getOrNull()
                 base != null && base.favorites.toSet() == favorites.toSet() && base.recents.toSet() == recents.toSet()
@@ -406,8 +419,9 @@ class LocalStore(
      * signed-in account's), when the person holding the phone asks, and forgets the set-aside
      * copy, in one write. Returns how many were added.
      */
-    suspend fun recoverEarlierPlaces(): Int = ownerLock.withLock {
-        val prefs = readPreferences()
+    suspend fun recoverEarlierPlaces(canCommit: () -> Boolean = { true }): Int = ownerLock.withLock {
+        val prefs = readablePreferences(earlierScope)
+        if (!canCommit()) return@withLock 0
         val earlierFavorites = decode(privateValue(prefs, EARLIER_FAVORITES), FavoritePlace.serializer())
         val earlierRecents = decode(privateValue(prefs, EARLIER_RECENTS), RecentSearch.serializer())
         val added = commitMerged(earlierFavorites, earlierRecents) { it.remove(EARLIER_FAVORITES); it.remove(EARLIER_RECENTS) } ?: return@withLock 0
@@ -435,7 +449,7 @@ class LocalStore(
     ): Int? {
         val (before, next, added) = synchronized(lock) {
             val now = lists
-            if (!now.ready) return null
+            if (!now.ready || now.recovering) return null
             val newFavorites = favorites.filter { g -> now.favorites.none { it.title == g.title && it.subtitle == g.subtitle } }
             val newRecents = recents.filter { g -> now.recents.none { it.title == g.title && it.subtitle == g.subtitle } }
             val next = now.copy(
@@ -471,13 +485,14 @@ class LocalStore(
 
     /** Reads [owner]'s lists from disk and puts them on screen, editable. Call with [ownerLock] held. */
     private suspend fun show(owner: String?) {
-        val prefs = readPreferences()
+        val prefs = readablePreferences(scopeOf(owner), scopeOf(null), earlierScope)
         val favorites = decode(privateValue(prefs, favoritesKey(owner)), FavoritePlace.serializer())
         val recents = decode(privateValue(prefs, recentsKey(owner)), RecentSearch.serializer())
         val guestCount = guestCountIn(prefs)
         val earlierCount = earlierCountIn(prefs)
         synchronized(lock) {
-            val next = Lists(owner, favorites, recents, ready = true, revision = ++revisions)
+            val recovering = owner != null && prefs[repairKey(owner)] == true
+            val next = Lists(owner, favorites, recents, ready = true, revision = ++revisions, recovering = recovering)
             lists = next
             publish(next)
             _guestCount.value = guestCount
@@ -496,10 +511,11 @@ class LocalStore(
             // Edits stop first, so no write for this account can be queued behind the clear.
             if (wasOnScreen) hold()
             writeInOrder {
-                dataStore.edit {
+                val prefs = dataStore.edit {
                     removeAccountKeys(it, accountId)
                     if (it[OWNER] == accountId) it.remove(OWNER)
                 }
+                updateUnreadableCount(prefs)
             }
             if (wasOnScreen) show(null)
         }
@@ -509,6 +525,9 @@ class LocalStore(
         prefs.remove(favoritesKey(accountId))
         prefs.remove(recentsKey(accountId))
         prefs.remove(syncBaseKey(accountId))
+        prefs.remove(repairKey(accountId))
+        prefs.asMap().keys.filter { it.name.startsWith(QUARANTINE) && accountOf(it.name) == accountId }
+            .forEach { prefs.remove(it) }
     }
 
     /**
@@ -532,7 +551,8 @@ class LocalStore(
     /** The guest's lists as saved, whoever is on screen. */
     suspend fun guestLists(): Pair<List<FavoritePlace>, List<RecentSearch>> {
         writeInOrder { }
-        val prefs = readPreferences()
+        val prefs = readablePreferences(scopeOf(null))
+        _guestCount.value = guestCountIn(prefs)
         return decode(privateValue(prefs, favoritesKey(null)), FavoritePlace.serializer()) to decode(privateValue(prefs, recentsKey(null)), RecentSearch.serializer())
     }
 
@@ -541,9 +561,10 @@ class LocalStore(
      * added twice) and then empties the guest's. Only when the person asks. Returns how many
      * places were added; nothing happens when nobody is signed in.
      */
-    suspend fun importGuest(): Int = ownerLock.withLock {
+    suspend fun importGuest(canCommit: () -> Boolean = { true }): Int = ownerLock.withLock {
         val account = synchronized(lock) { lists.owner?.takeIf { lists.ready } } ?: return@withLock 0
         val (guestFavorites, guestRecents) = guestLists()
+        if (!canCommit()) return@withLock 0
         // The account's new lists and the guest's removal are one write: either both land or
         // neither does, so the guest's places are never emptied without having moved.
         val added = commitMerged(guestFavorites, guestRecents) { it.remove(favoritesKey(null)); it.remove(recentsKey(null)) }
@@ -557,10 +578,24 @@ class LocalStore(
 
     // MARK: - Sync base (what this device last agreed on with the server)
 
-    suspend fun syncBase(accountId: String): SyncSnapshot {
-        val raw = privateValue(readPreferences(), syncBaseKey(accountId)) ?: return SyncSnapshot.empty
-        return runCatching { json.decodeFromString(SyncSnapshot.serializer(), raw) }.getOrDefault(SyncSnapshot.empty)
+    internal data class SyncInput(val base: SyncSnapshot, val recovering: Boolean)
+
+    internal suspend fun syncInput(accountId: String): SyncInput {
+        val prefs = readablePreferences(scopeOf(accountId))
+        val recovering = prefs[repairKey(accountId)] == true
+        if (recovering) synchronized(lock) {
+            val now = lists
+            if (now.ready && now.owner == accountId && !now.recovering) {
+                lists = now.copy(favorites = emptyList(), recents = emptyList(), recovering = true, revision = ++revisions)
+                publish(lists)
+            }
+        }
+        val raw = privateValue(prefs, syncBaseKey(accountId))
+        val base = raw?.let { runCatching { json.decodeFromString(SyncSnapshot.serializer(), it) }.getOrNull() }
+        return SyncInput(base ?: SyncSnapshot.empty, recovering)
     }
+
+    suspend fun syncBase(accountId: String): SyncSnapshot = syncInput(accountId).base
 
     /**
      * Saves the base, in the same queue as the lists and after them, and returns once it is on
@@ -586,6 +621,62 @@ class LocalStore(
         return diff(now.favorites, base.favorites) + diff(now.recents, base.recents)
     }
 
+    private data class PlaceScope(val owner: String?, val keys: List<Preferences.Key<String>>)
+
+    private fun scopeOf(owner: String?) = PlaceScope(owner, buildList {
+        add(favoritesKey(owner))
+        add(recentsKey(owner))
+        if (owner != null) add(syncBaseKey(owner))
+    })
+
+    private val earlierScope = PlaceScope(null, listOf(EARLIER_FAVORITES, EARLIER_RECENTS))
+    private val _unreadableCount = MutableStateFlow(0)
+    val unreadableCount: StateFlow<Int> = _unreadableCount
+
+    suspend fun discardUnreadablePlaces() {
+        writeInOrder {
+            val prefs = dataStore.edit { current ->
+                current.asMap().keys.filter { it.name.startsWith(QUARANTINE) }.forEach { current.remove(it) }
+            }
+            updateUnreadableCount(prefs)
+        }
+    }
+
+    private fun updateUnreadableCount(prefs: Preferences) {
+        _unreadableCount.value = prefs.asMap().keys.count { it.name.startsWith(QUARANTINE) }
+    }
+
+    private fun isUnreadable(prefs: Preferences, scope: PlaceScope): Boolean = scope.keys.any { key ->
+        try {
+            privateValue(prefs, key)
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun quarantineIfUnreadable(prefs: MutablePreferences, scope: PlaceScope): Boolean {
+        if (!isUnreadable(prefs, scope)) return false
+        val batch = java.util.UUID.randomUUID()
+        for (key in scope.keys) {
+            prefs.remove(key)?.let { prefs[stringPreferencesKey("$QUARANTINE$batch.${key.name}")] = it }
+        }
+        scope.owner?.let { prefs[repairKey(it)] = true }
+        return true
+    }
+
+    private suspend fun readablePreferences(vararg scopes: PlaceScope): Preferences {
+        val prefs = readPreferences()
+        val distinct = scopes.distinct()
+        val readable = if (distinct.any { isUnreadable(prefs, it) }) {
+            dataStore.edit { current -> distinct.forEach { quarantineIfUnreadable(current, it) } }
+        } else prefs
+        updateUnreadableCount(readable)
+        return readable
+    }
+
     private fun putPrivate(prefs: MutablePreferences, key: Preferences.Key<String>, value: String) {
         prefs[key] = sealed.seal(value, "kova/datastore/${key.name}")
     }
@@ -602,7 +693,8 @@ class LocalStore(
     private fun legacyKeys(prefs: Preferences): List<Preferences.Key<String>> =
         prefs.asMap().mapNotNull { (key, value) ->
             val name = key.name
-            val isPrivate = name == "favorites" || name == "recents" || accountOf(name) != null ||
+            val isPrivate = name == "favorites" || name == "recents" ||
+                name.startsWith("favorites@") || name.startsWith("recents@") || name.startsWith("syncBase.") ||
                 name == EARLIER_FAVORITES.name || name == EARLIER_RECENTS.name
             if (isPrivate && value is String && !sealed.isSealed(value)) stringPreferencesKey(name) else null
         }
@@ -631,7 +723,11 @@ class LocalStore(
         private fun syncBaseKey(accountId: String) = stringPreferencesKey("syncBase.$accountId")
         private val OWNER = stringPreferencesKey("owner")
         /** The account a per-account key belongs to, or null for any other key. */
+        private const val QUARANTINE = "quarantine."
+        private fun repairKey(accountId: String) = booleanPreferencesKey("repair@$accountId")
         internal fun accountOf(key: String): String? = when {
+            key.startsWith(QUARANTINE) -> accountOf(key.removePrefix(QUARANTINE).substringAfter('.'))
+            key.startsWith("repair@") -> key.removePrefix("repair@")
             key.startsWith("favorites@") -> key.removePrefix("favorites@")
             key.startsWith("recents@") -> key.removePrefix("recents@")
             key.startsWith("syncBase.") -> key.removePrefix("syncBase.")

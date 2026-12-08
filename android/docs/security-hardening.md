@@ -124,6 +124,26 @@ with a separate label and seals the destination, stops, owner and timestamp as o
 plaintext is replaced on first read. A sealing failure leaves the prior data available for a later
 migration attempt. The files remain excluded from backup.
 
+The signed-in account, guest lists, and older set-aside lists are opened independently. If one
+cannot be decrypted, its ciphertext is kept apart and the Account sheet offers **Discard unreadable
+data**. An unreadable account is restored by the next permitted sync pull. Kova leaves its server
+copy alone during recovery and resumes local edits after the restored lists have been saved.
+Discarding the ciphertext leaves the server recovery pending. Guest imports and recovery of older
+places are bound to the sign-in shown when the action was offered.
+
+If the saved trip cannot be opened or sealed, Kova shows a warning on the map. A failed stop update
+removes the saved trip because its previous stops are no longer reliable.
+
+## Assistant history
+
+A turn that reads favorites or recents stays in the visible transcript. Later requests to Gemini
+keep the person's message but replace that turn's tool calls, results, and answer with one redacted
+line. The earlier entries are sent again only to a turn whose own words grant every list that turn
+read. A tapped confirmation never counts as such a grant.
+
+Sync treats a `23514` response as a clock error only when its detail contains a valid
+`server_time=` timestamp. Other check violations are reported without a clock retry.
+
 ## Google keys
 1. See **B1** above (rotation is a release blocker).
 2. **Restrict the Maps SDK key** (`MAPS_API_KEY`, in the manifest): Android apps

@@ -504,9 +504,34 @@ class SyncCoordinator(
     /** Places an earlier build left that no account provably owned, set aside until someone asks for them. */
     val earlierPlaces: StateFlow<Int> get() = store.earlierCount
 
-    /** Adds the set-aside places to the lists on screen (whoever's they are), when the person asks. */
-    suspend fun recoverEarlierPlaces(): Int {
-        val added = accountLock.withLock { store.recoverEarlierPlaces() }
+    /** The owner and sign-in shown when a places action was offered. */
+    data class PlacesTarget internal constructor(
+        val owner: String?,
+        internal val ownership: Long,
+        internal val sessionKey: String?,
+        internal val generation: Long,
+        internal val epoch: Long,
+    )
+
+    fun placesTarget(displayedOwner: String?): PlacesTarget? {
+        val current = signIn
+        val epoch = accountEpoch.value
+        val lists = store.snapshot() ?: return null
+        val held = backend.currentSession()
+        if (lists.owner != displayedOwner || displayedOwner != (current.account ?: offline)?.id ||
+            held?.account?.id != current.account?.id || held?.key != current.sessionKey
+        ) return null
+        return PlacesTarget(lists.owner, lists.ownership, current.sessionKey, current.generation, epoch)
+    }
+
+    private fun stillShows(target: PlacesTarget) = placesTarget(target.owner) == target
+
+    /** Adds the set-aside places to the owner the person saw when they tapped. */
+    suspend fun recoverEarlierPlaces(target: PlacesTarget?): Int {
+        val added = accountLock.withLock {
+            if (target == null || !stillShows(target)) return 0
+            store.recoverEarlierPlaces { stillShows(target) }
+        }
         if (added > 0) requestSync()
         return added
     }
@@ -514,18 +539,21 @@ class SyncCoordinator(
     /** Deletes the set-aside places, when the person asks. */
     suspend fun discardEarlierPlaces() = store.discardEarlierPlaces()
 
+    val placesLoaded: StateFlow<Boolean> get() = store.loaded
+    val unreadablePlaces: StateFlow<Int> get() = store.unreadableCount
+
+    suspend fun discardUnreadablePlaces(target: PlacesTarget?) = accountLock.withLock {
+        if (target != null && stillShows(target)) store.discardUnreadablePlaces()
+    }
+
     /** Places kept on this phone while signed out, which [importGuestPlaces] can add to the account. */
     val guestPlaces: StateFlow<Int> get() = store.guestCount
 
-    /**
-     * Adds the places kept while signed out to the signed-in account, when the person asks.
-     * Under the account lock, so they can only ever join the account that is signed in now.
-     */
-    suspend fun importGuestPlaces(): Int {
+    /** Adds guest places only to the sign-in that offered the import. */
+    suspend fun importGuestPlaces(target: PlacesTarget?): Int {
         val added = accountLock.withLock {
-            val account = signIn.account ?: return 0
-            if (store.owner.value != account.id) return 0
-            store.importGuest()
+            if (target?.sessionKey == null || !stillShows(target)) return 0
+            store.importGuest { stillShows(target) }
         }
         if (added > 0) requestSync()
         return added
@@ -702,7 +730,7 @@ class SyncCoordinator(
                     if (!isCurrent(started)) return paused()
                     // A pull that was already in the air is let finish; nothing is done with it.
                     if (!allowed) return paused()
-                    val base = store.syncBase(account.id)
+                    val input = store.syncInput(account.id)
                     // Everything written from here on is written with the sign-in held still: nobody
                     // can sign out, or in, between the check below and the last write.
                     accountLock.withLock {
@@ -722,7 +750,8 @@ class SyncCoordinator(
                         for (attempt in 0 until MERGE_ATTEMPTS) {
                             val now = store.snapshot()?.takeIf { it.owner == account.id } ?: return paused()
                             val local = SyncSnapshot(now.favorites, now.recents, LocalStore.isoNow())
-                            val candidate = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
+                            val candidate = if (input.recovering) remote
+                                else SyncSnapshot.merged(local, remote, input.base, LocalStore.isoNow())
                             // Persist the merge and its pulled base together. A retry or a
                             // restart can then distinguish this phone's edits from places it pulled.
                             when (store.applySynced(account.id, now.revision, candidate.favorites, candidate.recents, base = remote)) {
@@ -733,22 +762,25 @@ class SyncCoordinator(
                         }
                         // Edits kept arriving: this pass stands down; the edits' own pass follows.
                         merged ?: return paused()
-                        // Stamped after the server's copy even when this phone's clock is behind it.
-                        var pushed = merged.copy(updatedAt = SyncSnapshot.stamp(merged.updatedAt, remote.updatedAt))
+                        var agreed = remote
                         if (!merged.hasSameContent(remote)) {
+                            // Stamp after the server's copy even when this phone's clock is behind it.
+                            var pushed = merged.copy(updatedAt = SyncSnapshot.stamp(merged.updatedAt, remote.updatedAt))
                             try {
                                 backend.push(pushed, account.id, remote)
                             } catch (e: SupabaseBackend.ClockAhead) {
-                                val stamp = SyncSnapshot.retryStamp(e.serverTime, remote.updatedAt) ?: throw e
+                                val stamp = SyncSnapshot.retryStamp(e.serverTime, remote.updatedAt)
+                                    ?: throw SupabaseBackend.SnapshotRejected()
                                 pushed = merged.copy(updatedAt = stamp)
                                 backend.push(pushed, account.id, remote)
                             }
+                            agreed = pushed
                         }
                         // Still this sign-in, the lock having been held through the push: a sign-out
                         // made meanwhile clears the base after this save, never before it. Saved only
                         // once the server has the merge; an edit made during the push stays a local
                         // change against it and goes up next pass.
-                        store.saveSyncBase(account.id, pushed)
+                        store.saveSyncBase(account.id, agreed)
                     }
                     break
                 } catch (e: SupabaseBackend.SyncConflict) {

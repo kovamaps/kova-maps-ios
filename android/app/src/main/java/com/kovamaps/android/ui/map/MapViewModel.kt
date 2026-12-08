@@ -182,6 +182,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toast: SharedFlow<String> = _toast
+    private val _tripStorageWarning = MutableStateFlow<String?>(null)
+    val tripStorageWarning = _tripStorageWarning.asStateFlow()
+    fun dismissTripStorageWarning(warning: String) { _tripStorageWarning.compareAndSet(warning, null) }
 
     /** Set by the activity when launched for the assistant or favorites. */
     val requestedPanel = MutableStateFlow<String?>(null)
@@ -724,14 +727,19 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun saveTrip(destination: Place, mode: TravelMode) {
         val coordinate = destination.coordinate ?: return
-        graph.savedTrip.save(SavedTrip.Snapshot(
+        val saved = graph.savedTrip.save(SavedTrip.Snapshot(
             destination.name, destination.formattedAddress, coordinate, mode.name,
             engine?.remainingStops().orEmpty(), SavedTrip.ownerKey(currentOwner()), System.currentTimeMillis(),
         ))
+        if (!saved) _tripStorageWarning.value = "This trip couldn't be saved. It won't resume after you close Kova."
     }
 
     /** Keeps the saved trip's stops in step with the trip: the ones still ahead, in order. */
-    private fun saveStops() = graph.savedTrip.saveStops(engine?.remainingStops().orEmpty(), System.currentTimeMillis())
+    private fun saveStops() {
+        if (!graph.savedTrip.saveStops(engine?.remainingStops().orEmpty(), System.currentTimeMillis())) {
+            _tripStorageWarning.value = "The updated stops couldn't be saved. This trip won't resume after you close Kova."
+        }
+    }
 
     private fun clearTrip() = SavedTrip.clear(getApplication<Application>())
 
@@ -741,7 +749,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private fun resumeSavedTrip() {
         // Read once, here: the destination and the stops still ahead when the app was closed
         // belong together. Read later, the stops could be those of a trip started meanwhile.
-        val saved = graph.savedTrip.snapshot(System.currentTimeMillis()) ?: return
+        val saved = try {
+            graph.savedTrip.snapshot(System.currentTimeMillis())
+        } catch (_: Exception) {
+            _tripStorageWarning.value = "The saved trip couldn't be opened or resumed."
+            return
+        } ?: return
         val dest = Place.bare(saved.name, saved.address, saved.destination)
         val mode = TravelMode.entries.firstOrNull { it.name == saved.mode } ?: TravelMode.DRIVE
         val token = trips.trip

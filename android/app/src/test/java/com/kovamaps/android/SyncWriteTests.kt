@@ -99,4 +99,12 @@ class SyncWriteTests {
             assertEquals("2026-12-06T12:02:00.000Z", e.serverTime)
         }
     }
+    @Test fun aCheckViolationWithoutServerTimeIsNotClockSkew() = runTest {
+        val server = Server {
+            HttpStatusCode.BadRequest to """{"code":"23514","message":"snapshot size check failed","details":null}"""
+        }
+        try { backend(server).push(snapshot, "u1", pulled); fail() } catch (_: SupabaseBackend.SnapshotRejected) {}
+        assertEquals(1, server.requests.size)
+    }
+
 }

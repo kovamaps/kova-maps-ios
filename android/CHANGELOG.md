@@ -9,6 +9,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Keep unreadable account, guest, and set-aside lists separate. Preserve the unreadable ciphertext until it is discarded or the account is removed. Restore a damaged signed-in account from the server without uploading its local copy.
+- Report saved-trip errors, and remove the saved trip if a stop update fails so navigation cannot resume with stale stops.
+- Bind guest imports and recovery of set-aside places to the account and session shown when the person taps.
+- Redact earlier favorites and recents turns from later Gemini requests. A turn whose own words ask for the same list again can see them. The visible Ask Kova transcript is unchanged.
+- Retry a sync check violation as clock skew only when it supplies a valid server timestamp.
 - Ask Kova requires an explicit request for favorites or recents. Negation holds across punctuation, and place names such as History Museum do not grant access to private lists.
 - Seal favorites, recents, sync bases, and saved trips with Android Keystore-backed AES-GCM. Replace existing plaintext when first read.
 - Align the standalone database schema with the shared version and clock contract, and withhold reporter IDs through column grants. The version migration is required before this build ships.

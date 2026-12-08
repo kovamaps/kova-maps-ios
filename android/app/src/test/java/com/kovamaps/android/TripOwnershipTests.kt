@@ -181,6 +181,29 @@ class TripOwnershipTests {
         assertTrue(trip.all.isEmpty())
     }
 
+    @Test fun aKeystoreFailureWarnsThatTheCurrentTripCannotResume() {
+        app.graph.privatePlacesBox = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun seal(plain: ByteArray, label: String): ByteArray {
+                if (label == "kova/active_trip") throw java.security.KeyStoreException("unavailable")
+                return testPlacesBox.seal(plain, label)
+            }
+        }
+        val vm = located()
+        drive(vm)
+
+        assertTrue(vm.tripStorageWarning.value.orEmpty().contains("won't resume"))
+        assertTrue(trip.all.isEmpty())
+        assertNotNull(vm.navigation.value)
+    }
+
+    @Test fun anUnreadableSavedTripSurfacesAStartupWarning() {
+        trip.edit().putString("sealed_trip", "aesgcm:v1:invalid").commit()
+        val vm = located()
+
+        assertTrue(vm.tripStorageWarning.value.orEmpty().contains("couldn't be opened"))
+        assertNull(vm.navigation.value)
+    }
+
     @Test fun anAccountChangeEndsTheDriveAndItsSavedTrip() {
         val vm = located()
         drive(vm)
