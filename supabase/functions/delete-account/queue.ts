@@ -173,6 +173,8 @@ export async function retryDue(
 export interface ScreenshotStore {
   /** Queued names, the oldest first. */
   queued(limit: number): Promise<Outcome<string[]>>
+  /** How many names are queued. */
+  count(): Promise<Outcome<number>>
   /** Removes the files from the feedback-screenshots bucket (a name already gone is no error). */
   remove(names: string[]): Promise<Outcome>
   /** Drops the names from the queue. */
@@ -181,7 +183,11 @@ export interface ScreenshotStore {
   failed(names: string[], lastError: string): Promise<Outcome>
 }
 
+/** Names removed per Storage call. */
 export const SCREENSHOT_BATCH = 100
+/** No new batch starts with less than this left before the run's deadline: one batch's Storage
+ *  call plus its two database calls. */
+export const SCREENSHOT_BATCH_BUDGET_MS = 10_000
 
 /** Queues feedback screenshots no feedback row points at, older than a day
  *  (`public.queue_orphan_screenshots`: a standalone install's sweep; under Tower it queues nothing,
@@ -196,21 +202,52 @@ export async function queueOrphanScreenshots(sweep: OrphanSweep): Promise<{ queu
   return { queued: data ?? 0, errors: [] }
 }
 
-/** One pass over the queue: at most `limit` names, removed together. */
+export interface ScreenshotRun {
+  removed: number
+  /** Names still queued when the run stopped: 0 only once the queue was seen empty. Null when
+   *  the count itself failed (an error says so). */
+  remaining: number | null
+  errors: string[]
+}
+
+/** Works the queue in batches of `limit` until it is empty, a batch fails, or fewer than
+ *  `batchBudgetMs` are left before `deadline` (epoch ms). Anything left is counted in `remaining`,
+ *  so the caller can report the run as unfinished rather than plain success. */
 export async function removeQueuedScreenshots(
-  store: ScreenshotStore, limit = SCREENSHOT_BATCH,
-): Promise<{ removed: number; errors: string[] }> {
-  const { data: names, error } = await store.queued(limit)
-  if (error) return { removed: 0, errors: [`could not read queued screenshots: ${message(error)}`] }
-  if (!names || names.length === 0) return { removed: 0, errors: [] }
-  const removal = await store.remove(names)
-  if (removal.error) {
-    const errors = [`could not remove ${names.length} screenshot(s): ${message(removal.error)}`]
-    const record = await store.failed(names, message(removal.error))
-    if (record.error) errors.push(`could not record screenshot failure: ${message(record.error)}`)
-    return { removed: 0, errors }
+  store: ScreenshotStore,
+  { limit = SCREENSHOT_BATCH, deadline = Infinity, batchBudgetMs = SCREENSHOT_BATCH_BUDGET_MS, now = () => Date.now() }:
+    { limit?: number; deadline?: number; batchBudgetMs?: number; now?: () => number } = {},
+): Promise<ScreenshotRun> {
+  let removed = 0
+  const errors: string[] = []
+  while (now() <= deadline - batchBudgetMs) {
+    const { data: names, error } = await store.queued(limit)
+    if (error) {
+      errors.push(`could not read queued screenshots: ${message(error)}`)
+      break
+    }
+    if (!names || names.length === 0) return { removed, remaining: 0, errors }
+    const removal = await store.remove(names)
+    if (removal.error) {
+      // Stop: the same names come first again, so another batch would only repeat the refusal.
+      errors.push(`could not remove ${names.length} screenshot(s): ${message(removal.error)}`)
+      const record = await store.failed(names, message(removal.error))
+      if (record.error) errors.push(`could not record screenshot failure: ${message(record.error)}`)
+      break
+    }
+    removed += names.length
+    const forget = await store.forget(names)
+    if (forget.error) {
+      // Removed either way; the names stay queued and are removed again next time, which Storage
+      // accepts. Stop, or the next batch would be these names again.
+      errors.push(`could not forget removed screenshots: ${message(forget.error)}`)
+      break
+    }
   }
-  const forget = await store.forget(names)
-  // Removed either way; names left queued are removed again next time, which Storage accepts.
-  return { removed: names.length, errors: forget.error ? [`could not forget removed screenshots: ${message(forget.error)}`] : [] }
+  const left = await store.count()
+  if (left.error) {
+    errors.push(`could not count queued screenshots: ${message(left.error)}`)
+    return { removed, remaining: null, errors }
+  }
+  return { removed, remaining: left.data ?? 0, errors }
 }

@@ -136,14 +136,49 @@ alter table public.feedback enable row level security;
 
 -- Insert only. A signed-in sender may only attribute a report to themselves; a signed-out one
 -- must leave user_id empty. No select/update/delete policies exist, so those are denied.
+-- A report attributed to an account may only point at a screenshot that account uploaded
+-- (Storage records it as the object's owner): deleting the account removes the screenshots its
+-- reports point at, so a report naming someone else's upload would have that removed too.
+-- (kova_private.forget_account_feedback, below, checks the owner again at deletion.) Storage's
+-- row-level security hides objects from the app, so the check is a definer function, in
+-- Tower's kova_policy schema for policy helpers. Under Tower, 0027's policy applies instead.
 do $feedback$ begin
     if to_regprocedure('kova_private.api_grants()') is null then
+        create schema if not exists kova_policy;
+        revoke all on schema kova_policy from public;
+        grant usage on schema kova_policy to anon, authenticated, service_role;
+        create or replace function kova_policy.feedback_screenshot_uploaded_by_caller(object_name text)
+        returns boolean
+        language plpgsql
+        stable
+        security definer
+        set search_path = ''
+        as $fn$
+        declare
+            owned boolean := false;
+        begin
+            if auth.uid() is null or object_name is null or to_regclass('storage.objects') is null then
+                return false;
+            end if;
+            execute $q$select exists (select 1 from storage.objects o
+                        where o.bucket_id = 'feedback-screenshots' and o.name = $1
+                          and coalesce(nullif(to_jsonb(o) ->> 'owner_id', ''), nullif(to_jsonb(o) ->> 'owner', '')) = $2)$q$
+                into owned using object_name, auth.uid()::text;
+            return owned;
+        end;
+        $fn$;
+        revoke all on function kova_policy.feedback_screenshot_uploaded_by_caller(text) from public;
+        grant execute on function kova_policy.feedback_screenshot_uploaded_by_caller(text) to anon, authenticated;
+
         drop policy if exists "Anyone can send feedback" on public.feedback;
         create policy "Anyone can send feedback"
             on public.feedback
             for insert
             to anon, authenticated
-            with check (user_id is null or user_id = auth.uid());
+            with check (
+                (user_id is null or user_id = auth.uid())
+                and (user_id is null or screenshot_path is null
+                     or kova_policy.feedback_screenshot_uploaded_by_caller(screenshot_path)));
 
         -- The app inserts with Prefer: return=minimal, so it never needs SELECT. Belt and braces:
         revoke select, update, delete on public.feedback from anon, authenticated;
@@ -239,10 +274,17 @@ alter table public.pending_screenshot_deletions enable row level security;
 revoke all on public.pending_screenshot_deletions from public, anon, authenticated;
 grant all on public.pending_screenshot_deletions to service_role;
 
--- Deletes the account's feedback and queues its screenshots: the ones its feedback points at, and
--- every screenshot Storage records the account as having uploaded (`owner_id`, or the older
--- `owner`), including one uploaded before its feedback row was written (the app uploads first,
--- then inserts the row) or whose row never arrived. With Tower 0027 installed each name is
+-- Deletes the account's feedback and queues its screenshots: every screenshot Storage records the
+-- account as having uploaded (`owner_id`, or the older `owner`). That covers the ones its feedback
+-- points at, and one uploaded before its feedback row was written (the app uploads first, then
+-- inserts the row) or whose row never arrived. A path its feedback names is queued only if it is the
+-- account's own: a report could have been pointed at another person's screenshot (a stand-alone
+-- install before the insert policy checked the uploader), and deleting this account must not remove
+-- that. Stand-alone, "own" means Storage records this account as the uploader; a bound screenshot
+-- with no recorded uploader is left for the orphan sweep (queue_orphan_screenshots), which removes
+-- it a day after its report is gone. Under Tower 0027, whose bind trigger only lets a report name
+-- `<its own id>.jpg` uploaded for it, such a name is the account's too, unless the file is in
+-- Storage without this account as its uploader. With Tower 0027 installed each name is
 -- tombstoned first, as admin_delete_feedback does, so it can't be uploaded or bound again and
 -- Tower's own cleanup may remove it too. Runs with the request's claims cleared, so Tower's audit
 -- trigger keeps no copy of the deleted messages (it logs only an admin caller's edits). An upload
@@ -258,20 +300,30 @@ set request.jwt.claim = ''
 set request.jwt.claim.sub = ''
 as $$
 declare
-    shots text[];
-    uploaded text[];
+    bound text[];
+    shots text[] := '{}';
+    tower boolean := to_regprocedure('kova_private.tombstone_screenshot(text)') is not null;
     shot text;
 begin
-    with gone as (delete from public.feedback f where f.user_id = target returning f.screenshot_path)
-    select coalesce(array_agg(distinct g.screenshot_path) filter (where g.screenshot_path is not null), '{}')
-      into shots from gone g;
+    -- Under Tower, the reports' own `<id>.jpg` names (what its bind trigger allows); stand-alone, none.
+    with gone as (delete from public.feedback f where f.user_id = target returning f.id, f.screenshot_path)
+    select coalesce(array_agg(distinct g.screenshot_path)
+                    filter (where tower and g.screenshot_path = g.id::text || '.jpg'), '{}')
+      into bound from gone g;
     if to_regclass('storage.objects') is not null then
+        -- The account's own uploads, and a bound name only where Storage records no other uploader.
         execute $q$select coalesce(array_agg(distinct o.name::text), '{}') from storage.objects o
                     where o.bucket_id = 'feedback-screenshots'
                       and coalesce(nullif(to_jsonb(o) ->> 'owner_id', ''), nullif(to_jsonb(o) ->> 'owner', '')) = $1$q$
-            into strict uploaded using target::text;
-        shots := array(select distinct unnest(shots || uploaded));
+            into strict shots using target::text;
+        execute $q$select coalesce(array_agg(b.name), '{}') from unnest($1) as b(name)
+                    where not exists (select 1 from storage.objects o
+                                       where o.bucket_id = 'feedback-screenshots' and o.name = b.name
+                                         and coalesce(nullif(to_jsonb(o) ->> 'owner_id', ''), nullif(to_jsonb(o) ->> 'owner', ''))
+                                             is distinct from $2)$q$
+            into strict bound using bound, target::text;
     end if;
+    shots := array(select distinct unnest(shots || bound));
     foreach shot in array shots loop
         if to_regprocedure('kova_private.tombstone_screenshot(text)') is not null then
             perform kova_private.tombstone_screenshot(shot);
@@ -355,11 +407,13 @@ begin
     as $function$
     begin
         perform kova_private.assert_account_deletion_allowed();
+        -- Lock the account before reading its identities: linking Apple to it waits on this lock,
+        -- so the check below sees every identity the deletion will remove.
+        perform 1 from auth.users where id = auth.uid() for update;
         if exists (select 1 from auth.identities where user_id = auth.uid() and provider = 'apple') then
             raise exception 'Sign in with Apple accounts are deleted through the delete-account function'
                 using errcode = '42501';
         end if;
-        perform 1 from auth.users where id = auth.uid() for update;
         perform kova_private.forget_account_feedback(auth.uid());
         delete from auth.users where id = auth.uid();
     end;
@@ -414,6 +468,9 @@ begin
     if (apple_refresh_token is null) <> (apple_client_id is null) then
         raise exception 'a revocation needs both the client id and the refresh token' using errcode = '22023';
     end if;
+    -- Lock the account before reading its identities: linking Apple to it waits on this lock,
+    -- so an Apple identity can't arrive between the check and the deletion.
+    perform 1 from auth.users where id = target for update;
     if apple_refresh_token is null and exists (
         select 1 from auth.identities where user_id = target and provider = 'apple'
     ) then
@@ -426,7 +483,6 @@ begin
         values (apple_client_id, apple_refresh_token, now() + interval '10 minutes')
         returning id into job;
     end if;
-    perform 1 from auth.users where id = target for update;
     perform kova_private.forget_account_feedback(target);
     delete from auth.users where id = target;
     if not found then

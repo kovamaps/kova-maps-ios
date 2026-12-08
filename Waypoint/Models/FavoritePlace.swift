@@ -59,7 +59,11 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
                       latitude: latitude, longitude: longitude)
     }
 
-    func isSamePlace(as other: FavoritePlace) -> Bool { identity.isSame(as: other.identity) }
+    /// The same saved place, for merging lists (`PlaceIdentity.isSameSavedPlace`).
+    func isSamePlace(as other: FavoritePlace) -> Bool { identity.isSameSavedPlace(as: other.identity) }
+
+    /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
+    func isExactly(_ other: FavoritePlace) -> Bool { identity.isExactly(other.identity) }
 }
 
 /// When two saved places are the same place. A place goes by its name and subtitle. A
@@ -76,6 +80,11 @@ struct PlaceIdentity {
     let longitude: Double
 
     static let sameAddressWithin: CLLocationDistance = 100
+    /// Closer than this, two saved places are one spot whatever they're called: the geocoder
+    /// renaming a result between two saves. Kept small, because next-door shops are other places.
+    static let sameSpotWithin: CLLocationDistance = 10
+    /// Two saves of exactly this place (coordinates round-tripped through JSON and the server).
+    static let exactlyWithin: CLLocationDistance = 1
 
     func isSame(as other: PlaceIdentity) -> Bool {
         guard title == other.title else { return false }
@@ -84,5 +93,44 @@ struct PlaceIdentity {
         if let address, let otherAddress = other.address, address == otherAddress { return true }
         return CLLocation(latitude: latitude, longitude: longitude)
             .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude)) <= Self.sameAddressWithin
+    }
+
+    /// Whether it has a real position: finite, on the globe, and not the 0,0 an empty one decodes as.
+    var hasCoordinate: Bool {
+        latitude.isFinite && longitude.isFinite && abs(latitude) <= 90 && abs(longitude) <= 180
+            && !(latitude == 0 && longitude == 0)
+    }
+
+    private func distance(to other: PlaceIdentity) -> CLLocationDistance {
+        CLLocation(latitude: latitude, longitude: longitude)
+            .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude))
+    }
+
+    /// The rule for merging two lists of saved places (a guest import, recents). Where both have a
+    /// position, it decides: the same spot (`sameSpotWithin`) is one place whatever its name (a
+    /// renamed geocoder result); within `sameAddressWithin` it is one place only under the same
+    /// name (an address may be written another way); farther apart, never, so two branches with
+    /// one name in different towns are two places. Only without a position do the name and
+    /// subtitle (or full address) decide alone. An address and a place are never the same.
+    func isSameSavedPlace(as other: PlaceIdentity) -> Bool {
+        guard isAddress == other.isAddress else { return false }
+        guard hasCoordinate, other.hasCoordinate else {
+            guard title == other.title else { return false }
+            if isAddress, let address, let otherAddress = other.address { return address == otherAddress }
+            return subtitle == other.subtitle
+        }
+        let apart = distance(to: other)
+        if apart <= Self.sameSpotWithin { return true }
+        guard apart <= Self.sameAddressWithin, title == other.title else { return false }
+        if isAddress { return true }
+        return subtitle == other.subtitle
+    }
+
+    /// This exact place: the same name, subtitle, kind, full address and position. A nearby or
+    /// renamed copy (`isSameSavedPlace`) isn't enough to clear a guest's own entry.
+    func isExactly(_ other: PlaceIdentity) -> Bool {
+        title == other.title && subtitle == other.subtitle && isAddress == other.isAddress && address == other.address
+            && hasCoordinate == other.hasCoordinate
+            && (!hasCoordinate || distance(to: other) <= Self.exactlyWithin)
     }
 }

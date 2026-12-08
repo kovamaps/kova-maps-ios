@@ -40,7 +40,7 @@ import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { createRemoteJWKSet, decodeJwt, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
 import {
   type Abandoned, BATCH_DEADLINE_MS, type Job, type JobStore, type OrphanSweep, queueOrphanScreenshots,
-  removeQueuedScreenshots, retryDue, type ScreenshotStore, settle,
+  removeQueuedScreenshots, retryDue, SCREENSHOT_BATCH_BUDGET_MS, type ScreenshotStore, settle,
 } from './queue.ts'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
@@ -172,6 +172,10 @@ function screenshotStore(admin: SupabaseClient, signal?: AbortSignal): Screensho
       const { data, error } = await withDeadline(admin.from(SCREENSHOTS).select('name').order('queued_at').limit(limit))
       return { data: (data ?? []).map((row: { name: string }) => row.name), error }
     },
+    async count() {
+      const { count, error } = await withDeadline(admin.from(SCREENSHOTS).select('name', { count: 'exact', head: true }))
+      return { data: count ?? 0, error }
+    },
     async remove(names) {
       const { error } = await admin.storage.from(SCREENSHOT_BUCKET).remove(names)
       return { error }
@@ -212,6 +216,7 @@ Deno.serve(async (request) => {
   if (body?.retryPending === true) {
     if (token !== env('SUPABASE_SERVICE_ROLE_KEY')) return json(403, { error: 'Service role only' })
     // One attempt per due job (the queue's backoff is the retry), within the run's deadline.
+    const runEnds = Date.now() + BATCH_DEADLINE_MS
     const deadline = AbortSignal.timeout(BATCH_DEADLINE_MS)
     const report = await retryDue(jobStore(admin, deadline), (token, clientID) => revoke(token, clientID, deadline))
     for (const problem of report.body.bookkeepingErrors) console.error(`Revocation queue: ${problem}`)
@@ -219,13 +224,17 @@ Deno.serve(async (request) => {
     // Screenshots whose feedback row never arrived (standalone installs; Tower's digest does
     // its own), then everything queued, those included.
     const orphans = await queueOrphanScreenshots(orphanSweep(admin, deadline))
-    const screenshots = await removeQueuedScreenshots(screenshotStore(admin, deadline))
+    // Batch after batch until the queue is empty or the run's time is up (a sweep can queue 500).
+    const screenshots = await removeQueuedScreenshots(screenshotStore(admin, deadline), { deadline: runEnds })
     const screenshotErrors = [...orphans.errors, ...screenshots.errors]
     for (const problem of screenshotErrors) console.error(`Screenshot queue: ${problem}`)
-    const status = report.status === 500 || screenshotErrors.length > 0 ? 500 : report.status
+    // 500 on any error; 503 (like revocations not reached) while screenshots are still queued, so
+    // the scheduler sees an unfinished run and the next one carries on.
+    const status = report.status === 500 || screenshotErrors.length > 0 ? 500
+      : screenshots.remaining !== 0 ? 503 : report.status
     return json(status, {
       ...report.body, orphanedScreenshotsQueued: orphans.queued, screenshotsRemoved: screenshots.removed,
-      screenshotErrors: screenshotErrors.length,
+      screenshotsRemaining: screenshots.remaining, screenshotErrors: screenshotErrors.length,
     })
   }
 
@@ -287,10 +296,12 @@ Deno.serve(async (request) => {
   }
   // A successful call means the transaction committed: the job (whose id it returns) is stored.
 
-  // 5 (first, as it needs no Apple): the deleted feedback's screenshots. Best effort: whatever
-  //    is left stays queued for the retry run, and the account is deleted either way.
-  const screenshots = await removeQueuedScreenshots(screenshotStore(admin))
+  // 5 (first, as it needs no Apple): the deleted feedback's screenshots. One batch, so the person
+  //    isn't kept waiting on the whole queue. Best effort: whatever is left stays queued for the
+  //    retry run, and the account is deleted either way.
+  const screenshots = await removeQueuedScreenshots(screenshotStore(admin), { deadline: Date.now() + SCREENSHOT_BATCH_BUDGET_MS })
   for (const problem of screenshots.errors) console.error(`Screenshot queue: ${problem}`)
+  if (screenshots.remaining !== 0) console.warn(`Screenshot queue: ${screenshots.remaining ?? 'unknown'} left for the retry run`)
 
   // 4. Apple's grant, from the job just recorded. The job was stored claimed (leased for ten
   //    minutes), so the retry run leaves it to this request.

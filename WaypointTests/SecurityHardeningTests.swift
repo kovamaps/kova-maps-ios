@@ -9,15 +9,24 @@ final class MemoryKV: KeyValueStore {
     func removeObject(forKey defaultName: String) { storage[defaultName] = nil }
 }
 
+/// Where a fixture called `title` is: the same title is the same spot, others are blocks apart
+/// (places merge by where they are, `PlaceIdentity.isSameSavedPlace`).
+func spot(_ title: String) -> (latitude: Double, longitude: Double) {
+    let hash = title.unicodeScalars.reduce(UInt32(2_166_136_261)) { ($0 ^ $1.value) &* 16_777_619 }
+    return (40.7 + Double(hash % 997) * 0.002, -73.9 - Double(hash / 997 % 991) * 0.002)
+}
+
 func favorite(_ title: String, role: FavoritePlace.Role? = nil) -> FavoritePlace {
-    var f = FavoritePlace(id: UUID(), title: title, subtitle: "\(title) St", latitude: 40.7, longitude: -73.9)
+    let at = spot(title)
+    var f = FavoritePlace(id: UUID(), title: title, subtitle: "\(title) St", latitude: at.latitude, longitude: at.longitude)
     f.role = role
     return f
 }
 
 func recent(_ title: String, minutesAgo: Double) -> RecentSearch {
-    RecentSearch(id: UUID(), title: title, subtitle: "\(title) Ave", latitude: 40.7, longitude: -73.9,
-                 date: Date().addingTimeInterval(-minutesAgo * 60))
+    let at = spot(title)
+    return RecentSearch(id: UUID(), title: title, subtitle: "\(title) Ave", latitude: at.latitude, longitude: at.longitude,
+                        date: Date().addingTimeInterval(-minutesAgo * 60))
 }
 
 func encode<T: Encodable>(_ value: T) -> Data { try! JSONEncoder().encode(value) }
@@ -663,6 +672,84 @@ extension UserDataScopeTests {
         XCTAssertEqual(Set(backend.server.favorites.map(\.title)), ["Mine", "Added on this phone", "Added on the iPad"],
                        "the losing push merged the winner's copy instead of overwriting it")
         XCTAssertEqual(Set(favorites.favorites.map(\.title)), ["Mine", "Added on this phone", "Added on the iPad"])
+    }
+
+    // MARK: - Import identity by position
+
+    private func place(_ title: String, _ subtitle: String, _ latitude: Double, _ longitude: Double) -> FavoritePlace {
+        FavoritePlace(id: UUID(), title: title, subtitle: subtitle, latitude: latitude, longitude: longitude)
+    }
+
+    /// Two branches with one name and subtitle, miles apart, are two places: the import keeps the
+    /// guest's, and the account's other branch never clears it from the guest list.
+    func testSameNamedBranchesFarApartAreTwoPlaces() {
+        let downtown = place("Joe's Coffee", "Coffee shop", 40.7128, -74.0060)
+        let uptown = place("Joe's Coffee", "Coffee shop", 40.8075, -73.9626)
+        XCTAssertFalse(downtown.isSamePlace(as: uptown))
+        XCTAssertEqual(FavoritesStore.merging([downtown], with: [uptown]).map(\.id), [downtown.id, uptown.id])
+        let offered = SyncSnapshot(favorites: [uptown], recents: [], updatedAt: Date())
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [downtown], recents: []).favorites.isEmpty)
+
+        let r1 = RecentSearch(id: UUID(), title: "Joe's Coffee", subtitle: "Coffee shop", latitude: 40.7128, longitude: -74.0060, date: Date())
+        let r2 = RecentSearch(id: UUID(), title: "Joe's Coffee", subtitle: "Coffee shop", latitude: 40.8075, longitude: -73.9626,
+                              date: Date().addingTimeInterval(-60))
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).count, 2)
+        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [], recents: [r2], updatedAt: Date()), favorites: [], recents: [r1])
+            .recents.isEmpty)
+    }
+
+    /// A result the geocoder renamed at the same spot is one place: imported once, not twice.
+    /// The guest's copy, not exactly the account's, still stays on the guest list.
+    func testARenamedResultAtTheSameSpotIsImportedOnce() {
+        let r1 = RecentSearch(id: UUID(), title: "Bryant Park", subtitle: "New York, NY", latitude: 40.75360, longitude: -73.98380, date: Date())
+        let r2 = RecentSearch(id: UUID(), title: "Bryant Park Grill", subtitle: "25 W 40th St", latitude: 40.75362, longitude: -73.98381,
+                              date: Date().addingTimeInterval(-60))
+        XCTAssertTrue(r1.isSamePlace(as: r2))
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).map(\.id), [r1.id])
+        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [], recents: [r2], updatedAt: Date()), favorites: [], recents: [r1])
+            .recents.isEmpty, "a renamed copy is not this exact place")
+
+        let f1 = place("Bryant Park", "New York, NY", 40.75360, -73.98380)
+        let f2 = place("Bryant Park Grill", "25 W 40th St", 40.75362, -73.98381)
+        XCTAssertEqual(FavoritesStore.merging([f1], with: [f2]).count, 1)
+        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [f2], recents: [], updatedAt: Date()), favorites: [f1], recents: [])
+            .favorites.isEmpty)
+    }
+
+    /// Next-door places with different names (50 m apart) are two places; within 100 m only the
+    /// same name is the same place.
+    func testNeighboursAreTwoPlacesButTheSameNameNearbyIsOne() {
+        let shop = place("Bookshop", "Books", 40.75000, -73.98000)
+        let neighbour = place("Bakery", "Bread", 40.75045, -73.98000)
+        XCTAssertFalse(shop.isSamePlace(as: neighbour))
+        XCTAssertEqual(FavoritesStore.merging([shop], with: [neighbour]).count, 2)
+        let shopAgain = place("Bookshop", "Books", 40.75045, -73.98000)
+        XCTAssertTrue(shop.isSamePlace(as: shopAgain), "a geocoder's jitter of 50 m on the same name is one place")
+        XCTAssertFalse(place("Bookshop", "Books", 40.75200, -73.98000).isSamePlace(as: shop), "200 m away is another place")
+    }
+
+    /// Without a position, the name and subtitle decide; an address and a place never match.
+    func testWithoutAPositionTheNameDecides() {
+        let a = place("Library", "Main St", 0, 0)
+        XCTAssertTrue(a.isSamePlace(as: place("Library", "Main St", 0, 0)))
+        XCTAssertTrue(a.isSamePlace(as: place("Library", "Main St", 40.7, -73.9)))
+        XCTAssertFalse(a.isSamePlace(as: place("Library", "Oak St", 0, 0)))
+        XCTAssertFalse(place("Library", "Main St", .nan, -73.9).identity.hasCoordinate)
+        let building = address("1 Main St", "1 Main St, Town", 40.75, -73.98)
+        let shop = place("1 Main St", "", 40.75, -73.98)
+        XCTAssertFalse(building.isSamePlace(as: shop))
+    }
+
+    /// Only the exact place clears a guest copy: same name, subtitle, kind, address and spot.
+    func testKeptNeedsTheExactPlace() {
+        let guestCopy = place("Gym", "Gym St", 40.70, -73.90)
+        let sameUnderAnotherID = place("Gym", "Gym St", 40.70, -73.90)
+        let moved = place("Gym", "Gym St", 40.7002, -73.90)
+        let offered = SyncSnapshot(favorites: [guestCopy], recents: [], updatedAt: Date())
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [sameUnderAnotherID], recents: []).favorites, [guestCopy])
+        XCTAssertTrue(moved.isSamePlace(as: guestCopy))
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [moved], recents: []).favorites.isEmpty,
+                      "22 m off is the same place for the import, but not exactly the guest's: it stays")
     }
 
     func testKeptIsWhatTheAccountHolds() {

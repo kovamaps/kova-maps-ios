@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   ATTEMPT_BUDGET_MS, backoffMs, BATCH_DEADLINE_MS, type Job, type JobStore, LEASE_MS, MAX_AGE_MS, MAX_ATTEMPTS,
-  queueOrphanScreenshots, removeQueuedScreenshots, retryDue, type ScreenshotStore, settle,
+  queueOrphanScreenshots, removeQueuedScreenshots, retryDue, SCREENSHOT_BATCH, SCREENSHOT_BATCH_BUDGET_MS,
+  type ScreenshotStore, settle,
 } from './queue.ts'
 
 /** An in-memory pending_apple_revocations, with switches to make each call fail. */
@@ -252,12 +253,21 @@ class FakeScreenshots implements ScreenshotStore {
   queue: string[] = []
   bucket = new Set<string>()
   errors = new Map<string, string>()
-  fail = { queued: false, remove: false, forget: false }
+  fail = { queued: false, remove: false, forget: false, count: false }
+  removeCalls = 0
+  /** Runs after each Storage call: time passing. */
+  afterRemove?: () => void
   async queued(limit: number) {
     if (this.fail.queued) return { error: new Error('read refused') }
     return { data: this.queue.slice(0, limit) }
   }
+  async count() {
+    if (this.fail.count) return { error: new Error('count refused') }
+    return { data: this.queue.length }
+  }
   async remove(names: string[]) {
+    this.removeCalls++
+    this.afterRemove?.()
     if (this.fail.remove) return { error: { message: 'Storage unavailable' } }
     for (const name of names) this.bucket.delete(name)
     return {}
@@ -277,11 +287,54 @@ test('queued screenshots are removed from Storage, then forgotten', async () => 
   const store = new FakeScreenshots()
   store.queue = ['a.jpg', 'b.jpg', 'c.jpg']
   store.bucket = new Set(['a.jpg', 'b.jpg', 'other.jpg'])
-  assert.deepEqual(await removeQueuedScreenshots(store, 2), { removed: 2, errors: [] })
-  assert.deepEqual(store.queue, ['c.jpg'])
+  assert.deepEqual(await removeQueuedScreenshots(store, { limit: 2 }), { removed: 3, remaining: 0, errors: [] },
+    'batch after batch; c.jpg, already gone, is fine')
+  assert.deepEqual(store.queue, [])
   assert.deepEqual([...store.bucket], ['other.jpg'])
-  assert.deepEqual(await removeQueuedScreenshots(store, 2), { removed: 1, errors: [] }, 'already gone is fine')
-  assert.deepEqual(await removeQueuedScreenshots(store, 2), { removed: 0, errors: [] })
+  assert.equal(store.removeCalls, 2)
+  assert.deepEqual(await removeQueuedScreenshots(store, { limit: 2 }), { removed: 0, remaining: 0, errors: [] })
+})
+
+test('a full standalone sweep (500 names) is drained in one run, not one batch', async () => {
+  const store = new FakeScreenshots()
+  store.queue = Array.from({ length: 500 }, (_, i) => `${i}.jpg`)
+  store.bucket = new Set(store.queue)
+  const result = await removeQueuedScreenshots(store, { deadline: T0 + BATCH_DEADLINE_MS, now: () => T0 })
+  assert.deepEqual(result, { removed: 500, remaining: 0, errors: [] })
+  assert.equal(store.removeCalls, 500 / SCREENSHOT_BATCH)
+  assert.equal(store.bucket.size, 0)
+})
+
+test('a run out of time stops between batches and reports what is left', async () => {
+  const store = new FakeScreenshots()
+  store.queue = Array.from({ length: 500 }, (_, i) => `${i}.jpg`)
+  let clock = T0
+  store.afterRemove = () => { clock += 15_000 }
+  const deadline = T0 + BATCH_DEADLINE_MS
+  const result = await removeQueuedScreenshots(store, { deadline, now: () => clock })
+  // Batches start at T0, +15 s and +30 s; at +45 s fewer than SCREENSHOT_BATCH_BUDGET_MS are left.
+  assert.ok(deadline - (T0 + 45_000) < SCREENSHOT_BATCH_BUDGET_MS)
+  assert.deepEqual(result, { removed: 300, remaining: 200, errors: [] })
+  const late = await removeQueuedScreenshots(store, { deadline, now: () => deadline })
+  assert.deepEqual(late, { removed: 0, remaining: 200, errors: [] }, 'no time: nothing tried, still counted')
+})
+
+test('a deadline one batch budget away runs exactly one batch (the deletion request)', async () => {
+  const store = new FakeScreenshots()
+  store.queue = Array.from({ length: 250 }, (_, i) => `${i}.jpg`)
+  let clock = T0
+  store.afterRemove = () => { clock += 1 }
+  const result = await removeQueuedScreenshots(store, { deadline: T0 + SCREENSHOT_BATCH_BUDGET_MS, now: () => clock })
+  assert.deepEqual(result, { removed: SCREENSHOT_BATCH, remaining: 150, errors: [] })
+})
+
+test('a count that fails leaves the remainder unknown, never zero', async () => {
+  const store = new FakeScreenshots()
+  store.queue = ['a.jpg', 'b.jpg']
+  store.fail.count = true
+  const result = await removeQueuedScreenshots(store, { limit: 1, deadline: T0, batchBudgetMs: 0, now: () => T0 + 1 })
+  assert.equal(result.remaining, null)
+  assert.match(result.errors[0], /count refused/)
 })
 
 test('a refused removal keeps the names queued with the error', async () => {
@@ -294,12 +347,15 @@ test('a refused removal keeps the names queued with the error', async () => {
   assert.match(result.errors[0], /Storage unavailable/)
   assert.deepEqual(store.queue, ['a.jpg'])
   assert.equal(store.errors.get('a.jpg'), 'Storage unavailable')
+  assert.equal(store.removeCalls, 1, 'a refused batch stops the pass instead of retrying the same names')
+  assert.equal(result.remaining, 1)
   store.fail.remove = false
   store.fail.forget = true
   const forgotten = await removeQueuedScreenshots(store)
   assert.equal(forgotten.removed, 1)
   assert.equal(store.bucket.size, 0)
   assert.match(forgotten.errors[0], /could not forget/)
+  assert.equal(store.removeCalls, 2, 'a failed forget stops the pass too')
 })
 
 test('orphaned screenshots are queued, then removed in the same pass', async () => {
@@ -307,7 +363,7 @@ test('orphaned screenshots are queued, then removed in the same pass', async () 
   store.bucket = new Set(['orphan.jpg', 'kept.jpg'])
   const sweep = { async queueOrphans() { store.queue.push('orphan.jpg'); return { data: 1 } } }
   assert.deepEqual(await queueOrphanScreenshots(sweep), { queued: 1, errors: [] })
-  assert.deepEqual(await removeQueuedScreenshots(store), { removed: 1, errors: [] })
+  assert.deepEqual(await removeQueuedScreenshots(store), { removed: 1, remaining: 0, errors: [] })
   assert.deepEqual([...store.bucket], ['kept.jpg'])
 })
 

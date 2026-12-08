@@ -32,6 +32,7 @@ PGDATABASE=ios_standalone run "$ios/supabase/schema.sql"
 PGDATABASE=ios_standalone admin_edits
 PGDATABASE=ios_standalone run "$ios/supabase/schema.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/schema_compatibility.sql"
+PGDATABASE=ios_standalone run "$ios/supabase/tests/sync_contract.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/traffic_report_limits.sql"
 echo "iOS schema alone passed"
 
@@ -48,6 +49,17 @@ done
 run "$tower/supabase/tests/fixtures/before_0027.sql"
 run "$tower/supabase/migrations/0027_security_hardening.sql"
 run "$tower/supabase/tests/0027_security_test.sql"
+# The shared sync contract (sync_contract.sql). Tower adopts it on sec/hardening; until that lands
+# its 0027 still clamps a future time to now, and only iOS's side can be checked.
+if grep -q 'server_time=' "$tower/supabase/migrations/0027_security_hardening.sql" \
+   && ! grep -q 'function public.sync_snapshots_touch' "$tower/supabase/migrations/0027_security_hardening.sql"; then
+    run "$ios/supabase/tests/sync_contract.sql"
+    echo "Tower 0027 alone keeps the sync contract"
+    tower_contract=adopted
+else
+    echo "PENDING: Tower 0027 still clamps sync_snapshots.updated_at; the contract is checked once iOS is applied" >&2
+    tower_contract=pending
+fi
 delete_rpc_definition() {
     psql -X -At -v ON_ERROR_STOP=1 -c "select pg_get_functiondef('public.delete_my_account()'::regprocedure)"
 }
@@ -59,21 +71,53 @@ run "$ios/supabase/schema.sql"
 admin_edits
 run "$ios/supabase/schema.sql"
 run "$ios/supabase/tests/schema_compatibility.sql"
+run "$ios/supabase/tests/sync_contract.sql"
 if [[ "$(delete_rpc_definition)" != "$tower_delete_rpc" ]]; then
     echo "iOS replaced Tower's locked delete_my_account" >&2
     exit 1
 fi
-# The 0027 suite expects a far-future write to be clamped. The iOS contract refuses it
-# instead. The iOS test above checks that refusal and exercises the size cap on a newer write.
-# With iOS already installed, the Apple test can use the real RPC instead of creating a stub.
-awk '
-    /^insert into public.sync_snapshots .*10 years/ { skip=4 }
-    /^create function public.delete_account_queuing_revocation\(/ { skip=2 }
+# Tower's own suite again, now over iOS. Nothing in it is skipped:
+# - A suite that still asserts the clamp (Tower's contract commit not landed) has that block
+#   replaced by the agreed contract in Tower's own helpers: the far-future write is refused with
+#   23514, and the size cap is checked on a newer write (an unchanged time with new content is a
+#   40001 conflict under newest-wins). Any other shape of that block fails the run.
+# - With iOS installed, the suite's stand-in deletion RPCs would collide with the real ones, so
+#   the real ones are used (Tower is replacing its authorize_account_deletion stub; until then
+#   it is reported here).
+awk -v contract="$tower_contract" '
+    function fail(msg) { print "schema_compatibility.sh: " msg > "/dev/stderr"; bad = 1; exit 1 }
+    pending_clamp == 1 { if ($0 !~ /^on conflict \(user_id\)/) fail("unexpected clamp block (line 2)"); pending_clamp++; next }
+    pending_clamp == 2 { if ($0 !~ /never lands in the future/) fail("unexpected clamp block (line 3)"); pending_clamp++; next }
+    pending_clamp == 3 {
+        if ($0 !~ /oversized sync snapshots are refused/) fail("unexpected clamp block (line 4)")
+        print "select test.err($$insert into public.sync_snapshots (user_id, favorites, recents, updated_at) values (" user ", '\''[]'\'', '\''[]'\'', now() + interval '\''10 years'\'') on conflict (user_id) do update set favorites = excluded.favorites, updated_at = excluded.updated_at$$, '\''23514'\'', '\''a far-future sync write is refused, never clamped (shared contract)'\'');"
+        print "insert into public.sync_snapshots (user_id, favorites, recents, updated_at) values (" user ", '\''[]'\'', '\''[]'\'', clock_timestamp()) on conflict (user_id) do update set favorites = excluded.favorites, updated_at = excluded.updated_at;"
+        print "select test.ok((select updated_at <= now() + interval '\''5 minutes'\'' from public.sync_snapshots), '\''sync updated_at stays inside the 5-minute contract tolerance'\'');"
+        print "select test.err($$update public.sync_snapshots set updated_at = clock_timestamp() + interval '\''1 second'\'', favorites = (select jsonb_agg(repeat(md5(g::text), 40)) from generate_series(1, 2000) g)$$, '\''23514'\'', '\''oversized sync snapshots are refused'\'');"
+        pending_clamp = 0; replaced++; next
+    }
+    /^insert into public.sync_snapshots .*10 years/ {
+        if (contract == "adopted") fail("Tower adopted the contract but its suite still asserts the clamp")
+        match($0, /values \('\''[0-9a-f-]+'\''/); user = substr($0, RSTART + 8, RLENGTH - 8)
+        pending_clamp = 1; next
+    }
+    /^create function public.delete_account_queuing_revocation\(/ { skip = 2 }
+    /^create function public.authorize_account_deletion\(target uuid, caller_session_id uuid, caller_aal text\)$/ {
+        print "authorize_account_deletion stub collision: Tower suite creates one beside the iOS RPC; using the real one" > "/dev/stderr"
+        skip = 2
+    }
+    /^drop function public.authorize_account_deletion\(uuid, uuid, text\);$/ { next }
     skip { skip--; next }
     { print }
+    END {
+        if (bad) exit 1
+        if (pending_clamp) { print "schema_compatibility.sh: clamp block cut short" > "/dev/stderr"; exit 1 }
+        if (contract == "pending" && replaced != 1) { print "schema_compatibility.sh: Tower clamps but its clamp assertion was not found" > "/dev/stderr"; exit 1 }
+    }
 ' \
     "$tower/supabase/tests/0027_security_test.sql" > "$work/tower_after_ios.sql"
 run "$work/tower_after_ios.sql"
+run "$ios/supabase/tests/sync_contract.sql"
 echo "Tower 0027 followed by iOS schema passed"
 
 # Simulate the overlapping definitions from an older iOS overlay.
@@ -88,8 +132,18 @@ end $$;
 drop policy "Anyone can upload feedback screenshots" on storage.objects;
 create policy "Anyone can upload feedback screenshots" on storage.objects for insert to anon, authenticated
     with check (bucket_id = 'feedback-screenshots');
+-- An earlier Tower 0027's clamp: re-applying iOS must restore the shared contract.
+create or replace function public.sync_snapshots_touch()
+returns trigger language plpgsql set search_path = ''
+as $$ begin new.updated_at := least(coalesce(new.updated_at, now()), now()); return new; end $$;
+create trigger sync_snapshots_touch before insert or update on public.sync_snapshots
+    for each row execute function public.sync_snapshots_touch();
 SQL
 run "$ios/supabase/schema.sql"
 run "$ios/supabase/tests/schema_compatibility.sql"
+run "$ios/supabase/tests/sync_contract.sql"
 run "$work/tower_after_ios.sql"
 echo "Repair of older iOS overrides passed"
+if [[ "$tower_contract" == pending ]]; then
+    echo "PENDING: Tower's sync contract (sec/hardening) has not landed; rerun once it has" >&2
+fi

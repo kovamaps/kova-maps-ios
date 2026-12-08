@@ -1,16 +1,27 @@
--- Server-side deletion authorization and sync timestamp contract on both schema paths.
+-- Server-side deletion authorization and feedback screenshot ownership on both schema paths.
 \set ON_ERROR_STOP 1
 begin;
--- The user lock must be taken before the feedback sweep in either deletion path.
+-- Both deletion paths lock the account before reading its identities (the Apple check) and
+-- before sweeping its feedback. Tower keeps its own delete_my_account (schema_compatibility.sh
+-- checks iOS leaves it alone); its order is Tower's to keep.
 do $$
 declare
     self_delete text := pg_get_functiondef('public.delete_my_account()'::regprocedure);
     service_delete text := pg_get_functiondef(
         'public.delete_account_queuing_revocation(uuid,uuid,text,text,text)'::regprocedure);
+    tower_self_delete boolean := to_regprocedure('kova_private.session_live()') is not null
+        and self_delete !~ 'assert_account_deletion_allowed';
 begin
-    if self_delete !~ 'from auth[.]users where id = auth[.]uid[(][)] for update;[[:space:]]+perform kova_private[.]forget_account_feedback'
-       or service_delete !~ 'from auth[.]users where id = target for update;[[:space:]]+perform kova_private[.]forget_account_feedback' then
-        raise exception 'deletion must lock the account before sweeping feedback';
+    if position('for update' in service_delete) = 0
+       or position('for update' in service_delete) > position('provider = ''apple''' in service_delete)
+       or position('for update' in service_delete) > position('forget_account_feedback' in service_delete) then
+        raise exception 'delete_account_queuing_revocation must lock the account before its Apple check and feedback sweep';
+    end if;
+    if position('for update' in self_delete) = 0
+       or position('for update' in self_delete) > position('forget_account_feedback' in self_delete)
+       or (not tower_self_delete
+           and position('for update' in self_delete) > position('provider = ''apple''' in self_delete)) then
+        raise exception 'delete_my_account must lock the account before its Apple check and feedback sweep';
     end if;
 end $$;
 insert into auth.users (id, email) values
@@ -31,6 +42,50 @@ insert into public.feedback (id, user_id, kind, message, screenshot_path) values
      '00000000-0000-4000-8000-000000000095.jpg'),
     ('00000000-0000-4000-8000-000000000096', '00000000-0000-0000-0000-000000000091', 'idea', 'mine', null),
     ('00000000-0000-4000-8000-000000000097', '00000000-0000-0000-0000-000000000092', 'idea', 'someone else''s', null);
+-- Pointed at the other account's upload, as a row written before the insert policy checked the
+-- uploader could be (Tower's bind trigger would refuse it now, so it goes in with triggers off):
+-- deleting this account must leave that file alone.
+-- And a report named after its own id whose file another account uploaded first.
+set local session_replication_role = replica;
+insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+    ('00000000-0000-4000-8000-00000000009b', '00000000-0000-0000-0000-000000000091', 'bug', 'names someone else''s screenshot',
+     '00000000-0000-4000-8000-00000000009a.jpg'),
+    ('00000000-0000-4000-8000-00000000009c', '00000000-0000-0000-0000-000000000091', 'bug', 'its id, someone else''s file',
+     '00000000-0000-4000-8000-00000000009c.jpg');
+insert into storage.objects (bucket_id, name, owner_id) values
+    ('feedback-screenshots', '00000000-0000-4000-8000-00000000009c.jpg', '00000000-0000-0000-0000-000000000092');
+set local session_replication_role = origin;
+
+-- Stand-alone insert policy: a report attributed to an account may name only a screenshot that
+-- account uploaded. (Under Tower, 0027's own policy and screenshot checks apply.)
+select to_regprocedure('kova_private.api_grants()') is null as standalone \gset
+\if :standalone
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000092","role":"authenticated"}', true);
+do $$ begin
+    begin
+        insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+            ('00000000-0000-4000-8000-0000000000b1', '00000000-0000-0000-0000-000000000092', 'bug', 'steal',
+             '00000000-0000-4000-8000-000000000095.jpg');
+        raise exception 'feedback named another account''s screenshot';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+            ('00000000-0000-4000-8000-0000000000b2', '00000000-0000-0000-0000-000000000092', 'bug', 'not uploaded',
+             '00000000-0000-4000-8000-0000000000b2.jpg');
+        raise exception 'feedback named a screenshot nobody uploaded';
+    exception when insufficient_privilege then null;
+    end;
+    -- Its own upload, and a report with no screenshot, still go through.
+    insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+        ('00000000-0000-4000-8000-0000000000b3', '00000000-0000-0000-0000-000000000092', 'bug', 'mine',
+         '00000000-0000-4000-8000-00000000009a.jpg'),
+        ('00000000-0000-4000-8000-0000000000b4', '00000000-0000-0000-0000-000000000092', 'idea', 'no screenshot', null);
+end $$;
+reset role;
+delete from public.feedback where id in ('00000000-0000-4000-8000-0000000000b3', '00000000-0000-4000-8000-0000000000b4');
+\endif
 do $$ begin
     if (select screenshot_path from public.feedback where id = '00000000-0000-4000-8000-000000000095')
        is distinct from '00000000-0000-4000-8000-000000000095.jpg' then
@@ -153,7 +208,8 @@ reset role;
 -- under Tower, tombstoned); other feedback stayed, and no audit row copied a message.
 do $$ begin
     if exists (select 1 from public.feedback where user_id = '00000000-0000-0000-0000-000000000091'
-               or id in ('00000000-0000-4000-8000-000000000095', '00000000-0000-4000-8000-000000000096')) then
+               or id in ('00000000-0000-4000-8000-000000000095', '00000000-0000-4000-8000-000000000096',
+                         '00000000-0000-4000-8000-00000000009b', '00000000-0000-4000-8000-00000000009c')) then
         raise exception 'the deleted account''s feedback was kept';
     end if;
     if not exists (select 1 from public.feedback where id = '00000000-0000-4000-8000-000000000097') then
@@ -162,6 +218,15 @@ do $$ begin
     if (select array_agg(name order by name) from public.pending_screenshot_deletions)
        is distinct from array['00000000-0000-4000-8000-000000000095.jpg', '00000000-0000-4000-8000-000000000099.jpg'] then
         raise exception 'the account''s screenshots (bound, and uploaded without a feedback row) were not both queued, or another account''s was';
+    end if;
+    if not exists (select 1 from storage.objects where name = '00000000-0000-4000-8000-00000000009a.jpg') then
+        raise exception 'fixture: the other account''s screenshot is gone';
+    end if;
+    if to_regclass('kova_private.screenshot_tombstones') is not null then
+        if exists (select 1 from kova_private.screenshot_tombstones
+                   where name in ('00000000-0000-4000-8000-00000000009a.jpg', '00000000-0000-4000-8000-00000000009c.jpg')) then
+            raise exception 'the other account''s screenshot was tombstoned by this deletion';
+        end if;
     end if;
     if to_regclass('kova_private.screenshot_tombstones') is not null then
         if not exists (select 1 from kova_private.screenshot_tombstones where name = '00000000-0000-4000-8000-000000000095.jpg') then
@@ -222,8 +287,6 @@ do $$ begin
     end if;
 end $$;
 
-insert into auth.users (id, email) values ('00000000-0000-0000-0000-000000000092', 'ios-sync@kova.test');
-
 -- Re-applying the schema left admin edits to seeded rows alone (schema_compatibility.sh edits
 -- them between the two applies).
 do $$ begin
@@ -234,43 +297,5 @@ do $$ begin
     end if;
 end $$;
 
-do $$
-declare stamp timestamptz := now() + interval '1 minute';
-    echoed timestamptz;
-    revision bigint;
-    details text;
-begin
-    insert into public.sync_snapshots (user_id, updated_at) values ('00000000-0000-0000-0000-000000000092', stamp)
-    returning updated_at, version into echoed, revision;
-    if echoed is distinct from stamp or revision is distinct from 1 then raise exception 'insert timestamp or revision was rewritten'; end if;
-    update public.sync_snapshots set updated_at = stamp + interval '1 millisecond'
-    where user_id = '00000000-0000-0000-0000-000000000092'
-    returning updated_at, version into echoed, revision;
-    if echoed is distinct from stamp + interval '1 millisecond' or revision is distinct from 2 then
-        raise exception 'update timestamp or revision was rewritten';
-    end if;
-    if to_regprocedure('kova_private.mfa_ok()') is not null then
-        begin
-            update public.sync_snapshots set updated_at = stamp + interval '2 milliseconds',
-                favorites = (select jsonb_agg(repeat(md5(g::text), 40)) from generate_series(1, 2000) g)
-            where user_id = '00000000-0000-0000-0000-000000000092';
-            raise exception 'Tower size cap was lost';
-        exception when check_violation then
-            get stacked diagnostics details = constraint_name;
-            if details is distinct from 'sync_snapshots_size_cap' then raise; end if;
-        end;
-    end if;
-    begin
-        update public.sync_snapshots set updated_at = stamp where user_id = '00000000-0000-0000-0000-000000000092';
-        raise exception 'stale snapshot was accepted';
-    exception when serialization_failure then null;
-    end;
-    begin
-        update public.sync_snapshots set updated_at = now() + interval '6 minutes' where user_id = '00000000-0000-0000-0000-000000000092';
-        raise exception 'future snapshot was accepted';
-    exception when check_violation then
-        get stacked diagnostics details = pg_exception_detail;
-        if details not like 'server_time=%' then raise exception 'clock refusal missing its server timestamp'; end if;
-    end;
-end $$;
+-- The sync_snapshots contract is supabase/tests/sync_contract.sql, run beside this file.
 rollback;

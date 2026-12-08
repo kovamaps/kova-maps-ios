@@ -101,11 +101,14 @@ Nothing here is deployed by the app's build or by any script in this repo.
      (never the token). Jobs older than 30 days are swept at the start of each run even if no
      run reached them (a scheduler that was off). So a refresh token is kept at most 30 days;
      the person can still remove Kova in Settings → Sign in with Apple;
-   - it then removes up to 100 queued feedback screenshots through the Storage API;
+   - it then removes queued feedback screenshots through the Storage API, 100 per call, batch
+     after batch until the queue is empty or the run's 50 seconds are nearly up (no batch starts
+     with less than 10 seconds left); a refused batch stops the pass;
    - it answers `{ revoked, deferred, skipped, notReached, abandoned, bookkeepingErrors,
-     screenshotsRemoved, screenshotErrors }`. HTTP **503**
+     screenshotsRemoved, screenshotsRemaining, screenshotErrors }`. HTTP **503**
      means the final queue check found due work, including jobs that became due while
-     the run was in progress. `notReached` is capped at the batch size plus one. HTTP **500** signals a
+     the run was in progress, or screenshots still queued (`screenshotsRemaining`); the next run
+     carries on. `notReached` is capped at the batch size plus one. HTTP **500** signals a
      database read, claim, or bookkeeping error, or a screenshot that couldn't be removed. Check the HTTP response status in your
      scheduler’s run history (for `pg_net`, inspect the stored HTTP response).
 

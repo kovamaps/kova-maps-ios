@@ -370,13 +370,14 @@ final class SyncCoordinator {
         removeFromGuest(Self.kept(pending.imported, favorites: agreed.favorites, recents: agreed.recents))
     }
 
-    /// The part of `offered` an account's lists now hold: the entry itself (its id) or the same
-    /// place by the identity the app uses (`FavoritePlace.isSamePlace`, `RecentSearch.isSamePlace`).
-    /// Only these come off the guest list; one the import skipped or the account dropped stays.
+    /// The part of `offered` an account's lists now hold: the entry itself (its id) or exactly
+    /// the same place under another id (`FavoritePlace.isExactly`, `RecentSearch.isExactly`).
+    /// Only these come off the guest list. One the import skipped as a nearby or renamed copy of
+    /// an account place (`isSamePlace`), or that the account dropped, stays a guest place.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
         SyncSnapshot(
-            favorites: offered.favorites.filter { o in favorites.contains { $0.id == o.id || $0.isSamePlace(as: o) } },
-            recents: offered.recents.filter { o in recents.contains { $0.id == o.id || $0.isSamePlace(as: o) } },
+            favorites: offered.favorites.filter { o in favorites.contains { $0.id == o.id || $0.isExactly(o) } },
+            recents: offered.recents.filter { o in recents.contains { $0.id == o.id || $0.isExactly(o) } },
             updatedAt: Date()
         )
     }

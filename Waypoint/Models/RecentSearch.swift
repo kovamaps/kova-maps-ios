@@ -13,12 +13,16 @@ struct RecentSearch: Identifiable, Codable, Hashable {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
 
-    /// The same place: the same name and subtitle, and where it is. A recent keeps no address
-    /// flag, and an address's subtitle is empty, so the name alone would take "100 Main St" in
-    /// one town for the one in another.
-    func isSamePlace(as other: RecentSearch) -> Bool {
-        title == other.title && subtitle == other.subtitle
-            && CLLocation(latitude: latitude, longitude: longitude)
-                .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude)) <= PlaceIdentity.sameAddressWithin
+    /// As a saved place: a recent keeps no address flag or full address.
+    var identity: PlaceIdentity {
+        PlaceIdentity(title: title, subtitle: subtitle, isAddress: false, address: nil, latitude: latitude, longitude: longitude)
     }
+
+    /// The same place, for merging lists (`PlaceIdentity.isSameSavedPlace`): where it is decides,
+    /// so a result the geocoder renamed at the same spot is one recent, and "100 Main St" in two
+    /// towns (an address's subtitle is empty) is two.
+    func isSamePlace(as other: RecentSearch) -> Bool { identity.isSameSavedPlace(as: other.identity) }
+
+    /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
+    func isExactly(_ other: RecentSearch) -> Bool { identity.isExactly(other.identity) }
 }
