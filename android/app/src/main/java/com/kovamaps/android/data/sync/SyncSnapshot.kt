@@ -14,11 +14,8 @@ data class SyncSnapshot(
     val favorites: List<FavoritePlace>,
     val recents: List<RecentSearch>,
     val updatedAt: String,
-    /**
-     * The server row's `updated_at` as it was pulled: the version a push must still find there
-     * to replace it. Null when the server had no row (the push then only inserts).
-     */
-    val revision: String? = null,
+    /** Database-issued version of the pulled row, or null when no row exists. */
+    val version: Long? = null,
 ) {
     fun hasSameContent(other: SyncSnapshot) = favorites == other.favorites && recents == other.recents
 
@@ -44,6 +41,10 @@ data class SyncSnapshot(
             val s = instant(stored) ?: return now
             return if (n.isAfter(s)) now else justAfter(stored)
         }
+        /** Retry using the database clock, while still advancing beyond the pulled copy. */
+        fun retryStamp(serverTime: String?, stored: String): String? =
+            serverTime?.takeIf { instant(it) != null }?.let { stamp(it, stored) }
+
         private const val MAX_RECENTS = 10
 
         /**

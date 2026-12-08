@@ -174,6 +174,30 @@ class CarScreensTest {
         assertTrue(screens.top === home)
     }
 
+    @Test fun staleFavoriteRowsCannotOpenAPreview() {
+        listsOf("acct-1")
+        app.graph.store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
+        val screens = running()
+        val home = HomeScreen(car, renderer)
+        screens.push(home)
+        fun favoriteRow() = (home.onGetTemplate() as ListTemplate).singleList!!.items
+            .filterIsInstance<androidx.car.app.model.Row>().first { it.title.toString().contains("Secret Spot") }
+        fun click(row: androidx.car.app.model.Row) {
+            row.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+
+        val beforeEpochChange = favoriteRow()
+        app.graph.sync.signedInAfreshForTesting()
+        click(beforeEpochChange)
+        assertTrue(screens.top === home)
+
+        val beforeOwnerChange = favoriteRow()
+        listsOf("acct-2")
+        click(beforeOwnerChange)
+        assertTrue(screens.top === home)
+    }
+
     @Test fun homeShowsNoListsWhileTheyAreHidden() {
         listsOf("acct-1")
         kotlinx.coroutines.runBlocking {

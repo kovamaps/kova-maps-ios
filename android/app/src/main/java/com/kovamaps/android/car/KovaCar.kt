@@ -123,21 +123,22 @@ private val CarContext.graph get() = (applicationContext as KovaApp).graph
  * Another account, a sign-out, or the same person signed in afresh ends it.
  */
 internal class CarSignIn(private val graph: com.kovamaps.android.data.AppGraph) {
-    private fun now(): String? = if (graph.store.loaded.value) "${graph.store.owner.value}#${graph.sync.accountEpoch.value}" else null
-    private var bound: String? = now()
-    private var settled = bound != null
+    private val epoch = graph.sync.accountEpoch.value
+    private var bound = graph.store.snapshot()
     @Volatile var ended = false
         private set
 
     /** Whether the lists on screen still belong to the sign-in this began under (checked now). */
     fun stillCurrent(): Boolean {
         if (ended) return false
-        val now = now()
-        if (!settled) {
-            if (now != null) { bound = now; settled = true }
-            return true
+        if (graph.sync.accountEpoch.value != epoch) {
+            ended = true
+            return false
         }
-        if (now != bound) ended = true
+        val current = graph.store.snapshot()
+        val initial = bound
+        if (initial == null) bound = current
+        else if (current?.owner != initial.owner || current == null) ended = true
         return !ended
     }
 
@@ -263,17 +264,27 @@ class HomeScreen(carContext: CarContext, private val renderer: CarMapRenderer) :
         val g = carContext.graph
         val items = ItemList.Builder()
         // Only the lists of the account the store has settled on: none while a sign-in changes.
-        val lists = g.store.loaded.value
-        (if (lists) g.store.favorites.value.take(4) else emptyList()).forEach { f ->
+        val epoch = g.sync.accountEpoch.value
+        val lists = g.store.snapshot()
+        fun rowIsCurrent(): Boolean {
+            val current = g.store.snapshot() ?: return false
+            return current.owner == lists?.owner && current.ownership == lists?.ownership &&
+                epoch == g.sync.accountEpoch.value
+        }
+        lists?.favorites?.take(4)?.forEach { f ->
             items.addItem(Row.Builder().setTitle("${f.emoji ?: "❤️"} ${f.displayTitle}").addText(f.subtitle.ifBlank { " " })
-                .setOnClickListener { screenManager.push(PreviewScreen(carContext, renderer, Place.bare(f.displayTitle, f.subtitle, f.coordinate))) }.build())
+                .setOnClickListener {
+                    if (rowIsCurrent()) screenManager.push(PreviewScreen(carContext, renderer, Place.bare(f.displayTitle, f.subtitle, f.coordinate)))
+                }.build())
         }
         listOf("⛽ Gas" to listOf("gas_station"), "☕ Coffee" to listOf("cafe"), "🔌 EV charging" to listOf("electric_vehicle_charging_station"), "🅿️ Parking" to listOf("parking")).forEach { (label, types) ->
             items.addItem(Row.Builder().setTitle(label).setBrowsable(true).setOnClickListener { screenManager.push(ResultsScreen(carContext, renderer, label, types = types)) }.build())
         }
-        (if (lists) g.store.recents.value.take(2) else emptyList()).forEach { r ->
+        lists?.recents?.take(2)?.forEach { r ->
             items.addItem(Row.Builder().setTitle("🕘 ${r.title}").addText(r.subtitle.ifBlank { " " })
-                .setOnClickListener { screenManager.push(PreviewScreen(carContext, renderer, Place.bare(r.title, r.subtitle, r.coordinate))) }.build())
+                .setOnClickListener {
+                    if (rowIsCurrent()) screenManager.push(PreviewScreen(carContext, renderer, Place.bare(r.title, r.subtitle, r.coordinate)))
+                }.build())
         }
         return ListTemplate.Builder()
             .setTitle("Kova Maps")
@@ -374,7 +385,13 @@ class PreviewScreen(carContext: CarContext, private val renderer: CarMapRenderer
                 .addText("${Format.distance(route.distanceMeters.toDouble())}${if (route.description.isNotBlank()) " · via ${route.description}" else ""}").build())
         }
         list.setSelectedIndex(selected)
-        list.setOnSelectedListener { i -> selected = i; renderer.route = r[i].coordinates; invalidate() }
+        list.setOnSelectedListener { i ->
+            if (signIn.stillCurrent()) {
+                selected = i
+                renderer.route = r[i].coordinates
+                invalidate()
+            }
+        }
         return RoutePreviewNavigationTemplate.Builder()
             .setTitle(destination.name)
             .setHeaderAction(Action.BACK)

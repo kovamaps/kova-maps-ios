@@ -74,6 +74,18 @@ class KovaAssistant(
     private val _actions = MutableSharedFlow<Action>(extraBufferCapacity = 4)
     val actions: SharedFlow<Action> = _actions
 
+    /**
+     * An action Kova was refused because the person had not asked for it, offered back to them
+     * by the app as a button that names it ("Start navigation to Joe's?"). Only a tap on it
+     * ([accept]) runs it, exactly as named, once; typing "yes" does not. Gone with the next
+     * message, a new conversation, or a session change.
+     */
+    data class Confirmation(val id: Long, val label: String, internal val tool: String, internal val args: JsonObject, val conversation: Long)
+
+    private val _confirmation = MutableStateFlow<Confirmation?>(null)
+    val confirmation: StateFlow<Confirmation?> = _confirmation
+    private val confirmationIds = java.util.concurrent.atomic.AtomicLong()
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy
 
@@ -110,7 +122,7 @@ class KovaAssistant(
     fun reset() {
         val ending = conversationCounter.incrementAndGet()
         turnOwner = null
-        pendingOffer = null
+        _confirmation.value = null
         // The turn in the air stops now, at whatever it is waiting on.
         turn?.cancel()
         val clear = {
@@ -134,11 +146,10 @@ class KovaAssistant(
         // Whose places this turn may read and write: the lists on screen when it starts. If
         // they change under it, it touches neither the old ones nor the new ones.
         turnOwner = store.snapshot()
-        // What this message lets the tools do, from the person's words alone.
-        // A "yes" may accept the one action refused last turn, once: taken now, whatever happens.
-        val offer = pendingOffer
-        pendingOffer = null
-        val limits = TurnLimits(ToolGrants.of(trimmed, offer))
+        // What this message lets the tools do, from the person's words alone. A new message
+        // withdraws the last offer: it was for the question it answered.
+        _confirmation.value = null
+        val limits = TurnLimits(ToolGrants.of(trimmed))
         _busy.value = true
         _messages.value += Message(nextId++, fromUser = true, text = trimmed)
         val placeholderId = nextId++
@@ -166,9 +177,8 @@ class KovaAssistant(
                 reply = gemini.generate(systemInstruction(), history.toList(), tools)
                 stillMine()
             }
-            // Kept for the next message only when this turn finished: a failed or ended turn
-            // offers nothing a later "yes" could accept.
-            if (isCurrent(mine)) pendingOffer = limits.refused
+            // Offered only when this turn finished: a failed or ended turn offers nothing.
+            if (isCurrent(mine)) limits.refused?.let { (tool, args) -> offer(tool, args, mine) }
             val answer = reply.text.ifBlank { if (surfaced.isNotEmpty()) "Here's what I found." else "I couldn't come up with an answer for that." }
             history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
             replace(placeholderId, Message(placeholderId, fromUser = false, text = answer, places = surfaced))
@@ -218,26 +228,87 @@ class KovaAssistant(
     /** One turn's grants and how many billed calls it has made. */
     private class TurnLimits(val grants: ToolGrants) {
         var billed = 0
-        /** The last action refused this turn for want of the person's say-so. */
-        /** The one offerable action refused this turn; several different ones offer nothing (ambiguous). */
-        var refused: ToolGrants.Offer? = null
+        /** The one offerable call refused this turn; several different ones offer nothing (ambiguous). */
+        var refused: Pair<String, JsonObject>? = null
             private set
+        private var refusedTarget: ToolGrants.Offer? = null
         private var refusedCount = 0
-        fun refuse(offer: ToolGrants.Offer) {
-            if (offer == refused) return
-            refused = if (++refusedCount == 1) offer else null
+        fun refuse(tool: String, args: JsonObject) {
+            val offer = ToolGrants.Offer(tool, ToolGrants.target(args))
+            if (offer == refusedTarget) return
+            refusedTarget = offer
+            refused = if (++refusedCount == 1) tool to args else null
         }
     }
-    @Volatile private var pendingOffer: ToolGrants.Offer? = null
+
+    /** Offers [tool] with [args] as a button, when the app can name its destination truthfully. */
+    private fun offer(tool: String, args: JsonObject, mine: Long) {
+        fun str(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+        fun num(k: String) = (args[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
+        // Named from what the app itself knows: a place it fetched, the name asked for, or the point.
+        val where = str("place_id")?.let { id -> knownPlaces[id]?.name ?: return }
+            ?: run {
+                val lat = num("latitude")
+                val lng = num("longitude")
+                if (lat != null && lng != null) String.format(java.util.Locale.US, "the point %.4f, %.4f", lat, lng)
+                else (str("name") ?: str("query"))?.let { "“${unfence(it)}”" } ?: return
+            }
+        val place = where.replace(Regex("""\s+"""), " ")
+        val label = when (tool) {
+            "start_navigation" -> "Start navigation to $place"
+            "get_directions" -> "Get directions to $place"
+            "save_favorite" -> "Save $place to favorites"
+            else -> return
+        }
+        _confirmation.value = Confirmation(confirmationIds.incrementAndGet(), label, tool, args, mine)
+    }
+
+    /**
+     * Runs [confirmation], tapped by the person: that one call, to that destination, once, and
+     * only while it is still the offer on screen in the current conversation. What it does on the
+     * map is still a proposal (Start / Add) like any other. True when it ran.
+     */
+    suspend fun accept(confirmation: Confirmation): Boolean {
+        if (!_confirmation.compareAndSet(confirmation, null)) return false
+        val mine = conversation
+        if (confirmation.conversation != mine || !isCurrent(mine) || _busy.value) return false
+        val previousOwner = turnOwner ?: return false
+        if (store.snapshot()?.ownership != previousOwner.ownership) return false
+        turn = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val limits = TurnLimits(ToolGrants.confirmed(confirmation.tool, ToolGrants.target(confirmation.args)))
+        _busy.value = true
+        _messages.value += Message(nextId++, fromUser = true, text = confirmation.label)
+        return try {
+            val (result, shown) = execute(confirmation.tool, confirmation.args, mine, limits)
+            if (!isCurrent(mine)) return false
+            val ok = result["error"] == null
+            val answer = if (ok) "Done: check the map." else "That didn't work."
+            // Kept in the conversation as what the person did, so the next question has it.
+            history += GeminiClient.Content("user", listOf(GeminiClient.Part.Text("(Tapped: ${confirmation.label})")))
+            history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
+            _messages.value += Message(nextId++, fromUser = false, text = answer, places = shown)
+            ok
+        } catch (e: Superseded) {
+            false
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isCurrent(mine)) _messages.value += Message(nextId++, fromUser = false, text = "Sorry, that didn't work: ${com.kovamaps.android.data.net.SafeErrors.text(e, "something went wrong.")}")
+            false
+        } finally {
+            if (conversation == mine) _busy.value = false
+            if (turn === kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]) turn = null
+        }
+    }
 
     private suspend fun execute(name: String, args: JsonObject, mine: Long, limits: TurnLimits): Pair<JsonObject, List<Place>> {
         // Checked in code before anything runs: the model's request, steered or not, is not enough.
         if (!limits.grants.allows(name, args)) {
-            if (name in ToolGrants.OFFERABLE) limits.refuse(ToolGrants.Offer(name, ToolGrants.target(args)))
+            if (name in ToolGrants.OFFERABLE) limits.refuse(name, args)
             return buildJsonObject {
                 put("error", "not_allowed")
                 put("reason", if (name in ToolGrants.OFFERABLE)
-                    "The user's message did not ask for this. Ask the user whether to do it (name the place); if they say yes, call it again with the same arguments."
+                    "The user's message did not ask for this. The app may show the user a button to do it; say they can tap it if they want. Do not call it again, and do not ask them to type yes."
                 else "The user's message did not ask for this. Do not retry.")
             } to emptyList()
         }

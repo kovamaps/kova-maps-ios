@@ -205,6 +205,15 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val trafficSignals get() = graph.trafficSignals.nearby
     /** Which route reply may still act on the trip: see [TripLedger]. */
     private val trips = TripLedger()
+    /**
+     * Whose trip is running or saved: the owner of the lists on screen when it began (null for
+     * signed out). [UNSETTLED] until the app knows whose session it holds.
+     */
+    // Seeded at construction, so a change before the watcher first runs is still seen as one.
+    private var tripOwner: String? = if (store.loaded.value) store.owner.value else UNSETTLED
+    /** The sign-in ([SyncCoordinator.accountEpoch]) [tripOwner] was seen under: the same person signed in afresh is a change too. */
+    private var tripEpoch: Long = sync.accountEpoch.value
+
     private val _speedometer = MutableStateFlow<Speedometer?>(null)
     /** The car's speed in the rider's units and the posted limit as the local sign writes it, during a driving trip. */
     val speedometer: StateFlow<Speedometer?> = _speedometer.asStateFlow()
@@ -244,7 +253,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             kotlinx.coroutines.flow.combine(store.loaded, store.owner, sync.accountEpoch) { loaded, owner, epoch -> Triple(loaded, owner, epoch) }
                 // The values as they are now, not as emitted: an emission can arrive after a
                 // later change was already acted on.
-                .collect { if (store.loaded.value) onListsOwner(store.owner.value, sync.accountEpoch.value) }
+                .collect { checkTripSignIn() }
         }
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
@@ -311,6 +320,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { _weather.value = runCatching { graph.weather.current(here) }.getOrNull() }
         }
         if (cached && !location.isFresh()) return
+        checkTripSignIn()
         _navigation.value?.let { tick(it, location) }
     }
 
@@ -689,19 +699,17 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Active trip persistence (a trip survives the app being killed, as on iOS)
 
-    /**
-     * Whose trip is running or saved: the owner of the lists on screen when it began (null for
-     * signed out). [UNSETTLED] until the app knows whose session it holds.
-     */
-    // Seeded at construction, so a change before the watcher first runs is still seen as one.
-    private var tripOwner: String? = if (store.loaded.value) store.owner.value else UNSETTLED
-    /** The sign-in ([SyncCoordinator.accountEpoch]) [tripOwner] was seen under: the same person signed in afresh is a change too. */
-    private var tripEpoch: Long = sync.accountEpoch.value
-
-    /** The lists on screen now belong to [owner] (the store has settled on it). */
-    private fun onListsOwner(owner: String?, epoch: Long) {
-        if (tripOwner == UNSETTLED) { tripOwner = owner; tripEpoch = epoch; return }
-        if (tripOwner == owner && tripEpoch == epoch) return
+    /** Epoch changes end the trip even while the next account's lists are loading. */
+    private fun checkTripSignIn() {
+        val epoch = sync.accountEpoch.value
+        val owner = currentOwner()
+        if (tripOwner == UNSETTLED) {
+            // Account restoration can advance the epoch before the first trip can begin.
+            tripOwner = owner
+            tripEpoch = epoch
+            return
+        }
+        if (tripEpoch == epoch && (owner == UNSETTLED || tripOwner == owner)) return
         tripOwner = owner
         tripEpoch = epoch
         // Someone else, or nobody: what the last account had going stops here.

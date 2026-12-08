@@ -38,28 +38,37 @@ class SyncWriteTests {
         SupabaseBackend(AppConfig("https://project.supabase.co", "sb_publishable_test"), httpEngine = server.engine)
 
     private val snapshot = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:05:00.000Z")
+    /** What a pull of a row at version 7 returns. */
+    private val pulled = SyncSnapshot(emptyList(), emptyList(), pulledAt, version = 7)
+    private val none = SyncSnapshot.empty
 
     @Test fun thePullNamesTheVersionItSaw() = runTest {
-        val server = Server { HttpStatusCode.OK to """[{"user_id":"u1","favorites":[],"recents":[],"updated_at":"$pulledAt"}]""" }
-        assertEquals(pulledAt, backend(server).pull("u1").revision)
-        val none = Server { HttpStatusCode.OK to "[]" }
-        assertEquals("no row: nothing to replace", null, backend(none).pull("u1").revision)
+        val server = Server { HttpStatusCode.OK to """[{"user_id":"u1","favorites":[],"recents":[],"updated_at":"$pulledAt","version":7}]""" }
+        val got = backend(server).pull("u1")
+        assertEquals(7L, got.version)
+        assertTrue("version is asked for", server.requests.single().url.parameters["select"]!!.contains("version"))
+        val empty = Server { HttpStatusCode.OK to "[]" }
+        val nothing = backend(empty).pull("u1")
+        assertEquals("no row: nothing to replace", null, nothing.version)
     }
 
     @Test fun anUpdateIsMadeOnlyOverThePulledVersion() = runTest {
         val server = Server { HttpStatusCode.OK to """[{"user_id":"u1"}]""" }
-        backend(server).push(snapshot, "u1", pulledAt)
+        backend(server).push(snapshot, "u1", pulled)
         val request = server.requests.single()
         assertEquals(HttpMethod.Patch, request.method)
         assertEquals("eq.u1", request.url.parameters["user_id"])
-        assertEquals("eq.$pulledAt", request.url.parameters["updated_at"])
+        assertEquals("eq.7", request.url.parameters["version"])
+        assertEquals("not by time", null, request.url.parameters["updated_at"])
+        val body = (request.body as io.ktor.http.content.OutgoingContent.ByteArrayContent).bytes().decodeToString()
+        assertTrue("the version is the database's to issue: $body", !body.contains("version"))
     }
 
     @Test fun anUpdateThatFindsAnotherVersionIsAConflict() = runTest {
         // Another device wrote since the pull: the filter matches no row.
         val server = Server { HttpStatusCode.OK to "[]" }
         try {
-            backend(server).push(snapshot, "u1", pulledAt)
+            backend(server).push(snapshot, "u1", pulled)
             fail("nothing was written; that is a conflict")
         } catch (_: SupabaseBackend.SyncConflict) {
         }
@@ -70,7 +79,7 @@ class SyncWriteTests {
             HttpStatusCode.Conflict to """{"code":"23505","message":"duplicate key value violates unique constraint \"sync_snapshots_pkey\"","details":null,"hint":null}"""
         }
         try {
-            backend(server).push(snapshot, "u1", null)
+            backend(server).push(snapshot, "u1", none)
             fail("another device's first copy is there now")
         } catch (_: SupabaseBackend.SyncConflict) {
         }
@@ -78,12 +87,16 @@ class SyncWriteTests {
         assertEquals(HttpMethod.Post, request.method)
         assertTrue("an insert, not an upsert: ${request.headers["Prefer"]}", request.headers["Prefer"]?.contains("merge-duplicates") != true)
         assertEquals(null, request.url.parameters["on_conflict"])
+        val body = (request.body as io.ktor.http.content.OutgoingContent.ByteArrayContent).bytes().decodeToString()
+        assertTrue("no version sent on insert: $body", !body.contains("version"))
     }
 
     @Test fun theTriggersRefusalsAreMapped() = runTest {
-        val stale = Server { HttpStatusCode.InternalServerError to """{"code":"40001","message":"stale snapshot: the stored copy is newer"}""" }
-        try { backend(stale).push(snapshot, "u1", pulledAt); fail() } catch (_: SupabaseBackend.SyncConflict) {}
-        val fast = Server { HttpStatusCode.BadRequest to """{"code":"23514","message":"sync_snapshots.updated_at is in the future (check the device clock)"}""" }
-        try { backend(fast).push(snapshot, "u1", pulledAt); fail() } catch (_: SupabaseBackend.ClockAhead) {}
+        val stale = Server { HttpStatusCode.InternalServerError to """{"code":"40001","message":"serialization failure"}""" }
+        try { backend(stale).push(snapshot, "u1", pulled); fail() } catch (_: SupabaseBackend.SyncConflict) {}
+        val fast = Server { HttpStatusCode.BadRequest to """{"code":"23514","message":"check failed","details":"server_time=2026-12-06T12:02:00.000Z"}""" }
+        try { backend(fast).push(snapshot, "u1", pulled); fail() } catch (e: SupabaseBackend.ClockAhead) {
+            assertEquals("2026-12-06T12:02:00.000Z", e.serverTime)
+        }
     }
 }

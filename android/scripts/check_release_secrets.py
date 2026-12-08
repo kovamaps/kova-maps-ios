@@ -445,23 +445,34 @@ def main(argv):
     if not paths:
         print(__doc__)
         return 2
-    missing = [n for n, p in enumerate(paths, 1) if not os.path.isfile(p)]
-    if missing:
-        print(f"Archive(s) #{', #'.join(map(str, missing))} not found: nothing was checked.")
+    verified = False
+    try:
+        missing = [n for n, p in enumerate(paths, 1) if not os.path.isfile(p)]
+        if missing:
+            print(f"Archive(s) #{', #'.join(map(str, missing))} not found: nothing was checked.")
+            return 2
+        findings = check(paths, allowed_maps_key())
+        for line in report(findings):
+            print(line)
+        if findings:
+            print(f"{len(findings)} credential(s) found; this build must not ship. See docs/security-hardening.md (B1).")
+            return 1
+        verified = True
+        print(f"No server credentials in {len(paths)} archive(s).")
+        return 0
+    except Exception as error:
+        # The exception text can contain archive contents or local paths.
+        print(f"Release archive scan failed ({type(error).__name__}).", file=sys.stderr)
         return 2
-    findings = check(paths, allowed_maps_key())
-    for line in report(findings):
-        print(line)
-    if findings:
-        print(f"{len(findings)} credential(s) found; this build must not ship. See docs/security-hardening.md (B1).")
-        if remove:
-            # From Gradle: nothing that failed the check is left where a release is picked up.
-            for p in paths:
-                os.remove(p)
-            print("The archive(s) were deleted.")
-        return 1
-    print(f"No server credentials in {len(paths)} archive(s).")
-    return 0
+    finally:
+        if remove and not verified:
+            for n, path in enumerate(paths, 1):
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    print(f"Could not delete unverified archive #{n}.", file=sys.stderr)
 
 
 if __name__ == "__main__":

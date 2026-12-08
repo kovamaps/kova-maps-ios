@@ -22,11 +22,19 @@ import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
+import io.ktor.client.plugins.HttpResponseValidator
+import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.request
+import io.ktor.http.HttpMethod
+import io.ktor.http.encodedPath
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
@@ -38,6 +46,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 class SyncNotConfigured : Exception("Accounts are off: SUPABASE_URL / SUPABASE_ANON_KEY are not set."), com.kovamaps.android.data.net.ShownToPerson
 
@@ -82,6 +92,8 @@ open class SupabaseBackend(
         if (secure != null) SecureSessionManager(secure, legacyPrefs) else MemorySessionManager()
 
     // If the SDK can't start (no session storage, a bad config), accounts switch off instead of the app crashing.
+    @OptIn(io.github.jan.supabase.annotations.SupabaseInternal::class)
+
     val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url -> runCatching {
         createSupabaseClient(url, config.supabaseAnonKey) {
             if (!com.kovamaps.android.BuildConfig.DEBUG) defaultLogLevel = io.github.jan.supabase.logging.LogLevel.NONE
@@ -104,6 +116,27 @@ open class SupabaseBackend(
                 alwaysAutoRefresh = false
                 sessionManager = sessions
                 codeVerifierCache = if (secure != null) SecureCodeVerifierCache(secure) else MemoryCodeVerifierCache()
+            }
+            // Postgrest's SDK exception drops SQLSTATE. Read the original response for sync writes.
+            httpConfig {
+                HttpResponseValidator {
+                    validateResponse { response ->
+                        val write = currentCoroutineContext()[SyncWriteRefusal]
+                        val request = response.request
+                        if (write != null && !response.status.isSuccess() &&
+                            request.url.encodedPath == "/rest/v1/sync_snapshots" &&
+                            (request.method == HttpMethod.Post || request.method == HttpMethod.Patch)
+                        ) {
+                            val body = response.bodyAsText()
+                            val refusal = runCatching { syncErrorJson.decodeFromString<SyncErrorBody>(body) }.getOrNull()
+                            write.error = when (refusal?.code) {
+                                "40001", "23505" -> SyncConflict()
+                                "23514" -> ClockAhead(serverTime(refusal.details))
+                                else -> null
+                            }
+                        }
+                    }
+                }
             }
             install(Postgrest)
             install(Functions)
@@ -386,36 +419,46 @@ open class SupabaseBackend(
     open suspend fun pull(accountId: String): SyncSnapshot {
         val client = client ?: throw SyncNotConfigured()
         val rows = client.from("sync_snapshots")
-            .select(Columns.list("user_id", "favorites", "recents", "updated_at")) { filter { eq("user_id", accountId) }; limit(1) }
-            .decodeList<SyncRow>()
+            .select(Columns.list("user_id", "favorites", "recents", "updated_at", "version")) {
+                filter { eq("user_id", accountId) }
+                limit(1)
+            }.decodeList<SyncRow>()
         val row = rows.firstOrNull() ?: return SyncSnapshot.empty
-        return SyncSnapshot(row.favorites, row.recents, row.updatedAt, revision = row.updatedAt)
+        return SyncSnapshot(row.favorites, row.recents, row.updatedAt, version = requireNotNull(row.version))
     }
 
     /**
-     * Writes [snapshot] only over the version it was merged against: [expectedRevision], the
-     * `updated_at` the pull saw, or no row at all when that is null. Anything else on the
-     * server now (another device wrote meanwhile) is a [SyncConflict], never overwritten.
+     * Writes [snapshot] only over the copy it was merged against, [pulled]: the row whose
+     * database-issued `version` the pull saw,
+     * or no row at all when the pull found none. Anything else on the server now (another device
+     * wrote meanwhile) is a [SyncConflict], never overwritten.
      */
-    open suspend fun push(snapshot: SyncSnapshot, accountId: String, expectedRevision: String?) {
+    open suspend fun push(snapshot: SyncSnapshot, accountId: String, pulled: SyncSnapshot) {
         val client = client ?: throw SyncNotConfigured()
+        val version = pulled.version
+        val refusal = SyncWriteRefusal()
         try {
-            if (expectedRevision == null) {
-                // Insert only: a row that appeared since the pull fails on the key (23505).
-                client.from("sync_snapshots").insert(
-                    SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
-                ) { select(Columns.list("user_id")) }
-            } else {
-                val written = client.from("sync_snapshots").update(
-                    SyncUpdate(favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
-                ) {
-                    select(Columns.list("user_id"))
-                    filter { eq("user_id", accountId); eq("updated_at", expectedRevision) }
-                }.decodeList<UserIdRow>()
-                if (written.isEmpty()) throw SyncConflict()
+            withContext(refusal) {
+                if (version == null) {
+                    // Insert only: a row that appeared since the pull fails on the key (23505).
+                    client.from("sync_snapshots").insert(
+                        SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
+                    ) { select(Columns.list("user_id")) }
+                } else {
+                    val written = client.from("sync_snapshots").update(
+                        SyncUpdate(favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
+                    ) {
+                        select(Columns.list("user_id"))
+                        filter {
+                            eq("user_id", accountId)
+                            eq("version", version)
+                        }
+                    }.decodeList<UserIdRow>()
+                    if (written.isEmpty()) throw SyncConflict()
+                }
             }
         } catch (e: io.github.jan.supabase.exceptions.RestException) {
-            throw syncRefusal(e) ?: e
+            throw refusal.error ?: syncRefusal(e) ?: e
         }
     }
 
@@ -423,7 +466,7 @@ open class SupabaseBackend(
     class SyncConflict : java.io.IOException("Your places changed on another device. Syncing again."), com.kovamaps.android.data.net.ShownToPerson
 
     /** The push was stamped more than 5 minutes ahead of the server's clock (SQLSTATE 23514). */
-    class ClockAhead : IllegalStateException(
+    class ClockAhead(val serverTime: String? = null) : IllegalStateException(
         "Your phone's clock is ahead of the real time, so your places can't sync. Set the date and time to automatic.",
     ), com.kovamaps.android.data.net.ShownToPerson
 
@@ -500,12 +543,15 @@ open class SupabaseBackend(
     @Serializable
     private data class UserIdRow(@SerialName("user_id") val userId: String)
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @Serializable
     private data class SyncRow(
         @SerialName("user_id") val userId: String,
         val favorites: List<FavoritePlace> = emptyList(),
         val recents: List<RecentSearch> = emptyList(),
         @SerialName("updated_at") val updatedAt: String,
+        /** Read only: the database issues it. Never sent. */
+        @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val version: Long? = null,
     )
 
     @Suppress("unused")
@@ -573,7 +619,21 @@ internal fun syncRefusal(e: io.github.jan.supabase.exceptions.RestException): Ex
         "40001" in text || "stale snapshot" in text -> SupabaseBackend.SyncConflict()
         // The insert of a first copy lost to another device's: same as a conflict.
         "23505" in text || "duplicate key" in text -> SupabaseBackend.SyncConflict()
-        "23514" in text || "updated_at is in the future" in text -> SupabaseBackend.ClockAhead()
+        "23514" in text || "updated_at is in the future" in text -> SupabaseBackend.ClockAhead(serverTime(e.description))
         else -> null
     }
 }
+
+
+private class SyncWriteRefusal : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<SyncWriteRefusal>
+    var error: Exception? = null
+}
+
+private val syncErrorJson = Json { ignoreUnknownKeys = true }
+
+@Serializable
+private data class SyncErrorBody(val code: String? = null, val details: String? = null)
+
+private fun serverTime(details: String?): String? =
+    details?.let { Regex("""server_time=(\S+)""").find(it)?.groupValues?.get(1) }

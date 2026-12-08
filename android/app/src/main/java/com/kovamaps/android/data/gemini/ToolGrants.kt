@@ -13,10 +13,13 @@ import kotlinx.serialization.json.doubleOrNull
  *   assistant is for) but are billed: a turn may make at most [MAX_BILLED_CALLS] such calls.
  * - The whole favorites list, the recents, saving, directions and navigation need the message to
  *   ask for them.
+ * - A request counts only when the person asks for it, not when they say not to: "don't show my
+ *   favorites" or "show my favorites, not my recents" grants no favorites / no recents.
  * - One favorite may be looked up by its name (for "take me home") only when the person's own
  *   message says that name. That reads the one place, not the list.
- * - A bare "yes" grants exactly one thing: the action the app itself refused in the previous turn
- *   ([Offer]: that tool, to that destination), once. Never everything the previous message allowed.
+ * - Typed words never confirm anything: a bare "yes" grants nothing. An action refused for want of
+ *   the person's say-so is offered by the app itself, as a button naming the action and the place
+ *   ([KovaAssistant.confirmation]); tapping it runs exactly that one call ([confirmed]), once.
  */
 data class ToolGrants(
     val favoritesList: Boolean = false,
@@ -26,10 +29,10 @@ data class ToolGrants(
     val navigate: Boolean = false,
     /** The person's message, lowercased: what a named favorite must appear in. */
     private val said: String = "",
-    /** The one action a bare "yes" accepted, if that is what this message was. */
+    /** The one call a tapped confirmation allows ([confirmed]); null for a typed message. */
     val offer: Offer? = null,
 ) {
-    /** An action refused for want of the person's say-so, remembered by the app for one "yes". */
+    /** One tool call to one destination: what a tapped confirmation allows, and nothing else. */
     data class Offer(val tool: String, val target: String)
 
     fun allows(tool: String, args: JsonObject): Boolean {
@@ -49,14 +52,16 @@ data class ToolGrants(
     fun mayResolveFavorite(name: String): Boolean {
         val n = name.trim().lowercase()
         if (n.length < 3) return false
-        return Regex("""(^|\W)${Regex.escape(n)}(\W|$)""").containsMatchIn(said) || (offer != null && offer.target == "name:$n")
+        return !NEGATION.containsMatchIn(said) && DESTINATION.matchEntire(said)
+            ?.groupValues?.get(1)?.trim()?.trim('"', '“', '”') == n ||
+            (offer != null && offer.target == "name:$n")
     }
 
     companion object {
         /** Billed tool calls (searches, details, routes) one turn may make. */
         const val MAX_BILLED_CALLS = 4
         val BILLED = setOf("search_places", "get_place_details", "get_directions", "start_navigation", "save_favorite")
-        /** The actions a "yes" can accept once the app has refused them. */
+        /** The actions the app offers to confirm once it has refused them. */
         val OFFERABLE = setOf("get_directions", "start_navigation", "save_favorite")
 
         private val FAVORITES_LIST = Regex("""\b(favou?rites|saved places|my places|my list|bookmarks)\b""")
@@ -76,16 +81,31 @@ data class ToolGrants(
             return "name:" + (str("name") ?: str("query")).orEmpty().lowercase()
         }
 
-        /** The grants for [message]; [pending] is the one action a bare "yes" may accept, if any. */
-        fun of(message: String, pending: Offer? = null): ToolGrants {
-            val m = message.lowercase().trim()
-            if (AFFIRM.matches(m)) return ToolGrants(offer = pending)
+        /** Words that turn a request around when they come before it in the same clause. */
+        private val NEGATION = Regex("""\b(don'?t|dont|do not|doesn'?t|does not|didn'?t|never|not|no|without|stop|cancel|avoid|except|nor|neither|won'?t|shouldn'?t|can'?t|cannot)\b""")
+        // Capture the whole destination. A word inside a different place name is never enough.
+        private val DESTINATION = Regex("""^(?:(?:please\s+)?(?:take me(?: to)?|navigate to|drive me(?: to)?|go to|head to|get me to|(?:get |show me )?directions to|(?:how (?:do i get|far is|long to (?:drive|walk|bike)) to))\s+)?(.+?)[.!?]*$""")
+        private val CLAUSE = Regex("""[.,;:!?\n()]|\b(but|then|instead|and then)\b""")
+
+        /**
+         * Whether [pattern] is asked for in [m]: matched in a clause without negation. Fails closed: "why not show my favorites" grants nothing.
+         */
+        private fun asked(m: String, pattern: Regex): Boolean =
+            m.split(CLAUSE).any { clause -> !NEGATION.containsMatchIn(clause) && pattern.containsMatchIn(clause) }
+
+        /** One confirmed call: [tool] to [target], nothing else (see [KovaAssistant.accept]). */
+        fun confirmed(tool: String, target: String) = ToolGrants(offer = Offer(tool, target))
+
+        /** The grants for [message]. A bare "yes" (or any other message) never accepts a refused action. */
+        fun of(message: String): ToolGrants {
+            val m = message.lowercase().replace('’', '\'').trim()
+            if (AFFIRM.matches(m)) return ToolGrants()
             return ToolGrants(
-                favoritesList = FAVORITES_LIST.containsMatchIn(m),
-                recents = RECENTS.containsMatchIn(m),
-                save = SAVE.containsMatchIn(m),
-                directions = DIRECTIONS.containsMatchIn(m),
-                navigate = NAVIGATE.containsMatchIn(m),
+                favoritesList = asked(m, FAVORITES_LIST),
+                recents = asked(m, RECENTS),
+                save = asked(m, SAVE),
+                directions = asked(m, DIRECTIONS),
+                navigate = asked(m, NAVIGATE),
                 said = m,
             )
         }

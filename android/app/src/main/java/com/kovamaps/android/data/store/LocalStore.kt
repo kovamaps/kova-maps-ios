@@ -228,7 +228,12 @@ class LocalStore(
      * while the merge was worked out, which must not be overwritten: merge again);
      * [Applied.NOT_ON_SCREEN] when [accountId]'s lists are not the ones on screen.
      */
-    suspend fun applySynced(accountId: String, revision: Long, favorites: List<FavoritePlace>, recents: List<RecentSearch>): Applied {
+    suspend fun applySynced(
+        accountId: String, revision: Long, favorites: List<FavoritePlace>, recents: List<RecentSearch>,
+        /** The sync base saved with the lists, in the same write: never one on disk without the other. */
+        base: SyncSnapshot? = null,
+    ): Applied {
+        val encodedBase = base?.let { json.encodeToString(SyncSnapshot.serializer(), it) }
         val done = synchronized(lock) {
             val now = lists
             if (!now.ready || now.owner != accountId) return Applied.NOT_ON_SCREEN
@@ -238,7 +243,7 @@ class LocalStore(
                 lists = next.copy(revision = ++revisions)
                 publish(lists)
             }
-            queueAwaitable(persistWrite(next))
+            queueAwaitable(persistWrite(next, encodedBase))
         }
         done.await()
         return Applied.DONE
@@ -253,11 +258,18 @@ class LocalStore(
     }
 
     /** Saves [snapshot]'s lists as their owner's: the owner captured with them, not read later. */
-    private fun persistWrite(snapshot: Lists): suspend () -> Unit {
+    private fun persistWrite(snapshot: Lists, encodedBase: String? = null): suspend () -> Unit {
         val owner = snapshot.owner
         val favorites = json.encodeToString(ListSerializer(FavoritePlace.serializer()), snapshot.favorites)
         val recents = json.encodeToString(ListSerializer(RecentSearch.serializer()), snapshot.recents)
-        return { dataStore.edit { it[favoritesKey(owner)] = favorites; it[recentsKey(owner)] = recents } }
+        // One DataStore edit: one atomic file write, so a crash keeps both or neither.
+        return {
+            dataStore.edit {
+                it[favoritesKey(owner)] = favorites
+                it[recentsKey(owner)] = recents
+                if (owner != null && encodedBase != null) it[syncBaseKey(owner)] = encodedBase
+            }
+        }
     }
 
     private fun queue(write: suspend () -> Unit) {

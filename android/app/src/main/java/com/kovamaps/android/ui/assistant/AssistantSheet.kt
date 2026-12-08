@@ -59,6 +59,7 @@ import kotlinx.coroutines.launch
 fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
     val messages by assistant.messages.collectAsStateWithLifecycle()
     val busy by assistant.busy.collectAsStateWithLifecycle()
+    val confirmation by assistant.confirmation.collectAsStateWithLifecycle()
     var draft by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -110,6 +111,14 @@ fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(messages, key = { it.id }) { message -> MessageBubble(message, onOpenPlace) }
+            }
+        }
+        // What Kova was not allowed to do unasked, named by the app: only this tap runs it.
+        confirmation?.let { offer ->
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Button(onClick = { scope.launch { assistant.accept(offer) } }, enabled = !busy, modifier = Modifier.weight(1f)) {
+                    Text(offer.label)
+                }
             }
         }
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {

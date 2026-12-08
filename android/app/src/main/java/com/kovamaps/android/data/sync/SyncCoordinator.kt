@@ -723,11 +723,9 @@ class SyncCoordinator(
                             val now = store.snapshot()?.takeIf { it.owner == account.id } ?: return paused()
                             val local = SyncSnapshot(now.favorites, now.recents, LocalStore.isoNow())
                             val candidate = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
-                            // On disk before anything else happens, even when it matches the screen (an
-                            // earlier write may have failed; a failed write throws here), so the base
-                            // saved below is never newer than the lists on disk: a pass cut short by the
-                            // process dying cannot mistake a pulled place for one deleted here.
-                            when (store.applySynced(account.id, now.revision, candidate.favorites, candidate.recents)) {
+                            // Persist the merge and its pulled base together. A retry or a
+                            // restart can then distinguish this phone's edits from places it pulled.
+                            when (store.applySynced(account.id, now.revision, candidate.favorites, candidate.recents, base = remote)) {
                                 LocalStore.Applied.DONE -> { merged = candidate; break }
                                 LocalStore.Applied.STALE -> continue
                                 LocalStore.Applied.NOT_ON_SCREEN -> return paused()
@@ -735,21 +733,15 @@ class SyncCoordinator(
                         }
                         // Edits kept arriving: this pass stands down; the edits' own pass follows.
                         merged ?: return paused()
-                        // What came from the server is on disk now: the base moves to the copy
-                        // pulled, so the lists' difference from it is only this phone's own edits.
-                        // A retry after a conflict (or a restart) then reads a place the server has
-                        // since deleted as deleted there, not as one added here.
-                        store.saveSyncBase(account.id, remote)
                         // Stamped after the server's copy even when this phone's clock is behind it.
                         var pushed = merged.copy(updatedAt = SyncSnapshot.stamp(merged.updatedAt, remote.updatedAt))
                         if (!merged.hasSameContent(remote)) {
                             try {
-                                backend.push(pushed, account.id, remote.revision)
+                                backend.push(pushed, account.id, remote)
                             } catch (e: SupabaseBackend.ClockAhead) {
-                                // This phone's clock is fast: once more, stamped just after the
-                                // server's copy, which the server accepted. Again refused: say so.
-                                pushed = merged.copy(updatedAt = SyncSnapshot.justAfter(remote.updatedAt))
-                                backend.push(pushed, account.id, remote.revision)
+                                val stamp = SyncSnapshot.retryStamp(e.serverTime, remote.updatedAt) ?: throw e
+                                pushed = merged.copy(updatedAt = stamp)
+                                backend.push(pushed, account.id, remote)
                             }
                         }
                         // Still this sign-in, the lock having been held through the push: a sign-out

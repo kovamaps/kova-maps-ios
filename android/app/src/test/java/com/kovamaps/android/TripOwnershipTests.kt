@@ -200,6 +200,17 @@ class TripOwnershipTests {
         assertEquals(0L, trip.getLong("at", 0L))
     }
 
+    @Test fun anEpochChangeEndsTheDriveWhileListsAreStillHidden() {
+        val vm = located()
+        drive(vm)
+        app.graph.store.hide()
+        app.graph.sync.signedInAfreshForTesting()
+        idle { vm.navigation.value == null }
+        assertFalse(app.graph.store.loaded.value)
+        assertNull(vm.navigation.value)
+        assertEquals(0L, trip.getLong("at", 0L))
+    }
+
     @Test fun aFreshSignInWhileASavedTripIsResumingStartsNothing() {
         savedTrip(SavedTrip.ownerKey(null))
         pending = kotlinx.coroutines.CompletableDeferred()

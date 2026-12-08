@@ -136,14 +136,16 @@ class AccountListsTests {
         assertNull(store.owner.value)
     }
 
-    @Test fun syncedListsAreOnDiskBeforeApplySyncedReturns() = runTest {
+    @Test fun syncedListsAndBaseAreOnDiskBeforeApplySyncedReturns() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         val store = store(file, ds, owner = "user-1")
         val pulled = com.kovamaps.android.data.model.FavoritePlace(id = "P1", title = "Pulled", subtitle = "x", latitude = 40.7, longitude = -74.0)
         val at = store.snapshot()!!.revision
-        assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", at, listOf(pulled), emptyList()))
+        val base = SyncSnapshot(listOf(pulled), emptyList(), LocalStore.isoNow(), version = 4)
+        assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", at, base.favorites, base.recents, base))
         assertTrue("written, not just queued", ds.data.first()[stringPreferencesKey("favorites@user-1")].orEmpty().contains("P1"))
+        assertTrue(ds.data.first()[stringPreferencesKey("syncBase.user-1")].orEmpty().contains("P1"))
         assertEquals("another account's sync is refused", LocalStore.Applied.NOT_ON_SCREEN, store.applySynced("user-2", store.snapshot()!!.revision, emptyList(), emptyList()))
         assertEquals(listOf("Pulled"), store.titles())
     }

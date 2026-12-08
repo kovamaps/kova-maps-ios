@@ -131,9 +131,9 @@ class RemoteGateTests {
         val pushRefusals = java.util.concurrent.ConcurrentLinkedQueue<Exception>()
         @Volatile var onRefusal: (() -> Unit)? = null
         val pushedSnapshots = java.util.concurrent.CopyOnWriteArrayList<SyncSnapshot>()
-        val expectedRevisions = java.util.concurrent.CopyOnWriteArrayList<String?>()
-        override suspend fun push(snapshot: SyncSnapshot, accountId: String, expectedRevision: String?) {
-            expectedRevisions += expectedRevision
+        val expectedVersions = java.util.concurrent.CopyOnWriteArrayList<Long?>()
+        override suspend fun push(snapshot: SyncSnapshot, accountId: String, pulled: SyncSnapshot) {
+            expectedVersions += pulled.version
             pushStarted.complete(Unit)
             pushGate?.await()
             pushRefusals.poll()?.let { onRefusal?.invoke(); throw it }
@@ -263,10 +263,10 @@ class RemoteGateTests {
         eventually("the sign-in pass") { backend.pushes >= 1 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
         // Another device added R; this phone has an edit of its own waiting.
-        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", revision = "rev-1")
+        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", version = 1)
         // The push loses to that device, which has meanwhile deleted R again.
         backend.pushRefusals += SupabaseBackend.SyncConflict()
-        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", revision = "rev-2") }
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", version = 2) }
         val pushesBefore = backend.pushes
         store.toggleFavorite("L", "5 St", LatLng(40.7, -74.0))
         sync.requestSync()
@@ -274,8 +274,8 @@ class RemoteGateTests {
         sync.status.first { it is SyncCoordinator.Status.Idle }
         assertEquals("R stays deleted; L is kept", setOf("L"), backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
         assertTrue(store.favorites.value.none { it.title == "R" })
-        assertEquals("the first push was made over the pulled copy", "rev-1", backend.expectedRevisions[backend.expectedRevisions.size - 2])
-        assertEquals("the retry over the copy pulled again", "rev-2", backend.expectedRevisions.last())
+        assertEquals("the first push was made over the pulled copy", 1L, backend.expectedVersions[backend.expectedVersions.size - 2])
+        assertEquals("the retry over the copy pulled again", 2L, backend.expectedVersions.last())
     }
 
     @Test fun aDeletionOnTheServerSurvivesConflictsThatOutlastThePass() = runTest {
@@ -284,9 +284,9 @@ class RemoteGateTests {
         sync.start()
         eventually("the sign-in pass") { backend.pushes >= 1 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
-        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", revision = "rev-1")
+        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", version = 1)
         repeat(SyncCoordinator.CONFLICT_ATTEMPTS) { backend.pushRefusals += SupabaseBackend.SyncConflict() }
-        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", revision = "rev-2") }
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", version = 2) }
         store.toggleFavorite("L", "5 St", LatLng(40.7, -74.0))
         sync.requestSync()
         sync.status.first { it is SyncCoordinator.Status.Error }
@@ -298,20 +298,20 @@ class RemoteGateTests {
         assertEquals(setOf("L"), backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
     }
 
-    @Test fun aFastClockIsRetriedOnceJustAfterTheServersCopy() = runTest {
+    @Test fun aFastClockIsRetriedUsingTheServersTime() = runTest {
         val backend = FakeBackend()
         val sync = coordinator(backend)
         sync.start()
         eventually("the sign-in pass") { backend.pushes >= 1 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
         backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:00:00.000Z")
-        backend.pushRefusals += SupabaseBackend.ClockAhead()
+        backend.pushRefusals += SupabaseBackend.ClockAhead("2026-12-06T12:02:00.000Z")
         val pushesBefore = backend.pushes
         store.toggleFavorite("Clock", "3 St", LatLng(40.7, -74.0))
         sync.requestSync()
         eventually("the clamped push") { backend.pushes > pushesBefore }
         sync.status.first { it is SyncCoordinator.Status.Idle }
-        assertEquals("2026-12-06T12:00:00.001Z", backend.pushedSnapshots.last().updatedAt)
+        assertEquals("2026-12-06T12:02:00.000Z", backend.pushedSnapshots.last().updatedAt)
     }
 
     @Test fun aClockStillAheadAfterTheRetrySaysToCheckIt() = runTest {
@@ -320,8 +320,8 @@ class RemoteGateTests {
         sync.start()
         eventually("the sign-in pass") { backend.pushes >= 1 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
-        backend.pushRefusals += SupabaseBackend.ClockAhead()
-        backend.pushRefusals += SupabaseBackend.ClockAhead()
+        backend.pushRefusals += SupabaseBackend.ClockAhead("2026-12-06T12:02:00.000Z")
+        backend.pushRefusals += SupabaseBackend.ClockAhead("2026-12-06T12:02:00.000Z")
         store.toggleFavorite("Clock", "3 St", LatLng(40.7, -74.0))
         sync.requestSync()
         val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message

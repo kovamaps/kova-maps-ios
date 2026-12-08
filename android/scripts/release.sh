@@ -54,7 +54,7 @@ sed -i '' "s/^versionName=.*/versionName=${name}/; s/^build=.*/build=${build}/" 
 # the build; the scanner's own test runs first, and the copies are checked once more below.
 python3 -I scripts/check_release_secrets.py --self-test
 ./gradlew --console=plain -q :app:testDebugUnitTest :app:bundleRelease :app:assembleRelease
-python3 -I scripts/check_release_secrets.py app/build/outputs/bundle/release/app-release.aab app/build/outputs/apk/release/app-release.apk
+python3 -I scripts/check_release_secrets.py --remove-on-failure app/build/outputs/bundle/release/app-release.aab app/build/outputs/apk/release/app-release.apk
 
 mkdir -p release
 cp app/build/outputs/bundle/release/app-release.aab "release/kova-${name}-b${build}.aab"

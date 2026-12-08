@@ -219,42 +219,39 @@ class SecurityReviewTests {
         assertFalse(home.mayResolveFavorite("Secret Spot"))
         assertFalse("not a word inside another", ToolGrants.of("take me to homestead").mayResolveFavorite("home"))
         assertTrue(ToolGrants.of("show my favorites").allows("list_favorites", none))
-        // A bare "yes" accepts only the one offer, to that destination.
-        val offer = ToolGrants.Offer("start_navigation", ToolGrants.target(args("""{"place_id":"ChIJjoe12345"}""")))
-        val yes = ToolGrants.of("Yes please!", offer)
-        assertTrue(yes.allows("start_navigation", args("""{"place_id":"ChIJjoe12345"}""")))
-        assertFalse(yes.allows("start_navigation", args("""{"place_id":"ChIJevil0000"}""")))
-        assertFalse(yes.allows("save_favorite", args("""{"place_id":"ChIJjoe12345"}""")))
-        assertFalse(yes.allows("list_favorites", none))
+        assertFalse(ToolGrants.of("don’t show my favorites").allows("list_favorites", none))
+        assertFalse(ToolGrants.of("show my favorites, not my recents").allows("list_recents", none))
+        assertFalse(ToolGrants.of("take me to Home Depot").mayResolveFavorite("Home"))
+        assertTrue(ToolGrants.of("take me to Home Depot").mayResolveFavorite("Home Depot"))
         assertFalse("\"yes\" with nothing offered grants nothing", ToolGrants.of("yes").allows("get_directions", none))
     }
 
     private val joe = """{"id":"ChIJjoe12345","displayName":{"text":"Joe's"},"location":{"latitude":40.73,"longitude":-74.0}}"""
 
-    @Test fun aYesAcceptsTheRefusedActionOnceAndNothingElse() = runTest {
+    @Test fun onlyTheAppsButtonAcceptsTheNamedActionOnce() = runTest {
         val fake = Hostile(listOf(
-            // Turn 1: the model wants to start a drive nobody asked for: refused, remembered.
+            "[${call("get_place_details", """{"place_id":"ChIJjoe12345"}""")}]",
             "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")}]",
-            """[{"text":"Shall I start navigation to Joe's?"}]""",
-            // Turn 2 ("yes"): that drive is allowed; the list is not.
+            """[{"text":"Tap the button to start."}]""",
             "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")},${call("list_favorites")}]",
-            """[{"text":"Starting."}]""",
-            // Turn 3 ("yes" again): consumed, refused.
-            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")}]",
-            """[{"text":"OK."}]""",
+            """[{"text":"Tap the button to start."}]""",
         ), joe)
         val (a, store) = assistantWith(fake)
         store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
         a.userLocation = { LatLng(40.7, -74.0) }
         a.send("tell me about Joe's")
-        assertEquals("nothing routed in turn 1", 0, fake.routes.get())
+        val withdrawn = checkNotNull(a.confirmation.value)
+        assertEquals(0, fake.routes.get())
         a.send("yes")
-        assertEquals("the accepted drive was routed", 1, fake.routes.get())
-        val turn2 = Json.parseToJsonElement(fake.gemini[3]).jsonObject["contents"].toString()
-        assertFalse(turn2.contains("Secret Spot"))
-        assertEquals(1, Regex("not_allowed").findAll(turn2.substringAfterLast("\"text\":\"yes\"")).count())
-        a.send("yes")
-        assertEquals("a second yes accepts nothing", 1, fake.routes.get())
+        assertEquals(0, fake.routes.get())
+        assertFalse(a.accept(withdrawn))
+        val offered = checkNotNull(a.confirmation.value)
+        assertTrue(offered.label.contains("Joe's"))
+        // The route service answers with zero routes, but exactly one request was attempted.
+        assertFalse(a.accept(offered))
+        assertFalse(a.accept(offered))
+        assertEquals(1, fake.routes.get())
+        assertTrue(fake.gemini.none { it.contains("Secret Spot") })
     }
 
     @Test fun aYesAfterSeveralRefusedActionsAcceptsNone() = runTest {
