@@ -14,6 +14,12 @@ import UIKit
 actor PhotoCache {
     static let shared = PhotoCache()
 
+    private let cacheEpoch: @Sendable () -> UUID?
+
+    init(cacheEpoch: @escaping @Sendable () -> UUID? = { AccountStore.persistedCacheEpoch() }) {
+        self.cacheEpoch = cacheEpoch
+    }
+
     private let ttl: TimeInterval = 14 * 24 * 3600
     private let memory: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
@@ -48,11 +54,11 @@ actor PhotoCache {
         return size ?? Int(image.size.width * image.size.height * image.scale * image.scale * 4)
     }
 
-    private var directory: URL? {
+    private func directory(create: Bool) -> URL? {
         guard let base = FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         let dir = base.appendingPathComponent("waypoint-photos", isDirectory: true)
-        if !FileManager.default.fileExists(atPath: dir.path) {
+        if create, !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                      attributes: [.protectionKey: FileProtection.level])
         }
@@ -61,8 +67,8 @@ actor PhotoCache {
 
     /// The URL carries the API key as a query item, so it's hashed rather than used verbatim —
     /// that keeps the key out of the filesystem and gives a fixed-length filename.
-    private func filename(for url: URL) -> String {
-        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+    private func filename(for url: URL, epoch: UUID) -> String {
+        let digest = SHA256.hash(data: Data("\(epoch.uuidString)|\(url.absoluteString)".utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
@@ -74,7 +80,8 @@ actor PhotoCache {
     private func followAccount(_ current: Int) {
         guard accountGeneration != current else { return }
         accountGeneration = current
-        _ = removeAll()
+        generation += 1
+        memory.removeAllObjects()
     }
 
     /// Settings' Clear Cache: every photo, decoded and on disk. False if the folder stayed.
@@ -88,10 +95,11 @@ actor PhotoCache {
     func image(for url: URL) async -> UIImage? {
         let account = AccountSession.generation
         followAccount(account)
-        let key = filename(for: url)
+        guard let epoch = cacheEpoch(), AccountSession.generation == account else { return nil }
+        let key = filename(for: url, epoch: epoch)
         // A memory hit is already decoded, so it can go straight back without another pass.
         if let hit = memory.object(forKey: key as NSString) { return hit }
-        guard let directory else { return nil }
+        guard let directory = directory(create: false) else { return nil }
         let file = directory.appendingPathComponent(key)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               let modified = attributes[.modificationDate] as? Date,
@@ -113,14 +121,16 @@ actor PhotoCache {
     @discardableResult
     func store(_ data: Data, image: UIImage, for url: URL, startedAt: Int? = nil,
                account: Int = AccountSession.generation) async -> UIImage {
-        let key = filename(for: url)
+        guard AccountSession.generation == account else { return await Self.decoded(image) }
+        followAccount(account)
+        let epoch = cacheEpoch()
         let started = startedAt ?? generation
         let ready = await Self.decoded(image)
-        guard AccountSession.generation == account else { return ready }
-        followAccount(account)
+        guard let epoch, epoch == cacheEpoch(), AccountSession.generation == account else { return ready }
         guard generation == started else { return ready }
+        let key = filename(for: url, epoch: epoch)
         memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
-        guard let directory else { return ready }
+        guard let directory = directory(create: true) else { return ready }
         try? FileProtection.write(data, to: directory.appendingPathComponent(key))
         return ready
     }

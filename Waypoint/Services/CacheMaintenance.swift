@@ -74,18 +74,18 @@ enum CacheMaintenance {
     /// looked up while that account was open, so the next person on the phone doesn't inherit
     /// them. Unopened caches' files go first, then the open ones empty themselves (the same
     /// order as `clear()`), then the photos and the URL cache that photo responses pass through.
-    static func clearPlaceData() async {
+    @discardableResult
+    static func clearPlaceData() async -> Bool {
         let files = Set(placeDataCaches.map { DiskCache<Int>.fileName(for: $0) })
         let opened = DiskCacheRegistry.registeredFileNames
-        await Task.detached(priority: .utility) {
-            guard let caches = cachesDirectory else { return }
-            for name in files where !opened.contains(name) {
-                _ = remove(caches.appendingPathComponent(name))
-            }
+        let clearedUnopened = await Task.detached(priority: .utility) {
+            guard let caches = cachesDirectory else { return false }
+            return files.subtracting(opened).map { remove(caches.appendingPathComponent($0)) }.allSatisfy { $0 }
         }.value
-        _ = await DiskCacheRegistry.clear(fileNames: files)
-        _ = await PhotoCache.shared.removeAll()
+        let clearedOpened = await DiskCacheRegistry.clear(fileNames: files)
+        let clearedPhotos = await PhotoCache.shared.removeAll()
         URLCache.shared.removeAllCachedResponses()
+        return clearedUnopened && clearedOpened && clearedPhotos
     }
 
     /// Removes a file or folder; true if it's gone, including when it was never there.
@@ -93,8 +93,10 @@ enum CacheMaintenance {
         do {
             try FileManager.default.removeItem(at: url)
             return true
+        } catch let error as CocoaError {
+            return error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
         } catch {
-            return !FileManager.default.fileExists(atPath: url.path)
+            return false
         }
     }
 

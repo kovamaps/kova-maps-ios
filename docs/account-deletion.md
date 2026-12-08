@@ -62,10 +62,11 @@ Nothing here is deployed by the app's build or by any script in this repo.
    refuse Apple accounts), then `supabase functions deploy delete-account` (JWT verification
    stays on). Between the two, an Apple account's deletion fails with an error and nothing is
    deleted; the other order would fail the same way inside the function, so keep the gap short.
-4. **Retry job:** schedule a daily call that retries queued revocations, e.g. a Supabase cron
-   (`pg_cron` + `pg_net`) or any scheduler you control:
+4. **Schedule the retry job.** Run the following POST every five minutes (`*/5 * * * *`). In Supabase
+   Cron, set that expression on an HTTP job and store the bearer credential in Vault.
+   With an external scheduler, use the scheduler’s secret store for the bearer credential.
    ```sh
-   curl -X POST "$SUPABASE_URL/functions/v1/delete-account" \
+   curl --fail-with-body -X POST "$SUPABASE_URL/functions/v1/delete-account" \
      -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" -H "Content-Type: application/json" \
      -d '{"retryPending": true}'
    ```
@@ -77,8 +78,11 @@ Nothing here is deployed by the app's build or by any script in this repo.
    - every request to Apple times out after 10 seconds, and the run stops claiming jobs after
      35 seconds, leaving the rest for the next run. A shared 50-second timeout bounds the
      retry run’s database and Apple requests;
-   - it answers `{ revoked, deferred, skipped, notReached, bookkeepingErrors }`, with status
-     **500** when the database refused a read, claim or record, so the scheduler shows it.
+   - it answers `{ revoked, deferred, skipped, notReached, bookkeepingErrors }`. HTTP **503**
+     means the time or batch limit left due work for the next scheduled run. `notReached`
+     is a lower bound when more jobs are due than the batch loaded. HTTP **500** signals a
+     database read, claim, or bookkeeping error. Check the HTTP response status in your
+     scheduler’s run history (for `pg_net`, inspect the stored HTTP response).
 
    `select count(*) from public.pending_apple_revocations` should be 0 most days; rows with a
    growing `attempts` mean Apple refuses the token (check `last_error`). The queue's logic is
@@ -88,6 +92,11 @@ Nothing here is deployed by the app's build or by any script in this repo.
    Settings → [your name] → Sign-In & Security → Sign in with Apple should no longer list Kova
    Maps. The function's logs must show no `Apple revoke failed` line.
 6. **Delete the local `.p8`** once it's stored somewhere safe (a password manager).
+
+The iOS app rotates its local place-cache epoch with the persisted account on sign-in, sign-out,
+and deletion. Place responses and photos from an earlier epoch are ignored on disk, including
+after a restart. If cleanup fails, the pending purge remains recorded and is retried at launch,
+on foregrounding, and when protected data becomes available.
 
 The MapKit app (`main`) has its own copy of this function from commit `f4e94e37`, which reads a
 single `APPLE_CLIENT_ID`. Deploy only one of the two to the shared project, this one.

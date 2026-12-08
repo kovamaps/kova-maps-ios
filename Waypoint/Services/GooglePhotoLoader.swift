@@ -3,6 +3,13 @@ import UIKit
 /// Fetches a Google Places photo once, however many views want it. Photos are billed per
 /// request: the gallery and the menu detector used to download the same ten photos side by side.
 enum GooglePhotoLoader {
+    // The photo cache owns all persistence, including responses reached by redirects.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
     private static let inFlight = InFlight<UIImage?>()
 
     /// Posted (main thread) after a photo comes off the network, with its URL as the object, so
@@ -13,9 +20,13 @@ enum GooglePhotoLoader {
     ///
     /// A copy at a larger width serves a smaller request too: a photo opened full screen
     /// doesn't have to be bought again for its thumbnail.
-    static func cached(_ url: URL) async -> UIImage? {
+    static func cached(_ url: URL, since started: Int = AccountSession.generation,
+                       read: @Sendable (URL) async -> UIImage? = { await PhotoCache.shared.image(for: $0) }) async -> UIImage? {
+        guard AccountSession.generation == started else { return nil }
         for candidate in [url] + largerVariants(of: url) {
-            if let image = await PhotoCache.shared.image(for: candidate) { return image }
+            let image = await read(candidate)
+            guard AccountSession.generation == started else { return nil }
+            if let image { return image }
         }
         return nil
     }
@@ -25,11 +36,11 @@ enum GooglePhotoLoader {
         // Bound to the account open now: a photo is never shared with, or handed to, a screen
         // after an account change (the change clears the photo cache too).
         let started = AccountSession.generation
-        if let cached = await cached(url) {
+        if let cached = await cached(url, since: started) {
             return AccountSession.generation == started ? cached : nil
         }
         let image = try? await inFlight.run("\(started)|\(url.absoluteString)") {
-            if let cached = await cached(url) { return cached }
+            if let cached = await cached(url, since: started) { return cached }
             guard AccountSession.generation == started, let proxy = GoogleProxy.shared, proxy.owns(url) else { return nil }
             let user = await proxy.caller()?.userID
             guard (try? GoogleCallGate.spend(.photo, user: user)) != nil else { return nil }
@@ -38,7 +49,7 @@ enum GooglePhotoLoader {
             let generation = await PhotoCache.shared.generation
             // Only Kova's proxy gets the credentials, and only for its own URLs: a photo URL
             // from an older build's cache (Google's own host) is not fetched at all.
-            guard let data = try? await proxy.fetch(url),
+            guard let data = try? await proxy.fetch(url, session: session),
                   let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.

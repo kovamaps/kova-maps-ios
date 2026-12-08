@@ -73,8 +73,9 @@ enum AccountSession {
 
     /// Called by `AccountStore` before it announces a new scope.
     @discardableResult
-    static func advance() -> Int {
-        counter.withLock { state in
+    static func advance(persist: () -> Void = {}) -> Int {
+        counter.withLockUnchecked { state in
+            persist()
             state &+= 1
             return state
         }

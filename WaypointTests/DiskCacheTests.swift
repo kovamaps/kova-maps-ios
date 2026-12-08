@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Waypoint
 
@@ -27,6 +28,83 @@ final class DiskCacheTests: XCTestCase {
         await bound.store("B's place", forKey: "k", since: AccountSession.generation)
         let fresh = await bound.value(forKey: "k")
         XCTAssertEqual(fresh, "B's place")
+    }
+
+    func testPlaceCacheRejectsLegacyAndPreviousEpochFilesOnReopen() async {
+        let name = "test-scoped-\(UUID().uuidString)"
+        let legacy = DiskCache<String>(name: name, ttl: 3600)
+        await legacy.store("unscoped", forKey: "k")
+        await legacy.flush()
+
+        let firstEpoch = UUID()
+        let first = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { firstEpoch })
+        let legacyHit = await first.value(forKey: "k")
+        XCTAssertNil(legacyHit)
+        await first.store("first account", forKey: "k")
+        await first.flush()
+
+        let reopened = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { firstEpoch })
+        let sameEpochHit = await reopened.value(forKey: "k")
+        XCTAssertEqual(sameEpochHit, "first account")
+        let nextEpoch = UUID()
+        let next = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { nextEpoch })
+        let previousEpochHit = await next.value(forKey: "k")
+        XCTAssertNil(previousEpochHit)
+        _ = await next.removeAll()
+    }
+
+    @MainActor
+    func testPhotoCacheRejectsPreviousEpochAfterReopen() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/\(UUID().uuidString)"))
+        let bitmap = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let data = try XCTUnwrap(bitmap.pngData())
+        let firstEpoch = UUID()
+        let first = PhotoCache(cacheEpoch: { firstEpoch })
+        await first.store(data, image: bitmap, for: url)
+
+        let reopened = PhotoCache(cacheEpoch: { firstEpoch })
+        let sameEpochHit = await reopened.image(for: url)
+        XCTAssertNotNil(sameEpochHit)
+        let nextEpoch = UUID()
+        let next = PhotoCache(cacheEpoch: { nextEpoch })
+        let previousEpochHit = await next.image(for: url)
+        XCTAssertNil(previousEpochHit)
+        _ = await next.removeAll()
+    }
+
+    func testPhotoLoaderDropsCacheHitFromPreviousGeneration() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/photo"))
+        let started = AccountSession.generation
+        let result = await GooglePhotoLoader.cached(url, since: started) { _ in
+            AccountSession.advance()
+            return UIImage()
+        }
+        XCTAssertNil(result)
+    }
+
+    @MainActor
+    func testFailedPurgeRemainsPendingAcrossAccountStoreReopen() async {
+        let backing = MemoryKV()
+        let store = AccountStore(store: backing)
+        await store.purgePlaceCaches { true }
+        XCTAssertFalse(store.purgePending)
+        let guestEpoch = AccountStore.persistedCacheEpoch(in: backing)
+
+        let account = Account(id: UUID().uuidString, provider: .apple)
+        store.signIn(account)
+        let accountEpoch = AccountStore.persistedCacheEpoch(in: backing)
+        XCTAssertNotEqual(guestEpoch, accountEpoch)
+        await store.purgePlaceCaches { false }
+
+        let reopened = AccountStore(store: backing)
+        XCTAssertEqual(reopened.account, account)
+        XCTAssertTrue(reopened.purgePending)
+        await reopened.purgePlaceCaches { true }
+        XCTAssertFalse(AccountStore(store: backing).purgePending)
+        XCTAssertEqual(AccountStore.persistedCacheEpoch(in: backing), accountEpoch)
     }
 
     func testValueSurvivesANewCacheInstance() async {

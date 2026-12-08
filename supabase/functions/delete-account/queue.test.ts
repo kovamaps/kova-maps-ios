@@ -107,9 +107,22 @@ test('the run stops claiming jobs near its deadline', async () => {
   const report = await retryDue(store, async () => { c.advance(10_000) }, { now: c.now })
   assert.equal(report.body.revoked, 4)
   assert.equal(report.body.notReached, 6)
+  assert.equal(report.status, 503)
   assert.ok(c.now() - T0 <= BATCH_DEADLINE_MS, 'finished inside the deadline')
   assert.equal(store.calls.filter((call) => call.startsWith('claim')).length, 4, 'nothing claimed past the cut-off')
   assert.equal(ATTEMPT_BUDGET_MS < BATCH_DEADLINE_MS, true)
+})
+
+test('a capped batch signals the remaining due work', async () => {
+  const store = new FakeStore()
+  for (let i = 0; i < 4; i++) store.add(`j${i}`, new Date(T0 - 1000 + i))
+  const report = await retryDue(store, async () => {}, { now: clock().now, limit: 2 })
+  assert.equal(report.status, 503)
+  assert.equal(report.body.revoked, 2)
+  assert.equal(report.body.notReached, 1, 'the lookahead gives a lower bound')
+  const drained = await retryDue(store, async () => {}, { now: clock().now, limit: 2 })
+  assert.equal(drained.status, 200)
+  assert.equal(drained.body.notReached, 0)
 })
 
 test('a job another run claimed first is skipped', async () => {

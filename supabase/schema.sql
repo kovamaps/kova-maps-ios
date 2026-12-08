@@ -714,8 +714,7 @@ grant select on public.tree_cover_tiles to anon, authenticated;
 -- reporter and the time from the server. The iOS, Android and web apps all read it that way.
 --
 -- This block records that contract here and gives a project without Tower the same masking. It
--- does nothing where 0027 already ran (kova_private.traffic_reports exists), so it never
--- replaces Tower's fuller version (admin access, rate limits, flags and blocked reporters).
+-- leaves Tower’s traffic view and trigger in place where migration 0027 already ran.
 -- The app copes with all three shapes: masked ids, real ids (a project still on the plain
 -- table: it only ever compares the id to the caller's own), and no `user_id` column at all.
 -- ---------------------------------------------------------------------------------------------
@@ -743,23 +742,6 @@ do $mask$ begin
     $view$;
 
     execute $fn$
-        create or replace function public.traffic_reports_insert()
-        returns trigger language plpgsql security definer set search_path = ''
-        as $body$
-        declare uid uuid := auth.uid();
-        begin
-            if uid is null then raise exception 'Sign in to report' using errcode = '42501'; end if;
-            if new.user_id is not null and new.user_id <> uid then
-                raise exception 'Reports are filed as yourself' using errcode = '42501';
-            end if;
-            insert into kova_private.traffic_reports (id, user_id, kind, latitude, longitude, created_at)
-            values (gen_random_uuid(), uid, new.kind, new.latitude, new.longitude, now())
-            returning id, user_id, kind, latitude, longitude, created_at
-                 into new.id, new.user_id, new.kind, new.latitude, new.longitude, new.created_at;
-            return new;
-        end $body$
-    $fn$;
-    execute $fn$
         create or replace function public.traffic_reports_delete()
         returns trigger language plpgsql security definer set search_path = ''
         as $body$
@@ -769,8 +751,6 @@ do $mask$ begin
             return old;
         end $body$
     $fn$;
-    create trigger traffic_reports_insert instead of insert on public.traffic_reports
-        for each row execute function public.traffic_reports_insert();
     create trigger traffic_reports_delete instead of delete on public.traffic_reports
         for each row execute function public.traffic_reports_delete();
 
@@ -779,6 +759,57 @@ do $mask$ begin
     grant select on public.traffic_reports to anon;  -- signed out: an empty list
     grant all on public.traffic_reports to service_role;
 end $mask$;
+
+-- Apply to both fresh and existing standalone installs. Tower owns its trigger and rate limiter.
+do $standalone$ begin
+    if to_regprocedure('kova_private.enforce(text,integer,interval,integer,boolean)') is not null then
+        return;
+    end if;
+    create table if not exists kova_private.traffic_report_limits (
+        user_id uuid primary key references auth.users(id) on delete cascade,
+        window_start timestamptz not null,
+        hits integer not null
+    );
+    revoke all on kova_private.traffic_report_limits from public, anon, authenticated;
+
+    execute $fn$
+        create or replace function public.traffic_reports_insert()
+        returns trigger language plpgsql security definer set search_path = ''
+        as $body$
+        declare
+            uid uuid := auth.uid();
+            bucket timestamptz := date_trunc('hour', now(), 'UTC');
+            allowance integer;
+        begin
+            if uid is null then raise exception 'Sign in to report' using errcode = '42501'; end if;
+            if new.user_id is not null and new.user_id <> uid then
+                raise exception 'Reports are filed as yourself' using errcode = '42501';
+            end if;
+            select case when coalesce(u.created_at, now()) > now() - interval '24 hours'
+                        then 3 else 10 end into allowance from auth.users u where u.id = uid;
+            -- One row per user. The upsert serializes concurrent writes and keeps the count
+            -- even if the user withdraws their reports. A new UTC hour resets the allowance.
+            insert into kova_private.traffic_report_limits as l (user_id, window_start, hits)
+            values (uid, bucket, 1)
+            on conflict (user_id) do update
+                set window_start = excluded.window_start,
+                    hits = case when l.window_start < excluded.window_start then 1 else l.hits + 1 end
+                where l.window_start < excluded.window_start
+                   or (l.window_start = excluded.window_start and l.hits < allowance);
+            if not found then
+                raise exception 'Too many requests, try again later' using errcode = 'PT429';
+            end if;
+            insert into kova_private.traffic_reports (id, user_id, kind, latitude, longitude, created_at)
+            values (gen_random_uuid(), uid, new.kind, new.latitude, new.longitude, now())
+            returning id, user_id, kind, latitude, longitude, created_at
+                 into new.id, new.user_id, new.kind, new.latitude, new.longitude, new.created_at;
+            return new;
+        end $body$
+    $fn$;
+    drop trigger if exists traffic_reports_insert on public.traffic_reports;
+    create trigger traffic_reports_insert instead of insert on public.traffic_reports
+        for each row execute function public.traffic_reports_insert();
+end $standalone$;
 
 -- ---------------------------------------------------------------------------------------------
 -- Synced places: the newest write wins in the database too, and the database issues `version`.

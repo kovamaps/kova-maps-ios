@@ -48,7 +48,7 @@ final class AccountIsolationTests: XCTestCase {
         let recents = RecentSearchesStore(location: location, scope: scope, followsAccount: true)
         let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
                                           backend: backend, baseDefaults: flags, location: location, clearWidget: {},
-                                          clearPlaceData: {}, appleAuthorizationCode: appleCode)
+                                          clearPlaceData: { true }, appleAuthorizationCode: appleCode)
         return Rig(coordinator: coordinator, favorites: favorites, recents: recents, accountStore: accountStore,
                    guest: guest, accounts: accounts, location: location)
     }
@@ -65,7 +65,11 @@ final class AccountIsolationTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<2000 where !condition() { await Task.yield() }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while !condition(), clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
         XCTAssertTrue(condition())
     }
 
@@ -244,6 +248,7 @@ final class AccountIsolationTests: XCTestCase {
         backend.holdSignOut = true
         let signingOut = Task { await r.coordinator.signOut() }
         await waitUntil { backend.signOutStarted }
+        guard backend.signOutStarted else { signingOut.cancel(); return }
         r.favorites.onChange = nil
         r.favorites.applySynced(r.favorites.favorites + [favorite("Saved during sign-out")])
         backend.releaseSignOut()
@@ -355,6 +360,18 @@ final class AccountIsolationTests: XCTestCase {
         backend.sessionStates = [.ended, .current]
         _ = await r.coordinator.sync()
         XCTAssertTrue(r.accountStore.isSignedIn)
+    }
+
+    func testUnlockBeforeLaunchReconciliationCompletesIsRetried() async {
+        let backend = StubBackend()
+        backend.reconcileResults = [false, true]
+        let r = rig(backend: backend, signedIn: alice)
+        // The MainActor has not yielded to the initial reconciliation task yet.
+        NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        let calls = { backend.events.filter { $0.hasPrefix("endSessionNotOwned") }.count }
+        await waitUntil { calls() == 2 && !r.coordinator.reconcileUnsettled }
+        XCTAssertEqual(calls(), 2)
+        XCTAssertFalse(r.coordinator.reconcileUnsettled)
     }
 
     /// A launch check that couldn't settle (the keychain unreadable) runs again when the

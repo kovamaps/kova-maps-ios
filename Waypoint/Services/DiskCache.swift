@@ -25,6 +25,13 @@ actor DiskCache<Value: Codable> {
         let cachedAt: Date
     }
 
+    private struct ScopedEntries: Codable {
+        let epoch: UUID
+        let entries: [String: Entry]
+    }
+
+    private let cacheEpoch: @Sendable () -> UUID?
+    private var entriesEpoch: UUID?
     private let name: String
     private let ttl: TimeInterval
     private let retention: TimeInterval
@@ -41,9 +48,8 @@ actor DiskCache<Value: Codable> {
     /// So a lookup made just after a switch can't be served the previous person's entries in the
     /// moments before `CacheMaintenance.clearPlaceData` gets to them.
     private let accountBound: Bool
-    /// The account generation the entries here belong to. 0: the one the app launched with,
-    /// whose entries are the ones on disk.
-    private var entriesGeneration = 0
+    /// The in-process generation the entries belong to.
+    private var entriesGeneration = AccountSession.generation
 
     /// `retention` is how long an entry survives past its TTL to answer offline. Leave it at the
     /// default for anything that's cheap to re-fetch; raise it for data that barely changes and is
@@ -52,7 +58,10 @@ actor DiskCache<Value: Codable> {
     /// `persistent: false` keeps the same API and TTL but in memory only, and deletes any file an
     /// older build left under this name.
     init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention,
-         persistent: Bool = true, accountBound: Bool = false) {
+         persistent: Bool = true, accountBound: Bool = false,
+         cacheEpoch: @escaping @Sendable () -> UUID? = { AccountStore.persistedCacheEpoch() }) {
+        self.cacheEpoch = cacheEpoch
+        self.entriesEpoch = accountBound ? cacheEpoch() : nil
         self.name = name
         self.ttl = ttl
         self.retention = max(ttl, retention)
@@ -64,7 +73,11 @@ actor DiskCache<Value: Codable> {
         }
         DiskCacheRegistry.register(fileName: Self.fileName(for: name),
                                    flush: { [weak self] in await self?.flush() },
-                                   clear: { [weak self] in await self?.removeAll() ?? true })
+                                   clear: { [weak self] in
+                                       if let self { return await self.removeAll() }
+                                       guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return false }
+                                       return CacheMaintenance.remove(base.appendingPathComponent(Self.fileName(for: name)))
+                                   })
     }
 
     static func fileName(for name: String) -> String { "waypoint-cache-\(name).json" }
@@ -76,8 +89,9 @@ actor DiskCache<Value: Codable> {
         pendingWrite = nil
         memory = [:]
         loaded = true
-        guard let fileURL else { return true }
-        return CacheMaintenance.remove(fileURL)
+        // Older builds kept some of today's memory-only caches on disk.
+        guard let diskLocation else { return false }
+        return CacheMaintenance.remove(diskLocation)
     }
 
     /// `allowingStale` is for the offline case, and only for it.
@@ -129,6 +143,7 @@ actor DiskCache<Value: Codable> {
     func store(_ value: Value, forKey key: String, since generation: Int) {
         guard AccountSession.generation == generation else { return }
         followAccount(generation)
+        guard AccountSession.generation == generation else { return }
         storeCurrent(value, forKey: key)
     }
 
@@ -157,13 +172,19 @@ actor DiskCache<Value: Codable> {
         persist()
     }
 
-    /// An account-bound cache whose entries are from an earlier account: emptied, here and on
-    /// disk, before anything is read or written.
+    /// An account-bound cache discards in-memory entries when the generation changes.
+    /// Disk entries are read only when their saved epoch matches the current one.
     private func followAccount(_ current: Int = AccountSession.generation) {
         guard accountBound else { return }
-        guard current != entriesGeneration else { return }
+        let epoch = cacheEpoch()
+        guard current != entriesGeneration || epoch != entriesEpoch else { return }
+        let sameEpoch = epoch == entriesEpoch
         entriesGeneration = current
-        _ = removeAll()
+        entriesEpoch = epoch
+        pendingWrite?.cancel()
+        pendingWrite = nil
+        memory.removeAll()
+        loaded = sameEpoch
     }
 
     private func isFresh(_ entry: Entry) -> Bool {
@@ -176,9 +197,10 @@ actor DiskCache<Value: Codable> {
 
     // MARK: Disk
 
-    private var fileURL: URL? {
-        guard persistent else { return nil }
-        return FileManager.default
+    private var fileURL: URL? { persistent ? diskLocation : nil }
+
+    private var diskLocation: URL? {
+        FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask)
             .first?
             .appendingPathComponent(Self.fileName(for: name))
@@ -188,6 +210,13 @@ actor DiskCache<Value: Codable> {
         guard !loaded else { return }
         loaded = true
         guard let fileURL, let data = try? Data(contentsOf: fileURL) else { return }
+        if accountBound {
+            guard let entriesEpoch,
+                  let scoped = try? JSONDecoder().decode(ScopedEntries.self, from: data),
+                  scoped.epoch == entriesEpoch else { return }
+            memory = scoped.entries.filter { isWorthKeeping($0.value) }
+            return
+        }
         guard let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) else {
             // A schema change makes old entries undecodable; drop them rather than wedging
             // the cache permanently.
@@ -202,13 +231,21 @@ actor DiskCache<Value: Codable> {
 
     private func persist() {
         guard let fileURL else { return }
+        if accountBound, (entriesEpoch == nil || entriesEpoch != cacheEpoch() || entriesGeneration != AccountSession.generation) { return }
         // Nothing to keep (after Clear Cache, or every entry expired): no file, rather than a
         // `{}` that Place Data & Photos would count and the next launch would read for nothing.
         if memory.isEmpty {
             _ = CacheMaintenance.remove(fileURL)
             return
         }
-        guard let data = try? JSONEncoder().encode(memory) else { return }
+        let encoder = JSONEncoder()
+        let data: Data?
+        if let entriesEpoch {
+            data = try? encoder.encode(ScopedEntries(epoch: entriesEpoch, entries: memory))
+        } else {
+            data = try? encoder.encode(memory)
+        }
+        guard let data else { return }
         do {
             try FileProtection.write(data, to: fileURL)
         } catch {

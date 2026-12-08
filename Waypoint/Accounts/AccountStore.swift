@@ -19,13 +19,30 @@ final class AccountStore {
     var isSignedIn: Bool { account != nil }
 
     private let store: KeyValueStore
-    private let key = AccountStore.storageKey
     nonisolated static let storageKey = "waypoint.account"
+
+    private struct SavedAccount: Codable {
+        var account: Account?
+        var cacheEpoch: UUID
+        var purgePending: Bool
+    }
+
+    private var cacheEpoch = UUID()
+    private(set) var purgePending = false
+
+    private nonisolated static func savedAccount(in store: KeyValueStore) -> SavedAccount? {
+        store.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(SavedAccount.self, from: $0) }
+    }
+
+    nonisolated static func persistedCacheEpoch(in store: KeyValueStore = UserDefaults.standard) -> UUID? {
+        savedAccount(in: store)?.cacheEpoch
+    }
 
     /// The account saved by `AccountStore`, read without one (any thread): the local stores ask
     /// it which account's copy to open.
     nonisolated static func persistedAccount(in store: KeyValueStore) -> Account? {
-        store.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(Account.self, from: $0) }
+        if let saved = savedAccount(in: store) { return saved.account }
+        return store.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(Account.self, from: $0) }
     }
 
     init(store: KeyValueStore = UserDefaults.standard) {
@@ -38,7 +55,7 @@ final class AccountStore {
     func signIn(_ account: Account) {
         let changed = self.account?.id != account.id
         self.account = account
-        save()
+        saveAccountChange(changed)
         if changed { announceScope() }
     }
 
@@ -47,14 +64,12 @@ final class AccountStore {
     func signOut() {
         let changed = account != nil
         account = nil
-        save()
+        saveAccountChange(changed)
         if changed { announceScope() }
     }
 
     private func announceScope() {
         let scope = UserDataScope.scope(for: account)
-        // Anything still running for the outgoing account drops its result from here on.
-        AccountSession.advance()
         // The app's own account first tells the widget whose entries it may show, before the
         // stores switch and publish the new person's Home.
         if self === Self.shared { NavigationWidgetDataStore.setOwner(scope.widgetOwner, newSession: true) }
@@ -62,14 +77,39 @@ final class AccountStore {
     }
 
     private func load() {
-        account = Self.persistedAccount(in: store)
+        if let saved = Self.savedAccount(in: store) {
+            account = saved.account
+            cacheEpoch = saved.cacheEpoch
+            purgePending = saved.purgePending
+        } else {
+            account = Self.persistedAccount(in: store)
+            purgePending = true
+            save()
+        }
+    }
+
+    private func saveAccountChange(_ changed: Bool) {
+        if changed {
+            cacheEpoch = UUID()
+            purgePending = true
+            AccountSession.advance { save() }
+        } else {
+            save()
+        }
+    }
+
+    /// The epoch prevents a delayed purge from acknowledging a later account switch.
+    func purgePlaceCaches(using purge: () async -> Bool) async {
+        guard purgePending else { return }
+        let epoch = cacheEpoch
+        guard await purge(), cacheEpoch == epoch else { return }
+        purgePending = false
+        save()
     }
 
     private func save() {
-        guard let account else {
-            store.set(nil, forKey: key)
-            return
-        }
-        store.set(try? JSONEncoder().encode(account), forKey: key)
+        // Persist the account, cache epoch and pending purge as one value.
+        let saved = SavedAccount(account: account, cacheEpoch: cacheEpoch, purgePending: purgePending)
+        store.set(try? JSONEncoder().encode(saved), forKey: Self.storageKey)
     }
 }

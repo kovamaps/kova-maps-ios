@@ -52,7 +52,7 @@ final class SyncCoordinator {
     private let appleAuthorizationCode: () async throws -> String
     /// Place cards, nearby lists, routes and photos looked up while someone had the phone open
     /// say where they've been: cleared at every account change, before it's over.
-    private let clearPlaceData: () async -> Void
+    private let clearPlaceData: () async -> Bool
 
     init(
         favoritesStore: FavoritesStore,
@@ -66,7 +66,7 @@ final class SyncCoordinator {
             // The resumable copy of a trip is the outgoing account's destination too.
             ActiveTripStore.shared.clear()
         },
-        clearPlaceData: @escaping () async -> Void = { await CacheMaintenance.clearPlaceData() },
+        clearPlaceData: @escaping () async -> Bool = { await CacheMaintenance.clearPlaceData() },
         appleAuthorizationCode: @escaping () async throws -> String = { try await AppleSignIn.freshAuthorizationCode() }
     ) {
         self.favoritesStore = favoritesStore
@@ -93,7 +93,10 @@ final class SyncCoordinator {
                 guard let self else { return }
                 self.sweepExpired()
                 self.reconcileIfUnsettled()
-                Task { await self.sync() }
+                Task {
+                    await self.purgePlaceCaches()
+                    await self.sync()
+                }
             }
         }
         // The keychain becomes readable after the first unlock: a launch check it blocked
@@ -103,7 +106,10 @@ final class SyncCoordinator {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reconcileIfUnsettled() }
+            MainActor.assumeIsolated {
+                self?.reconcileIfUnsettled()
+                Task { await self?.purgePlaceCaches() }
+            }
         }
 
         sweepExpired()
@@ -112,43 +118,52 @@ final class SyncCoordinator {
             // app has open (a reinstall, a sign-out that never reached the SDK) is dropped before
             // anything goes out with it. Sign-in, sign-out and deletion wait for this first, so
             // it can never remove the session a new sign-in just made. Then the open account syncs.
-            let backend = backend, openAccount = accountStore.account?.id
-            let reconcile = Task { [weak self] in
-                let settled = await backend.endSessionNotOwned(by: openAccount)
-                self?.reconcileUnsettled = !settled
-            }
-            launchReconcile = reconcile
+            startReconciliation()
             Task { [weak self] in
-                await reconcile.value
-                guard let self, self.accountStore.isSignedIn else { return }
-                await self.sync()
+                guard let self else { return }
+                await self.launchReconciled()
+                if self.accountStore.isSignedIn { await self.sync() }
             }
         }
+        Task { [weak self] in await self?.purgePlaceCaches() }
     }
 
-    /// The launch check above (or its re-run), until it has finished.
     private var launchReconcile: Task<Void, Never>?
-    /// The launch check couldn't settle what the keychain holds (it couldn't be read: before
-    /// the first unlock, or failing). Not taken as "no session": it runs again on returning to
-    /// the foreground and when the keychain becomes readable.
+    private var reconciliationRequested = false
     private(set) var reconcileUnsettled = false
 
-    /// Runs the launch check again if it didn't settle, as an account change of its own, so no
-    /// sign-in can store a session while it decides what to remove (one waiting starts after).
-    func reconcileIfUnsettled() {
-        guard reconcileUnsettled, backend.isConfigured, beginAccountChange() else { return }
-        let backend = backend, openAccount = accountStore.account?.id
-        launchReconcile = Task { [weak self] in
-            let settled = await backend.endSessionNotOwned(by: openAccount)
-            guard let self else { return }
-            self.reconcileUnsettled = !settled
-            self.isChangingAccount = false
+    private func reconcileIfUnsettled() {
+        if launchReconcile != nil {
+            reconciliationRequested = true
+        } else if reconcileUnsettled, beginAccountChange() {
+            startReconciliation(releasesAccountChange: true)
         }
     }
 
-    /// Waits for the launch check (immediate once it has run).
+    private func startReconciliation(releasesAccountChange: Bool = false) {
+        let backend = backend, openAccount = accountStore.account?.id
+        launchReconcile = Task { [weak self] in
+            while true {
+                let settled = await backend.endSessionNotOwned(by: openAccount)
+                guard let self else { return }
+                self.reconcileUnsettled = !settled
+                let shouldRetry = self.reconcileUnsettled && self.reconciliationRequested
+                self.reconciliationRequested = false
+                if !shouldRetry {
+                    self.launchReconcile = nil
+                    if releasesAccountChange { self.isChangingAccount = false }
+                    return
+                }
+            }
+        }
+    }
+
     private func launchReconciled() async {
         await launchReconcile?.value
+    }
+
+    private func purgePlaceCaches() async {
+        await accountStore.purgePlaceCaches(using: clearPlaceData)
     }
 
     /// The account's session ended outside the app (revoked, the account deleted on another
@@ -170,7 +185,7 @@ final class SyncCoordinator {
         clearDeviceCopy(of: account, keepingPlaces: holding)
         GoogleAccountSignIn.signOut()
         status = .error(holding ? Self.sessionEndedHoldingMessage : Self.sessionEndedMessage)
-        await clearPlaceData()
+        await purgePlaceCaches()
     }
 
     static let sessionEndedMessage = "You were signed out because your session ended. Sign in again to sync your places."
@@ -267,6 +282,7 @@ final class SyncCoordinator {
             clearWidget()
             accountStore.signIn(localAccount)
             offerGuestImport(guest)
+            await purgePlaceCaches()
             return
         }
         status = .syncing
@@ -281,7 +297,7 @@ final class SyncCoordinator {
             clearWidget()
             accountStore.signIn(account)
             offerGuestImport(guest)
-            await clearPlaceData()
+            await purgePlaceCaches()
             await sync()
         } catch {
             GoogleAccountSignIn.signOut()
@@ -463,7 +479,7 @@ final class SyncCoordinator {
         } ?? false
         clearDeviceCopy(of: leaving, keepingPlaces: changed)
         status = .idle
-        await clearPlaceData()
+        await purgePlaceCaches()
         return .signedOut
     }
 
@@ -528,7 +544,7 @@ final class SyncCoordinator {
         clearDeviceCopy(of: account)
         GoogleAccountSignIn.signOut()
         status = .idle
-        await clearPlaceData()
+        await purgePlaceCaches()
     }
 
     /// The person backed out of Apple's confirmation.

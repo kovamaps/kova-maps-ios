@@ -76,7 +76,7 @@ export interface RunReport {
     deferred: number
     /** Claimed by another run first. */
     skipped: number
-    /** Due, but left for the next run: the deadline was near. */
+    /** Due rows observed but left outside the time or batch limit (a lower bound). */
     notReached: number
     bookkeepingErrors: string[]
   }
@@ -90,16 +90,18 @@ export async function retryDue(
 ): Promise<RunReport> {
   const started = now()
   const body: RunReport['body'] = { revoked: 0, deferred: 0, skipped: 0, notReached: 0, bookkeepingErrors: [] }
-  const { data: jobs, error } = await store.due(new Date(started), limit)
+  const { data: jobs, error } = await store.due(new Date(started), limit + 1)
   if (error) {
     body.bookkeepingErrors.push(`could not read due jobs: ${message(error)}`)
     return { status: 500, body }
   }
-  const list = jobs ?? []
+  const due = jobs ?? []
+  const list = due.slice(0, limit)
+  body.notReached = due.length - list.length
   for (let index = 0; index < list.length; index++) {
     const job = list[index]
     if (now() - started > deadlineMs - attemptBudgetMs) {
-      body.notReached = list.length - index
+      body.notReached += list.length - index
       break
     }
     // Claimed before the attempt, so a run killed during it doesn't leave the job due at once.
@@ -113,7 +115,7 @@ export async function retryDue(
       continue
     }
     if (now() - started >= deadlineMs) {
-      body.notReached = list.length - index
+      body.notReached += list.length - index
       break
     }
     let failure: string | undefined
@@ -127,5 +129,6 @@ export async function retryDue(
     else body.deferred++
     if (result.bookkeepingError) body.bookkeepingErrors.push(`job ${job.id}: ${result.bookkeepingError}`)
   }
-  return { status: body.bookkeepingErrors.length > 0 ? 500 : 200, body }
+  if (body.bookkeepingErrors.length > 0) return { status: 500, body }
+  return { status: body.notReached > 0 ? 503 : 200, body }
 }

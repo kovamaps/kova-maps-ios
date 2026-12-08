@@ -161,6 +161,7 @@ Next: more state feeds and live transit feeds for more cities. Android and web a
 - Copy `Secrets.xcconfig.example` to the ignored `Secrets.xcconfig`; use a public `pk.` Mapbox token and a Google key with Places API (New) and Routes API enabled.
 - Optional keys: `SUPABASE_URL` (bare host), `SUPABASE_ANON_KEY` (publishable/anon only), `GOOGLE_IOS_CLIENT_ID`, and `GOOGLE_IOS_URL_SCHEME`. No Google or MTA key: those stay on Kova's server, and `Scripts/check-release-secrets.sh` refuses a build that carries one.
 - For accounts, apply [supabase/schema.sql](supabase/schema.sql) and configure Apple/Google sign-in. WeatherKit needs the capability and paid Apple Developer membership.
+- The standalone schema limits each traffic reporter to 3 inserts per UTC hour during their first 24 hours and 10 per hour afterward. Withdrawing a report keeps the count for that hour. The [SQL test](supabase/tests/traffic_report_limits.sql) exercises the limits on a disposable database.
 - Generate: `xcodegen generate`; then open `Waypoint.xcodeproj`. Existing project and target names still use Waypoint.
 - Build: `xcodebuild build -project Waypoint.xcodeproj -scheme Waypoint -destination 'generic/platform=iOS Simulator'`.
 - Tests: `xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:WaypointTests`.
