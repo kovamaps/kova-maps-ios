@@ -1170,8 +1170,9 @@ actor IndoorMapService {
         for cell in changedCells { misses[cell] = nil; retryAfter[cell] = nil; cdnRetryAfter[cell] = nil; failureCounts[cell] = nil }
         if !changedCells.isEmpty { retry?(changedCells) }
         if let url = Self.manifestFileURL() {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                     attributes: [.protectionKey: FileProtection.level])
+            try? FileProtection.write(data, to: url)
         }
     }
 
@@ -1393,8 +1394,9 @@ actor IndoorMapService {
 
     static func markEmptyCellChecked(_ cell: Cell) {
         guard let url = emptyCellCheckURL(for: cell) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Data().write(to: url, options: .atomic)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtection.level])
+        try? FileProtection.write(Data(), to: url)
     }
 
     static func clearEmptyCellCheck(_ cell: Cell) {
@@ -1533,8 +1535,9 @@ actor IndoorMapService {
                                                                  provisional: provisional, pages: fromPages ? true : nil,
                                                                  fetched: (fetched ?? now()).timeIntervalSince1970))
         else { return false }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard (try? (meta + Data([0x0A]) + data).write(to: url, options: .atomic)) != nil else { return false }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtection.level])
+        guard (try? FileProtection.write(meta + Data([0x0A]) + data, to: url)) != nil else { return false }
         // The snapshot supersedes any file from before snapshots: nothing can read those again.
         for landside in [true, false] {
             if let legacy = cacheURL(for: cell, answersLandside: landside) { try? FileManager.default.removeItem(at: legacy) }

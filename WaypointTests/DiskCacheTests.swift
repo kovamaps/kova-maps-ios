@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import Waypoint
 
@@ -5,6 +6,107 @@ import XCTest
 /// and reads with a separate one — an in-memory-only cache passes a same-instance test and still
 /// re-bills every call on the next launch, which is the bug this replaced.
 final class DiskCacheTests: XCTestCase {
+    /// A cache of what a person looked up empties itself the first time it's touched after an
+    /// account change, before it answers: no window in which the next person is served the
+    /// previous one's entries. Other caches keep theirs.
+    func testAnAccountBoundCacheEmptiesOnAnAccountChange() async {
+        let bound = DiskCache<String>(name: "test-bound-\(UUID().uuidString)", ttl: 3600, accountBound: true)
+        let shared = DiskCache<String>(name: "test-shared-\(UUID().uuidString)", ttl: 3600)
+        await bound.store("A's place", forKey: "k")
+        await shared.store("road data", forKey: "k")
+        let before = AccountSession.generation
+        AccountSession.advance()
+        let read = await bound.value(forKey: "k")
+        XCTAssertNil(read, "the previous account's entry is gone")
+        let kept = await shared.value(forKey: "k")
+        XCTAssertEqual(kept, "road data")
+
+        // A write from a lookup started before the change is dropped; one after it is kept.
+        await bound.store("late", forKey: "late", since: before)
+        let late = await bound.value(forKey: "late")
+        XCTAssertNil(late)
+        await bound.store("B's place", forKey: "k", since: AccountSession.generation)
+        let fresh = await bound.value(forKey: "k")
+        XCTAssertEqual(fresh, "B's place")
+    }
+
+    func testPlaceCacheRejectsLegacyAndPreviousEpochFilesOnReopen() async {
+        let name = "test-scoped-\(UUID().uuidString)"
+        let legacy = DiskCache<String>(name: name, ttl: 3600)
+        await legacy.store("unscoped", forKey: "k")
+        await legacy.flush()
+
+        let firstEpoch = UUID()
+        let first = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { firstEpoch })
+        let legacyHit = await first.value(forKey: "k")
+        XCTAssertNil(legacyHit)
+        await first.store("first account", forKey: "k")
+        await first.flush()
+
+        let reopened = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { firstEpoch })
+        let sameEpochHit = await reopened.value(forKey: "k")
+        XCTAssertEqual(sameEpochHit, "first account")
+        let nextEpoch = UUID()
+        let next = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { nextEpoch })
+        let previousEpochHit = await next.value(forKey: "k")
+        XCTAssertNil(previousEpochHit)
+        _ = await next.removeAll()
+    }
+
+    @MainActor
+    func testPhotoCacheRejectsPreviousEpochAfterReopen() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/\(UUID().uuidString)"))
+        let bitmap = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let data = try XCTUnwrap(bitmap.pngData())
+        let firstEpoch = UUID()
+        let first = PhotoCache(cacheEpoch: { firstEpoch })
+        await first.store(data, image: bitmap, for: url)
+
+        let reopened = PhotoCache(cacheEpoch: { firstEpoch })
+        let sameEpochHit = await reopened.image(for: url)
+        XCTAssertNotNil(sameEpochHit)
+        let nextEpoch = UUID()
+        let next = PhotoCache(cacheEpoch: { nextEpoch })
+        let previousEpochHit = await next.image(for: url)
+        XCTAssertNil(previousEpochHit)
+        _ = await next.removeAll()
+    }
+
+    func testPhotoLoaderDropsCacheHitFromPreviousGeneration() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/photo"))
+        let started = AccountSession.generation
+        let result = await GooglePhotoLoader.cached(url, since: started) { _ in
+            AccountSession.advance()
+            return UIImage()
+        }
+        XCTAssertNil(result)
+    }
+
+    @MainActor
+    func testFailedPurgeRemainsPendingAcrossAccountStoreReopen() async {
+        let backing = MemoryKV()
+        let store = AccountStore(store: backing)
+        await store.purgePlaceCaches { true }
+        XCTAssertFalse(store.purgePending)
+        let guestEpoch = AccountStore.persistedCacheEpoch(in: backing)
+
+        let account = Account(id: UUID().uuidString, provider: .apple)
+        store.signIn(account)
+        let accountEpoch = AccountStore.persistedCacheEpoch(in: backing)
+        XCTAssertNotEqual(guestEpoch, accountEpoch)
+        await store.purgePlaceCaches { false }
+
+        let reopened = AccountStore(store: backing)
+        XCTAssertEqual(reopened.account, account)
+        XCTAssertTrue(reopened.purgePending)
+        await reopened.purgePlaceCaches { true }
+        XCTAssertFalse(AccountStore(store: backing).purgePending)
+        XCTAssertEqual(AccountStore.persistedCacheEpoch(in: backing), accountEpoch)
+    }
+
     func testValueSurvivesANewCacheInstance() async {
         let name = "test-\(UUID().uuidString)"
         let writer = DiskCache<[String]>(name: name, ttl: 3600)

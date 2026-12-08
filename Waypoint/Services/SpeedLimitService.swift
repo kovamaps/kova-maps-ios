@@ -139,7 +139,7 @@ final class SpeedLimitService {
         if let handle = try? FileHandle(forWritingTo: url) {
             handle.seekToEndOfFile(); handle.write(Data(text.utf8)); try? handle.close()
         } else {
-            try? Data(text.utf8).write(to: url)
+            try? FileProtection.write(Data(text.utf8), to: url)
         }
     }
 

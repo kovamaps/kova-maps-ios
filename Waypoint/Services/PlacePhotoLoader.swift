@@ -9,12 +9,13 @@ import UIKit
 /// In order, stopping at the first that answers:
 /// 1. The phone's photo cache (`PhotoCache`), at this width or a larger one, including a copy the
 ///    place card already downloaded straight from Google. Free; never asks the gate.
-/// 2. By default, Google directly, on the day's photo budget.
+/// 2. By default, Google through Kova's proxy (`GoogleProxy`, which holds the key), on the day's
+///    photo budget. The app has no Google key of its own.
 /// 3. Only with Tower's `google.photo_endpoint` on (off by default: not deployed, and Google's
 ///    terms allow no shared photo cache today): the shared endpoint
 ///    `GET <supabase>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>` first
 ///    (contract: kova-web docs/photo-cache.md), each answer counted against the budget, with
-///    Google directly as the fallback when it fails (`photo_direct_fallback`, 60 a day).
+///    the proxy's plain photo route as the fallback when it fails (`photo_direct_fallback`, 60 a day).
 ///
 /// A row Apple answered has no Google id, so one is found first with the free id-only Text
 /// Search and kept for good (`PlaceIDStore`); the place card's own match is reused when the
@@ -25,40 +26,43 @@ import UIKit
 actor PlacePhotoLoader {
     struct Dependencies: Sendable {
         var send: @Sendable (URLRequest) async throws -> (Data, URLResponse)
-        var spend: @Sendable (GoogleCallGate.Kind) throws -> GoogleCallGate.Reservation
+        /// Spends one call of `kind` as `user` (nil signed out).
+        var spend: @Sendable (GoogleCallGate.Kind, String?) throws -> GoogleCallGate.Reservation
         var refund: @Sendable (GoogleCallGate.Reservation) -> Void
-        var reportQuotaExceeded: @Sendable () -> Void
+        /// Maps a refusal from Kova's proxy onto the gate's pauses (`GoogleProxy.check`): throws
+        /// `.disabled` for one that pauses (401, 429, 503), `.requestFailed` for the rest.
+        var check: @Sendable (HTTPURLResponse, GoogleCallGate.Kind, String?, Data) throws -> Void
         var config: @Sendable () -> RemoteConfig.GoogleSpend
-        /// The Supabase project URL and anon key, or nil when the build has none.
-        var endpoint: @Sendable () -> (base: URL, anonKey: String)?
-        var googleKey: @Sendable () -> String
+        /// Kova's Google proxy, or nil when the build has no backend (no Google calls at all then).
+        var proxy: GoogleProxy?
+        /// Who calls go as: the signed-in session's token and account, nil signed out.
+        var caller: @Sendable () async -> GoogleProxy.Caller?
         var cachedImage: @Sendable (URL) async -> UIImage?
         var generation: @Sendable () async -> Int
         /// Stores a fetched photo: bytes, decoded image, cache key, the cache generation when it was
-        /// asked for, and how long the source said it may be kept (nil: the cache's own lifetime).
-        var store: @Sendable (Data, UIImage, URL, Int, TimeInterval?) async -> UIImage
+        /// asked for, how long the source said it may be kept (nil: the cache's own lifetime), and
+        /// the account generation it was asked for under.
+        var store: @Sendable (Data, UIImage, URL, Int, TimeInterval?, Int) async -> UIImage
         var ids: PlaceIDStore
         /// A place the card already matched (id, first photo name), by name and position.
         var cardMatch: @Sendable (String, CLLocationCoordinate2D) async -> (id: String, photoName: String?)?
         var now: @Sendable () -> Date = { Date() }
+        /// The account generation now (`AccountSession.generation`): an answer that comes back
+        /// after a change is neither stored nor shown.
+        var account: @Sendable () -> Int = { AccountSession.generation }
 
         static let live = Dependencies(
-            send: { try await PlacePhotoLoader.session.data(for: $0) },
-            spend: { try GoogleCallGate.spend($0) },
+            // Credentials never follow the proxy's redirect to Google's image host.
+            send: { try await PlacePhotoLoader.session.data(for: $0, delegate: RedirectCredentialStripper.shared) },
+            spend: { try GoogleCallGate.spend($0, user: $1) },
             refund: { GoogleCallGate.refund($0) },
-            reportQuotaExceeded: { GoogleCallGate.reportQuotaExceeded(.places) },
+            check: { try GoogleProxy.check($0, api: .places, kind: $1, user: $2, body: $3) },
             config: { RemoteFlags.config.googleSpendOrDefault },
-            endpoint: {
-                guard let raw = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-                      let key = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-                      !key.isEmpty, key != "YOUR_SUPABASE_ANON_KEY",
-                      let base = SupabaseBackend.projectURL(from: raw) else { return nil }
-                return (base, key)
-            },
-            googleKey: { GoogleAPIRequest.apiKey },
+            proxy: GoogleProxy.shared,
+            caller: { await GoogleProxy.shared?.caller() },
             cachedImage: { await PhotoCache.shared.image(for: $0) },
             generation: { await PhotoCache.shared.generation },
-            store: { await PhotoCache.shared.store($0, image: $1, for: $2, startedAt: $3, maxAge: $4) },
+            store: { await PhotoCache.shared.store($0, image: $1, for: $2, startedAt: $3, maxAge: $4, account: $5) },
             ids: .shared,
             cardMatch: { name, coordinate in
                 guard let place = await GooglePlacesService.cachedCardPlace(name: name, coordinate: coordinate) else { return nil }
@@ -252,7 +256,7 @@ actor PlacePhotoLoader {
             guard config.photoDirectFallback, !endpointIsThrottled() else { return .failed }
             // The fallback cap first, before any lookup it would need: with the cap used up, a
             // nameless row costs nothing at all. Handed back on every exit that buys nothing.
-            guard let slot = try? deps.spend(.photoFallback) else { return .gated }
+            guard let slot = try? deps.spend(.photoFallback, await deps.caller()?.userID) else { return .gated }
             fallback = slot
         }
         let refundFallback = { [deps] in fallback.map(deps.refund) }
@@ -327,29 +331,14 @@ actor PlacePhotoLoader {
         }
     }
 
-    /// Google's free id-only Text Search, restricted to the row's surroundings.
-    /// `.value(nil)`: Google answered with nothing there.
+    /// Google's free id-only Text Search around the row, through the proxy (its contract takes a
+    /// circle bias, the span's radius). `.value(nil)`: Google answered with nothing there.
     private func textSearchID(name: String, latitude: Double, longitude: Double, spanMetres: Int) async -> Answer<String?> {
-        let key = deps.googleKey()
-        guard !key.isEmpty, let url = URL(string: "https://places.googleapis.com/v1/places:searchText") else { return .gated }
-        let latSpan = Double(spanMetres) / 111_000
-        let lngSpan = latSpan / max(cos(latitude * .pi / 180), 0.1)
-        var request = Self.request(url)
-        request.httpMethod = "POST"
-        GoogleAPIRequest.authorize(&request, key: key)
         // `places.id` only: Google's free "IDs Only" Text Search. Any other field is billed.
-        request.setValue("places.id", forHTTPHeaderField: "X-Goog-FieldMask")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "textQuery": name,
-            "pageSize": 1,
-            "locationRestriction": ["rectangle": [
-                "low": ["latitude": latitude - latSpan, "longitude": longitude - lngSpan],
-                "high": ["latitude": latitude + latSpan, "longitude": longitude + lngSpan],
-            ]],
-        ] as [String: Any])
+        let route = GoogleProxy.Route.textSearch(query: name, bias: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+                                                 radius: Double(spanMetres), fieldMask: "places.id")
         let data: Data
-        switch await sendToGoogle(request, kind: .photoLookup) {
+        switch await sendToGoogle(.route(route), kind: .photoLookup) {
         case .data(let answer): data = answer
         case .gated: return .gated
         case .refused, .unanswered: return .failed
@@ -362,13 +351,9 @@ actor PlacePhotoLoader {
     /// The first photo's name from a photos-only Place Details call: Google's free "IDs Only"
     /// Details SKU. `.value(nil)`: the place has no photo.
     private func photoNameViaDetails(placeID: String) async -> Answer<String?> {
-        let key = deps.googleKey()
-        guard !key.isEmpty, let url = URL(string: "https://places.googleapis.com/v1/places/\(placeID)") else { return .gated }
-        var request = Self.request(url)
-        GoogleAPIRequest.authorize(&request, key: key)
-        request.setValue("photos", forHTTPHeaderField: "X-Goog-FieldMask")
+        guard GoogleProxy.isPlaceID(placeID) else { return .failed }
         let data: Data
-        switch await sendToGoogle(request, kind: .photoLookup) {
+        switch await sendToGoogle(.route(.placeDetails(id: placeID, fieldMask: "photos")), kind: .photoLookup) {
         case .data(let answer): data = answer
         case .gated: return .gated
         case .refused, .unanswered: return .failed
@@ -382,40 +367,82 @@ actor PlacePhotoLoader {
     /// concurrent request's answer can't be mistaken for this one's.
     enum GoogleReply: Sendable { case data(Data), gated, refused(status: Int), unanswered }
 
-    /// Spends one `kind` (or uses `prepaid`), sends, and hands the spend back when Google
-    /// refused the request (it doesn't bill a refusal) or it never left the phone. A timeout or
-    /// dropped connection keeps it: it may have been billed. A 429 pauses Places for everyone
-    /// (`GoogleCallGate`), or only the lookups when it was a lookup.
-    private func sendToGoogle(_ request: URLRequest, kind: GoogleCallGate.Kind,
+    /// A request to Kova's proxy: one of its routes, or one of its own photo URLs.
+    enum ProxyCall: Sendable { case route(GoogleProxy.Route), photo(URL) }
+
+    /// Spends one `kind` (or uses `prepaid`), sends through Kova's proxy as the signed-in account
+    /// (signed out when there is none, or once more signed out after a 401 for a lapsed session),
+    /// and hands the spend back when the request was refused (nothing billed) or never left the
+    /// phone. A timeout or dropped connection keeps it: it may have been billed. The proxy's
+    /// refusals pause what its budget covers (`GoogleProxy.check`); a 429 on a lookup also rests
+    /// the lookups here briefly. An answer that arrives after an account change is dropped.
+    private func sendToGoogle(_ call: ProxyCall, kind: GoogleCallGate.Kind,
                               prepaid: GoogleCallGate.Reservation? = nil) async -> GoogleReply {
         if kind == .photoLookup, let until = lookupsPausedUntil, deps.now() < until { return .gated }
+        guard let proxy = deps.proxy else { return .gated }
+        let started = deps.account()
+        let caller = await deps.caller()
+        var user = caller?.userID
+        func build(_ bearer: String?) -> URLRequest? {
+            switch call {
+            case .route(let route):
+                guard var request = try? proxy.request(for: route, bearer: bearer) else { return nil }
+                request.timeoutInterval = Self.requestTimeout
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                request.httpShouldHandleCookies = false
+                return request
+            case .photo(let url):
+                // Credentials go only on the proxy's own photo URLs.
+                guard proxy.owns(url) else { return nil }
+                var request = Self.request(url)
+                proxy.authorize(&request, bearer: bearer)
+                return request
+            }
+        }
+        guard let first = build(caller?.token) else { return .gated }
         let reservation: GoogleCallGate.Reservation
         if let prepaid { reservation = prepaid } else {
-            guard let spent = try? deps.spend(kind) else { return .gated }
+            guard let spent = try? deps.spend(kind, user) else { return .gated }
             reservation = spent
         }
-        let data: Data, response: URLResponse
+        let giveBack = { [deps] in if prepaid == nil { deps.refund(reservation) } }
+        var data: Data, response: URLResponse
         do {
-            (data, response) = try await deps.send(request)
+            (data, response) = try await deps.send(first)
+            if let http = response as? HTTPURLResponse, http.statusCode == 401, user != nil, proxy.isProxyResponse(http) {
+                // The session lapsed: once more signed out, unless that allowance is paused.
+                guard (try? GoogleProxy.mayRetrySignedOut(kind)) != nil, let retry = build(nil) else {
+                    giveBack()
+                    return .gated
+                }
+                (data, response) = try await deps.send(retry)
+                user = nil
+            }
         } catch {
             if Self.neverSent(error) {
-                if prepaid == nil { deps.refund(reservation) }
+                giveBack()
                 return .gated
             }
             return .unanswered
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        // Asked for another account: nothing from it is kept or shown.
+        guard deps.account() == started else { return .gated }
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
         guard (200..<300).contains(status) else {
             // A prepaid spend stands for the endpoint's request, which may have been billed.
-            if prepaid == nil { deps.refund(reservation) }
-            if GoogleCallGate.isQuotaError(status: status) {
-                if kind == .photoLookup {
-                    lookupsPausedUntil = deps.now().addingTimeInterval(Self.lookupPause)
-                } else {
-                    deps.reportQuotaExceeded()
-                }
-                return .gated
+            giveBack()
+            // Google's image host refusing this photo after the proxy's redirect says nothing about
+            // Kova's budgets: this photo fails, nothing is paused.
+            guard let http, proxy.isProxyResponse(http) else { return .refused(status: status) }
+            if status == 429, kind == .photoLookup {
+                lookupsPausedUntil = deps.now().addingTimeInterval(Self.lookupPause)
             }
+            do {
+                try deps.check(http, kind, user, data)
+            } catch GooglePlacesError.disabled {
+                return .gated
+            } catch {}
             return .refused(status: status)
         }
         return .data(data)
@@ -432,26 +459,27 @@ actor PlacePhotoLoader {
     // MARK: - Images
 
     private func cachedImage(placeID: String, photoName: String?, width: Int) async -> UIImage? {
-        for candidate in Self.cacheCandidates(placeID: placeID, photoName: photoName, width: width) {
+        for candidate in Self.cacheCandidates(placeID: placeID, photoName: photoName, width: width, proxy: deps.proxy) {
             if let image = await deps.cachedImage(candidate) { return image }
         }
         return nil
     }
 
     /// Where a copy at least this wide may already be: the place's own entries, then the same
-    /// photo bought straight from Google by the place card (any width at or above).
-    static func cacheCandidates(placeID: String, photoName: String?, width: Int) -> [URL] {
+    /// photo the place card bought through the proxy (any width at or above).
+    static func cacheCandidates(placeID: String, photoName: String?, width: Int, proxy: GoogleProxy?) -> [URL] {
         var urls = PlacePhoto.widths.filter { $0 >= width }.map { PlacePhoto.cacheURL(placeID: placeID, width: $0) }
         if let photoName {
-            urls += GooglePlacesService.photoWidths.filter { $0 >= width }.compactMap { directURL(photoName: photoName, width: $0) }
+            urls += GooglePlacesService.photoWidths.filter { $0 >= width }.compactMap {
+                directURL(photoName: photoName, width: $0, proxy: proxy)
+            }
         }
         return urls
     }
 
-    static func directURL(photoName: String, width: Int) -> URL? {
-        var components = URLComponents(string: "https://places.googleapis.com/v1/\(photoName)/media")
-        components?.queryItems = [URLQueryItem(name: "maxWidthPx", value: String(width))]
-        return components?.url
+    /// The proxy's photo URL: the same address (and cache key) the place card uses.
+    static func directURL(photoName: String, width: Int, proxy: GoogleProxy?) -> URL? {
+        proxy?.photoURL(photoName: photoName, maxWidth: width)
     }
 
     /// `.uncertain`: rest this place a while and buy nothing else for it: the request may have
@@ -485,14 +513,15 @@ actor PlacePhotoLoader {
     }
 
     private func viaEndpoint(placeID: String, width: Int) async -> EndpointResult {
-        guard let (base, anonKey) = deps.endpoint() else { return .failed(nil) }
-        var components = URLComponents(string: Self.endpointPath(base: base))
+        guard let proxy = deps.proxy else { return .failed(nil) }
+        var components = URLComponents(url: Self.endpointURL(proxy: proxy), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "place", value: placeID), URLQueryItem(name: "w", value: String(width))]
         guard let url = components?.url else { return .failed(nil) }
+        let started = deps.account()
+        let caller = await deps.caller()
         var request = Self.request(url)
-        request.setValue(anonKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
-        guard let reservation = try? deps.spend(.photo) else { return .gated }
+        proxy.authorize(&request, bearer: caller?.token)
+        guard let reservation = try? deps.spend(.photo, caller?.userID) else { return .gated }
         let generation = await deps.generation()
         let data: Data, response: URLResponse
         do {
@@ -508,6 +537,8 @@ actor PlacePhotoLoader {
             // A timeout or dropped connection may have bought the photo upstream.
             return .uncertain
         }
+        // Asked for another account: not kept, and nothing else is bought for it.
+        guard deps.account() == started else { return .gated }
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 200
         if status == 429 || status == 503 {
@@ -553,7 +584,7 @@ actor PlacePhotoLoader {
         // The server says how long this copy may be kept (`Cache-Control: max-age`); the phone
         // keeps it no longer than that, nor than its own lifetime.
         let ready = await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation,
-                                     Self.maxAge(http))
+                                     Self.maxAge(http), started)
         return .image(ready)
     }
 
@@ -574,8 +605,8 @@ actor PlacePhotoLoader {
         return nil
     }
 
-    static func endpointPath(base: URL) -> String {
-        base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/functions/v1/google/places/photo-cached"
+    static func endpointURL(proxy: GoogleProxy) -> URL {
+        proxy.baseURL.appending(path: "places/photo-cached")
     }
 
     /// The endpoint's "this place has no photos" (kova-web docs/photo-cache.md): 404, or 204.
@@ -596,22 +627,20 @@ actor PlacePhotoLoader {
 
     enum DirectResult { case bought(UIImage), gated, refused(status: Int), unanswered }
 
-    /// Google directly, on the photo budget (or the endpoint's kept spend, `prepaid`). The caller
-    /// holds the fallback slot.
+    /// The proxy's photo route, on the photo budget (or the endpoint's kept spend, `prepaid`). The
+    /// caller holds the fallback slot.
     private func direct(photoName: String, placeID: String, width: Int,
                         prepaid: GoogleCallGate.Reservation?) async -> DirectResult {
-        let key = deps.googleKey()
-        guard !key.isEmpty, let url = Self.directURL(photoName: photoName, width: width) else { return .gated }
-        var request = Self.request(url)
-        GoogleAPIRequest.authorize(&request, key: key)
+        guard let url = Self.directURL(photoName: photoName, width: width, proxy: deps.proxy) else { return .gated }
+        let started = deps.account()
         let generation = await deps.generation()
-        switch await sendToGoogle(request, kind: .photo, prepaid: prepaid) {
+        switch await sendToGoogle(.photo(url), kind: .photo, prepaid: prepaid) {
         case .gated: return .gated
         case .refused(let status): return .refused(status: status)
         case .unanswered: return .unanswered
         case .data(let data):
             guard let image = UIImage(data: data) else { return .unanswered }
-            return .bought(await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation, nil))
+            return .bought(await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation, nil, started))
         }
     }
 }
@@ -623,7 +652,9 @@ actor PlacePhotoLoader {
 /// wrong guess doesn't stick. "Nothing there" and "no photo" answers last a week.
 ///
 /// Keys are hashed (no names or positions on disk), the file is protected until first unlock,
-/// and writes are batched a couple of seconds apart.
+/// and writes are batched a couple of seconds apart. The rows belong to the account open when
+/// they were found: an account change drops them (`CacheMaintenance.clearPlaceData` deletes the
+/// file), and an answer that arrives after the change is not kept.
 actor PlaceIDStore {
     static let shared = PlaceIDStore(fileName: "waypoint-place-ids.json")
 
@@ -654,6 +685,27 @@ actor PlaceIDStore {
     private let fileURL: URL?
     private var stored: Stored?
     private var writeScheduled = false
+    /// `AccountSession.generation` the rows in memory belong to.
+    private var account = AccountSession.generation
+
+    /// After an account change nothing read for the previous account stays in memory, and the
+    /// file (deleted by the change) is not read back.
+    private func followAccount() {
+        let current = AccountSession.generation
+        guard current != account else { return }
+        account = current
+        stored = Stored()
+        unreadable = false
+    }
+
+    /// Every row and "no photo" answer, in memory and on disk. False if the file stayed.
+    func removeAll() -> Bool {
+        followAccount()
+        stored = Stored()
+        unreadable = false
+        guard let fileURL else { return true }
+        return CacheMaintenance.remove(fileURL)
+    }
 
     /// `fileName` nil keeps it in memory only (tests).
     init(fileName: String?) {
@@ -676,6 +728,7 @@ actor PlaceIDStore {
 
     func lookup(name: String, latitude: Double, longitude: Double,
                 spanMetres: Int = PlacePhoto.defaultMatchSpan, now: Date = Date()) -> Lookup {
+        followAccount()
         let rows = load().rows
         if let checked = rows[Self.key(name: name, latitude: latitude, longitude: longitude)] {
             let age = now.timeIntervalSince(checked.at)
@@ -700,8 +753,12 @@ actor PlaceIDStore {
     /// `photoName`: the place's first photo when known (the place card's match), so the copy the
     /// card bought straight from Google serves the row too. `verified`: the card checked the
     /// match (or, with a nil id, found none); a lookup guess passes false and is scoped to its box.
+    /// `since`: the account generation the answer was found under; dropped once it changed.
     func remember(_ id: String?, photoName: String? = nil, name: String, latitude: Double, longitude: Double,
-                  verified: Bool = true, spanMetres: Int = PlacePhoto.defaultMatchSpan, now: Date = Date()) {
+                  verified: Bool = true, spanMetres: Int = PlacePhoto.defaultMatchSpan, now: Date = Date(),
+                  since generation: Int = AccountSession.generation) {
+        followAccount()
+        guard generation == account else { return }
         _ = load()
         // A checked answer has its own key, so a late guess or miss can never overwrite it.
         let key = verified
@@ -717,12 +774,16 @@ actor PlaceIDStore {
     }
 
     func hasNoPhoto(_ placeID: String, now: Date = Date()) -> Bool {
+        followAccount()
         guard let until = load().noPhoto[placeID] else { return false }
         return now < until
     }
 
     /// `duration`: how long the answer may be kept (the endpoint's `max-age`), a week by default.
-    func markNoPhoto(_ placeID: String, for duration: TimeInterval = negativeLifetime, now: Date = Date()) {
+    func markNoPhoto(_ placeID: String, for duration: TimeInterval = negativeLifetime, now: Date = Date(),
+                     since generation: Int = AccountSession.generation) {
+        followAccount()
+        guard generation == account else { return }
         _ = load()
         stored?.noPhoto[placeID] = now.addingTimeInterval(min(duration, Self.negativeLifetime))
         if let count = stored?.noPhoto.count, count > Self.capacity {

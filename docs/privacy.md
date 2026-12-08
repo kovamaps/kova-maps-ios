@@ -60,12 +60,14 @@ Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](http
 
 - **On your device:** until you delete it, sign out, or delete the app.
 - **Account data on Waypoint's server:** until you delete your account. Deletion is immediate and permanent.
+- **Feedback you send while signed in:** until you delete your account, when it's deleted with it. A screenshot attached to it is removed from storage right after the deletion, or by the next cleanup run if storage can't be reached then. Feedback sent while signed out isn't linked to any account, so it can't be found to delete it this way: email [SUPPORT EMAIL] and describe it.
+- **Sign in with Apple:** when you delete an account that uses Sign in with Apple, the server asks Apple to revoke Kova's access. If Apple can't be reached, it keeps trying for up to 30 days, then deletes the stored Apple token anyway. You can always remove Kova yourself in Settings > [your name] > Sign-In & Security > Sign in with Apple.
 - **Traffic reports:** deleted from the server after about a day, or straight away when you delete your account.
 
 ## 4. Your choices and rights
 
-- **Delete your account:** Profile > Delete Account. This permanently deletes the account, its Favorites and Recents backup, and your traffic reports. Favorites and Recents on your device are kept.
-- **Sign out** at any time. Your on-device data stays.
+- **Delete your account:** Profile > Delete Account. This permanently deletes the account, its Favorites and Recents backup, your traffic reports, and the feedback you sent while signed in (with its screenshots). It also removes the account's Favorites and Recents, and its widget trip, from your device. If Sign in with Apple is linked to the account, Apple asks you to confirm first.
+- **Sign out** at any time. The account's Favorites and Recents leave your device and come back from the server when you sign in again (places that never reached the server are kept on the device for that account, for up to 30 days). Places you saved while signed out stay.
 - **Turn off permissions** (location, microphone, speech recognition) in iOS Settings. The features that need them stop working, and the rest of the app keeps working.
 - **Ask a question or make a request** about your data by emailing [SUPPORT EMAIL]. I'll respond within 30 days.
 

@@ -10,7 +10,7 @@ struct RemoteControlsModifier: ViewModifier {
         content
             .overlay(alignment: .bottom) {
                 if remote.showsUpdateNudge, !remote.isInMaintenance {
-                    UpdateNudge(message: remote.config.latestVersion.message, update: { UIApplication.shared.open(remote.config.storeURL) }, dismiss: { remote.dismissUpdateNudge() })
+                    UpdateNudge(message: remote.config.latestVersion.message, update: { UIApplication.shared.open(RemoteConfig.webURL(remote.config.storeURL.absoluteString) ?? RemoteConfig.defaultStoreURL) }, dismiss: { remote.dismissUpdateNudge() })
                         .padding(.horizontal, 12)
                         .padding(.bottom, 96)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -34,7 +34,7 @@ struct RemoteControlsModifier: ViewModifier {
                             : remote.config.minimumVersion.message,
                         actionTitle: "Open the App Store"
                     ) {
-                        UIApplication.shared.open(remote.config.storeURL)
+                        UIApplication.shared.open(RemoteConfig.webURL(remote.config.storeURL.absoluteString) ?? RemoteConfig.defaultStoreURL)
                     }
                 } else if remote.isInMaintenance {
                     GateView(
@@ -100,7 +100,8 @@ struct AnnouncementBanner: View {
             VStack(alignment: .leading, spacing: 2) {
                 if !announcement.title.isEmpty { Text(announcement.title).font(.subheadline.weight(.semibold)) }
                 if !announcement.body.isEmpty { Text(announcement.body).font(.footnote).foregroundStyle(.secondary) }
-                if let url = announcement.url {
+                // Checked again at the tap, not only when the config was read.
+                if let url = announcement.url.flatMap({ RemoteConfig.webURL($0.absoluteString) }) {
                     Button("Learn more") { openURL(url) }.font(.footnote.weight(.semibold))
                 }
             }
@@ -148,7 +149,7 @@ struct MessageCard: View {
                 .foregroundStyle(message.level.tint, .primary)
             ScrollView { Text(message.body).font(.body).frame(maxWidth: .infinity, alignment: .leading) }
             HStack {
-                if let url = message.url {
+                if let url = message.url.flatMap({ RemoteConfig.webURL($0.absoluteString) }) {
                     Button("Open link") { openURL(url) }.buttonStyle(.bordered)
                 }
                 Spacer()

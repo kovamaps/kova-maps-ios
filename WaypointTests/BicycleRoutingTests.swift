@@ -70,7 +70,7 @@ final class BicycleRoutingTests: XCTestCase {
     }
 
     func testAMissingKeyIsReportedRatherThanSilentlyFallingBack() async {
-        let noKey = GoogleBicycleService(apiKey: "", session: .shared)
+        let noKey = GoogleBicycleService(proxy: nil, session: .shared)
         do {
             _ = try await noKey.routes(from: Self.randomCoordinate(), to: Self.randomCoordinate())
             XCTFail("Expected a missing-key error rather than a route from somewhere else")
@@ -98,7 +98,7 @@ final class BicycleRoutingTests: XCTestCase {
     private func service() -> GoogleBicycleService {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubbedURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
-        return GoogleBicycleService(apiKey: "test-key", session: URLSession(configuration: configuration), gated: false)
+        return GoogleBicycleService(proxy: .test, session: URLSession(configuration: configuration), gated: false)
     }
 
     /// The service caches by rounded coordinate, so every test uses a fresh pair to guarantee it
@@ -155,6 +155,11 @@ final class StubbedURLProtocol: URLProtocol {
             return
         }
         let (status, data) = handler(request)
+        // A negative status: no answer at all (offline).
+        guard status >= 0 else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil
         )!

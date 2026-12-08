@@ -8,9 +8,13 @@ import UIKit
 /// Google returns the profile on *every* sign-in, not just the first, so there's no "tolerate nil
 /// forever" caveat here.
 enum GoogleAccountSignIn {
+    /// Google signs `nonce.hashed` into the ID token; the caller hands `nonce.raw` to Supabase,
+    /// which checks the two match (see `SignInNonce`).
     @MainActor
-    static func signIn(presenting viewController: UIViewController) async throws -> (idToken: String, account: Account) {
-        let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: viewController)
+    static func signIn(presenting viewController: UIViewController, nonce: SignInNonce) async throws -> (idToken: String, accessToken: String, account: Account) {
+        let result = try await GIDSignIn.sharedInstance.signIn(
+            withPresenting: viewController, hint: nil, additionalScopes: nil, nonce: nonce.hashed
+        )
         guard let idToken = result.user.idToken?.tokenString else {
             throw SyncError.noIdentityToken
         }
@@ -20,7 +24,7 @@ enum GoogleAccountSignIn {
             displayName: result.user.profile?.name,
             email: result.user.profile?.email
         )
-        return (idToken, account)
+        return (idToken, result.user.accessToken.tokenString, account)
     }
 
     static func signOut() {

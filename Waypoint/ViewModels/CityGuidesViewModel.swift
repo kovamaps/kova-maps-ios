@@ -113,7 +113,7 @@ final class CityGuidesViewModel {
         cityGuides = nearby.enumerated().compactMap { index, city in
             let ranked = (loaded[index] ?? [])
                 // Google's popularity order, as returned: the shelf call no longer carries
-                // ratings (they are an Enterprise field — see `GooglePlacesService.nearbyFields`).
+                // ratings (they are an Enterprise field — see the proxy's Pro-tier Nearby mask).
                 // A cover card with no photo looks broken, so those still drop out.
                 .filter { $0.photos?.isEmpty == false }
             guard ranked.count >= 3 else { return nil }

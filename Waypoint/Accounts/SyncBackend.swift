@@ -11,10 +11,48 @@ import Foundation
 /// default and it fails loudly instead of pretending to sync, so no screen can ever show a
 /// "Synced" state that didn't happen.
 protocol SyncBackend: Sendable {
-    /// Whatever the server currently holds for this account.
+    /// Whatever the server currently holds for this account, with its revision (`updated_at` and `version`).
     func pull(for account: Account) async throws -> SyncSnapshot
-    /// Replaces the server's copy with this one.
+    /// Replaces the server's copy with this one, but only if the server still holds
+    /// `snapshot.revision` (nil: no copy at all). Otherwise throws `SyncError.conflict`: another
+    /// device wrote in between, and its write must be merged rather than overwritten.
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws
+}
+
+/// What `SyncCoordinator` needs of the account server: sync plus the sign-in, sign-out and
+/// deletion calls (`SupabaseBackend`; a stub in tests).
+protocol AccountBackend: SyncBackend {
+    var isConfigured: Bool { get }
+    func signInWithApple(idToken: String, nonce: String) async throws -> Account
+    func signInWithGoogle(idToken: String, accessToken: String, nonce: String) async throws -> Account
+    /// Ends the session, on this device first (before any network call), then on the server.
+    func signOut() async throws
+    /// Deletes the account `userID`, and only that one: refused (`SyncError.accountChanged`)
+    /// when the session the backend holds belongs to anyone else. `appleAuthorizationCode`, a
+    /// fresh one for Sign in with Apple accounts, lets the server revoke Kova's Apple tokens.
+    func deleteAccount(userID: String, appleAuthorizationCode: String?) async throws
+    /// Whether Sign in with Apple is linked to `userID`, whichever way it signed in on this
+    /// device: the server's `delete-account` asks for an Apple confirmation whenever it is.
+    /// Throws when that couldn't be read (offline, or the session isn't `userID`'s).
+    func hasLinkedAppleIdentity(userID: String) async throws -> Bool
+    /// Whether `account` still has a session (see `AccountSessionState`).
+    func sessionState(for account: Account) async -> AccountSessionState
+    /// Drops, on this device only, a stored session that isn't `accountID`'s (nil: any). False
+    /// when that couldn't be settled (the keychain couldn't be read, or a session changed while
+    /// it was being checked): try again later, never read it as "no session".
+    @discardableResult
+    func endSessionNotOwned(by accountID: String?) async -> Bool
+}
+
+/// What the backend knows of an account's session.
+enum AccountSessionState: Equatable, Sendable {
+    /// The account's own session is there (refreshed if it had to be).
+    case current
+    /// Gone: revoked, the account deleted elsewhere, a refresh refused, or replaced by another
+    /// account's. Signing in again is the only way back.
+    case ended
+    /// Couldn't tell (offline while refreshing): try again later.
+    case unknown
 }
 
 /// The user data worth carrying between devices. Deliberately just the two local stores — nothing
@@ -25,6 +63,15 @@ struct SyncSnapshot: Codable, Equatable {
     /// When this snapshot was produced. Informational only — conflicts are resolved by
     /// `merged(local:remote:base:)`, not by comparing timestamps.
     var updatedAt: Date
+    /// The server's version of the row this came from (pulled), or that a push expects to
+    /// replace. Not stored in the merge base, and not part of equality.
+    var revision: String? = nil
+
+    enum CodingKeys: String, CodingKey { case favorites, recents, updatedAt }
+
+    static func == (a: SyncSnapshot, b: SyncSnapshot) -> Bool {
+        a.favorites == b.favorites && a.recents == b.recents && a.updatedAt == b.updatedAt
+    }
 
     static let empty = SyncSnapshot(favorites: [], recents: [], updatedAt: .distantPast)
 
@@ -120,6 +167,24 @@ private extension Sequence {
 enum SyncError: LocalizedError {
     case notConfigured
     case noIdentityToken
+    /// The server's copy changed since it was pulled (another device pushed): pull again.
+    case conflict
+    /// Nobody is signed in, for a request only the signed-in account may make.
+    case notSignedIn
+    /// The session isn't the account the request was made for (signed out, or into another
+    /// account, while it was waiting).
+    case accountChanged
+    /// Another sign-in, sign-out or deletion is still finishing.
+    case busy
+    /// The server refused the write's time as too far ahead of its own clock (23514 from the
+    /// `sync_snapshots_newest_wins` trigger) even after one retry at the database's own time.
+    case clockAhead
+    /// The server's `sync_snapshots` has no `version` column yet (supabase/schema.sql), so a
+    /// write couldn't be guaranteed to replace only the version it merged with.
+    case serverOutdated
+    /// `delete-account` refused: Sign in with Apple is linked to the account and no Apple
+    /// confirmation came with the request.
+    case appleConfirmationNeeded
 
     var errorDescription: String? {
         switch self {
@@ -127,6 +192,20 @@ enum SyncError: LocalizedError {
             "Kova Maps has no server yet, so there's nothing to sync with."
         case .noIdentityToken:
             "Sign-in didn't return a usable identity token."
+        case .conflict:
+            "Your places changed on another device at the same time. Try again."
+        case .notSignedIn:
+            "Sign in to do that."
+        case .accountChanged:
+            "The account changed while this was in progress. Nothing was done."
+        case .busy:
+            "Kova Maps is still finishing the last sign-in or sign-out. Try again in a moment."
+        case .serverOutdated:
+            "Sync is waiting for a Kova server update. Your places are safe on this iPhone."
+        case .appleConfirmationNeeded:
+            "Sign in with Apple is linked to this account, so Apple has to confirm the deletion. Tap Delete Account again and choose Continue when Apple asks. If Apple doesn't ask, sign out, sign in with Apple, then delete the account."
+        case .clockAhead:
+            "Your places couldn't sync because this iPhone's clock is ahead. Turn on Set Automatically in Settings → General → Date & Time."
         }
     }
 }

@@ -160,8 +160,12 @@ Next: more state feeds and live transit feeds for more cities. Android and web a
 
 - Requirements: Xcode 27, an iOS 26+ simulator or device, and XcodeGen (`brew install xcodegen`).
 - Copy `Secrets.xcconfig.example` to the ignored `Secrets.xcconfig`; use a public `pk.` Mapbox token and a Google key with Places API (New) and Routes API enabled.
-- Optional keys: `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL` (bare host), `SUPABASE_ANON_KEY`, `GOOGLE_IOS_CLIENT_ID`, and `GOOGLE_IOS_URL_SCHEME`.
+- Optional keys: `SUPABASE_URL` (bare host), `SUPABASE_ANON_KEY` (publishable/anon only), `GOOGLE_IOS_CLIENT_ID`, and `GOOGLE_IOS_URL_SCHEME`. No Google or MTA key: those stay on Kova's server, and `Scripts/check-release-secrets.sh` refuses a build that carries one.
 - For accounts, apply [supabase/schema.sql](supabase/schema.sql) and configure Apple/Google sign-in. WeatherKit needs the capability and paid Apple Developer membership.
+- The standalone schema limits each traffic reporter to 3 inserts per UTC hour during their first 24 hours and 10 per hour afterward. Withdrawing a report keeps the count for that hour. The [SQL test](supabase/tests/traffic_report_limits.sql) exercises the limits on a disposable database.
+- On a Tower-managed database, apply the iOS schema after Tower migration 0027. Keep `supabase/admin.sql` for standalone installs. The iOS schema preserves Tower's screenshot upload gate, report policies, speed-limit filters and snapshot size cap. Its venue and incident-feed rows are seeds only: re-applying it never changes a row that already exists, so an edit made in Tower (a feed turned off, a venue's radius) stays.
+- The newest-wins trigger replaces Tower's snapshot timestamp clamp and the web's earlier version-only trigger. It commits the validated timestamp and rejects writes more than five minutes ahead. The web's after-mobile migration (`supabase/after-mobile/20261205150000_sync_snapshots_newest_wins.sql` in kova-web) uses the same acceptance rules and also drops Tower's `sync_snapshots_touch` clamp. Coordinate the trigger rollout before enabling newest-wins on a shared project.
+- Run `supabase/tests/schema_compatibility.sh /path/to/kova-admin /path/to/kova-web` on local PostgreSQL to check the standalone schema and the Tower overlay. The web checkout is optional.
 - Generate: `xcodegen generate`; then open `Waypoint.xcodeproj`. Existing project and target names still use Waypoint.
 - Build: `xcodebuild build -project Waypoint.xcodeproj -scheme Waypoint -destination 'generic/platform=iOS Simulator'`.
 - Tests: `xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:WaypointTests`.

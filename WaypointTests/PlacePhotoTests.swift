@@ -106,24 +106,34 @@ final class PlacePhotoTests: XCTestCase {
         let network = network, cache = cache
         return PlacePhotoLoader(.init(
             send: { try network.send($0) },
-            spend: { try gate.spend($0) },
+            spend: { kind, _ in try gate.spend(kind) },
             refund: { gate.refund($0) },
-            reportQuotaExceeded: {},
+            check: Self.check,
             config: { config },
-            endpoint: { (URL(string: "https://proj.supabase.co")!, "anon-key") },
-            googleKey: { "google-key" },
+            proxy: Self.proxy,
+            caller: { nil },
             cachedImage: { cache.get($0) },
             generation: { 0 },
-            store: { _, image, url, _, maxAge in cache.store(image, url, maxAge: maxAge) },
+            store: { _, image, url, _, maxAge, _ in cache.store(image, url, maxAge: maxAge) },
             ids: ids,
             cardMatch: cardMatch ?? { _, _ in nil },
             now: now))
     }
 
+    /// Kova's proxy on a stub project; every Google request goes to it.
+    static let proxy = GoogleProxy(baseURL: URL(string: "https://proj.supabase.co/functions/v1/google")!, anonKey: "anon-key",
+                                   accessToken: { nil }, installID: { "install" })
+
+    /// `GoogleProxy.check`'s mapping without its pauses (shared state other tests read).
+    static let check: @Sendable (HTTPURLResponse, GoogleCallGate.Kind, String?, Data) throws -> Void = { http, _, _, _ in
+        if [401, 429, 503].contains(http.statusCode) { throw GooglePlacesError.disabled }
+        throw GooglePlacesError.requestFailed(http.statusCode)
+    }
+
     let placeID = "ChIJN1t_tDeuEmsRUsoyG83frY4"
     var placeURL: URL { PlacePhoto.url(placeID: placeID, photoName: "places/\(placeID)/photos/p1", maxWidthPx: 200)! }
     let endpoint = "/functions/v1/google/places/photo-cached"
-    let googleMedia = "places.googleapis.com/v1/places/"
+    let googleMedia = "/places/photo?"
 
     // MARK: - URLs
 
@@ -174,7 +184,7 @@ final class PlacePhotoTests: XCTestCase {
     }
 
     func testThePlaceCardsDirectCopyIsReused() async throws {
-        cache.put(try XCTUnwrap(PlacePhotoLoader.directURL(photoName: "places/\(placeID)/photos/p1", width: 1600)))
+        cache.put(try XCTUnwrap(PlacePhotoLoader.directURL(photoName: "places/\(placeID)/photos/p1", width: 1600, proxy: Self.proxy)))
         let image = await makeLoader().load(placeURL)
         XCTAssertNotNil(image)
         XCTAssertTrue(network.requests.isEmpty)
@@ -220,13 +230,16 @@ final class PlacePhotoTests: XCTestCase {
     func testEndpointFailureFallsBackToGoogleWhenAllowed() async throws {
         let gate = Gate()
         network.reply(endpoint, .init(status: 502, body: Data()))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let image = await makeLoader(gate: gate).load(placeURL)
         XCTAssertNotNil(image)
         XCTAssertEqual(network.count(endpoint), 1)
         let direct = try XCTUnwrap(network.requests.last)
-        XCTAssertEqual(direct.url?.absoluteString, "https://places.googleapis.com/v1/places/\(placeID)/photos/p1/media?maxWidthPx=400")
-        XCTAssertEqual(direct.value(forHTTPHeaderField: "X-Goog-Api-Key"), "google-key")
+        XCTAssertEqual(direct.url?.absoluteString,
+                       "https://proj.supabase.co/functions/v1/google/places/photo?name=places/\(placeID)/photos/p1&maxWidth=400")
+        XCTAssertNil(direct.value(forHTTPHeaderField: "X-Goog-Api-Key"), "the app holds no Google key")
+        XCTAssertEqual(direct.value(forHTTPHeaderField: "apikey"), "anon-key", "the proxy's own headers")
+        XCTAssertEqual(direct.value(forHTTPHeaderField: "x-kova-platform"), "ios")
         XCTAssertEqual(gate.used(.photo), 1, "the 5xx's kept spend pays for the fallback: one photo, counted once")
         XCTAssertEqual(gate.used(.photoFallback), 1, "and the fallback draws on its small cap")
     }
@@ -240,30 +253,30 @@ final class PlacePhotoTests: XCTestCase {
 
     func testEndpointOffGoesStraightToGoogle() async {
         let gate = Gate(fallbackBudget: 0)
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let image = await makeLoader(gate: gate, config: .init(photoEndpoint: false)).load(placeURL)
         XCTAssertNotNil(image)
         XCTAssertEqual(network.count(endpoint), 0)
-        XCTAssertEqual(network.count("/media"), 1)
+        XCTAssertEqual(network.count("/places/photo?"), 1)
         XCTAssertEqual(gate.used(.photo), 1)
         XCTAssertEqual(gate.used(.photoFallback), 0, "the fallback cap only limits fallback after an endpoint failure")
     }
 
     func testPrefetchOnlyWarmsTheFreeLookup() async throws {
-        network.reply("places:searchText", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
+        network.reply("/places/textsearch", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
         network.reply(endpoint, .init(status: 200, body: Self.png))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader()
         await loader.warm(try XCTUnwrap(PlacePhoto.url(matching: "Joe's", at: .init(latitude: 40.7, longitude: -74), maxWidthPx: 200)))
         await loader.warm(placeURL)
-        XCTAssertEqual(network.count("places:searchText"), 1)
-        XCTAssertEqual(network.count(endpoint) + network.count("/media"), 0, "no photo is bought for a row not yet seen")
+        XCTAssertEqual(network.count("/places/textsearch"), 1)
+        XCTAssertEqual(network.count(endpoint) + network.count("/places/photo?"), 0, "no photo is bought for a row not yet seen")
     }
 
     func testAGoogleRefusalHandsTheFallbackSlotBack() async {
         let gate = Gate()
         network.reply(endpoint, .init(status: 502, body: Data()))
-        network.reply("/media", .init(status: 403, body: Data()))
+        network.reply("/places/photo?", .init(status: 403, body: Data()))
         _ = await makeLoader(gate: gate).load(placeURL)
         XCTAssertEqual(gate.used(.photoFallback), 0, "a misconfigured key can't use up the fallback cap")
     }
@@ -323,7 +336,7 @@ final class PlacePhotoTests: XCTestCase {
 
     func testContract404MeansNoPhotos() async {
         network.reply(endpoint, .init(status: 404, body: Data()))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader()
         _ = await loader.load(placeURL)
         _ = await loader.load(placeURL)
@@ -333,12 +346,12 @@ final class PlacePhotoTests: XCTestCase {
     func testContract503RestsForItsRetryAfter() async {
         let clock = Mutex(Date())
         network.reply(endpoint, .init(status: 503, body: Data(), headers: ["Retry-After": "120"]))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader(now: { clock.withLock { $0 } })
         _ = await loader.load(PlacePhoto.url(placeID: "ChIJplaceAxxxxxxxxxxxxxx", photoName: "places/a/photos/a", maxWidthPx: 400)!)
         _ = await loader.load(PlacePhoto.url(placeID: "ChIJplaceBxxxxxxxxxxxxxx", photoName: "places/b/photos/b", maxWidthPx: 400)!)
         XCTAssertEqual(network.count(endpoint), 1)
-        XCTAssertEqual(network.count("/media"), 0, "the kill switch or cap holds")
+        XCTAssertEqual(network.count("/places/photo?"), 0, "the kill switch or cap holds")
         clock.withLock { $0 = $0.addingTimeInterval(121) }
         _ = await loader.load(PlacePhoto.url(placeID: "ChIJplaceCxxxxxxxxxxxxxx", photoName: "places/c/photos/c", maxWidthPx: 400)!)
         XCTAssertEqual(network.count(endpoint), 2)
@@ -363,17 +376,17 @@ final class PlacePhotoTests: XCTestCase {
 
     func testFallbackWithoutAPhotoNameUsesTheFreePhotosOnlyDetails() async throws {
         network.reply(endpoint, .init(status: 500, body: Data()))
-        network.reply("/v1/places/\(placeID)", .init(status: 200, body: Data(#"{"photos":[{"name":"places/\#(placeID)/photos/q9"}]}"#.utf8)))
-        // Longest matching key wins: the media URL also contains the details path.
-        network.reply("/v1/places/\(placeID)/photos/q9/media", .init(status: 200, body: Self.png))
+        network.reply("/places/details", .init(status: 200, body: Data(#"{"photos":[{"name":"places/\#(placeID)/photos/q9"}]}"#.utf8)))
+        network.reply("photos/q9&", .init(status: 200, body: Self.png))
         let gate = Gate()
         let url = PlacePhoto.url(placeID: placeID, photoName: nil, maxWidthPx: 400)!
         let image = await makeLoader(gate: gate).load(url)
         XCTAssertNotNil(image)
-        let details = try XCTUnwrap(network.requests.first { $0.value(forHTTPHeaderField: "X-Goog-FieldMask") != nil })
-        XCTAssertEqual(details.value(forHTTPHeaderField: "X-Goog-FieldMask"), "photos", "photos only: the free IDs Only Details SKU")
+        let details = try XCTUnwrap(network.requests.first { $0.url!.path.hasSuffix("/places/details") })
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: details.httpBody ?? Data()) as? [String: Any])
+        XCTAssertEqual(body["fieldMask"] as? String, "photos", "photos only: the free IDs Only Details SKU")
         XCTAssertEqual(gate.spent(.photoLookup), 1)
-        XCTAssertTrue(network.requests.last!.url!.absoluteString.contains("photos/q9/media"))
+        XCTAssertTrue(network.requests.last!.url!.absoluteString.contains("photos/q9&"))
     }
 
     func testNoPhotoAnswerIsRememberedAndNotRetriedElsewhere() async {
@@ -387,25 +400,25 @@ final class PlacePhotoTests: XCTestCase {
 
     func testEndpointRestsAfterRepeatedFailures() async {
         network.reply(endpoint, .init(status: 502, body: Data()))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader()
         for i in 0..<5 {
             let url = PlacePhoto.url(placeID: "ChIJplace\(i)xxxxxxxxxxxxxx", photoName: "places/p\(i)/photos/a", maxWidthPx: 400)!
             _ = await loader.load(url)
         }
         XCTAssertEqual(network.count(endpoint), PlacePhotoLoader.endpointFailureLimit, "then it is left alone")
-        XCTAssertEqual(network.count("/media"), 5)
+        XCTAssertEqual(network.count("/places/photo?"), 5)
     }
 
     func testEndpoint429RestsAtOnceAndIsNotRoutedAround() async {
         network.reply(endpoint, .init(status: 429, body: Data()))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader()
         for i in 0..<3 {
             _ = await loader.load(PlacePhoto.url(placeID: "ChIJplace\(i)xxxxxxxxxxxxxx", photoName: "places/p\(i)/photos/a", maxWidthPx: 400)!)
         }
         XCTAssertEqual(network.count(endpoint), 1)
-        XCTAssertEqual(network.count("/media"), 0, "the server's cap holds: phones don't buy from Google instead")
+        XCTAssertEqual(network.count("/places/photo?"), 0, "the server's cap holds: phones don't buy from Google instead")
     }
 
     func testFailedRowRestsInsteadOfRetryingOnEveryAppearance() async {
@@ -421,12 +434,12 @@ final class PlacePhotoTests: XCTestCase {
 
     func testFailedLookupIsHandedBackAndRests() async throws {
         let gate = Gate()
-        network.reply("places:searchText", .init(status: 500, body: Data()))
+        network.reply("/places/textsearch", .init(status: 500, body: Data()))
         let loader = makeLoader(gate: gate)
         let url = try XCTUnwrap(PlacePhoto.url(matching: "Joe's", at: .init(latitude: 40.7, longitude: -74), maxWidthPx: 200))
         _ = await loader.load(url)
         _ = await loader.load(url)
-        XCTAssertEqual(network.count("places:searchText"), 1)
+        XCTAssertEqual(network.count("/places/textsearch"), 1)
         XCTAssertEqual(gate.used(.photoLookup), 0, "a refused lookup isn't counted")
     }
 
@@ -456,9 +469,9 @@ final class PlacePhotoTests: XCTestCase {
     }
 
     func testDirectKeyMatchesWhatThePlaceCardStores() throws {
-        let card = try XCTUnwrap(GooglePlacesService(apiKey: "k").photoURL(photoName: "places/a/photos/b", maxWidthPx: 1600))
-        XCTAssertEqual(PlacePhotoLoader.directURL(photoName: "places/a/photos/b", width: 1600), card)
-        XCTAssertFalse(card.absoluteString.contains("k"), "no key in the cache key")
+        let card = try XCTUnwrap(GooglePlacesService(proxy: Self.proxy).photoURL(photoName: "places/a/photos/b", maxWidthPx: 1600))
+        XCTAssertEqual(PlacePhotoLoader.directURL(photoName: "places/a/photos/b", width: 1600, proxy: Self.proxy), card)
+        XCTAssertFalse(card.absoluteString.contains("anon-key"), "no credential in the cache key")
     }
 
     func testConcurrentRowsShareOneRequest() async {
@@ -474,12 +487,12 @@ final class PlacePhotoTests: XCTestCase {
     func testFallbackHasItsOwnSmallCap() async {
         let gate = Gate(fallbackBudget: 1)
         network.reply(endpoint, .init(status: 502, body: Data()))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader(gate: gate)
         for i in 0..<3 {
             _ = await loader.load(PlacePhoto.url(placeID: "ChIJplace\(i)xxxxxxxxxxxxxx", photoName: "places/p\(i)/photos/a", maxWidthPx: 400)!)
         }
-        XCTAssertEqual(network.count("/media"), 1, "an endpoint outage can't turn the phone into a full-price buyer")
+        XCTAssertEqual(network.count("/places/photo?"), 1, "an endpoint outage can't turn the phone into a full-price buyer")
     }
 
     func testDirectFailureIsHandedBack() async {
@@ -494,40 +507,40 @@ final class PlacePhotoTests: XCTestCase {
     func testEndpointTimeoutKeepsTheSpendAndBuysNothingElse() async {
         let gate = Gate()
         network.fail(endpoint, .timedOut)
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let image = await makeLoader(gate: gate).load(placeURL)
         XCTAssertNil(image)
         XCTAssertEqual(gate.used(.photo), 1, "it may have been bought upstream")
-        XCTAssertEqual(network.count("/media"), 0, "so it isn't bought again from Google")
+        XCTAssertEqual(network.count("/places/photo?"), 0, "so it isn't bought again from Google")
     }
 
     func testOfflineIsNotAnOutage() async {
         let gate = Gate()
         network.fail(endpoint, .notConnectedToInternet)
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader(gate: gate)
         for _ in 0..<4 { _ = await loader.load(placeURL) }
-        XCTAssertEqual(network.count("/media"), 0, "no fallback: Google is just as unreachable")
+        XCTAssertEqual(network.count("/places/photo?"), 0, "no fallback: Google is just as unreachable")
         XCTAssertEqual(gate.used(.photo), 0, "nothing left the phone")
         XCTAssertEqual(network.count(endpoint), 4, "no rest either: it tries again as soon as it's back")
     }
 
     func testAStalePhotoNameIsRefreshedOnceThroughTheFreeDetails() async throws {
         network.reply(endpoint, .init(status: 502, body: Data()))
-        network.reply("/v1/places/\(placeID)/photos/old/media", .init(status: 400, body: Data()))
-        network.reply("/v1/places/\(placeID)", .init(status: 200, body: Data(#"{"photos":[{"name":"places/\#(placeID)/photos/new"}]}"#.utf8)))
-        network.reply("/v1/places/\(placeID)/photos/new/media", .init(status: 200, body: Self.png))
+        network.reply("photos/old&", .init(status: 400, body: Data()))
+        network.reply("/places/details", .init(status: 200, body: Data(#"{"photos":[{"name":"places/\#(placeID)/photos/new"}]}"#.utf8)))
+        network.reply("photos/new&", .init(status: 200, body: Self.png))
         let url = PlacePhoto.url(placeID: placeID, photoName: "places/\(placeID)/photos/old", maxWidthPx: 400)!
         let image = await makeLoader().load(url)
         XCTAssertNotNil(image)
-        XCTAssertEqual(network.count("photos/old/media"), 1)
-        XCTAssertEqual(network.count("photos/new/media"), 1)
+        XCTAssertEqual(network.count("photos/old&"), 1)
+        XCTAssertEqual(network.count("photos/new&"), 1)
     }
 
     func testTheCardsNoMatchStopsTheRowGuessing() async throws {
         let ids = PlaceIDStore(fileName: nil)
         await ids.remember(nil, name: "Nowhere", latitude: 40.7, longitude: -74.0)
-        network.reply("places:searchText", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
+        network.reply("/places/textsearch", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
         let url = try XCTUnwrap(PlacePhoto.url(matching: "Nowhere", at: .init(latitude: 40.7, longitude: -74.0), maxWidthPx: 200))
         let image = await makeLoader(ids: ids).load(url)
         XCTAssertNil(image)
@@ -536,20 +549,23 @@ final class PlacePhotoTests: XCTestCase {
 
     func testALookup429RestsOnlyTheLookups() async throws {
         let quota = Mutex(0)
-        network.reply("places:searchText", .init(status: 429, body: Data()))
+        network.reply("/places/textsearch", .init(status: 429, body: Data(#"{"limit":"anonx"}"#.utf8)))
         let network = network, cache = cache, gate = Gate()
         let loader = PlacePhotoLoader(.init(
-            send: { try network.send($0) }, spend: { try gate.spend($0) }, refund: { gate.refund($0) },
-            reportQuotaExceeded: { quota.withLock { $0 += 1 } },
-            config: { .init() }, endpoint: { (URL(string: "https://proj.supabase.co")!, "anon-key") },
-            googleKey: { "google-key" }, cachedImage: { cache.get($0) }, generation: { 0 },
-            store: { _, image, url, _, _ in cache.store(image, url) }, ids: PlaceIDStore(fileName: nil),
+            send: { try network.send($0) }, spend: { kind, _ in try gate.spend(kind) }, refund: { gate.refund($0) },
+            check: { http, kind, _, _ in
+                // The proxy's anonx limit covers this kind only: nothing that pauses place cards.
+                if http.statusCode == 429, kind != .photoLookup { quota.withLock { $0 += 1 } }
+                throw GooglePlacesError.disabled
+            },
+            config: { .init() }, proxy: Self.proxy, caller: { nil }, cachedImage: { cache.get($0) }, generation: { 0 },
+            store: { _, image, url, _, _, _ in cache.store(image, url) }, ids: PlaceIDStore(fileName: nil),
             cardMatch: { _, _ in nil }))
         for i in 0..<3 {
             _ = await loader.load(try XCTUnwrap(PlacePhoto.url(matching: "Row \(i)", at: .init(latitude: 40.7, longitude: -74.0), maxWidthPx: 200)))
         }
         XCTAssertEqual(quota.withLock { $0 }, 0, "place cards keep working")
-        XCTAssertEqual(network.count("places:searchText"), 1, "lookups pause for a few minutes")
+        XCTAssertEqual(network.count("/places/textsearch"), 1, "lookups pause for a few minutes")
     }
 
     func testARefusedIDIsNotRememberedForAWeek() async {
@@ -578,9 +594,9 @@ final class PlacePhotoTests: XCTestCase {
 
     func testAnAnswerThatIsntAPhotoIsNotRoutedAround() async {
         network.reply(endpoint, .init(status: 200, body: Data("<html>".utf8)))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         _ = await makeLoader().load(placeURL)
-        XCTAssertEqual(network.count("/media"), 0)
+        XCTAssertEqual(network.count("/places/photo?"), 0)
     }
 
     func testACDNHitIsNotTakenForTheEndpointsOwn() async {
@@ -592,14 +608,14 @@ final class PlacePhotoTests: XCTestCase {
 
     func testBadPlaceIDIsNotAnOutage() async {
         network.reply(endpoint, .init(status: 400, body: Data()))
-        network.reply("/media", .init(status: 200, body: Self.png))
+        network.reply("/places/photo?", .init(status: 200, body: Self.png))
         let loader = makeLoader()
         for i in 0..<5 {
             let image = await loader.load(PlacePhoto.url(placeID: "ChIJplace\(i)xxxxxxxxxxxxxx", photoName: "places/p\(i)/photos/a", maxWidthPx: 400)!)
             XCTAssertNil(image)
         }
         XCTAssertEqual(network.count(endpoint), 5, "the endpoint never rests over bad ids")
-        XCTAssertEqual(network.count("/media"), 0, "and Google isn't asked for them")
+        XCTAssertEqual(network.count("/places/photo?"), 0, "and Google isn't asked for them")
     }
 
     func testMatchedRowAndShelfCardForTheSamePlaceShareOnePurchase() async throws {
@@ -618,7 +634,7 @@ final class PlacePhotoTests: XCTestCase {
     func testCardsMatchKeepsItsPhotoSoTheCardsCopyServesTheRow() async throws {
         let ids = PlaceIDStore(fileName: nil)
         await ids.remember(placeID, photoName: "places/\(placeID)/photos/p1", name: "Joe's Pizza", latitude: 40.7306, longitude: -73.9894)
-        cache.put(try XCTUnwrap(PlacePhotoLoader.directURL(photoName: "places/\(placeID)/photos/p1", width: 800)))
+        cache.put(try XCTUnwrap(PlacePhotoLoader.directURL(photoName: "places/\(placeID)/photos/p1", width: 800, proxy: Self.proxy)))
         let row = try XCTUnwrap(PlacePhoto.url(matching: "Joe's Pizza", at: .init(latitude: 40.7306, longitude: -73.9894), maxWidthPx: 200))
         let image = await makeLoader(ids: ids).load(row)
         XCTAssertNotNil(image)
@@ -626,7 +642,7 @@ final class PlacePhotoTests: XCTestCase {
     }
 
     func testVenueRowsMatchInATighterBox() async throws {
-        network.reply("places:searchText", .init(status: 200, body: Data("{}".utf8)))
+        network.reply("/places/textsearch", .init(status: 200, body: Data("{}".utf8)))
         let url = try XCTUnwrap(PlacePhoto.url(matching: "Starbucks", at: .init(latitude: 40.0, longitude: -75.0),
                                               maxWidthPx: 200, spanMetres: PlacePhoto.venueMatchSpan))
         _ = await makeLoader().load(url)
@@ -640,7 +656,7 @@ final class PlacePhotoTests: XCTestCase {
 
     func testAppleRowIsMatchedWithTheFreeIDOnlySearchThenKept() async throws {
         let ids = PlaceIDStore(fileName: nil)
-        network.reply("places:searchText", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
+        network.reply("/places/textsearch", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
         network.reply(endpoint, .init(status: 200, body: Self.png))
         let gate = Gate()
         let loader = makeLoader(gate: gate, ids: ids)
@@ -648,9 +664,9 @@ final class PlacePhotoTests: XCTestCase {
         let image = await loader.load(small)
         XCTAssertNotNil(image)
         let search = try XCTUnwrap(network.requests.first)
-        XCTAssertEqual(search.value(forHTTPHeaderField: "X-Goog-FieldMask"), "places.id")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: search.httpBody ?? Data()) as? [String: Any])
-        XCTAssertNotNil(body["locationRestriction"], "restricted to the row's surroundings, not just biased")
+        XCTAssertEqual(body["fieldMask"] as? String, "places.id")
+        XCTAssertNotNil(body["locationBias"], "around the row's surroundings (the proxy's contract takes a circle)")
         XCTAssertEqual(gate.spent(.photoLookup), 1)
         XCTAssertEqual(gate.spent(.textSearch), 0, "the lookup doesn't touch the card's data budget")
         let lookup = await ids.lookup(name: "Joe's Pizza", latitude: 40.7306, longitude: -73.9894)
@@ -658,13 +674,13 @@ final class PlacePhotoTests: XCTestCase {
         // A bigger copy for the same row: no new lookup.
         let large = try XCTUnwrap(PlacePhoto.url(matching: "Joe's Pizza", at: .init(latitude: 40.7306, longitude: -73.9894), maxWidthPx: 800))
         _ = await loader.load(large)
-        XCTAssertEqual(network.count("places:searchText"), 1)
+        XCTAssertEqual(network.count("/places/textsearch"), 1)
         XCTAssertEqual(network.count(endpoint), 2)
     }
 
     func testAppleRowWithNoGooglePlaceIsRememberedForAWeek() async throws {
         let ids = PlaceIDStore(fileName: nil)
-        network.reply("places:searchText", .init(status: 200, body: Data("{}".utf8)))
+        network.reply("/places/textsearch", .init(status: 200, body: Data("{}".utf8)))
         let start = Date()
         let clock = Mutex(start)
         let loader = makeLoader(ids: ids, now: { clock.withLock { $0 } })
@@ -683,7 +699,7 @@ final class PlacePhotoTests: XCTestCase {
         let loader = makeLoader(cardMatch: { _, _ in (id, "places/\(id)/photos/p1") })
         let url = try XCTUnwrap(PlacePhoto.url(matching: "Joe's Pizza", at: .init(latitude: 40.7306, longitude: -73.9894), maxWidthPx: 200))
         _ = await loader.load(url)
-        XCTAssertEqual(network.count("places:searchText"), 0)
+        XCTAssertEqual(network.count("/places/textsearch"), 0)
         XCTAssertEqual(network.count(endpoint), 1)
     }
 

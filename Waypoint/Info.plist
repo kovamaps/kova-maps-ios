@@ -24,8 +24,6 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>GOOGLE_PLACES_API_KEY</key>
-	<string>$(GOOGLE_PLACES_API_KEY)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>LSApplicationQueriesSchemes</key>
@@ -33,8 +31,6 @@
 		<string>uber</string>
 		<string>lyft</string>
 	</array>
-	<key>MTA_BUS_TIME_API_KEY</key>
-	<string>$(MTA_BUS_TIME_API_KEY)</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Kova Maps uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

@@ -489,6 +489,12 @@ struct MapScreen: View {
             }
         }
         #endif
+        // Signing out (or into another account) ends the trip in progress: its destination is
+        // the outgoing account's, and the next location update would otherwise put it back in
+        // the widget the sign-out just cleared.
+        .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+            if navigationViewModel.isActive { endRoute() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             // Profile → Map Light writes the same key the map-modes card does; follow it without
             // a relaunch. Only assigned when it differs so the style isn't reloaded on every save.
@@ -680,7 +686,7 @@ struct MapScreen: View {
                             arrivalDate: arrival
                         )
                         NavigationWidgetDataStore.publish(
-                            .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
+                            .init(arrivalDate: arrival, remainingMinutes: minutes)
                         )
                     }
                     followTrip(location)
@@ -2422,7 +2428,7 @@ struct MapScreen: View {
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
                         arrivalDate: arrival
                     )
-                    NavigationWidgetDataStore.publish(.init(destinationName: name, arrivalDate: arrival, remainingMinutes: minutes))
+                    NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
                     lastLiveActivityUpdate = Date()
                     directionsViewModel.stop()
                     // Contextual, not upfront: this is the moment background tracking actually
@@ -2662,7 +2668,7 @@ struct MapScreen: View {
             arrivalDate: arrival
         )
         NavigationWidgetDataStore.publish(
-            .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
+            .init(arrivalDate: arrival, remainingMinutes: minutes)
         )
         lastLiveActivityUpdate = Date()
     }

@@ -155,7 +155,7 @@ final class CrashReportingService {
 
     private func persist() {
         guard let data = try? JSONEncoder().encode(reports) else { return }
-        try? data.write(to: reportsFileURL, options: .atomic)
+        try? FileProtection.write(data, to: reportsFileURL)
     }
 
     private func store(_ report: Report) {

@@ -16,11 +16,16 @@ struct ProfileSheet: View {
     @State private var isConfirmingDelete = false
     @State private var isDeletingAccount = false
     @State private var deleteError: String?
+    @State private var isConfirmingSignOut = false
+    @State private var isConfirmingDiscard = false
+    @State private var isConfirmingLegacyImport = false
+    @State private var isConfirmingLegacyDiscard = false
 
     var body: some View {
         NavigationStack {
             List {
                 accountSection
+                legacySection
                 SettingsSection(favorites: favorites, recents: recents)
                 helpSection
                 Section {
@@ -45,6 +50,22 @@ struct ProfileSheet: View {
         // Settings and every page pushed from it keep a readable column on a wide window.
         .readableListWidth()
         .presentationDetents([.medium, .large])
+        .alert("Add this phone's places to your account?",
+               isPresented: Binding(get: { coordinator.pendingGuestImport != nil },
+                                    set: { if !$0 && coordinator.pendingGuestImport != nil { coordinator.declineGuestImport() } })) {
+            Button("Add to Account") { coordinator.importGuestData() }
+            Button("Not Now", role: .cancel) { coordinator.declineGuestImport() }
+        } message: {
+            Text(Self.guestImportMessage(coordinator.pendingGuestImport))
+        }
+    }
+
+    static func guestImportMessage(_ offer: SyncCoordinator.GuestImport?) -> String {
+        guard let offer else { return "" }
+        var parts: [String] = []
+        if offer.favorites > 0 { parts.append(offer.favorites == 1 ? "1 favorite" : "\(offer.favorites) favorites") }
+        if offer.recents > 0 { parts.append(offer.recents == 1 ? "1 recent search" : "\(offer.recents) recent searches") }
+        return "\(parts.joined(separator: " and ")) saved while signed out. Not now keeps them on this phone for when you're signed out."
     }
 
     static let privacyPolicyURL = URL(string: "https://kovamaps.com/privacy")!
@@ -71,24 +92,53 @@ struct ProfileSheet: View {
 
                 syncStatusRow
 
-                Button("Sign Out", role: .destructive) { coordinator.signOut() }
+                Button("Sign Out", role: .destructive) { isConfirmingSignOut = true }
+                .disabled(coordinator.isChangingAccount)
+                .confirmationDialog("Sign out?", isPresented: $isConfirmingSignOut, titleVisibility: .visible) {
+                    Button("Sign Out", role: .destructive) {
+                        Task {
+                            switch await coordinator.signOut() {
+                            case .wouldDiscardUnsynced: isConfirmingDiscard = true
+                            case .busy, .signedOut: break
+                            }
+                        }
+                    }
+                } message: {
+                    Text(coordinator.isBackendConfigured
+                         ? "This account's Favorites and Recents are removed from this phone. They stay in your account and come back when you sign in again."
+                         : "This account's Favorites and Recents are removed from this phone, and this build has no server to keep a copy.")
+                }
+                .confirmationDialog("Places not saved to your account", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
+                    Button("Sign Out and Remove Them", role: .destructive) {
+                        Task { _ = await coordinator.signOut(discardingUnsynced: true) }
+                    }
+                    Button("Stay Signed In", role: .cancel) {}
+                } message: {
+                    Text("Some Favorites or Recents on this phone haven't reached your account yet, so signing out now removes them. Stay signed in and try again when you're online to keep them.")
+                }
                 Button(role: .destructive) { isConfirmingDelete = true } label: {
                     HStack {
                         Text("Delete Account")
                         if isDeletingAccount { Spacer(); ProgressView() }
                     }
                 }
-                .disabled(isDeletingAccount)
+                .disabled(isDeletingAccount || coordinator.isChangingAccount)
                 .confirmationDialog("Delete your account?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
                     Button("Delete Account", role: .destructive) {
                         isDeletingAccount = true
                         Task {
-                            do { try await coordinator.deleteAccount() } catch { deleteError = error.localizedDescription }
+                            do {
+                                try await coordinator.deleteAccount()
+                            } catch ASAuthorizationError.canceled {
+                                // Backed out at Apple's confirmation: nothing was deleted.
+                            } catch {
+                                deleteError = error.localizedDescription
+                            }
                             isDeletingAccount = false
                         }
                     }
                 } message: {
-                    Text("This removes your account and the Favorites and Recents backed up to it. Saved places stay on this phone and in your iCloud.")
+                    Text("This removes your account and the Favorites and Recents saved to it, on the server and on this phone.")
                 }
                 .alert("Couldn't delete account", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
                     Button("OK", role: .cancel) {}
@@ -97,7 +147,7 @@ struct ProfileSheet: View {
                 }
             } footer: {
                 if !coordinator.isBackendConfigured {
-                    Text("Signed in on this device only — Kova Maps has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")
+                    Text("Signed in on this device only — Kova Maps has no server configured yet, so this account's Favorites and Recents stay on this phone.")
                 }
             }
         } else {
@@ -108,13 +158,13 @@ struct ProfileSheet: View {
                         .foregroundStyle(.secondary)
                     Text("Sign in to sync")
                         .font(.headline)
-                    Text("Favorites and Recents already sync across your own Apple devices via iCloud. Signing in additionally backs them up to your account.")
+                    Text("Signed out, Favorites and Recents sync across your own Apple devices via iCloud. Signed in, your account keeps its own and syncs them to every device you sign in on.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
 
                     SignInWithAppleButton(.signIn) { request in
-                        request.requestedScopes = [.fullName, .email]
+                        coordinator.prepare(request)
                     } onCompletion: { result in
                         switch result {
                         case .success(let authorization):
@@ -140,6 +190,42 @@ struct ProfileSheet: View {
                 .listRowSeparator(.hidden)
             }
         }
+    }
+
+    /// The list older builds kept for whoever used this phone, quarantined at the upgrade: whose
+    /// it is isn't known, so it's in nobody's places until someone says it's theirs.
+    @ViewBuilder
+    private var legacySection: some View {
+        if let legacy = coordinator.legacyPlaces {
+            Section {
+                Button("Add to My Places") { isConfirmingLegacyImport = true }
+                    .disabled(coordinator.isChangingAccount)
+                    .confirmationDialog("Are these your places?", isPresented: $isConfirmingLegacyImport, titleVisibility: .visible) {
+                        Button(coordinator.account == nil ? "Add to This Phone's Places" : "Add to My Account") {
+                            coordinator.importLegacyPlaces()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("They were saved on this phone by an earlier version of Kova Maps, which kept one list for whoever used the app. Add them only if they're yours.")
+                    }
+                Button("Delete from This Phone", role: .destructive) { isConfirmingLegacyDiscard = true }
+                    .confirmationDialog("Delete these places?", isPresented: $isConfirmingLegacyDiscard, titleVisibility: .visible) {
+                        Button("Delete", role: .destructive) { coordinator.discardLegacyPlaces() }
+                        Button("Cancel", role: .cancel) {}
+                    }
+            } header: {
+                Text("From an Earlier Version")
+            } footer: {
+                Text("\(Self.placesSummary(legacy)) from before Kova Maps kept places per account. They aren't shown anywhere until you add them.")
+            }
+        }
+    }
+
+    static func placesSummary(_ offer: SyncCoordinator.GuestImport) -> String {
+        var parts: [String] = []
+        if offer.favorites > 0 { parts.append(offer.favorites == 1 ? "1 favorite" : "\(offer.favorites) favorites") }
+        if offer.recents > 0 { parts.append(offer.recents == 1 ? "1 recent search" : "\(offer.recents) recent searches") }
+        return parts.joined(separator: " and ").capitalizedFirst
     }
 
     /// `GIDSignIn` needs a `UIViewController` to present its sheet from — SwiftUI has no direct
@@ -266,4 +352,8 @@ struct ProfileSheet: View {
         case nil: "Not enough history yet"
         }
     }
+}
+
+private extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

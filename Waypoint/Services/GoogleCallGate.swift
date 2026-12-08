@@ -15,8 +15,9 @@ import Synchronization
 ///   for data calls, `google.daily_photo_budget` for photos, `google.daily_lookup_budget` for the
 ///   free id-only lookups that find a list row's photo — separate, so a day of browsing photos
 ///   can't take place cards or transit away);
-/// - that API (Places or Routes) answered 429 (a Cloud Console quota) within the last hour, or
-///   refused the key (401/403) twice within five minutes (`keyStrikes`), for 15 minutes.
+/// - Kova's proxy refused that API (429 for one of its budgets, 401, 503): paused for the
+///   server's `Retry-After`, for everyone or only for the caller the refused budget covers
+///   (`PauseScope`). The app holds no Google key, so there is no key refusal to track.
 ///
 /// A "no" throws `GooglePlacesError.disabled`, which every caller already treats like Google
 /// being unreachable: the shelves, search-along-route and place cards fall back to MapKit, and
@@ -132,9 +133,11 @@ enum GoogleCallGate {
         let day: String
     }
 
+    /// `user`: the account the call goes as (nil signed out); pauses for the proxy's anonymous
+    /// budgets don't apply to a signed-in call, nor one account's pause to another.
     @discardableResult
-    static func spend(_ kind: Kind) throws -> Reservation {
-        if isPaused(kind.api) { throw GooglePlacesError.disabled }
+    static func spend(_ kind: Kind, user: String? = nil) throws -> Reservation {
+        if isPaused(kind, user: user) { throw GooglePlacesError.disabled }
         let config = RemoteFlags.config.googleSpendOrDefault
         let env = environment
         let bucket = kind.bucket
@@ -175,65 +178,104 @@ enum GoogleCallGate {
     /// Pacific; an hour keeps a quota-capped day from turning into a retry storm while still
     /// picking back up the same day if the cap was per-minute.
     static let quotaBackoff: TimeInterval = 3600
-    private static func pauseKey(_ api: API) -> String { "googleCallGate.pausedUntil.\(api.rawValue)" }
-    private static let pausedUntil = Mutex<[API: Double]>([
-        .places: UserDefaults.standard.double(forKey: pauseKey(.places)),
-        .routes: UserDefaults.standard.double(forKey: pauseKey(.routes)),
-    ])
-
-    /// Pauses only the API that ran out: a Routes quota leaves place cards alone, and vice versa.
-    static func reportQuotaExceeded(_ api: API, now: Date = Date()) {
-        let until = now.addingTimeInterval(quotaBackoff).timeIntervalSince1970
-        pausedUntil.withLock { $0[api] = until }
-        UserDefaults.standard.set(until, forKey: pauseKey(api))
-        Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) quota exhausted (429); pausing for an hour")
+    /// Who a pause holds back. The proxy's daily budgets differ by caller: its anonymous share
+    /// (`limit: anon`) and anonymous allowance of expensive calls (`anonx`) say nothing about a
+    /// signed-in caller, and one account's own budget (`user`) nothing about anyone else.
+    enum PauseScope: Hashable, Sendable {
+        case everyone
+        case signedOut
+        /// `anonx`: only this kind of call, signed out. A place card's details run out while the
+        /// cheaper calls (shelves, photos, the id lookup) carry on.
+        case signedOutKind(Kind)
+        /// One account (the `sub` of its token): another account on this phone isn't held back.
+        case user(String)
     }
 
-    /// Google's answer when the key itself is refused (401, 403): bad, restricted to another
-    /// bundle, or its API switched off. About every request on that API, not the one that got it.
-    static func isKeyError(status: Int) -> Bool { status == 401 || status == 403 }
+    static let pauseKeyPrefix = "googleCallGate.pausedUntil."
 
-    /// How long to stay off an API after the key was refused. Shorter than a quota pause: a key
-    /// is fixed in the Cloud Console without the app knowing, so it should pick up soon after.
-    static let keyBackoff: TimeInterval = 900
-
-    /// Key refusals that pause the API, within `keyStrikeWindow`: one 401/403 alone may be a
-    /// single request's (a stale photo name, a header lost in a hand-over), not the key's.
-    static let keyStrikes = 2
-    static let keyStrikeWindow: TimeInterval = 300
-    private static let strikes = Mutex<[API: [Date]]>([:])
-
-    /// One pause for the whole API when the key is refused (`keyStrikes` times): every photo and
-    /// card on screen would otherwise each buy the same refusal.
-    static func reportKeyRejected(_ api: API, now: Date = Date()) {
-        let enough = strikes.withLock { strikes -> Bool in
-            let recent = (strikes[api] ?? []).filter { now.timeIntervalSince($0) < keyStrikeWindow } + [now]
-            strikes[api] = recent.count >= keyStrikes ? [] : recent
-            return recent.count >= keyStrikes
+    private static func pauseKey(_ api: API, _ scope: PauseScope) -> String {
+        let base = pauseKeyPrefix + api.rawValue
+        switch scope {
+        case .everyone: return base
+        case .signedOut: return base + ".signedOut"
+        case .signedOutKind(let kind): return base + ".signedOut.\(kind.rawValue)"
+        case .user(let id): return base + ".user.\(UserDataScope.keyComponent(id))"
         }
-        guard enough else { return }
-        let until = now.addingTimeInterval(keyBackoff).timeIntervalSince1970
-        let longer = pausedUntil.withLock { paused -> Bool in
-            // Never shortens a quota pause already running.
-            guard until > (paused[api] ?? 0) else { return false }
-            paused[api] = until
-            return true
-        }
-        guard longer else { return }
-        UserDefaults.standard.set(until, forKey: pauseKey(api))
-        Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) key refused (401/403); pausing for 15 minutes")
     }
 
-    /// Whether that API is paused (a quota or a refused key). Costs nothing.
+    /// Pause deadlines by key, read through from `UserDefaults` so a pause outlives a relaunch.
+    private static let pausedUntil = Mutex<[String: Double]>([:])
+
+    private static func deadline(_ key: String) -> Double {
+        pausedUntil.withLock { cache in
+            if let known = cache[key] { return known }
+            let stored = UserDefaults.standard.double(forKey: key)
+            cache[key] = stored
+            return stored
+        }
+    }
+
+    /// Pauses for the budget the proxy named. `user`: the account the refused call went as
+    /// (nil signed out). `retryAfter` is the server's `Retry-After` (Kova's proxy sends the
+    /// seconds until its budget resets); without one, an hour. `global`, `ip`, `install` and a
+    /// per-minute cap (no `limit`) hold back every call to that API.
+    static func reportQuotaExceeded(_ api: API, kind: Kind? = nil, limit: String? = nil, user: String? = nil,
+                                    retryAfter: TimeInterval? = nil, now: Date = Date()) {
+        let scope: PauseScope = switch limit {
+        case "anon": .signedOut
+        case "anonx": kind.map { .signedOutKind($0) } ?? .signedOut
+        case "user": user.map { .user($0) } ?? .signedOut
+        default: .everyone
+        }
+        pause(api, scope: scope, for: retryAfter ?? quotaBackoff, reason: "429 \(limit ?? "rate")", now: now)
+    }
+
+    /// Stays off one API for a while (clamped to a minute … a day), after the proxy refused it.
+    static func pause(_ api: API, scope: PauseScope = .everyone, for seconds: TimeInterval, reason: String, now: Date = Date()) {
+        let clamped = pauseDuration(seconds)
+        let until = now.addingTimeInterval(clamped).timeIntervalSince1970
+        let key = pauseKey(api, scope)
+        let kept = max(deadline(key), until)
+        pausedUntil.withLock { $0[key] = kept }
+        UserDefaults.standard.set(kept, forKey: key)
+        Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) refused (\(reason, privacy: .public)); pausing for \(Int(clamped), privacy: .public) s")
+    }
+
+    /// `Retry-After` within a minute and a day: never a hammering retry, never a week off.
+    static func pauseDuration(_ seconds: TimeInterval) -> TimeInterval {
+        guard seconds.isFinite else { return quotaBackoff }
+        return min(24 * 3600, max(60, seconds))
+    }
+
+    private static func isActive(_ api: API, _ scope: PauseScope, now: Date) -> Bool {
+        now.timeIntervalSince1970 < deadline(pauseKey(api, scope))
+    }
+
+    /// Whether every call to an API is paused right now (for tests and diagnostics).
     static func isPaused(_ api: API, now: Date = Date()) -> Bool {
-        now.timeIntervalSince1970 < pausedUntil.withLock { $0[api] ?? 0 }
+        isActive(api, .everyone, now: now)
     }
 
-    /// Lifts a pause (tests, and nothing else: a pause ends on its own).
-    static func clearPause(_ api: API) {
-        strikes.withLock { $0[api] = nil }
-        pausedUntil.withLock { $0[api] = 0 }
-        UserDefaults.standard.removeObject(forKey: pauseKey(api))
+    /// Whether this kind of call, made as `user` (nil: signed out), is held back right now.
+    static func isPaused(_ kind: Kind, user: String?, now: Date = Date()) -> Bool {
+        let api = kind.api
+        if isActive(api, .everyone, now: now) { return true }
+        if let user { return isActive(api, .user(user), now: now) }
+        return isActive(api, .signedOut, now: now) || isActive(api, .signedOutKind(kind), now: now)
+    }
+
+    /// Held back only because the caller is signed out: signing in would bring it back, which is
+    /// what the place card's "sign in for more" hint says.
+    static func signingInWouldLift(_ kind: Kind, now: Date = Date()) -> Bool {
+        isPaused(kind, user: nil, now: now) && !isActive(kind.api, .everyone, now: now)
+    }
+
+    /// Lifts every pause (tests).
+    static func resetPauses() {
+        pausedUntil.withLock { $0 = [:] }
+        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(pauseKeyPrefix) {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     // MARK: - Per-device daily counters

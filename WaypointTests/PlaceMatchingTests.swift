@@ -167,12 +167,25 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertFalse(GooglePlacesService.shortNameLeads("TD", "Chase Bank"))
     }
 
-    /// Details asks in the phone's language, so Google's name is in the map's language.
-    func testDetailsAsksInThePhonesLanguage() {
-        let url = GooglePlacesService.detailsURL(placeID: "abc", language: "es-MX")
-        XCTAssertEqual(url?.absoluteString, "https://places.googleapis.com/v1/places/abc?languageCode=es-MX")
-        XCTAssertEqual(GooglePlacesService.detailsURL(placeID: "abc", language: nil)?.absoluteString,
-                       "https://places.googleapis.com/v1/places/abc")
+    /// Details asks in the phone's language, so Google's name is in the map's language. Through
+    /// the proxy, as the body's `languageCode` (on its Details allowlist).
+    func testDetailsAsksInThePhonesLanguage() throws {
+        XCTAssertEqual(GooglePlacesService.detailsLanguage("es-MX"), "es-MX")
+        XCTAssertNil(GooglePlacesService.detailsLanguage(nil))
+        XCTAssertNil(GooglePlacesService.detailsLanguage(""))
+        let proxy = GoogleProxy(baseURL: URL(string: "https://proj.supabase.co/functions/v1/google")!, anonKey: "anon",
+                                accessToken: { nil }, installID: { "install" })
+        let request = try proxy.request(for: .placeDetails(id: "ChIJabcdefghij", fieldMask: "id", languageCode: "es-MX"), bearer: nil)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        XCTAssertEqual(body["languageCode"] as? String, "es-MX")
+        let plain = try proxy.request(for: .placeDetails(id: "ChIJabcdefghij", fieldMask: "id"), bearer: nil)
+        let plainBody = try XCTUnwrap(JSONSerialization.jsonObject(with: plain.httpBody ?? Data()) as? [String: Any])
+        XCTAssertNil(plainBody["languageCode"])
+        // Extensions dropped as the server does; anything else isn't sent.
+        XCTAssertEqual(GoogleProxy.languageTag("en-US-u-mu-celsius"), "en-US")
+        XCTAssertEqual(GoogleProxy.languageTag("zh-Hans-CN"), "zh-Hans-CN")
+        XCTAssertNil(GoogleProxy.languageTag("e"))
+        XCTAssertNil(GoogleProxy.languageTag("en US"))
     }
 
     /// A caller that stops waiting no longer counts, so the lookup can skip its paid Details call.

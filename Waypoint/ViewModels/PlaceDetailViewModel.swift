@@ -8,6 +8,9 @@ final class PlaceDetailViewModel {
     private(set) var place: DetailedPlace?
     private(set) var isLoading = false
     private(set) var errorMessage: String?
+    /// The card fell back to MapKit because the proxy's signed-out allowance ran out; signing
+    /// in would bring photos, ratings and hours back.
+    private(set) var signInForMore = false
 
     private let googleService = GooglePlacesService()
     private let appleService = ApplePlacesService()
@@ -26,7 +29,7 @@ final class PlaceDetailViewModel {
         isLoading = false
         place = known
         // A shelf or along-route result comes off the Pro-tier Nearby Search, which carries no
-        // rating, hours, phone or Maps link (`GooglePlacesService.nearbyFields`). Show it at
+        // rating, hours, phone or Maps link (the proxy's Pro-tier Nearby mask). Show it at
         // once, then fill those in with the same single Details call a searched card makes.
         guard known.isFromGoogle, known.googleMapsUri == nil else { return }
         detailsTask?.cancel()
@@ -49,6 +52,7 @@ final class PlaceDetailViewModel {
         let generation = loadGeneration
         isLoading = true
         errorMessage = nil
+        signInForMore = false
         place = nil
         detailsTask?.cancel()
         detailsTask = nil
@@ -84,6 +88,7 @@ final class PlaceDetailViewModel {
             } catch {
                 // Moved on: no fallback lookup for a card nobody is looking at.
                 if Task.isCancelled || generation != loadGeneration { return }
+                signInForMore = GoogleCallGate.signingInWouldLift(.details) || GoogleCallGate.signingInWouldLift(.textSearch)
                 Logger.places.error("Google Places details failed, falling back to MapKit: \(String(describing: error), privacy: .public)")
                 // Fall through to MapKit rather than leaving the card empty.
             }
@@ -124,9 +129,6 @@ final class PlaceDetailViewModel {
         } catch GooglePlacesError.disabled {
             // The spend gate said no; asking again 600ms later would only delay the fallback.
             throw GooglePlacesError.disabled
-        } catch GooglePlacesError.requestFailed(let status) where GoogleCallGate.isKeyError(status: status) {
-            // A key refusal asked again is a second strike from one card (`GoogleCallGate.keyStrikes`).
-            throw GooglePlacesError.requestFailed(status)
         } catch {
             // The card moved on: asking again would buy another Text Search for nobody.
             // (A shared lookup every other card left can end in CancellationError for this

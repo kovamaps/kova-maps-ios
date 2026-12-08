@@ -108,17 +108,21 @@ final class FeedbackService {
     private let sender: any FeedbackSending
     private let queue: FeedbackQueue
     private let now: () -> Date
+    /// The account open now (stamped on each report as its writer).
+    private let currentAccountID: () -> String?
     private(set) var lastSend: Date?
     private var flushing = false
 
     init(
         sender: any FeedbackSending = SupabaseBackend.shared,
         queue: FeedbackQueue = FeedbackQueue(),
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        currentAccountID: @escaping () -> String? = { AccountStore.persistedAccount(in: UserDefaults.standard)?.id }
     ) {
         self.sender = sender
         self.queue = queue
         self.now = now
+        self.currentAccountID = currentAccountID
     }
 
     /// Seconds until another send is allowed, or 0.
@@ -129,6 +133,8 @@ final class FeedbackService {
     }
 
     func submit(_ report: FeedbackReport) async -> Outcome {
+        var report = report
+        report.accountID = currentAccountID()
         guard RemoteFlags.allows(.feedback) else {
             return .failed("Feedback is paused right now. Please try again later.")
         }

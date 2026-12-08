@@ -1,0 +1,141 @@
+#!/bin/sh
+# Refuses a build that would put a secret in the app. Everything compiled into an iOS app can be
+# read out of the .ipa, so only public values may go in: the Supabase publishable key (or the
+# legacy `anon` JWT), a Mapbox `pk.` token, the Google Sign-In client id. Google Maps Platform
+# and MTA Bus Time keys live on Kova's server (the `google` edge function), never here.
+#
+#   Scripts/check-release-secrets.sh --config Secrets.xcconfig   before building (archive.sh, Xcode Cloud post-clone)
+#   Scripts/check-release-secrets.sh --app path/to/Waypoint.app  after archiving (archive.sh, Xcode Cloud post-xcodebuild)
+#
+# Exits non-zero, naming what it found (never printing the value), when:
+#   - a setting named like a server key (*_API_KEY, *SECRET*, *SERVICE_ROLE*) has a value;
+#   - SUPABASE_ANON_KEY is a `sb_secret_` key, a JWT whose role isn't `anon`, or anything else
+#     that isn't a publishable key;
+#   - the app holds a Google API key (AIza…), a Supabase secret key, a Mapbox secret token (sk.…),
+#     a JWT whose role isn't `anon`, or a private key (a PEM `BEGIN … PRIVATE KEY` block, such as
+#     a Sign in with Apple `.p8`, or any `.p8`/`.pem`/`.key` file), anywhere in the bundle.
+set -eu
+
+if [ $# -ne 2 ] || { [ "$1" != "--config" ] && [ "$1" != "--app" ]; }; then
+    echo "usage: $0 --config Secrets.xcconfig | --app Waypoint.app" >&2
+    exit 2
+fi
+[ -e "$2" ] || { echo "error: $2 not found" >&2; exit 2; }
+
+exec /usr/bin/env python3 -I - "$1" "$2" <<'PY'
+import base64, json, os, plistlib, re, sys
+
+mode, target = sys.argv[1], sys.argv[2]
+problems = []
+
+SERVER_KEY_NAME = re.compile(r'(_API_KEY$|SECRET|SERVICE_ROLE)', re.I)
+GOOGLE_KEY = re.compile(rb'AIza[0-9A-Za-z_\-]{35}')
+SUPABASE_SECRET = re.compile(rb'sb_secret_[0-9A-Za-z_\-]{8,}')
+MAPBOX_SECRET = re.compile(rb'\bsk\.eyJ[0-9A-Za-z_\-]{10,}')
+JWT = re.compile(rb'eyJ[0-9A-Za-z_\-]{8,}\.eyJ[0-9A-Za-z_\-]{8,}\.[0-9A-Za-z_\-]{8,}')
+PRIVATE_KEY = re.compile(rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----')
+# A PKCS#8 EC key's DER as base64 (what a .p8 holds between its PEM lines), in case the lines
+# were stripped: the ASN.1 header of a P-256 private key.
+P8_BODY = re.compile(rb'MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg')
+PRIVATE_KEY_FILE = re.compile(r'\.(p8|pem|key|p12)$', re.I)
+
+def jwt_role(token):
+    try:
+        payload = token.split('.')[1]
+        payload += '=' * (-len(payload) % 4)
+        return json.loads(base64.urlsafe_b64decode(payload)).get('role')
+    except Exception:
+        return None
+
+def unescape(value):
+    # ci_post_clone.sh (and the README's instructions) break `//` with an empty expansion,
+    # `/$()/`, so xcconfig doesn't read the rest as a comment. Xcode expands `$()` to nothing, so
+    # the value checked is the one the app gets. A real reference (`$(OTHER)`) is left in, and
+    # then counts as a value: it can't be shown to be public.
+    return value.replace('$()', '').strip()
+
+def check_anon_key(value, where):
+    value = unescape(value)
+    if not value or value.startswith('YOUR_'):
+        return
+    if value.startswith('sb_publishable_'):
+        return
+    if value.startswith('sb_secret_'):
+        problems.append(f'{where}: SUPABASE_ANON_KEY is a Supabase secret key')
+    elif value.count('.') == 2 and value.startswith('eyJ'):
+        role = jwt_role(value)
+        if role != 'anon':
+            problems.append(f'{where}: SUPABASE_ANON_KEY is a JWT with role {role!r}, not anon')
+    else:
+        problems.append(f'{where}: SUPABASE_ANON_KEY is not a publishable key or anon JWT')
+
+def check_settings(settings, where):
+    for name, value in settings.items():
+        if not isinstance(value, str):
+            continue
+        value = unescape(value)
+        if name == 'SUPABASE_ANON_KEY':
+            check_anon_key(value, where)
+        elif SERVER_KEY_NAME.search(name) and value and not value.startswith('YOUR_'):
+            problems.append(f'{where}: {name} has a value; server keys belong on the server')
+        elif name == 'MAPBOX_ACCESS_TOKEN' and value.startswith('sk.'):
+            problems.append(f'{where}: MAPBOX_ACCESS_TOKEN is a secret sk. token')
+
+def scan_bytes(data, where):
+    if GOOGLE_KEY.search(data):
+        problems.append(f'{where}: contains a Google API key (AIza…)')
+    if SUPABASE_SECRET.search(data):
+        problems.append(f'{where}: contains a Supabase secret key (sb_secret_…)')
+    if MAPBOX_SECRET.search(data):
+        problems.append(f'{where}: contains a Mapbox secret token (sk.…)')
+    if PRIVATE_KEY.search(data) or P8_BODY.search(data):
+        problems.append(f'{where}: contains a private key (PEM / .p8)')
+    for match in set(JWT.findall(data)):
+        role = jwt_role(match.decode('ascii', 'ignore'))
+        if role != 'anon':
+            problems.append(f'{where}: contains a JWT with role {role!r}')
+
+if mode == '--config':
+    settings = {}
+    with open(target, encoding='utf-8') as f:
+        for line in f:
+            line = line.split('//', 1)[0] if not re.match(r'^\s*\w+\s*=\s*https?:', line) else line
+            m = re.match(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$', line)
+            if m:
+                settings[m.group(1)] = m.group(2)
+    check_settings(settings, os.path.basename(target))
+    raw = open(target, 'rb').read()
+    scan_bytes(raw, os.path.basename(target))
+    # A key split by an empty expansion (`AIza$()…`) is whole again once Xcode expands it.
+    scan_bytes(raw.replace(b'$()', b''), os.path.basename(target))
+else:
+    files = 0
+    for root, dirs, names in os.walk(target):
+        for name in names:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                continue
+            rel = os.path.relpath(path, target)
+            files += 1
+            if PRIVATE_KEY_FILE.search(name):
+                problems.append(f'{rel}: a key file has no place in the app')
+            with open(path, 'rb') as f:
+                data = f.read()
+            scan_bytes(data, rel)
+            if name == 'Info.plist':
+                try:
+                    plist = plistlib.loads(data)
+                except Exception:
+                    continue
+                if isinstance(plist, dict):
+                    check_settings(plist, rel)
+    if files == 0:
+        problems.append(f'{target}: no files to check')
+
+if problems:
+    print('error: secrets check failed:', file=sys.stderr)
+    for p in sorted(set(problems)):
+        print('  - ' + p, file=sys.stderr)
+    sys.exit(1)
+print(f'Secrets check passed ({mode[2:]}: {os.path.basename(target)})')
+PY

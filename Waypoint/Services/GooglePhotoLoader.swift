@@ -3,6 +3,13 @@ import UIKit
 /// Fetches a Google Places photo once, however many views want it. Photos are billed per
 /// request: the gallery and the menu detector used to download the same ten photos side by side.
 enum GooglePhotoLoader {
+    // The photo cache owns all persistence, including responses reached by redirects.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
     private static let inFlight = InFlight<UIImage?>()
 
     /// Posted (main thread) after a photo comes off the network, with its URL as the object, so
@@ -13,39 +20,56 @@ enum GooglePhotoLoader {
     ///
     /// A copy at a larger width serves a smaller request too: a photo opened full screen
     /// doesn't have to be bought again for its thumbnail.
-    static func cached(_ url: URL) async -> UIImage? {
+    static func cached(_ url: URL, since started: Int = AccountSession.generation,
+                       read: @Sendable (URL) async -> UIImage? = { await PhotoCache.shared.image(for: $0) }) async -> UIImage? {
+        guard AccountSession.generation == started else { return nil }
         // A place's cover photo (`PlacePhoto`): the shared cached endpoint's own cache keys.
-        if url.scheme == PlacePhoto.scheme { return await PlacePhotoLoader.shared.cached(url) }
+        if url.scheme == PlacePhoto.scheme {
+            let image = await PlacePhotoLoader.shared.cached(url)
+            return AccountSession.generation == started ? image : nil
+        }
         for candidate in [url] + largerVariants(of: url) {
-            if let image = await PhotoCache.shared.image(for: candidate) { return image }
+            let image = await read(candidate)
+            guard AccountSession.generation == started else { return nil }
+            if let image { return image }
         }
         return nil
     }
 
     /// The photo, from the cache or the network, decoded and ready to draw.
     static func image(at url: URL) async -> UIImage? {
-        if url.scheme == PlacePhoto.scheme { return await PlacePhotoLoader.shared.load(url) }
-        if let cached = await cached(url) { return cached }
-        return try? await inFlight.run(url.absoluteString) {
-            if let cached = await cached(url) { return cached }
-            guard (try? GoogleCallGate.spend(.photo)) != nil else { return nil }
+        // Bound to the account open now: a photo is never shared with, or handed to, a screen
+        // after an account change (the change clears the photo cache too).
+        let started = AccountSession.generation
+        if url.scheme == PlacePhoto.scheme {
+            let image = await PlacePhotoLoader.shared.load(url)
+            return AccountSession.generation == started ? image : nil
+        }
+        if let cached = await cached(url, since: started) {
+            return AccountSession.generation == started ? cached : nil
+        }
+        let image = try? await inFlight.run("\(started)|\(url.absoluteString)") {
+            if let cached = await cached(url, since: started) { return cached }
+            guard AccountSession.generation == started, let proxy = GoogleProxy.shared, proxy.owns(url) else { return nil }
+            let user = await proxy.caller()?.userID
+            guard (try? GoogleCallGate.spend(.photo, user: user)) != nil else { return nil }
             // Taken before the download, so a photo fetched across a Clear Cache is shown but
             // not stored: the clear would otherwise be undone by requests already on the way.
             let generation = await PhotoCache.shared.generation
-            var request = URLRequest(url: url)
-            GoogleAPIRequest.authorize(&request)
-            guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
-            if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-                if GoogleCallGate.isQuotaError(status: status) { GoogleCallGate.reportQuotaExceeded(.places) }
-                return nil
-            }
-            guard let image = UIImage(data: data) else { return nil }
+            // Only Kova's proxy gets the credentials, and only for its own URLs: a photo URL
+            // from an older build's cache (Google's own host) is not fetched at all.
+            guard let data = try? await proxy.fetch(url, session: session),
+                  let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.
-            let ready = await PhotoCache.shared.store(data, image: image, for: url, startedAt: generation)
-            await MainActor.run { NotificationCenter.default.post(name: didLoad, object: url) }
+            let ready = await PhotoCache.shared.store(data, image: image, for: url, startedAt: generation, account: started)
+            await MainActor.run {
+                guard AccountSession.generation == started else { return }
+                NotificationCenter.default.post(name: didLoad, object: url)
+            }
             return ready
         }
+        return AccountSession.generation == started ? image : nil
     }
 
     /// Gets the next few rows ready without buying their photos: an Apple row's Google id is
@@ -71,11 +95,11 @@ enum GooglePhotoLoader {
     /// The same photo at the bucket widths above this one (see `GooglePlacesService.photoWidth`).
     static func largerVariants(of url: URL) -> [URL] {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let width = components.queryItems?.first(where: { $0.name == "maxWidthPx" })?.value.flatMap(Int.init)
+              let width = components.queryItems?.first(where: { $0.name == GoogleProxy.photoWidthParameter })?.value.flatMap(Int.init)
         else { return [] }
         return GooglePlacesService.photoWidths.filter { $0 > width }.compactMap { larger in
             components.queryItems = components.queryItems?.map {
-                $0.name == "maxWidthPx" ? URLQueryItem(name: "maxWidthPx", value: String(larger)) : $0
+                $0.name == GoogleProxy.photoWidthParameter ? URLQueryItem(name: $0.name, value: String(larger)) : $0
             }
             return components.url
         }

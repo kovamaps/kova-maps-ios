@@ -131,7 +131,6 @@ final class TrafficReportsService {
         guard !Task.isCancelled else { return }
         isSharing = true
 
-        let mine = await backend.currentUserID()
         let remote = rows.compactMap { row -> ReportedIncident? in
             guard let kind = ReportedIncident.Kind(rawValue: row.kind) else { return nil }
             return ReportedIncident(
@@ -139,7 +138,7 @@ final class TrafficReportsService {
                 kind: kind,
                 coordinate: CLLocationCoordinate2D(latitude: row.latitude, longitude: row.longitude),
                 reportedAt: row.createdAt,
-                isMine: row.userID == mine
+                isMine: row.isMine
             )
         }
 

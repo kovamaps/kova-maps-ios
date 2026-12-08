@@ -2,12 +2,11 @@ import CoreLocation
 import Foundation
 import Observation
 
-/// Backed by `NSUbiquitousKeyValueStore` rather than `UserDefaults` so favorites show up on a
-/// user's other devices — the whole list is well under its 1MB/1024-key ceiling, so one JSON
-/// blob under one key is simpler than a CloudKit record per favorite. iCloud KV storage is
-/// last-write-wins per key, not a per-item merge: if two devices edit favorites while offline,
-/// whichever syncs second overwrites the other's changes to this list. Acceptable for a list
-/// people edit from one phone at a time; a real merge would need CloudKit.
+/// Signed out, backed by `NSUbiquitousKeyValueStore` rather than `UserDefaults` so favorites show
+/// up on a user's other devices — the whole list is well under its 1MB/1024-key ceiling, so one
+/// JSON blob under one key is simpler than a CloudKit record per favorite. iCloud KV storage is
+/// last-write-wins per key, not a per-item merge. Signed in, each account has its own copy on
+/// this device and the server sync carries it (see `UserDataScope`).
 @Observable
 final class FavoritesStore {
     private(set) var favorites: [FavoritePlace] = []
@@ -17,13 +16,36 @@ final class FavoritesStore {
     /// data just came *from* the coordinator and re-pushing it would be a no-op round trip.
     var onChange: (() -> Void)?
 
-    private let defaultsKey = "com.danielguzman.waypoint.favorites"
-    private let store: KeyValueStore
+    private let location: UserDataLocation
+    private(set) var scope: UserDataScope
+    private var store: KeyValueStore { location.store(for: scope) }
+    private var defaultsKey: String { scope.key(UserDataVault.favoritesKey) }
 
-    init(store: KeyValueStore = NSUbiquitousKeyValueStore.default) {
-        self.store = store
+    /// The app's store: the signed-in account's copy (or the guest places), following sign-in and
+    /// sign-out.
+    convenience init() {
+        self.init(location: .live, scope: .current, followsAccount: true)
+    }
+
+    /// One fixed backing store, guest scope (tests).
+    convenience init(store: KeyValueStore) {
+        self.init(location: UserDataLocation(guest: store, accounts: store), scope: .guest, followsAccount: false)
+    }
+
+    init(location: UserDataLocation, scope: UserDataScope, followsAccount: Bool) {
+        self.location = location
+        self.scope = scope
         load()
-        if let ubiquitousStore = store as? NSUbiquitousKeyValueStore {
+        // Another store on the same storage saved (the phone's list while the car's is open,
+        // or a sync applied on the phone): read it again. iCloud's notice covers only other
+        // devices, and account copies aren't on iCloud at all.
+        NotificationCenter.default.addObserver(self, selector: #selector(localChange(_:)),
+                                               name: Self.didChangeLocally, object: nil)
+        if followsAccount {
+            NotificationCenter.default.addObserver(self, selector: #selector(scopeChanged(_:)),
+                                                   name: UserDataScope.didChange, object: nil)
+        }
+        if let ubiquitousStore = location.guest as? NSUbiquitousKeyValueStore {
             NotificationCenter.default.addObserver(
                 self,
                 selector: #selector(externalChange),
@@ -38,7 +60,29 @@ final class FavoritesStore {
         NotificationCenter.default.removeObserver(self)
     }
 
+    @objc private func scopeChanged(_ note: Notification) {
+        guard let next = note.object as? UserDataScope else { return }
+        switchScope(to: next)
+    }
+
+    /// Opens another account's copy (or the guest places). Nothing is carried across.
+    func switchScope(to next: UserDataScope) {
+        guard next != scope else { return }
+        scope = next
+        load()
+    }
+
     @objc private func externalChange() {
+        // iCloud only carries the guest places.
+        guard scope == .guest else { return }
+        load()
+    }
+
+    static let didChangeLocally = Notification.Name("FavoritesStore.didChangeLocally")
+
+    @objc private func localChange(_ note: Notification) {
+        guard let other = note.object as? FavoritesStore, other !== self,
+              (other.store as AnyObject) === (store as AnyObject), other.defaultsKey == defaultsKey else { return }
         load()
     }
 
@@ -133,15 +177,34 @@ final class FavoritesStore {
         writeToStore()
     }
 
-    private func load() {
-        guard let data = store.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode([FavoritePlace].self, from: data) else {
-            // Nothing saved (or signed out of iCloud): no Home for the widget to offer.
-            publishHomeForWidget()
-            return
+    /// Adds guest favorites to this (account) list, when the person chose to import them.
+    /// A place already saved here keeps this list's version, and a Home or Work this list
+    /// already has wins over the imported one's.
+    func importFavorites(_ incoming: [FavoritePlace]) {
+        let merged = Self.merging(favorites, with: incoming)
+        guard merged != favorites else { return }
+        favorites = merged
+        save()
+    }
+
+    static func merging(_ existing: [FavoritePlace], with incoming: [FavoritePlace]) -> [FavoritePlace] {
+        var result = existing
+        var seen = Set(existing.map { "\($0.title)\u{1}\($0.subtitle)" })
+        var ids = Set(existing.map(\.id))
+        let roles = Set(existing.compactMap(\.role))
+        for var item in incoming where ids.insert(item.id).inserted && seen.insert("\(item.title)\u{1}\(item.subtitle)").inserted {
+            if let role = item.role, roles.contains(role) { item.role = nil }
+            result.append(item)
         }
-        favorites = decoded
+        return result
+    }
+
+    private func load() {
+        favorites = store.data(forKey: defaultsKey).flatMap { try? JSONDecoder().decode([FavoritePlace].self, from: $0) } ?? []
+        // Spotlight follows whoever's list is open: signing out takes an account's places out
+        // of system search with it.
         SpotlightIndexer.index(favorites)
+        // Nothing saved (or signed out of iCloud): no Home for the widget to offer.
         publishHomeForWidget()
     }
 
@@ -157,6 +220,7 @@ final class FavoritesStore {
         // Keeps system search in step with adds, renames and deletions.
         SpotlightIndexer.index(favorites)
         publishHomeForWidget()
+        NotificationCenter.default.post(name: Self.didChangeLocally, object: self)
     }
 
     /// The widget (on the phone and in CarPlay) offers "Drive Home" when there's no trip, so it

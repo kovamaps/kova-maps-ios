@@ -14,7 +14,7 @@ packages:
     exactVersion: 2.55.6
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS
-    exactVersion: 7.1.0
+    exactVersion: 9.0.0
 
 settings:
   base:
@@ -84,9 +84,11 @@ targets:
       - path: Waypoint/Models/NavigationActivityAttributes.swift
       - path: Waypoint/Services/NavigationWidgetDataStore.swift
       - path: Waypoint/Models/TripDuration.swift
+      - path: Waypoint/Services/DriveHomeIntent.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.mapbox.widgets
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
         CODE_SIGN_ENTITLEMENTS: WaypointWidgets/WaypointWidgets.entitlements
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: Q9AGJR7SC5

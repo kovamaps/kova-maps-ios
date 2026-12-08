@@ -60,7 +60,7 @@ Cache hits never reach the gate. Transit is the one feature with no free fallbac
 
 Tests: `WaypointTests/GoogleNetworkGuard.swift` is the test bundle's principal class. It
 registers a `URLProtocol` on `URLSession.shared` and on every `.default`/`.ephemeral`
-configuration, answers any `*.googleapis.com` request in-process with an error, and fails the
+configuration, answers any `*.googleapis.com` or Kova proxy (`/functions/v1/google`) request in-process with an error, and fails the
 test that made it. The full unit suite (892 tests) runs with **0** Google requests (the only 2
 blocked are the guard's own self-test).
 
