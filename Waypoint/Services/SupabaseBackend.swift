@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import os
+import Security
 import Supabase
 import UIKit
 
@@ -69,7 +70,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
         }
         // The SDK's own default storage (same keychain service and key), behind a filter that
         // shows it only a session it may use.
-        let storage = OwnedSessionStorage(inner: KeychainLocalStorage(), owner: openAccount)
+        let storage = OwnedSessionStorage(inner: SessionKeychainStorage(), owner: openAccount)
         connection = Self.makeConnection(url: url, anonKey: anonKey, storage: storage, transport: .shared)
     }
 
@@ -296,8 +297,9 @@ final class SupabaseBackend: AccountBackend, Sendable {
         if let owned = connection.authStorage as? OwnedSessionStorage {
             return owned.removeIfUnchanged(key: key, expected: expected)
         }
-        guard (try? connection.rawStorage.retrieve(key: key)) == expected else { return false }
         do {
+            guard let stored = try connection.rawStorage.retrieve(key: key) else { return true }
+            guard stored == expected else { return false }
             try connection.authStorage.remove(key: key)
             return true
         } catch {
@@ -760,7 +762,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
         let time = Self.writeTime(for: snapshot)
         do {
             try await write(snapshot, at: time, for: account, bound)
-        } catch let error as PostgrestError where error.code == Self.futureTimeCode {
+        } catch let error as PostgrestError where Self.isClockRefusal(error) {
             // The clock here runs more than five minutes ahead of the database's. Once more,
             // stamped by the database's clock (the refusal's `server_time=` detail), never at or
             // before the row pulled; refused again, the change stays pending and the person is
@@ -769,23 +771,21 @@ final class SupabaseBackend: AccountBackend, Sendable {
             do {
                 try bound.checkCurrent()
                 try await write(snapshot, at: retry, for: account, bound)
-            } catch let error as PostgrestError where error.code == Self.futureTimeCode {
+            } catch let error as PostgrestError where Self.isClockRefusal(error) {
                 throw SyncError.clockAhead
             }
         }
     }
 
-    /// The retry time after a 23514: max(the database's time from the refusal, the pulled
-    /// row's time + 1 ms). Without either, nil.
+    private static func isClockRefusal(_ error: PostgrestError) -> Bool {
+        error.code == futureTimeCode && error.details.flatMap(serverTime) != nil
+    }
+
+    /// Use the database's clock, while still advancing past the revision being replaced.
     static func retryTime(after error: PostgrestError, replacing snapshot: SyncSnapshot) -> Date? {
-        let server = error.details.flatMap(serverTime)
+        guard let server = error.details.flatMap(serverTime) else { return nil }
         let afterPulled = snapshot.revision.flatMap { revisionDate(PulledRevision($0).updatedAt) }?.addingTimeInterval(0.001)
-        switch (server, afterPulled) {
-        case let (server?, after?): return max(server, after)
-        case let (server?, nil): return server
-        case let (nil, after?): return after
-        case (nil, nil): return nil
-        }
+        return max(server, afterPulled ?? server)
     }
 
     /// `server_time=<ISO time>` from the newest-wins trigger's 23514 DETAIL.
@@ -959,6 +959,52 @@ private struct SyncRow: Codable {
     }
 }
 
+/// Reads and deletes the SDK's existing Keychain items using their OSStatus. Supabase Swift
+/// 2.55.6 wraps the status in an internal error type, so its public API cannot distinguish a
+/// missing item from a locked Keychain. Continue using the SDK for writes and accessibility.
+struct SessionKeychainStorage: AuthLocalStorage {
+    private let service: String
+    private let writer: KeychainLocalStorage
+
+    init(service: String = "supabase.gotrue.swift") {
+        self.service = service
+        writer = KeychainLocalStorage(service: service)
+    }
+
+    func store(key: String, value: Data) throws {
+        try writer.store(key: key, value: value)
+    }
+
+    func retrieve(key: String) throws -> Data? {
+        var query = itemQuery(key)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        return try Self.readResult(status: status, value: value)
+    }
+
+    static func readResult(status: OSStatus, value: CFTypeRef?) throws -> Data? {
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+        guard let data = value as? Data else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode)) }
+        return data
+    }
+
+    func remove(key: String) throws {
+        let status = SecItemDelete(itemQuery(key) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    private func itemQuery(_ key: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: key]
+    }
+}
+
 /// The SDK's session storage, showing the SDK only a session it may use: the one belonging to
 /// the account the app has open (`AccountStore`'s saved one), or one written by this run of the
 /// app (a sign-in, or the SDK refreshing a session it could see). Anything else in the keychain
@@ -1009,8 +1055,12 @@ final class OwnedSessionStorage: AuthLocalStorage, Sendable {
     /// it changed (or couldn't be read or removed).
     func removeIfUnchanged(key: String, expected: Data) -> Bool {
         mutation.withLock {
-            guard (try? inner.retrieve(key: key)) == expected else { return false }
             do {
+                guard let data = try inner.retrieve(key: key) else {
+                    written.withLock { _ = $0.remove(key) }
+                    return true
+                }
+                guard data == expected else { return false }
                 try inner.remove(key: key)
             } catch {
                 return false

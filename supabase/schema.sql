@@ -136,15 +136,19 @@ alter table public.feedback enable row level security;
 
 -- Insert only. A signed-in sender may only attribute a report to themselves; a signed-out one
 -- must leave user_id empty. No select/update/delete policies exist, so those are denied.
-drop policy if exists "Anyone can send feedback" on public.feedback;
-create policy "Anyone can send feedback"
-    on public.feedback
-    for insert
-    to anon, authenticated
-    with check (user_id is null or user_id = auth.uid());
+do $feedback$ begin
+    if to_regprocedure('kova_private.api_grants()') is null then
+        drop policy if exists "Anyone can send feedback" on public.feedback;
+        create policy "Anyone can send feedback"
+            on public.feedback
+            for insert
+            to anon, authenticated
+            with check (user_id is null or user_id = auth.uid());
 
--- The app inserts with Prefer: return=minimal, so it never needs SELECT. Belt and braces:
-revoke select, update, delete on public.feedback from anon, authenticated;
+        -- The app inserts with Prefer: return=minimal, so it never needs SELECT. Belt and braces:
+        revoke select, update, delete on public.feedback from anon, authenticated;
+    end if;
+end $feedback$;
 
 -- Screenshots: a private Storage bucket, insert-only from the app.
 --   Either create it in the dashboard (Storage -> New bucket -> name "feedback-screenshots",
@@ -154,12 +158,19 @@ values ('feedback-screenshots', 'feedback-screenshots', false, 5242880, array['i
 on conflict (id) do nothing;
 
 -- Upload only, no reading, overwriting (upsert needs UPDATE) or deleting back.
-drop policy if exists "Anyone can upload feedback screenshots" on storage.objects;
-create policy "Anyone can upload feedback screenshots"
-    on storage.objects
-    for insert
-    to anon, authenticated
-    with check (bucket_id = 'feedback-screenshots');
+do $screenshots$ begin
+    drop policy if exists "Anyone can upload feedback screenshots" on storage.objects;
+    if to_regprocedure('kova_policy.feedback_screenshot_slot_open(text)') is not null then
+        -- Keep Tower's ownership/rate gate, including on installs previously overwritten by iOS.
+        create policy "Anyone can upload feedback screenshots"
+            on storage.objects for insert to anon, authenticated
+            with check (bucket_id = 'feedback-screenshots' and kova_policy.feedback_screenshot_slot_open(name));
+    else
+        create policy "Anyone can upload feedback screenshots"
+            on storage.objects for insert to anon, authenticated
+            with check (bucket_id = 'feedback-screenshots');
+    end if;
+end $screenshots$;
 
 -- Clean up old screenshots on a schedule if you like; rows keep the path, so delete both:
 --   delete from public.feedback where created_at < now() - interval '1 year';
@@ -179,16 +190,65 @@ create policy "Anyone can upload feedback screenshots"
 -- before applying this, or Apple accounts can't be deleted in the meantime.
 -- ---------------------------------------------------------------------------
 
+create schema if not exists kova_private;
+revoke all on schema kova_private from public, anon, authenticated;
+
+-- Superset of Tower 0027's deletion checks. Keep Tower's factor, approval and member rules
+-- in their original functions so that policy changes apply to both deletion paths.
+create or replace function kova_private.assert_account_deletion_allowed()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'not signed in' using errcode = '42501';
+    end if;
+    if to_regprocedure('kova_private.session_live()') is not null then
+        if not kova_private.session_live() then
+            raise exception 'This sign-in has ended: sign in again to delete your account' using errcode = '42501';
+        end if;
+        if exists (select 1 from public.admin_users a where a.user_id = auth.uid()) and not kova_private.mfa_ok() then
+            raise exception 'Enter your two-factor code in Tower before deleting an admin account' using errcode = '42501';
+        end if;
+    elsif not exists (select 1 from auth.sessions s
+                      where s.id::text = auth.jwt()->>'session_id' and s.user_id = auth.uid()) then
+        raise exception 'This sign-in has ended: sign in again to delete your account' using errcode = '42501';
+    end if;
+end;
+$$;
+revoke all on function kova_private.assert_account_deletion_allowed() from public, anon, authenticated;
+
+-- The edge function calls this with claims from the token it verified with Auth.
+-- Reuse the check inside the deletion transaction so an intervening revocation is effective.
+create or replace function public.authorize_account_deletion(
+    target uuid, caller_session_id uuid, caller_aal text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+set request.jwt.claims = ''
+set request.jwt.claim = ''
+set request.jwt.claim.sub = ''
+as $$
+begin
+    perform set_config('request.jwt.claims', jsonb_build_object(
+        'sub', target, 'session_id', caller_session_id, 'aal', caller_aal)::text, true);
+    perform kova_private.assert_account_deletion_allowed();
+end;
+$$;
+revoke all on function public.authorize_account_deletion(uuid, uuid, text) from public, anon, authenticated;
+grant execute on function public.authorize_account_deletion(uuid, uuid, text) to service_role;
+
 create or replace function public.delete_my_account()
 returns void
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 begin
-    if auth.uid() is null then
-        raise exception 'not signed in';
-    end if;
+    perform kova_private.assert_account_deletion_allowed();
     if exists (select 1 from auth.identities where user_id = auth.uid() and provider = 'apple') then
         raise exception 'Sign in with Apple accounts are deleted through the delete-account function'
             using errcode = '42501';
@@ -225,8 +285,10 @@ grant execute on function public.delete_my_account() to authenticated;
 -- happen or neither does, so an account is never deleted without a durable record of the token
 -- still to revoke. The function then revokes and removes the job; a job it couldn't finish
 -- stays for the retry call (docs/account-deletion.md). Returns the job's id (null without one).
+drop function if exists public.delete_account_queuing_revocation(uuid, text, text);
 create or replace function public.delete_account_queuing_revocation(
-    target uuid, apple_client_id text default null, apple_refresh_token text default null)
+    target uuid, caller_session_id uuid, caller_aal text,
+    apple_client_id text default null, apple_refresh_token text default null)
 returns uuid
 language plpgsql
 security definer
@@ -235,11 +297,14 @@ as $$
 declare
     job uuid;
 begin
-    if target is null then
-        raise exception 'target is required' using errcode = '22004';
-    end if;
+    perform public.authorize_account_deletion(target, caller_session_id, caller_aal);
     if (apple_refresh_token is null) <> (apple_client_id is null) then
         raise exception 'a revocation needs both the client id and the refresh token' using errcode = '22023';
+    end if;
+    if apple_refresh_token is null and exists (
+        select 1 from auth.identities where user_id = target and provider = 'apple'
+    ) then
+        raise exception 'Apple revocation credentials are required' using errcode = '42501';
     end if;
     if apple_refresh_token is not null then
         -- Stored claimed (leased): the function revokes it right after this; the retry run
@@ -256,8 +321,8 @@ begin
 end;
 $$;
 
-revoke all on function public.delete_account_queuing_revocation(uuid, text, text) from public, anon, authenticated;
-grant execute on function public.delete_account_queuing_revocation(uuid, text, text) to service_role;
+revoke all on function public.delete_account_queuing_revocation(uuid, uuid, text, text, text) from public, anon, authenticated;
+grant execute on function public.delete_account_queuing_revocation(uuid, uuid, text, text, text) to service_role;
 
 -- ---------------------------------------------------------------------------------------------
 -- Venues mapped inside: airports, stations and malls with floor plans. The app ships a bundled
@@ -595,25 +660,56 @@ create index if not exists speed_limit_segments_overlap on public.speed_limit_se
 -- Every stored road whose box overlaps the given one, as one JSON array of
 -- {"mph", "path", "authoritative"}, authoritative rows first. One value rather than rows, so
 -- the API's 1,000-row page limit does not cut a city square short. Capped at 8,000.
-create or replace function public.speed_limits_in_box(
-    p_south double precision, p_west double precision, p_north double precision, p_east double precision,
-    p_max integer default 6000)
-returns jsonb
-language sql stable
-set search_path = public
-as $$
-    select coalesce(jsonb_agg(jsonb_build_object('mph', t.mph, 'path', t.path, 'authoritative', t.authoritative)), '[]'::jsonb)
-    from (
-        select s.mph, s.path, s.authoritative
-        from public.speed_limit_segments s
-        where box(point(s.west, s.south), point(s.east, s.north)) && box(point(p_west, p_south), point(p_east, p_north))
-        order by s.authoritative desc, s.id
-        limit least(greatest(p_max, 1), 8000)
-    ) t
-$$;
+-- Tower's RPC validates box size and applies both disabled-data filters.
+do $limits$ begin
+    if to_regprocedure('kova_private.check_box(double precision,double precision,double precision,double precision)') is not null then
+        if coalesce((select prosecdef from pg_proc where oid =
+            to_regprocedure('public.speed_limits_in_box(double precision,double precision,double precision,double precision,integer)')), false) then
+            return;
+        end if;
+        -- Earlier iOS schemas could replace the hardened RPC with the invoker version below.
+        -- Restore Tower 0027's definition if that happened.
+        create or replace function public.speed_limits_in_box(p_south double precision, p_west double precision, p_north double precision, p_east double precision, p_max integer default 6000)
+        returns jsonb language plpgsql stable security definer set search_path = '' as $f$
+        begin
+            perform kova_private.check_box(p_south, p_west, p_north, p_east);
+            return (select coalesce(jsonb_agg(jsonb_build_object('mph', t.mph, 'path', t.path, 'authoritative', t.authoritative)), '[]'::jsonb)
+            from (
+                select s.mph, s.path, s.authoritative
+                from public.speed_limit_segments s
+                where box(point(s.west, s.south), point(s.east, s.north)) && box(point(p_west, p_south), point(p_east, p_north))
+                  and s.region <> all (public.disabled_regions('speed_limits'))
+                  and s.source <> all (public.disabled_regions('speed_limit_sources'))
+                order by s.authoritative desc, s.id
+                limit least(greatest(coalesce(p_max, 6000), 1), 8000)
+            ) t);
+        end $f$;
+        revoke all on function public.speed_limits_in_box(double precision, double precision, double precision, double precision, integer)
+            from public, anon, authenticated;
+        grant execute on function public.speed_limits_in_box(double precision, double precision, double precision, double precision, integer)
+            to anon, authenticated, service_role;
+    else
+        create or replace function public.speed_limits_in_box(
+            p_south double precision, p_west double precision, p_north double precision, p_east double precision,
+            p_max integer default 6000)
+        returns jsonb
+        language sql stable
+        set search_path = public
+        as $$
+            select coalesce(jsonb_agg(jsonb_build_object('mph', t.mph, 'path', t.path, 'authoritative', t.authoritative)), '[]'::jsonb)
+            from (
+                select s.mph, s.path, s.authoritative
+                from public.speed_limit_segments s
+                where box(point(s.west, s.south), point(s.east, s.north)) && box(point(p_west, p_south), point(p_east, p_north))
+                order by s.authoritative desc, s.id
+                limit least(greatest(p_max, 1), 8000)
+            ) t
+        $$;
 
-grant execute on function public.speed_limits_in_box(double precision, double precision, double precision, double precision, integer)
-    to anon, authenticated;
+        grant execute on function public.speed_limits_in_box(double precision, double precision, double precision, double precision, integer)
+            to anon, authenticated;
+    end if;
+end $limits$;
 
 alter table public.speed_limit_segments enable row level security;
 
@@ -813,8 +909,7 @@ end $standalone$;
 
 -- ---------------------------------------------------------------------------------------------
 -- Synced places: the newest write wins in the database too, and the database issues `version`.
--- Copied verbatim from kova-web supabase/migrations/20261205140000_sync_snapshots_newest_wins.sql
--- (commit 5959b81), so the web, Android and iOS share one contract:
+-- Matches kova-web supabase/after-mobile/20261205150000_sync_snapshots_newest_wins.sql, so the web, Android and iOS share one contract:
 -- - 40001: an older write than the stored row, or a different one at the same time. The app
 --   treats it as a conflict: pull, apply its unsent edits to the server copy, push again.
 -- - 23514: a time more than 5 minutes ahead of the database clock; DETAIL `server_time=<ISO>`.
@@ -865,11 +960,15 @@ begin
 end;
 $$;
 
+-- Keep Tower's size cap. Its touch trigger would rewrite a validated timestamp, and
+-- the web's earlier version-only trigger is superseded by newest-wins.
+drop trigger if exists sync_snapshots_touch on public.sync_snapshots;
+drop trigger if exists sync_snapshots_version on public.sync_snapshots;
 drop trigger if exists sync_snapshots_newest_wins on public.sync_snapshots;
 -- Rows already stamped in the future (by a fast clock before this check existed) are brought back
 -- to now, or no correct device could write until then. Done with the trigger off (it would refuse
 -- moving a row's time back); the whole migration runs as one transaction in the SQL editor.
-update public.sync_snapshots set updated_at = now() where updated_at > now() + interval '5 minutes';
+update public.sync_snapshots set updated_at = now(), version = version + 1 where updated_at > now() + interval '5 minutes';
 create trigger sync_snapshots_newest_wins
     before insert or update on public.sync_snapshots
     for each row execute function public.sync_snapshots_newest_wins();
@@ -900,7 +999,8 @@ begin
         end if;
     end loop;
     foreach role_name in array array['anon', 'authenticated'] loop
-        if has_function_privilege(role_name, 'public.delete_account_queuing_revocation(uuid, text, text)', 'execute') then
+        if has_function_privilege(role_name, 'public.delete_account_queuing_revocation(uuid, uuid, text, text, text)', 'execute')
+           or has_function_privilege(role_name, 'public.authorize_account_deletion(uuid, uuid, text)', 'execute') then
             raise exception 'check failed: % can run delete_account_queuing_revocation', role_name;
         end if;
     end loop;

@@ -1,5 +1,6 @@
 import AuthenticationServices
 import CoreSpotlight
+import Security
 import Supabase
 import UIKit
 import XCTest
@@ -945,8 +946,7 @@ final class SyncWritePathTests: XCTestCase {
     }
 
     /// A clock more than five minutes fast (23514): once more at the database's time from the
-    /// refusal (never at or before the pulled row's); refused again, or with neither time to go
-    /// by, the person is told to fix the clock.
+    /// refusal (never at or before the pulled row's). A second clock refusal is surfaced.
     func testAFastClockRetriesOnceThenAsksForTheClock() async throws {
         let time = "2026-12-06T04:40:14.123456Z"
         let revision = time + "#7"
@@ -957,7 +957,7 @@ final class SyncWritePathTests: XCTestCase {
             let sent = (try? JSONSerialization.jsonObject(with: request.bodyData ?? Data()) as? [String: Any])?["updated_at"] as? String ?? ""
             times.value.append(sent)
             if times.value.count == 1 || refuseAll.value {
-                return (400, Data(#"{"code":"23514","message":"sync_snapshots.updated_at is in the future (check the device clock)"}"#.utf8))
+                return (400, Data(#"{"code":"23514","details":"server_time=2026-12-06T04:40:14.000Z","message":"sync_snapshots.updated_at is in the future (check the device clock)"}"#.utf8))
             }
             return (200, Data(#"[{"updated_at":"\#(sent)","version":8}]"#.utf8))
         }
@@ -980,14 +980,6 @@ final class SyncWritePathTests: XCTestCase {
             XCTFail("refused twice")
         } catch SyncError.clockAhead {}
         XCTAssertEqual(times.value.count, 2, "never more than one retry")
-
-        times.value = []
-        do {
-            try await backend.push(SyncSnapshot(favorites: [], recents: [], updatedAt: Date().addingTimeInterval(3600)), for: account)
-            XCTFail("no row to go by")
-        } catch SyncError.clockAhead {}
-        XCTAssertEqual(times.value.count, 1)
-        XCTAssertNotNil(SyncError.clockAhead.errorDescription?.range(of: "Date & Time"))
 
         // The refusal carries the database's time (kova-web 20261205140000): the retry uses it.
         let serverTime = "2026-12-06T05:00:00.000Z"
@@ -1012,6 +1004,25 @@ final class SyncWritePathTests: XCTestCase {
         XCTAssertEqual(SupabaseBackend.serverTime("server_time=2026-12-06T05:00:00.000Z"),
                        Formatters.iso8601FractionalSeconds.date(from: serverTime))
         XCTAssertNil(SupabaseBackend.serverTime("nothing here"))
+    }
+
+    func testSnapshotSizeViolationDoesNotRetryWithTheClock() async throws {
+        let requests = Box(0)
+        StubbedURLProtocol.handler = { request in
+            guard request.url?.path.hasPrefix("/rest/") == true else { return (200, Data("{}".utf8)) }
+            requests.value += 1
+            return (400, Data(#"{"code":"23514","message":"violates check constraint sync_snapshots_size_cap","details":"Failing row"}"#.utf8))
+        }
+        let backend = SupabaseBackend(connection: Self.connection(sessionFor: Self.u1), appAccountID: { Self.u1 })
+        let snapshot = SyncSnapshot(favorites: [], recents: [], updatedAt: Date(), revision: "2026-12-06T04:40:14.123456Z#7")
+        do {
+            try await backend.push(snapshot, for: Account(id: Self.u1, provider: .apple))
+            XCTFail("a size refusal must surface")
+        } catch let error as PostgrestError {
+            XCTAssertEqual(error.code, "23514")
+            XCTAssertTrue(error.message.contains("sync_snapshots_size_cap"))
+        }
+        XCTAssertEqual(requests.value, 1)
     }
 
     func testTheServersEchoOfTheWriteTimeIsRecognised() throws {
@@ -1390,6 +1401,22 @@ final class ForeignSessionTests: XCTestCase {
                      transport: base.transport)
     }
 
+    func testAbsentKeychainItemsSettleReconciliationAndEndTheSession() async throws {
+        XCTAssertNil(try SessionKeychainStorage.readResult(status: errSecItemNotFound, value: nil))
+        XCTAssertThrowsError(try SessionKeychainStorage.readResult(status: errSecInteractionNotAllowed, value: nil))
+        let raw = HookedAuthStorage()
+        raw.reportKeychainMisses = true
+        let connection = hookedConnection(raw)
+        let key = connection.sessionKey
+        try raw.store(key: key, value: Data([1, 2]))
+        let backend = SupabaseBackend(connection: connection, appAccountID: { Self.current })
+        let settled = await backend.endSessionNotOwned(by: Self.current)
+        XCTAssertTrue(settled, "the missing legacy item does not keep cleanup pending")
+        XCTAssertNil(try raw.retrieve(key: key))
+        let state = await backend.sessionState(for: Account(id: Self.current, provider: .apple))
+        XCTAssertEqual(state, .ended)
+    }
+
     /// A keychain that can't be read (locked before the first unlock, or failing) is not "no
     /// session": the check says it didn't settle, removes nothing, and settles once it can read.
     func testAnUnreadableKeychainLeavesTheCheckUnsettled() async throws {
@@ -1639,6 +1666,7 @@ final class AccountIDBox: @unchecked Sendable {
 final class HookedAuthStorage: AuthLocalStorage, @unchecked Sendable {
     let inner = MemoryAuthStorage()
     var failReads = false
+    var reportKeychainMisses = false
     /// Runs after a read with its key; returns true once it has done its job (then it's removed).
     var afterRead: ((String) -> Bool)?
     func store(key: String, value: Data) throws { try inner.store(key: key, value: value) }
@@ -1646,6 +1674,9 @@ final class HookedAuthStorage: AuthLocalStorage, @unchecked Sendable {
         if failReads { throw NSError(domain: NSOSStatusErrorDomain, code: -25308) } // errSecInteractionNotAllowed
         let data = try inner.retrieve(key: key)
         if let hook = afterRead, hook(key) { afterRead = nil }
+        if data == nil, reportKeychainMisses {
+            return try SessionKeychainStorage.readResult(status: errSecItemNotFound, value: nil)
+        }
         return data
     }
     func remove(key: String) throws { try inner.remove(key: key) }

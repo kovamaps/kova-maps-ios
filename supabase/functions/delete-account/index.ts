@@ -33,7 +33,7 @@
 // `delete_my_account` (schema.sql) refuses Apple accounts, so they can only go this way.
 
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
-import { createRemoteJWKSet, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
+import { createRemoteJWKSet, decodeJwt, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
 import { BATCH_DEADLINE_MS, type Job, type JobStore, retryDue, settle } from './queue.ts'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
@@ -169,6 +169,24 @@ Deno.serve(async (request) => {
   const { data: { user }, error: userError } = await asCaller.auth.getUser(token)
   if (userError || !user) return json(401, { error: 'Not signed in' })
 
+  // Auth verified this exact access token above. Forward only the session context needed
+  // by Tower's live-session and approved-factor checks, never data from the request body.
+  const claims = decodeJwt(token)
+  if (claims.sub !== user.id || typeof claims.session_id !== 'string') {
+    return json(403, { error: 'This sign-in has ended: sign in again to delete your account' })
+  }
+  const caller = {
+    target: user.id,
+    caller_session_id: claims.session_id,
+    caller_aal: typeof claims.aal === 'string' ? claims.aal : 'aal1',
+  }
+  const { error: authorizationError } = await admin.rpc('authorize_account_deletion', caller)
+  if (authorizationError) {
+    if (authorizationError.code === '42501') return json(403, { error: authorizationError.message })
+    console.error(`Deletion authorization failed: ${authorizationError.code ?? 'unknown'}`)
+    return json(500, { error: 'Could not authorize deletion' })
+  }
+
   // 2. An Apple account proves it's this Apple ID before anything happens.
   const apple = user.identities?.find((identity) => identity.provider === 'apple')
   let appleRevocation: { refreshToken: string; clientID: string } | undefined
@@ -190,11 +208,12 @@ Deno.serve(async (request) => {
   // 3. The revocation job and the deletion (the caller's own row in auth.users, and everything
   //    that references it), in one transaction.
   const { data: jobID, error: deleteError } = await admin.rpc('delete_account_queuing_revocation', {
-    target: user.id,
+    ...caller,
     apple_client_id: appleRevocation?.clientID ?? null,
     apple_refresh_token: appleRevocation?.refreshToken ?? null,
   })
   if (deleteError) {
+    if (deleteError.code === '42501') return json(403, { error: deleteError.message })
     console.error(`Deletion failed: ${deleteError.code ?? 'unknown'}`)
     return json(500, { error: 'Deletion failed' })
   }

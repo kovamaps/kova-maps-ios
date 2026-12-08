@@ -76,7 +76,7 @@ export interface RunReport {
     deferred: number
     /** Claimed by another run first. */
     skipped: number
-    /** Due rows observed but left outside the time or batch limit (a lower bound). */
+    /** Due rows at the end of the run, capped at the batch size plus one. */
     notReached: number
     bookkeepingErrors: string[]
   }
@@ -90,20 +90,13 @@ export async function retryDue(
 ): Promise<RunReport> {
   const started = now()
   const body: RunReport['body'] = { revoked: 0, deferred: 0, skipped: 0, notReached: 0, bookkeepingErrors: [] }
-  const { data: jobs, error } = await store.due(new Date(started), limit + 1)
+  const { data: jobs, error } = await store.due(new Date(started), limit)
   if (error) {
     body.bookkeepingErrors.push(`could not read due jobs: ${message(error)}`)
     return { status: 500, body }
   }
-  const due = jobs ?? []
-  const list = due.slice(0, limit)
-  body.notReached = due.length - list.length
-  for (let index = 0; index < list.length; index++) {
-    const job = list[index]
-    if (now() - started > deadlineMs - attemptBudgetMs) {
-      body.notReached += list.length - index
-      break
-    }
+  for (const job of jobs ?? []) {
+    if (now() - started > deadlineMs - attemptBudgetMs) break
     // Claimed before the attempt, so a run killed during it doesn't leave the job due at once.
     const claim = await store.claim(job, new Date(now() + LEASE_MS))
     if (claim.error) {
@@ -114,10 +107,7 @@ export async function retryDue(
       body.skipped++
       continue
     }
-    if (now() - started >= deadlineMs) {
-      body.notReached += list.length - index
-      break
-    }
+    if (now() - started >= deadlineMs) break
     let failure: string | undefined
     try {
       await revoke(job.refresh_token, job.client_id)
@@ -129,6 +119,9 @@ export async function retryDue(
     else body.deferred++
     if (result.bookkeepingError) body.bookkeepingErrors.push(`job ${job.id}: ${result.bookkeepingError}`)
   }
+  const remaining = await store.due(new Date(now()), limit + 1)
+  if (remaining.error) body.bookkeepingErrors.push(`could not check remaining jobs: ${message(remaining.error)}`)
+  else body.notReached = remaining.data?.length ?? 0
   if (body.bookkeepingErrors.length > 0) return { status: 500, body }
   return { status: body.notReached > 0 ? 503 : 200, body }
 }

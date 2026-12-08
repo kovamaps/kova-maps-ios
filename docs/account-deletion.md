@@ -13,7 +13,11 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
    code that expires after five minutes. Cancelling that sheet cancels the deletion.
 2. It calls `delete-account` with the person's session and
    `{ appleAuthorizationCode, appleClientId: <bundle id> }`.
-3. The function takes the caller from their session token (never from the body), then:
+3. The function verifies the caller’s access token with Supabase Auth and takes the user ID,
+   session ID and assurance level from that verified token.
+   - `authorize_account_deletion` checks that the session is still live before the Apple exchange.
+     When Tower requires MFA, members need an AAL2 session backed by a verified, approved factor.
+     Rejected sessions receive HTTP 403.
    - exchanges the code with Apple under that bundle id (which must be listed in
      `APPLE_CLIENT_ID`; an unlisted one is refused with 400);
    - verifies the `id_token` Apple returns (signature against Apple's published keys, issuer
@@ -21,7 +25,8 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
      own linked Apple identity. Any failure: 403, nothing deleted or revoked;
    - in **one database transaction** (`delete_account_queuing_revocation`, service role only),
      records the revocation job (the refresh token, in `public.pending_apple_revocations`, which
-     the app's roles can't reach) and deletes the account (the rows cascade). Both or neither:
+     the app's roles can't reach) and deletes the account (the rows cascade). The transaction
+     rechecks the live session and MFA before any mutation. Both or neither:
      an account is never deleted without a stored job for its Apple grant. Failure: 500,
      nothing deleted;
    - revokes the refresh token (three tries) and removes the job. The job is stored claimed
@@ -36,7 +41,8 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
 5. The app then removes the session from this device and clears the account's local copy, and
    the list from an earlier version if this account was the one it was being offered to.
 
-`delete_my_account` (`supabase/schema.sql`) only ever deletes `auth.uid()`.
+`delete_my_account` also applies the live-session and Tower MFA checks and deletes only
+`auth.uid()`. Tower still prevents deletion of the last owner.
 
 ## Owner steps (release blocker for a build that offers Sign in with Apple)
 
@@ -57,11 +63,11 @@ Nothing here is deployed by the app's build or by any script in this repo.
    `APPLE_CLIENT_ID` lists every bundle id that signs in to the project. The Mapbox (Kova Maps)
    and MapKit apps share it, and a code can only be exchanged under the bundle id it was issued
    to. The app sends its own; an unlisted one is refused.
-3. **Apply the schema, then deploy, back to back:** run `supabase/schema.sql` (it adds
-   `delete_account_queuing_revocation`, which the function calls, and makes `delete_my_account`
-   refuse Apple accounts), then `supabase functions deploy delete-account` (JWT verification
-   stays on). Between the two, an Apple account's deletion fails with an error and nothing is
-   deleted; the other order would fail the same way inside the function, so keep the gap short.
+3. **Apply the schema and deploy the matching function back to back.** Apply
+   `supabase/schema.sql` after Tower 0027 on Tower-managed projects, then deploy
+   `delete-account` with JWT verification enabled. The new service-only RPC signature
+   requires the verified session ID and AAL. During the schema/function version gap,
+   the older function cannot delete an account through the retired RPC.
 4. **Schedule the retry job.** Run the following POST every five minutes (`*/5 * * * *`). In Supabase
    Cron, set that expression on an HTTP job and store the bearer credential in Vault.
    With an external scheduler, use the scheduler’s secret store for the bearer credential.
@@ -79,8 +85,8 @@ Nothing here is deployed by the app's build or by any script in this repo.
      35 seconds, leaving the rest for the next run. A shared 50-second timeout bounds the
      retry run’s database and Apple requests;
    - it answers `{ revoked, deferred, skipped, notReached, bookkeepingErrors }`. HTTP **503**
-     means the time or batch limit left due work for the next scheduled run. `notReached`
-     is a lower bound when more jobs are due than the batch loaded. HTTP **500** signals a
+     means the final queue check found due work, including jobs that became due while
+     the run was in progress. `notReached` is capped at the batch size plus one. HTTP **500** signals a
      database read, claim, or bookkeeping error. Check the HTTP response status in your
      scheduler’s run history (for `pg_net`, inspect the stored HTTP response).
 

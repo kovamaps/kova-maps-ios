@@ -64,7 +64,7 @@ test('due jobs are claimed before the attempt, then revoked and removed', async 
   }, { now: c.now })
   assert.equal(report.status, 200)
   assert.deepEqual(report.body, { revoked: 1, deferred: 0, skipped: 0, notReached: 0, bookkeepingErrors: [] })
-  assert.deepEqual(store.calls, ['due', 'claim a', 'done a'])
+  assert.deepEqual(store.calls, ['due', 'claim a', 'done a', 'due'])
   assert.equal(seenDuringRevoke[0], new Date(T0 + LEASE_MS).toISOString())
   assert.ok(store.rows.has('later'), 'not due: untouched')
 })
@@ -119,10 +119,30 @@ test('a capped batch signals the remaining due work', async () => {
   const report = await retryDue(store, async () => {}, { now: clock().now, limit: 2 })
   assert.equal(report.status, 503)
   assert.equal(report.body.revoked, 2)
-  assert.equal(report.body.notReached, 1, 'the lookahead gives a lower bound')
+  assert.equal(report.body.notReached, 2)
   const drained = await retryDue(store, async () => {}, { now: clock().now, limit: 2 })
   assert.equal(drained.status, 200)
   assert.equal(drained.body.notReached, 0)
+})
+
+test('a job that becomes due during a run is reported', async () => {
+  const store = new FakeStore()
+  store.add('first', new Date(T0))
+  store.add('later', new Date(T0 + 1_000))
+  const c = clock()
+  const report = await retryDue(store, async () => { c.advance(2_000) }, { now: c.now })
+  assert.equal(report.status, 503)
+  assert.equal(report.body.revoked, 1)
+  assert.equal(report.body.notReached, 1)
+})
+
+test('failure to read remaining work is a scheduler error', async () => {
+  const store = new FakeStore()
+  store.add('a', new Date(T0))
+  const report = await retryDue(store, async () => { store.fail.due = true }, { now: clock().now })
+  assert.equal(report.status, 500)
+  assert.equal(report.body.revoked, 1)
+  assert.match(report.body.bookkeepingErrors[0], /could not check remaining jobs/)
 })
 
 test('a job another run claimed first is skipped', async () => {
