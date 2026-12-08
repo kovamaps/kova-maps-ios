@@ -48,6 +48,10 @@ done
 run "$tower/supabase/tests/fixtures/before_0027.sql"
 run "$tower/supabase/migrations/0027_security_hardening.sql"
 run "$tower/supabase/tests/0027_security_test.sql"
+delete_rpc_definition() {
+    psql -X -At -v ON_ERROR_STOP=1 -c "select pg_get_functiondef('public.delete_my_account()'::regprocedure)"
+}
+tower_delete_rpc="$(delete_rpc_definition)"
 if [[ -n "$web" ]]; then
     run "$web/supabase/migrations/20261205140000_sync_snapshots_version.sql"
 fi
@@ -55,9 +59,19 @@ run "$ios/supabase/schema.sql"
 admin_edits
 run "$ios/supabase/schema.sql"
 run "$ios/supabase/tests/schema_compatibility.sql"
+if [[ "$(delete_rpc_definition)" != "$tower_delete_rpc" ]]; then
+    echo "iOS replaced Tower's locked delete_my_account" >&2
+    exit 1
+fi
 # The 0027 suite expects a far-future write to be clamped. The iOS contract refuses it
 # instead. The iOS test above checks that refusal and exercises the size cap on a newer write.
-awk '/^insert into public.sync_snapshots .*10 years/ { skip=4 } skip { skip--; next } { print }' \
+# With iOS already installed, the Apple test can use the real RPC instead of creating a stub.
+awk '
+    /^insert into public.sync_snapshots .*10 years/ { skip=4 }
+    /^create function public.delete_account_queuing_revocation\(/ { skip=2 }
+    skip { skip--; next }
+    { print }
+' \
     "$tower/supabase/tests/0027_security_test.sql" > "$work/tower_after_ios.sql"
 run "$work/tower_after_ios.sql"
 echo "Tower 0027 followed by iOS schema passed"
@@ -66,6 +80,11 @@ echo "Tower 0027 followed by iOS schema passed"
 psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
 alter function public.speed_limits_in_box(double precision,double precision,double precision,double precision,integer)
     security invoker;
+do $$
+begin
+    execute replace(pg_get_functiondef('public.delete_my_account()'::regprocedure),
+        'perform 1 from auth.users where id = auth.uid() for update;', '');
+end $$;
 drop policy "Anyone can upload feedback screenshots" on storage.objects;
 create policy "Anyone can upload feedback screenshots" on storage.objects for insert to anon, authenticated
     with check (bucket_id = 'feedback-screenshots');

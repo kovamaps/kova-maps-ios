@@ -290,20 +290,33 @@ $$;
 revoke all on function public.authorize_account_deletion(uuid, uuid, text) from public, anon, authenticated;
 grant execute on function public.authorize_account_deletion(uuid, uuid, text) to service_role;
 
-create or replace function public.delete_my_account()
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
+-- Keep Tower's locked RPC. The standalone definition also repairs older iOS overlays
+-- that had replaced it, using the shared superset of Tower's authorization checks.
+do $$
 begin
-    perform kova_private.assert_account_deletion_allowed();
-    if exists (select 1 from auth.identities where user_id = auth.uid() and provider = 'apple') then
-        raise exception 'Sign in with Apple accounts are deleted through the delete-account function'
-            using errcode = '42501';
+    if to_regprocedure('kova_private.session_live()') is not null
+       and coalesce(pg_get_functiondef(to_regprocedure('public.delete_my_account()')) ~*
+           'from auth[.]users where id = auth[.]uid[(][)] for update', false) then
+        return;
     end if;
-    perform kova_private.forget_account_feedback(auth.uid());
-    delete from auth.users where id = auth.uid();
+
+    create or replace function public.delete_my_account()
+    returns void
+    language plpgsql
+    security definer
+    set search_path = ''
+    as $function$
+    begin
+        perform kova_private.assert_account_deletion_allowed();
+        if exists (select 1 from auth.identities where user_id = auth.uid() and provider = 'apple') then
+            raise exception 'Sign in with Apple accounts are deleted through the delete-account function'
+                using errcode = '42501';
+        end if;
+        perform 1 from auth.users where id = auth.uid() for update;
+        perform kova_private.forget_account_feedback(auth.uid());
+        delete from auth.users where id = auth.uid();
+    end;
+    $function$;
 end;
 $$;
 
@@ -366,6 +379,7 @@ begin
         values (apple_client_id, apple_refresh_token, now() + interval '10 minutes')
         returning id into job;
     end if;
+    perform 1 from auth.users where id = target for update;
     perform kova_private.forget_account_feedback(target);
     delete from auth.users where id = target;
     if not found then

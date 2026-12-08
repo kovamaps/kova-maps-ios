@@ -123,9 +123,11 @@ private final class FakeSender: FeedbackSending, @unchecked Sendable {
     var shouldFail = false
     var error: Error = URLError(.notConnectedToInternet)
     var sent: [UUID] = []
+    var attemptedWriter: String?
     /// Runs as a send starts (an account change landing mid-send).
     var duringSend: (() -> Void)?
     func sendFeedback(_ report: FeedbackReport) async throws {
+        attemptedWriter = report.accountID
         duringSend?()
         if shouldFail { throw error }
         sent.append(report.id)
@@ -290,6 +292,23 @@ final class FeedbackQueueTests: XCTestCase {
 
 @MainActor
 final class FeedbackServiceTests: XCTestCase {
+    func testFailedSubmitAfterAccountChangeDiscardsReportAndScreenshot() async throws {
+        try XCTSkipIf(NetworkMonitor.isOffline)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("feedback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let queue = FeedbackQueue(directory: directory)
+        let sender = FakeSender()
+        sender.shouldFail = true
+        sender.duringSend = { AccountSession.advance() }
+        let service = FeedbackService(sender: sender, queue: queue, currentAccountID: { "alice" })
+
+        let outcome = await service.submit(FeedbackReport(kind: .bug, message: "old report", screenshot: Data([1, 2, 3])))
+
+        guard case .failed = outcome else { return XCTFail("Expected the failed report to be discarded") }
+        XCTAssertEqual(sender.attemptedWriter, "alice")
+        XCTAssertTrue(queue.pending().isEmpty)
+    }
+
     func testRateLimitsAndQueuesOnFailure() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("feedback-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

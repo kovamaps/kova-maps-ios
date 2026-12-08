@@ -158,6 +158,7 @@ final class FeedbackService {
     }
 
     func submit(_ report: FeedbackReport) async -> Outcome {
+        let started = AccountSession.generation
         var report = report
         report.accountID = currentAccountID()
         report.writerRecorded = true
@@ -173,8 +174,11 @@ final class FeedbackService {
                 try await sender.sendFeedback(report)
                 return .sent
             } catch {
-                Logger.feedback.error("Feedback send failed, queueing: \(error.localizedDescription, privacy: .public)")
+                Logger.feedback.error("Feedback send failed: \(error.localizedDescription, privacy: .public)")
             }
+        }
+        guard AccountSession.generation == started else {
+            return .failed("The account changed while sending your report. Please try again.")
         }
         do {
             try queue.enqueue(report)

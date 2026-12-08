@@ -73,10 +73,10 @@ struct SyncSnapshot: Codable, Equatable {
     /// `merged(local:remote:base:)`, not by comparing timestamps.
     var updatedAt: Date
     /// The server's version of the row this came from (pulled), or that a push expects to
-    /// replace. Not stored in the merge base, and not part of equality.
+    /// replace. Also stored in the merge base. Excluded from snapshot equality.
     var revision: String? = nil
 
-    enum CodingKeys: String, CodingKey { case favorites, recents, updatedAt }
+    enum CodingKeys: String, CodingKey { case favorites, recents, updatedAt, revision }
 
     static func == (a: SyncSnapshot, b: SyncSnapshot) -> Bool {
         a.favorites == b.favorites && a.recents == b.recents && a.updatedAt == b.updatedAt

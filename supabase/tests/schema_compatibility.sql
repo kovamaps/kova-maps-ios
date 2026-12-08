@@ -1,6 +1,18 @@
 -- Server-side deletion authorization and sync timestamp contract on both schema paths.
 \set ON_ERROR_STOP 1
 begin;
+-- The user lock must be taken before the feedback sweep in either deletion path.
+do $$
+declare
+    self_delete text := pg_get_functiondef('public.delete_my_account()'::regprocedure);
+    service_delete text := pg_get_functiondef(
+        'public.delete_account_queuing_revocation(uuid,uuid,text,text,text)'::regprocedure);
+begin
+    if self_delete !~ 'from auth[.]users where id = auth[.]uid[(][)] for update;[[:space:]]+perform kova_private[.]forget_account_feedback'
+       or service_delete !~ 'from auth[.]users where id = target for update;[[:space:]]+perform kova_private[.]forget_account_feedback' then
+        raise exception 'deletion must lock the account before sweeping feedback';
+    end if;
+end $$;
 insert into auth.users (id, email) values
     ('00000000-0000-0000-0000-000000000091', 'ios-apple@kova.test'),
     ('00000000-0000-0000-0000-000000000092', 'ios-sync@kova.test');

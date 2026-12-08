@@ -329,16 +329,23 @@ struct GoogleProxy: Sendable {
     func fetch(_ url: URL, session: URLSession = .shared) async throws -> Data {
         guard owns(url) else { throw URLError(.badURL) }
         let started = AccountSession.generation
-        let caller = await caller()
+        return try await fetch(url, caller: await caller(), since: started, session: session)
+    }
+
+    func fetch(_ url: URL, caller: Caller?, since started: Int, session: URLSession) async throws -> Data {
+        guard owns(url) else { throw URLError(.badURL) }
+        try Self.stillSameAccount(since: started)
         var user = caller?.userID
         var request = URLRequest(url: url)
         authorize(&request, bearer: caller?.token)
         var (data, http) = try await perform(request, session: session)
+        try Self.stillSameAccount(since: started)
         if http.statusCode == 401, user != nil, isProxyResponse(http) {
             try Self.mayRetrySignedOut(.photo)
             authorize(&request, bearer: nil)
             (data, http) = try await perform(request, session: session)
             user = nil
+            try Self.stillSameAccount(since: started)
         }
         // The image itself comes from wherever the proxy redirected (Google's image host): a
         // refusal there says nothing about Kova's budgets, so it fails this photo only.

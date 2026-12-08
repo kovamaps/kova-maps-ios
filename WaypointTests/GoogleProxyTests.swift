@@ -206,6 +206,26 @@ final class GoogleProxyTests: XCTestCase {
         XCTAssertEqual(seen.values, ["Bearer stale.jwt", "Bearer anon-key"])
     }
 
+    func testGallery401AfterAccountChangeDoesNotRetryAndRefunds() async throws {
+        let seen = Seen()
+        StubbedURLProtocol.handler = { request in
+            seen.append(request.value(forHTTPHeaderField: "Authorization") ?? "")
+            AccountSession.advance()
+            return (401, Data())
+        }
+        let proxy = GoogleProxy.signedIn("stale.jwt")
+        let url = try XCTUnwrap(PlacePhotoLoader.directURL(photoName: "places/ChIJabcdefgh/photos/p1",
+                                                          width: 400, proxy: proxy))
+        let photo = await GooglePhotoLoader.image(at: url, proxy: proxy, session: stubbedSession(),
+                                                   spend: { _ in
+                                                       seen.append("spent")
+                                                       return .init(kind: .photo, day: "test")
+                                                   },
+                                                   refund: { seen.append("refunded \($0.kind == .photo)") })
+        XCTAssertNil(photo)
+        XCTAssertEqual(seen.values, ["spent", "Bearer stale.jwt", "refunded true"])
+    }
+
     /// A reply that arrives after the account changed is dropped, so nothing caches the
     /// previous person's place cards for the next one.
     func testAReplyAfterAnAccountChangeIsDropped() async throws {

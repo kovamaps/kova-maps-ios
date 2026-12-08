@@ -22,6 +22,16 @@ private func snapshot(_ favorites: [FavoritePlace], _ recents: [RecentSearch] = 
 }
 
 struct SyncMergeTests {
+    @Test func mergeBaseRoundTripsRevisionAndReadsOlderSnapshots() throws {
+        var base = SyncSnapshot.empty
+        let legacy = try JSONEncoder().encode(base)
+        base.revision = "2026-12-06T04:40:14.123456Z#7"
+
+        let stored = try JSONEncoder().encode(base)
+        #expect(try JSONDecoder().decode(SyncSnapshot.self, from: stored).revision == base.revision)
+        #expect(try JSONDecoder().decode(SyncSnapshot.self, from: legacy).revision == nil)
+    }
+
     /// Two saved addresses with the same street line in different towns stay two.
     @Test func sameStreetInTwoTownsStaysTwo() {
         let a = FavoritePlace(id: UUID(), title: "100 Main St", subtitle: "", latitude: 40, longitude: -73,

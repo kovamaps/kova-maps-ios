@@ -143,6 +143,7 @@ final class PlacePhotoTests: XCTestCase {
                     cardMatch: (@Sendable (String, CLLocationCoordinate2D) async -> (id: String, photoName: String?)?)? = nil,
                     hold: Hold? = nil,
                     caller: GoogleProxy.Caller? = nil,
+                    beforeStore: @escaping @Sendable () -> Void = {},
                     now: @escaping @Sendable () -> Date = { Date() }) -> PlacePhotoLoader {
         let network = network, cache = cache
         return PlacePhotoLoader(.init(
@@ -158,7 +159,11 @@ final class PlacePhotoTests: XCTestCase {
             caller: { caller },
             cachedImage: { cache.get($0) },
             generation: { 0 },
-            store: { _, image, url, _, maxAge, _ in cache.store(image, url, maxAge: maxAge) },
+            store: { _, image, url, _, maxAge, started in
+                beforeStore()
+                guard AccountSession.generation == started else { return image }
+                return cache.store(image, url, maxAge: maxAge)
+            },
             ids: ids,
             cardMatch: cardMatch ?? { _, _ in nil },
             now: now))
@@ -798,6 +803,32 @@ final class PlacePhotoTests: XCTestCase {
         XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)))
         XCTAssertEqual(gate.spent(.photo), 1)
         XCTAssertEqual(gate.used(.photo), 0)
+    }
+
+    func testEndpointRefundsWhenAccountChangesDuringStore() async {
+        network.reply(endpoint,
+                      .init(status: 200, body: Self.png, headers: ["X-Kova-Cache": "miss"]),
+                      .init(status: 200, body: Self.png, headers: ["X-Kova-Cache": "hit"]))
+        for _ in 0..<2 {
+            let gate = Gate()
+            let image = await makeLoader(gate: gate, beforeStore: { AccountSession.advance() }).load(placeURL)
+            XCTAssertNil(image)
+            XCTAssertEqual(gate.spent(.photo), 1)
+            XCTAssertEqual(gate.used(.photo), 0)
+        }
+    }
+
+    func testDirectFallbackRefundsBothSlotsWhenAccountChangesDuringStore() async {
+        network.reply(endpoint, .init(status: 401, body: Data()), .init(status: 502, body: Data()))
+        network.reply(googleMedia, .init(status: 200, body: Self.png))
+        for _ in 0..<2 {
+            let gate = Gate()
+            let image = await makeLoader(gate: gate, beforeStore: { AccountSession.advance() }).load(placeURL)
+            XCTAssertNil(image)
+            XCTAssertEqual(gate.used(.photo), 0)
+            XCTAssertEqual(gate.spent(.photoFallback), 1)
+            XCTAssertEqual(gate.used(.photoFallback), 0)
+        }
     }
 
     /// The session lapsed (401) while the account changed: no signed-out retry for the old job,

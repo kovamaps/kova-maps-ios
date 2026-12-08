@@ -37,7 +37,9 @@ enum GooglePhotoLoader {
     }
 
     /// The photo, from the cache or the network, decoded and ready to draw.
-    static func image(at url: URL) async -> UIImage? {
+    static func image(at url: URL, proxy: GoogleProxy? = GoogleProxy.shared, session: URLSession = GooglePhotoLoader.session,
+                      spend: @escaping @Sendable (String?) throws -> GoogleCallGate.Reservation = { try GoogleCallGate.spend(.photo, user: $0) },
+                      refund: @escaping @Sendable (GoogleCallGate.Reservation) -> Void = { GoogleCallGate.refund($0) }) async -> UIImage? {
         // Bound to the account open now: a photo is never shared with, or handed to, a screen
         // after an account change (the change clears the photo cache too).
         let started = AccountSession.generation
@@ -50,15 +52,19 @@ enum GooglePhotoLoader {
         }
         let image = try? await inFlight.run("\(started)|\(url.absoluteString)") {
             if let cached = await cached(url, since: started) { return cached }
-            guard AccountSession.generation == started, let proxy = GoogleProxy.shared, proxy.owns(url) else { return nil }
-            let user = await proxy.caller()?.userID
-            guard (try? GoogleCallGate.spend(.photo, user: user)) != nil else { return nil }
+            guard AccountSession.generation == started, let proxy, proxy.owns(url) else { return nil }
+            let caller = await proxy.caller()
+            guard AccountSession.generation == started,
+                  let reservation = try? spend(caller?.userID) else { return nil }
+            defer {
+                if AccountSession.generation != started { refund(reservation) }
+            }
             // Taken before the download, so a photo fetched across a Clear Cache is shown but
             // not stored: the clear would otherwise be undone by requests already on the way.
             let generation = await PhotoCache.shared.generation
             // Only Kova's proxy gets the credentials, and only for its own URLs: a photo URL
             // from an older build's cache (Google's own host) is not fetched at all.
-            guard let data = try? await proxy.fetch(url, session: session),
+            guard let data = try? await proxy.fetch(url, caller: caller, since: started, session: session),
                   let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.

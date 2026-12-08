@@ -386,7 +386,7 @@ actor PlacePhotoLoader {
                                                  radius: Double(spanMetres), fieldMask: "places.id")
         let data: Data
         switch await sendToGoogle(.route(route), kind: .photoLookup, session: session) {
-        case .data(let answer): data = answer
+        case .data(let answer, _): data = answer
         case .gated: return .gated
         case .refused, .unanswered: return .failed
         }
@@ -401,7 +401,7 @@ actor PlacePhotoLoader {
         guard GoogleProxy.isPlaceID(placeID) else { return .failed }
         let data: Data
         switch await sendToGoogle(.route(.placeDetails(id: placeID, fieldMask: "photos")), kind: .photoLookup, session: session) {
-        case .data(let answer): data = answer
+        case .data(let answer, _): data = answer
         case .gated: return .gated
         case .refused, .unanswered: return .failed
         }
@@ -412,7 +412,7 @@ actor PlacePhotoLoader {
 
     /// What one Google request came back with. Returned per call, never kept on the actor: a
     /// concurrent request's answer can't be mistaken for this one's.
-    enum GoogleReply: Sendable { case data(Data), gated, refused(status: Int), unanswered }
+    enum GoogleReply: Sendable { case data(Data, GoogleCallGate.Reservation), gated, refused(status: Int), unanswered }
 
     /// A request to Kova's proxy: one of its routes, or one of its own photo URLs.
     enum ProxyCall: Sendable { case route(GoogleProxy.Route), photo(URL) }
@@ -503,7 +503,7 @@ actor PlacePhotoLoader {
             } catch {}
             return .refused(status: status)
         }
-        return .data(data)
+        return .data(data, reservation)
     }
 
     /// Every request here: a short timeout, and never `URLCache`, so the only copy on the phone
@@ -649,11 +649,16 @@ actor PlacePhotoLoader {
         endpointFailures = 0
         // The contract has no hit signal yet; if the server adds `X-Kova-Cache: hit`, a cached
         // answer stops counting against the phone's budget.
-        if Self.isServerCacheHit(http) { deps.refund(reservation) }
+        let cacheHit = Self.isServerCacheHit(http)
+        if cacheHit { deps.refund(reservation) }
         // The server says how long this copy may be kept (`Cache-Control: max-age`); the phone
         // keeps it no longer than that, nor than its own lifetime.
         let ready = await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation,
                                      Self.maxAge(http), started)
+        guard deps.account() == started else {
+            if !cacheHit { deps.refund(reservation) }
+            return .gated
+        }
         return .image(ready)
     }
 
@@ -708,9 +713,14 @@ actor PlacePhotoLoader {
         case .gated: return .gated
         case .refused(let status): return .refused(status: status)
         case .unanswered: return .unanswered
-        case .data(let data):
+        case .data(let data, let reservation):
             guard let image = UIImage(data: data) else { return .unanswered }
-            return .bought(await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation, nil, started))
+            let ready = await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation, nil, started)
+            guard deps.account() == started else {
+                deps.refund(reservation)
+                return .gated
+            }
+            return .bought(ready)
         }
     }
 }
