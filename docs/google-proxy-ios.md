@@ -27,6 +27,7 @@ unknown ones) and the field mask goes in the body as `fieldMask`.
 | Discovery shelves | `POST /places/nearbysearch` | `{ includedTypes \| includedPrimaryTypes, fieldMask, maxResultCount ≤ 20, rankPreference: POPULARITY, locationRestriction: Circle(≤ 50 km) }` | `GooglePlacesService.nearbyFields` (Pro tier) |
 | Photos | `GET /places/photo?name=places/<id>/photos/<ref>&maxWidth=400\|800\|1600` | — | — (302 to Google's image URL) |
 | Transit | `POST /routes` | `{ origin, destination, travelMode: TRANSIT, fieldMask, computeAlternativeRoutes: true, departureTime? \| arrivalTime? }` | `GoogleTransitService.fieldMask` |
+| Live bus arrivals (`MTABusRealtimeService`) | `POST /mta/bus-arrivals` | `{ line, stopId, maxVisits: 4 }` | — (MTA Bus Time, not Google: no budget, no pause; the server holds the MTA key) |
 | Bike | `POST /routes` | `{ origin, destination, intermediates?, travelMode: BICYCLE, fieldMask, computeAlternativeRoutes: <no stops>, polylineQuality: HIGH_QUALITY }` | `GoogleBicycleService.fieldMask` |
 
 `origin`, `destination` and intermediates are `{ location: { latLng: { latitude, longitude } } }`.
@@ -47,5 +48,16 @@ allowlists, and `testRouteBodiesMatchTheContract` keeps each body to the contrac
 `GoogleCallGate`'s per-device daily budget still runs before each call as a soft guard; the
 server's per-user, per-install and per-IP budgets are the real limit.
 
-A redirect off the proxy's host (the photo 302) drops `Authorization`, `apikey` and the
-`x-kova-*` headers, and a redirect to plain http is refused.
+Credentials go only to the proxy's exact origin (https, its host and port) and, for photos, only to
+`<function>/places/photo?name=…&maxWidth=…` exactly (`GoogleProxy.owns`). A redirect off that origin
+(the photo 302 to Google's image host, or the same host on another port) drops `Authorization`,
+`apikey` and the `x-kova-*` headers, and a redirect to plain http is refused. Only replies from the
+proxy's own origin can pause an API: a refusal from the image host fails that one photo.
+
+## No secrets in the app
+
+The app holds public values only: the Supabase publishable (or `anon`) key, a Mapbox `pk.` token,
+the Google Sign-In client id. `Scripts/check-release-secrets.sh` checks `Secrets.xcconfig` before a
+build and the archived `.app` after one (`Scripts/archive.sh`, `ci_scripts/ci_post_clone.sh`,
+`ci_scripts/ci_post_xcodebuild.sh`), and fails on a Google API key, an MTA or other `*_API_KEY`
+setting, a Supabase `sb_secret_` key, a Mapbox `sk.` token or any JWT whose role isn't `anon`.

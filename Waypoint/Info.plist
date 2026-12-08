@@ -26,8 +26,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>MTA_BUS_TIME_API_KEY</key>
-	<string>$(MTA_BUS_TIME_API_KEY)</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Kova Maps uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

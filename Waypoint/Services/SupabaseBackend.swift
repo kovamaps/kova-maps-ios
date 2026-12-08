@@ -25,6 +25,11 @@ final class SupabaseBackend: AccountBackend, Sendable {
         client = SupabaseClient(supabaseURL: url, supabaseKey: anonKey)
     }
 
+    /// A backend on a given client (tests: a client whose session is stubbed).
+    init(client: SupabaseClient?) {
+        self.client = client
+    }
+
     /// The project URL from the build settings, or nil when unset or a placeholder.
     static var configuredProjectURL: URL? {
         (Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String).flatMap(projectURL(from:))
@@ -41,8 +46,14 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// The signed-in user's access token (refreshed by the SDK when it has expired), or nil
     /// signed out. Sent to Kova's Google proxy so its budgets can be per user.
     func accessToken() async -> String? {
-        guard let client else { return nil }
-        return try? await client.auth.session.accessToken
+        await caller()?.token
+    }
+
+    /// The signed-in session's access token and its user's id, read together from one session
+    /// (so a pause for one account's budget is keyed to the account that was refused).
+    func caller() async -> GoogleProxy.Caller? {
+        guard let client, let session = try? await client.auth.session else { return nil }
+        return GoogleProxy.Caller(token: session.accessToken, userID: session.user.id.uuidString.lowercased())
     }
 
     /// Turns whatever the build settings actually produced into a project URL, or nothing.
@@ -110,10 +121,19 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// the anon key can't delete an auth user itself, and routing it through the database keeps
     /// the service role key off the phone. The `on delete cascade` / `set null` references on
     /// the tables take the rows with the user.
-    func deleteAccount() async throws {
+    ///
+    /// `delete_my_account` deletes whoever the session is, so the session is checked to be
+    /// `userID`'s first, and signed out afterwards only if it still is: a late reply can't sign
+    /// out (or have deleted) an account that signed in meanwhile.
+    func deleteAccount(userID: String) async throws {
         guard let client else { throw SyncError.notConfigured }
+        guard try await Self.isSession(of: userID, client) else { throw SyncError.accountChanged }
         try await client.rpc("delete_my_account").execute()
-        try? await client.auth.signOut()
+        if (try? await Self.isSession(of: userID, client)) == true { try? await client.auth.signOut() }
+    }
+
+    private static func isSession(of userID: String, _ client: SupabaseClient) async throws -> Bool {
+        try await client.auth.session.user.id.uuidString.lowercased() == userID.lowercased()
     }
 
     // MARK: - Traffic reports
@@ -287,13 +307,34 @@ final class SupabaseBackend: AccountBackend, Sendable {
         updatedAt.hasSuffix("+00:00") ? String(updatedAt.dropLast(6)) + "Z" : updatedAt
     }
 
+    /// The `updated_at` a push writes: never at or before the revision it replaces, so every
+    /// write moves the revision on (a device whose clock runs behind, or two writes in the same
+    /// instant, could otherwise leave it where it was, and a second device's write against that
+    /// revision would then overwrite this one instead of conflicting).
+    static func writeTime(for snapshot: SyncSnapshot) -> Date {
+        guard let revision = snapshot.revision, let replaced = revisionDate(revision) else { return snapshot.updatedAt }
+        return SyncCoordinator.writeTime(after: replaced, now: snapshot.updatedAt)
+    }
+
+    /// A revision (`updated_at` as Postgres wrote it, to the microsecond) as a date, rounded
+    /// *up* to the millisecond a `Date` formatter can read: the write time made from it is then
+    /// after the exact revision, never at it.
+    static func revisionDate(_ revision: String) -> Date? {
+        guard let match = revision.firstMatch(of: /^(.+T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})$/) else { return nil }
+        let digits = String(match.2 ?? "")
+        let millis = String((digits + "000").prefix(3))
+        let roundUp = digits.count > 3 && digits.dropFirst(3).contains { $0 != "0" }
+        guard let date = Formatters.iso8601FractionalSeconds.date(from: "\(match.1).\(millis)\(match.3)") else { return nil }
+        return roundUp ? date.addingTimeInterval(0.001) : date
+    }
+
     func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
         guard let client else { throw SyncError.notConfigured }
         let row = SyncRow(
             userID: account.id,
             favorites: snapshot.favorites,
             recents: snapshot.recents,
-            updatedAt: snapshot.updatedAt
+            updatedAt: Self.writeTime(for: snapshot)
         )
         // A conditional write, so two devices syncing at once can't overwrite each other's
         // additions: only the row this device pulled is replaced. Lost the race: pull and

@@ -83,9 +83,11 @@ targets:
       # duplicated on disk, just compiled into both targets.
       - path: Waypoint/Models/NavigationActivityAttributes.swift
       - path: Waypoint/Services/NavigationWidgetDataStore.swift
+      - path: Waypoint/Services/DriveHomeIntent.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.mapbox.widgets
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
         CODE_SIGN_ENTITLEMENTS: WaypointWidgets/WaypointWidgets.entitlements
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: Q9AGJR7SC5

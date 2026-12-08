@@ -7,9 +7,10 @@ import OSLog
 /// different protocol with a different shape, which is why wiring buses into the subway realtime
 /// path would have produced wrong times rather than no times.
 ///
-/// This one *does* need a key (free, from register.developer.obanyc.com). Without it the service
-/// stays silent and bus rides keep their scheduled times, rather than showing an error for
-/// something the rider can't act on.
+/// Bus Time needs a key, which stays on Kova's server: requests go through the proxy's
+/// `POST /mta/bus-arrivals` (`GoogleProxy.busArrivals`), which adds it. Without the proxy (no
+/// Supabase configured) or when it can't answer, the service stays silent and bus rides keep
+/// their scheduled times, rather than showing an error for something the rider can't act on.
 @MainActor
 @Observable
 final class MTABusRealtimeService {
@@ -28,31 +29,26 @@ final class MTABusRealtimeService {
 
     private(set) var arrivals: [Arrival] = []
 
-    private let apiKey = Bundle.main.object(forInfoDictionaryKey: "MTA_BUS_TIME_API_KEY") as? String ?? ""
-    var isConfigured: Bool { !apiKey.isEmpty }
+    private let proxy: GoogleProxy?
+    var isConfigured: Bool { proxy != nil }
+
+    init(proxy: GoogleProxy? = GoogleProxy.shared) {
+        self.proxy = proxy
+    }
 
     private var lastFetch: Date = .distantPast
     private var lastKey: String?
 
     func load(line: String, boardingStopID: String) async {
-        guard isConfigured else { return }
+        guard let proxy else { return }
 
         let key = "\(line)|\(boardingStopID)"
         if key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
         lastKey = key
         lastFetch = Date()
 
-        var components = URLComponents(string: "https://bustime.mta.info/api/siri/stop-monitoring.json")
-        components?.queryItems = [
-            URLQueryItem(name: "key", value: apiKey),
-            URLQueryItem(name: "version", value: "2"),
-            // Bus Time namespaces both ids by operator.
-            URLQueryItem(name: "MonitoringRef", value: boardingStopID),
-            URLQueryItem(name: "LineRef", value: "MTA NYCT_\(line)"),
-            URLQueryItem(name: "MaximumStopVisits", value: "4"),
-        ]
-        guard let url = components?.url,
-              let data = try? await URLSession.shared.data(from: url).0 else {
+        // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
+        guard let data = try? await proxy.busArrivals(line: line, stopID: boardingStopID) else {
             Logger.navigation.error("Bus Time unreachable for \(line)")
             return
         }

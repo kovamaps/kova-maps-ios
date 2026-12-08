@@ -51,7 +51,7 @@ numbered list below is what only you can do, in order.
 
 1. **Account Holder: accept the updated Apple Developer Program License Agreement** (developer.apple.com/account; App Store Connect shows a banner). Uploads and updates are blocked until then. EU trader status (DSA) is only needed if the app is offered in the EU; availability is US-only for now.
 2. **Mapbox portal** (done; kept for reference): create a **public `pk.` token** (default public scopes). No secret download token is needed: MapboxMaps 11.31 resolves from GitHub with no `.netrc`. Optionally add a URL restriction. Put it in `Secrets.xcconfig` as `MAPBOX_ACCESS_TOKEN`. Never use an `sk.` token.
-3. **Fill in `Secrets.xcconfig`** (git-ignored). Required: `MAPBOX_ACCESS_TOKEN`. Optional (feature just turns off): `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY` (also needed for Google place data and transit/bike routes, which go through Kova's server; the app holds no Google key), `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_IOS_URL_SCHEME`. **Delete** optional lines you are not using rather than leaving `YOUR_...` placeholders. Every key in this file is readable from the shipped app bundle, so restriction in the provider consoles is the real protection.
+3. **Fill in `Secrets.xcconfig`** (git-ignored). Required: `MAPBOX_ACCESS_TOKEN`. Optional (feature just turns off): `SUPABASE_URL`, `SUPABASE_ANON_KEY` (publishable or `anon` only; also needed for Google place data, transit/bike routes and live bus times, which go through Kova's server; the app holds no Google or MTA key), `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_IOS_URL_SCHEME`. **Delete** optional lines you are not using rather than leaving `YOUR_...` placeholders, and delete any old `GOOGLE_PLACES_API_KEY` / `MTA_BUS_TIME_API_KEY` line: every value in this file is readable from the shipped app bundle, and `Scripts/check-release-secrets.sh` refuses the archive if one is there.
 4. **App Privacy**: done and published. Re-publish if a feature or SDK changes what is collected.
 5. **Export compliance**: already answered in the build (`ITSAppUsesNonExemptEncryption = false`). If App Store Connect still asks, choose "standard encryption / exempt (HTTPS only)".
 6. **TestFlight → Test Information** (done, except "What to Test" per build): no sign-in required for review. Note for reviewers that background location is for turn-by-turn navigation.
@@ -64,8 +64,7 @@ numbered list below is what only you can do, in order.
 | Missing | Result |
 |---|---|
 | `MAPBOX_ACCESS_TOKEN` | Map is blank for everyone. **Hard requirement.** |
-| `MTA_BUS_TIME_API_KEY` | Bus rides show scheduled times |
-| Supabase pair | Sign-in/sync off; Google place data and transit/bike routes off (they go through Kova's proxy), Apple-only fallbacks |
+| Supabase pair | Sign-in/sync off; Google place data, transit/bike routes and live bus times off (they go through Kova's proxy), Apple-only fallbacks and scheduled bus times |
 | Google client ID/scheme | Google login off (set both or neither) |
 
 ## Known tester-facing limits

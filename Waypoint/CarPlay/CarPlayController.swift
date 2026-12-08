@@ -389,7 +389,7 @@ final class CarPlayController: NSObject {
     private var handoffWait: Task<Void, Never>?
 
     private func takeHandoff() {
-        guard let place = CarHandoff.shared.latest, place.sequence > handledHandoff else { return }
+        guard let place = CarHandoff.shared.current, place.sequence > handledHandoff else { return }
         handledHandoff = place.sequence
         // A drive under way is not replaced by a place browsed on the phone. One the phone
         // starts arrives through the shared trip instead (`syncWithTrip`).
@@ -758,7 +758,14 @@ final class CarPlayController: NSObject {
     /// tapped, and rebuild the map's buttons (Home is the new account's, or none). A trip
     /// being driven is the phone's to end.
     private func accountChanged() {
-        guard !isTornDown, navigationSession == nil else { return }
+        guard !isTornDown else { return }
+        // Queued for the outgoing account: a Dashboard tap still waiting, and a place browsed
+        // on the phone that the car hasn't shown yet.
+        CarDashboardShortcut.cancel()
+        handoffWait?.cancel()
+        handoffWait = nil
+        if let latest = CarHandoff.shared.latest { handledHandoff = max(handledHandoff, latest.sequence) }
+        guard navigationSession == nil else { return }
         dashboardWait?.cancel()
         if interfaceController.templates.count > 1 {
             interfaceController.popToRootTemplate(animated: false, completion: CarPlayTemplateResult.logged("pop on account change"))

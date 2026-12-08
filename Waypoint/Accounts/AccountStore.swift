@@ -53,9 +53,11 @@ final class AccountStore {
 
     private func announceScope() {
         let scope = UserDataScope.scope(for: account)
+        // Anything still running for the outgoing account drops its result from here on.
+        AccountSession.advance()
         // The app's own account first tells the widget whose entries it may show, before the
         // stores switch and publish the new person's Home.
-        if self === Self.shared { NavigationWidgetDataStore.setOwner(scope.widgetOwner) }
+        if self === Self.shared { NavigationWidgetDataStore.setOwner(scope.widgetOwner, newSession: true) }
         NotificationCenter.default.post(name: UserDataScope.didChange, object: scope)
     }
 

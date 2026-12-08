@@ -8,9 +8,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ ! -f Secrets.xcconfig ]; then
-  echo "error: Secrets.xcconfig is missing — the Release build will ship with no Google API key." >&2
+  echo "error: Secrets.xcconfig is missing — the Release build will ship with no Supabase project (no sync, no Google place data, no live bus times)." >&2
   exit 1
 fi
+
+# Only public values may go into the app: refuse a service-role or secret key before building.
+Scripts/check-release-secrets.sh --config Secrets.xcconfig
 
 # Secrets.xcconfig is gitignored. Missing/placeholder Mapbox token = blank map for every tester,
 # so fail here rather than after a 90-day-clock TestFlight upload. Requiring a `pk.` prefix also
@@ -39,6 +42,9 @@ xcodebuild archive \
   -configuration Release \
   -destination "generic/platform=iOS" \
   -archivePath "$ARCHIVE_PATH"
+
+echo "== Checking the archived app carries no secret =="
+Scripts/check-release-secrets.sh --app "$ARCHIVE_PATH/Products/Applications/Waypoint.app"
 
 echo "== Exporting .ipa =="
 xcodebuild -exportArchive \

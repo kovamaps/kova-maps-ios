@@ -84,6 +84,21 @@ enum ShortcutIntent {
     }
 }
 
+/// The widget's Drive Home (`DriveHomeIntent`), run in the app. With the car's screen connected
+/// the trip home is offered there, as the Dashboard card's Home button does; otherwise the
+/// phone starts directions, as "Take me home" does.
+enum DriveHome {
+    @MainActor
+    static func start(favorites: FavoritesStore = FavoritesStore()) throws {
+        guard let home = favorites.favorite(with: .home) else { throw ShortcutIntent.NotSet(role: .home) }
+        if CarScreen.shared.isConnected {
+            CarDashboardShortcut.post(.place(home.coordinate, name: "Home"))
+        } else {
+            PendingIntent.shared.request = .shortcut(.home)
+        }
+    }
+}
+
 struct SearchNearbyIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Nearby"
     static let description = IntentDescription("Search for places near you in Kova Maps.")
