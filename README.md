@@ -1,74 +1,69 @@
-# Kova Maps
+<p align="center">
+  <img src="./Waypoint/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png" width="88" height="88" alt="Kova Maps app icon" />
+</p>
 
-Kova Maps is a maps app for iPhone that aims to be the one app you never have to switch away from: directions, places, transit, airport interiors, and driving alerts together.
-Built by one developer, it brings the project previously called Waypoint under a new name.
+<h1 align="center">Kova Maps</h1>
+<p align="center"><strong>Driving, live NYC transit, and airport maps in one iPhone app.</strong></p>
+<p align="center">
+  <a href="#what-you-can-do">Features</a> ·
+  <a href="#build-from-source"><strong>Build from source</strong></a> ·
+  <a href="./CHANGELOG.md">Changelog</a> ·
+  <a href="./ROADMAP.md">Roadmap</a>
+</p>
 
-## What it does today
+<p align="center">
+  <img src="./docs/readme/kova-hero.svg" width="100%" alt="Illustrated route with three stops. Every leg of the trip, one map." />
+</p>
 
-**Find places**
+Kova Maps is built for trips that don’t end at the curb. Compare routes, check your next subway or bus, or switch floors to find a gate without opening another app.
 
-- Search by name, category, or voice, with suggestions as you type.
-- See photos, reviews, ratings, opening hours, and contact details.
-- Find food, coffee, parking, gas, and EV charging nearby or ahead on a drive.
-- See street-level views with Apple's Look Around where available.
+## What you can do
 
-**Get there**
+- **Drive with more context.** Compare routes and stops, follow spoken turn-by-turn guidance, and see traffic, lane guidance, speed limits, and road alerts where supported.
+- **Catch the next ride.** Check live NYC subway and bus arrivals when the feeds are available. Compare transit options by travel time, walking, or transfers. Connection Lab simulates a missed transfer; it doesn’t predict one.
+- **Find your way inside.** Switch floors and browse gates, shops, and other points of interest at supported airports and venues, including Orlando International, Penn Station, and Grand Central. This is floor-plan browsing, not indoor turn-by-turn navigation.
+- **Find and save places.** Search by name, category, or voice. Browse photos and hours where available, save favorites, or find your parked car after a trip.
+- **Take the map offline.** Download the map around a route. New routes and live information still need a connection.
 
-- Drive with live traffic and estimated arrival times. Add stops and compare routes.
-- Walk, bike, or take transit without opening another maps app.
-- Plan when to leave or arrive. Compare transit trips by time, walking, or transfers.
-- See live New York subway and bus arrivals. Other cities use scheduled transit times.
-- Try Connection Lab to see how a delay could affect a transfer. It is a schedule simulation, not a live prediction.
+## Where it works
 
-**While driving**
+Built for **iPhone on iOS 26 or later**. New York City has the deepest transit and local data coverage. Traffic alerts, speed limits, indoor maps, and other provider-backed features vary by location. CarPlay code is in the repo; device availability depends on the build and Apple entitlements. See the [changelog](./CHANGELOG.md) for what’s in the current source and the [roadmap](./ROADMAP.md) for what’s next.
 
-- Follow a turn banner, spoken directions, and automatic rerouting.
-- See lane arrows and posted speed limits where the sources have data.
-- Get speed-camera and red-light-camera warnings, with distance and spoken alerts.
-- See road work and closures from supported feeds. Routes that avoid reported problems are preferred when available.
-- Report accidents, hazards, closures, slow traffic, and speed traps. Sign in to share reports and see other drivers' reports.
-- Keep a pin for the parked car when a drive ends, with walking directions back.
+## Build from source
 
-Camera and road-work coverage depends on the source. A missing warning does not mean a road is clear.
+Use Xcode 27, an iOS 26+ simulator, and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
-**Inside buildings**
+```sh
+brew install xcodegen
+cp Secrets.xcconfig.example Secrets.xcconfig
+# Add your own public Mapbox token to Secrets.xcconfig, then:
+xcodegen generate
+open Waypoint.xcodeproj
+```
 
-- Switch floors at airports with Mapbox floor plans. Tap gates, shops, and other mapped places.
-- Open **Browse** for a directory of places inside a venue.
-- Explore New York stations and area malls, including Grand Central, Penn Station, Macy's, and Roosevelt Field.
-- Browse Orlando International Airport (MCO), including the main terminal, four airsides, and Terminal C.
+Run the `Waypoint` scheme on an iOS simulator. The project and scheme still use the original Waypoint name. The [example configuration](./Secrets.xcconfig.example) documents additional keys for places, live bus arrivals, sync, and sign-in. Never commit real keys. For device signing and beta distribution, see [the TestFlight guide](./TESTFLIGHT.md).
 
-Floor plans and directories vary by building. Indoor maps are not indoor turn-by-turn directions.
+```sh
+xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint \
+  -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:WaypointTests
+```
 
-**Offline maps**
+Live endpoint tests are opt-in (`TEST_RUNNER_WAYPOINT_LIVE_TESTS=1`). UI tests need simulator location permission and a simulated location.
 
-- Choose **Download route for offline** to save the surrounding map on the phone.
-- View download sizes and delete saved areas in Settings → Offline Maps.
-- Downloads cover up to 150 km per side. New routes and live information still need a connection.
+## Technical notes
 
-**Discover and Guides**
+SwiftUI handles the interface, Mapbox draws the map, and the app combines routing, search, and transit sources. Supabase handles optional account sync, reports, and feedback.
 
-- Browse nearby places through photos and guides built from highly rated places.
-- Follow numbered map pins and swipe from one stop to the next.
+- [Indoor maps](./docs/INDOOR.md)
+- [Transit](./docs/TRANSIT.md)
+- [Road-work feeds](./docs/INCIDENT_FEEDS.md)
+- [Privacy](./docs/privacy.md)
+- [Source code license](./LICENSE)
 
-**Your stuff**
+<details>
+<summary>Architecture, providers, caching, and data</summary>
 
-- Keep saved places and recent searches without an account. Set Home and Work.
-- Sign in with Apple or Google to sync saved places and recents across devices.
-- Delete the account from the Profile sheet, including its saved-place backup and traffic reports.
-- Send feedback with an optional screenshot and location.
-
-**iPhone Duo**
-
-- Layouts adapt to folded and unfolded screens, with panels beside the map on wider displays.
-- Place cards, directions, and search use a horizontal status bar on the closed screen.
-
-**CarPlay**
-
-- Use the car display for maps, saved destinations, and driving guidance.
-- Phone and CarPlay use the same navigation logic to keep the trip in step.
-
-## How it all connects
+### How it all connects
 
 - **The screen you see:** SwiftUI views draw the buttons, cards, and panels. Mapbox draws the map.
 - **The brains behind each screen:** view models keep track of selections, routes, and what to show next.
@@ -115,7 +110,7 @@ Apple's travel times also help estimate traffic along the chosen route. That est
 
 **Running costs:** Google requests are billed; [Mapbox](https://www.mapbox.com/pricing) and [Supabase](https://supabase.com/pricing) have free allowances and paid usage or plans. [WeatherKit](https://developer.apple.com/weatherkit/) includes an allowance with paid Apple Developer membership. [Open-Meteo](https://open-meteo.com/en/pricing) is free within its non-commercial limits; commercial use needs a subscription.
 
-## How it stays fast and cheap
+### How it stays fast and cheap
 
 A cache is a saved copy of something the app already fetched. Kova Maps checks these copies before asking an outside service again. This cuts waiting, mobile data use, and repeated paid requests. Some saved information can still open when the connection drops.
 
@@ -125,7 +120,7 @@ A cache is a saved copy of something the app already fetched. Kova Maps checks t
 - **Indoor plans:** the public `waypoint-site` project builds OpenStreetMap plans nightly and publishes them on [GitHub Pages](https://xdaniel1.github.io/waypoint-site/). Its CDN—a network that delivers saved files—serves plans before the app tries public OpenStreetMap servers. Some plans also ship with the app.
 - **Offline maps:** downloaded map areas stay on the phone and can be managed in Settings.
 
-## Where the data lives and how it grows without an update
+### Where the data lives and how it grows without an update
 
 Supabase holds tables: lists of records that the app can read over the internet. Venue and feed lists refresh once per launch, with bundled and saved copies as a fallback.
 
@@ -139,33 +134,4 @@ Adding a venue does not create a missing floor plan. New feed formats also need 
 
 The separate public [waypoint-site repository](https://github.com/xDaniel1/waypoint-site) handles nightly indoor-plan publishing. A conversion script can also turn published Apple IMDF files—an indoor-map file format—into plans the app understands.
 
-## Privacy, in one breath
-
-Location and searches go to the providers needed to answer them. Signing in adds a name, email, account ID, and synced places and recents; shared road reports include their location and account link. There are no ads or advertising tracking. Mapbox collects location, usage, and diagnostic information for its services and analytics; its map information button offers a telemetry opt-out. The app's crash reports stay on the phone. Feedback can include a screenshot and basic diagnostics; diagnostics start enabled, while approximate location requires opting in. Voice search uses Apple's speech recognizer; recordings are not stored or sent to the developer. Contacts, health, financial information, browsing history, purchases, and advertising data are not collected.
-
-Deleting an account removes its sync backup and traffic reports. Feedback remains with its account link removed; its message, optional contact details, and attachments are not automatically deleted. See the [privacy disclosure draft](PRIVACY_LABEL.md) for the full breakdown.
-
-## Status
-
-Kova Maps is preparing for TestFlight, Apple's beta-testing service. It is built for iPhone on iOS 26 or later.
-
-Maps, place search, and directions work nationwide where providers have coverage. New York has the deepest support, especially live transit, local speed limits, and station interiors. Physical driving and CarPlay testing are still needed before a wider release.
-
-Road-work coverage starts with Minnesota, New Jersey, Washington, and Arizona's Maricopa region. These feeds cover work zones, not every crash or closure nationwide. The [feed inventory](docs/INCIDENT_FEEDS.md) separates working sources from candidates still being checked.
-
-Next: more state feeds and live transit feeds for more cities. Android and web are longer-term plans. See [CHANGELOG.md](CHANGELOG.md) for shipped changes.
-
-## For developers
-
-- Requirements: Xcode 27, an iOS 26+ simulator or device, and XcodeGen (`brew install xcodegen`).
-- Copy `Secrets.xcconfig.example` to the ignored `Secrets.xcconfig`; use a public `pk.` Mapbox token and a Google key with Places API (New) and Routes API enabled.
-- Optional keys: `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL` (bare host), `SUPABASE_ANON_KEY`, `GOOGLE_IOS_CLIENT_ID`, and `GOOGLE_IOS_URL_SCHEME`.
-- For accounts, apply [supabase/schema.sql](supabase/schema.sql) and configure Apple/Google sign-in. WeatherKit needs the capability and paid Apple Developer membership.
-- Generate: `xcodegen generate`; then open `Waypoint.xcodeproj`. Existing project and target names still use Waypoint.
-- Build: `xcodebuild build -project Waypoint.xcodeproj -scheme Waypoint -destination 'generic/platform=iOS Simulator'`.
-- Tests: `xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:WaypointTests`.
-- Live endpoint tests are opt-in: prefix that command with `TEST_RUNNER_WAYPOINT_LIVE_TESTS=1`. UI tests need simulator location permission and a simulated location.
-- [Scripts/archive.sh](Scripts/archive.sh) creates and exports a Release archive; it does not upload it. See [TESTFLIGHT.md](TESTFLIGHT.md) for signing and distribution.
-- `Scripts/remote-install.sh` lives in the sibling `Waypoint iOS` checkout, not this one; it builds Release by default and serves private device installs over Tailscale.
-- [fetch_indoor_venues.py](Scripts/fetch_indoor_venues.py) refreshes bundled indoor data; [imdf_to_indoor.py](Scripts/imdf_to_indoor.py) converts IMDF archives.
-- Sibling repositories: [waypoint-ios](https://github.com/xDaniel1/waypoint-ios) holds the MapKit edition; [waypoint-site](https://github.com/xDaniel1/waypoint-site) publishes the public site and nightly indoor plans.
+</details>
