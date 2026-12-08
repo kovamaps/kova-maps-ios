@@ -93,15 +93,17 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
                 continue
             limit = mph(a) if mph else None
             ident = a.get("OBJECTID", a.get("FID", a.get("ObjectId")))
+            bearing = travel_bearing(*(a.get(t) for t in texts))
             if ident is None:
-                ident = f"{k}@{round(g['y'], 5)},{round(g['x'], 5)}"
+                ident = f"{k}@{round(g['y'], 5)},{round(g['x'], 5)}@{bearing}"
             try:
-                limit = int(float(limit)) if limit not in (None, "") else None
+                # Posted limits are whole mph; a fractional value is rounded to the nearest.
+                limit = int(round(float(limit))) if limit not in (None, "") else None
             except ValueError:
                 limit = None
             yield {"id": f"{source}:{ident}", "source": source,
                    "kind": k, "lat": round(g["y"], 6), "lon": round(g["x"], 6),
-                   "travel_bearing": travel_bearing(*(a.get(t) for t in texts)),
+                   "travel_bearing": bearing,
                    "mph": limit if k == "speed" and limit else None,
                    "name": (name(a) or "").strip().title() or None}
     return run
@@ -164,6 +166,9 @@ def upload(source, rows):
     url = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/rpc/tmp_import_cameras"
     key = os.environ["SUPABASE_ANON_KEY"]
     total = 0
+    ids = [r["id"] for r in rows]
+    if len(ids) != len(set(ids)):
+        raise SystemExit(f"{source}: duplicate ids; nothing replaced")
     if not rows:
         raise SystemExit(f"{source}: no rows; nothing replaced")
     for i in range(0, len(rows), 1000):

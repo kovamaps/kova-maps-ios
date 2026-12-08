@@ -41,9 +41,14 @@ final class SpeedCameraService {
 
     /// Mapped cameras for the last few areas looked at, newest first. Kept as a short list rather
     /// than only the latest so panning back and forth doesn't blink markers in and out.
-    private var areas: [(key: String, cameras: [SpeedCamera])] = []
+    /// Each area's OpenStreetMap and agency cameras kept apart, merged across every held area
+    /// when published, so a camera in two overlapping areas is one marker.
+    private var areas: [(key: String, cameras: [SpeedCamera], official: [SpeedCamera])] = []
     private var reports: [SpeedCamera] = []
     private var inFlightKey: String?
+    /// The current load's own token: an older, cancelled load of the same area finishing late
+    /// never clears the newer one's in-flight marker or publishes over it.
+    private var inFlightToken: UUID?
     private var inFlight: Task<Void, Never>?
 
     /// Cameras get added and removed on the scale of months, so a week-old answer is still a
@@ -177,22 +182,24 @@ final class SpeedCameraService {
 
         inFlight?.cancel()
         inFlightKey = key
+        let token = UUID()
+        inFlightToken = token
         status = .loading
         inFlight = Task { [weak self] in
-            await self?.load(key: key)
+            await self?.load(key: key, token: token)
         }
     }
 
-    private func load(key: String) async {
+    private func load(key: String, token: UUID) async {
         defer {
-            if inFlightKey == key { inFlightKey = nil }
+            if inFlightToken == token { inFlightKey = nil; inFlightToken = nil }
         }
 
         // Each source on its own: fresh from disk, else asked, else last month's copy.
         async let officialAnswer = loadOfficial(key: key)
         let mappedAnswer = await loadMapped(key: key)
         let agency = await officialAnswer
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, inFlightToken == token else { return }
         guard mappedAnswer.cameras != nil || agency.cameras != nil else {
             status = .failed
             return
@@ -202,7 +209,7 @@ final class SpeedCameraService {
         } else {
             partialAreas[key] = now()
         }
-        remember(Self.addingOfficial(agency.cameras ?? [], to: mappedAnswer.cameras ?? []), for: key)
+        remember(mappedAnswer.cameras ?? [], official: agency.cameras ?? [], for: key)
         status = .loaded
     }
 
@@ -237,9 +244,9 @@ final class SpeedCameraService {
         return SourceAnswer(cameras: await Self.officialCache.cached(forKey: key)?.value.map(\.camera), isComplete: false)
     }
 
-    private func remember(_ cameras: [SpeedCamera], for key: String) {
+    private func remember(_ cameras: [SpeedCamera], official: [SpeedCamera] = [], for key: String) {
         areas.removeAll { $0.key == key }
-        areas.insert((key, cameras), at: 0)
+        areas.insert((key, cameras, official), at: 0)
         if areas.count > Self.maxRememberedAreas { areas.removeLast(areas.count - Self.maxRememberedAreas) }
         publish()
     }
@@ -460,6 +467,8 @@ final class SpeedCameraService {
 
     private struct OverpassResponse: Decodable {
         let elements: [Element]
+        /// Set when the query ran out of time or memory: what came back is not the whole area.
+        let remark: String?
 
         struct Element: Decodable {
             let type: String
@@ -486,7 +495,12 @@ final class SpeedCameraService {
     /// Turns an Overpass reply into cameras. Static and separate from the network call so the
     /// tagging rules can be tested against real-shaped JSON.
     nonisolated static func parseOverpass(_ data: Data) throws -> [SpeedCamera] {
-        let elements = try JSONDecoder().decode(OverpassResponse.self, from: data).elements
+        let response = try JSONDecoder().decode(OverpassResponse.self, from: data)
+        // A 200 that says the query failed is a miss, never a week of "no cameras here".
+        if let remark = response.remark, ["error", "timed out", "runtime"].contains(where: { remark.localizedCaseInsensitiveContains($0) }) {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        let elements = response.elements
         let nodes = Dictionary(
             elements.filter { $0.type == "node" }.map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -725,8 +739,9 @@ final class SpeedCameraService {
 
     private func publish() {
         publishedTollsAndTraffic = RemoteFlags.allows(.tollTrafficCameras)
-        cameras = Self.combined(reports: reports, areas: areas.map(\.cameras), traffic: trafficCameras,
-                                trafficAreas: trafficAreas, tollsAndTraffic: publishedTollsAndTraffic)
+        cameras = Self.combined(reports: reports, areas: areas.map(\.cameras), official: areas.map(\.official),
+                                traffic: trafficCameras, trafficAreas: trafficAreas,
+                                tollsAndTraffic: publishedTollsAndTraffic)
     }
 
     #if DEBUG
@@ -741,7 +756,8 @@ final class SpeedCameraService {
     /// all of them, so it is one camera with one id (the lowest OSM id in the group) and its
     /// warning is said once. Traffic cameras only around the areas asked about, not all of New
     /// York's at once. With Tower's switch off, no tolls and no traffic cameras.
-    nonisolated static func combined(reports: [SpeedCamera], areas: [[SpeedCamera]], traffic: [SpeedCamera],
+    nonisolated static func combined(reports: [SpeedCamera], areas: [[SpeedCamera]], official: [[SpeedCamera]] = [],
+                                     traffic: [SpeedCamera],
                                      trafficAreas: [String], tollsAndTraffic: Bool) -> [SpeedCamera] {
         // Areas overlap: the same camera can be held twice. A toll held twice may carry different
         // lanes in each (each area saw its own share of the gantry): its points are pooled, not
@@ -759,8 +775,10 @@ final class SpeedCameraService {
         let nearby = tollsAndTraffic ? traffic.filter { camera in
             trafficAreas.contains { areaContains($0, camera.coordinate) }
         } : []
+        var seenOfficial = Set<UUID>()
+        let agency = official.flatMap { $0 }.filter { seenOfficial.insert($0.id).inserted }
         var shown = Set<UUID>()
-        return (reports + mergingTollLanes(mapped) + nearby).filter { shown.insert($0.id).inserted }
+        return (reports + addingOfficial(agency, to: mergingTollLanes(mapped)) + nearby).filter { shown.insert($0.id).inserted }
     }
 
     /// Whether `coordinate` is in the 3×3 block of tiles an area key fetched.
