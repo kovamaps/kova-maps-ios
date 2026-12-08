@@ -583,3 +583,23 @@ final class OfficialCameraMergeTests: XCTestCase {
         XCTAssertNotEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:2"))
     }
 }
+
+final class OfficialCameraPublishTests: XCTestCase {
+    /// Overlapping areas: an OSM camera held by one and the agency's copy by the other are one marker.
+    func testOverlappingAreasMergeAgencyAndOSMCopies() {
+        let osm = SpeedCamera(id: UUID(), coordinate: .init(latitude: 38.9, longitude: -77.0), headingDegrees: 0,
+                              beamAngle: 60, rangeMeters: 60, type: .redLight)
+        let agency = SpeedCamera(id: UUID(), coordinate: .init(latitude: 38.90003, longitude: -77.0), headingDegrees: 5,
+                                 beamAngle: 60, rangeMeters: 60, type: .redLight)
+        let shown = SpeedCameraService.combined(reports: [], areas: [[osm], []], official: [[], [agency]],
+                                                traffic: [], trafficAreas: [], tollsAndTraffic: true)
+        XCTAssertEqual(shown.map(\.id), [agency.id])
+    }
+
+    /// A 200 whose remark says the query failed is a miss, not an empty area.
+    func testOverpassErrorRemarkIsAMiss() {
+        let data = Data(#"{"elements":[],"remark":"runtime error: Query timed out"}"#.utf8)
+        XCTAssertThrowsError(try SpeedCameraService.parseOverpass(data))
+        XCTAssertNoThrow(try SpeedCameraService.parseOverpass(Data(#"{"elements":[]}"#.utf8)))
+    }
+}

@@ -124,6 +124,9 @@ final class CarPlayController: NSObject {
     private var shownLanes: (step: Int, signature: String)?
     /// The lane row on show, held so its identity can't be reused by another card.
     private var laneRow: CPManeuver?
+    /// Every lane guidance linked to a turn card this trip, kept alive while the cards are:
+    /// `linkedLaneGuidance` doesn't retain it. Released when the next trip's session starts.
+    private var linkedGuidances: [CPLaneGuidance] = []
     private var pendingDestination: MKMapItem?
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
@@ -481,6 +484,8 @@ final class CarPlayController: NSObject {
         previewAsk += 1
         pendingDestination = nil
         activeTrip = trip
+        // The last trip's cards went with its session: its lane guidance can go now.
+        linkedGuidances = []
         navigationSession = mapTemplate.startNavigationSession(for: trip)
         sessionTrip = navigation.tripGeneration
         mapViewController.beginTrip()
@@ -750,10 +755,14 @@ final class CarPlayController: NSObject {
         shownLanes = (step, signature)
         // The same lanes as data, for the instrument cluster and head-up display. The car
         // screen itself still shows the image row: CarPlay draws lane guidance only as metadata.
-        // Not linked to the turn card: that link is unowned and can't be cleared, so a card
-        // outliving its lanes would point at freed memory. The current guidance carries it.
+        // Linked to its turn card as the SDK requires. The link is unowned and can't be cleared,
+        // so every guidance linked this trip is held in `linkedGuidances` until the cards go.
         let guidance = image == nil ? nil : lanes.flatMap { CarLaneStrip.guidance(for: $0) }
-        if let guidance { session.add([guidance]) }
+        if let guidance {
+            session.add([guidance])
+            linkedGuidances.append(guidance)
+            base.linkedLaneGuidance = guidance
+        }
         session.currentLaneGuidance = guidance
         let wanted: [CPManeuver]
         if let image {
@@ -1082,6 +1091,8 @@ final class CarPlayController: NSObject {
         navigationSession?.finishTrip()
         // The session is set before the shared trip starts, so the trip watcher sees a car that
         // already has it and doesn't adopt it a second time.
+        // The last trip's cards went with its session: its lane guidance can go now.
+        linkedGuidances = []
         navigationSession = mapTemplate.startNavigationSession(for: trip)
         // The other previewed routes are done with; only the chosen one is driven.
         pendingRoutes = []
