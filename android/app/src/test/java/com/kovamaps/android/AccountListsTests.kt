@@ -432,6 +432,7 @@ class AccountListsTests {
         assertEquals(1, store.retryUnreadablePlaces())
         assertEquals(setOf("Kept", "Unsynced"), store.titles().toSet())
         assertFalse(store.syncInput("user-1").recovering)
+        assertTrue("the first pull still merges it as a recovered copy", store.syncInput("user-1").restoredCopy)
         assertEquals("its own base came back with it", setOf("Kept", "Deleted"), store.syncBase("user-1").favorites.map { it.title }.toSet())
         store.toggleFavorite("Editable again", "", here)
         assertTrue(store.titles().contains("Editable again"))
@@ -545,6 +546,65 @@ class AccountListsTests {
         assertFalse("current's deletion wins over the recovered edit", "C" in out)
         assertTrue("D" in out)
         assertTrue("E" in out)
+    }
+
+    /**
+     * An earlier build's shared list, sealed in place but not yet migrated, whose favorites will
+     * not open at the update. [base] is user-9's sync base on this phone.
+     */
+    private suspend fun TestScope.unreadableLegacyList(
+        ds: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>, base: List<String>,
+    ): FlakyBox {
+        val legacy = legacyList("Their home")
+        val baseFavorites = legacyJson.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(com.kovamaps.android.data.model.FavoritePlace.serializer()), legacyList(*base.toTypedArray()))
+        ds.edit {
+            it[stringPreferencesKey("favorites")] = legacy
+            it[stringPreferencesKey("syncBase.user-9")] = legacyJson.encodeToString(SyncSnapshot.serializer(), SyncSnapshot(baseFavorites, emptyList(), "2026-11-01T00:00:00.000Z"))
+        }
+        LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox).savedOwner() // seals in place
+        return FlakyBox().apply { badValues = setOf(ds.data.first()[stringPreferencesKey("favorites")]!!.removePrefix("aesgcm:v1:")) }
+    }
+
+    @Test fun anUnreadableLegacyListIsNeverTheGuestsWhenItOpensLater() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        // user-9 synced here once, with a list that is not this one: ownership is ambiguous.
+        val box = unreadableLegacyList(ds, base = emptyList())
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box, signedInBefore = { true })
+        store.switchTo(null)
+        assertTrue(store.titles().isEmpty())
+        assertEquals(0, store.guestCount.value)
+        assertTrue("set aside with its owner unknown, not under the guest's keys",
+            quarantined(ds.data.first()).single().name.startsWith("quarantine.unowned-"))
+        assertEquals("offered to whoever holds the phone", 1, store.unreadableCount.value)
+
+        // It opens later, signed out: Try again decides as the migration would, and the
+        // ambiguous list is set aside on no one's list, not restored into the guest's favorites.
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertTrue("not in the guest's favorites", store.titles().isEmpty())
+        assertEquals(0, store.guestCount.value)
+        assertEquals(emptyList<String>(), store.guestLists().first.map { it.title })
+        assertEquals("set aside, offered to recover or discard", 1, store.earlierCount.value)
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+        assertEquals(0, store.unreadableCount.value)
+    }
+
+    @Test fun anUnreadableLegacyListThatOpensGoesToTheAccountThatProvablyOwnsIt() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        // user-9's sync base is exactly this list: the migration would give it to user-9.
+        val box = unreadableLegacyList(ds, base = listOf("Their home"))
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        store.switchTo(null)
+        assertTrue(quarantined(ds.data.first()).single().name.startsWith("quarantine.unowned-"))
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertTrue(store.titles().isEmpty())
+        assertEquals(0, store.guestCount.value)
+        assertEquals(0, store.earlierCount.value)
+        assertTrue(ds.data.first().privateJson(stringPreferencesKey("favorites@user-9")).orEmpty().contains("Their home"))
     }
 
     @Test fun anEarlierBuildsListWithUnprovenEditsIsSetAsideWhenSignedOut() = runTest {

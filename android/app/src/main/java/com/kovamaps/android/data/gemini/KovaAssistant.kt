@@ -380,10 +380,10 @@ class KovaAssistant(
             when (name) {
                 "search_places" -> {
                     val query = args.str("query").orEmpty()
-                    // The exact position only when the person asked for nearby places and the
-                    // model says this search is about them; the model's word alone gets a coarse
-                    // area, and a search about somewhere else gets no position at all.
-                    val bias = searchBias(args.flag("near_me"), grants.nearby, userLocation())
+                    // The exact position only when the person spoke of themselves and the model
+                    // says this search is about them; a bare "nearest" gets a coarse area, and a
+                    // message naming another place gets no position at all.
+                    val bias = searchBias(args.flag("near_me"), grants.location, userLocation())
                     val results = places.searchText(query, bias?.first, radiusMeters = bias?.second ?: 4_000.0, maxResults = 6)
                     results.forEach(::know)
                     if (results.isNotEmpty()) act(Action.ShowPlaces(results, mine))
@@ -582,16 +582,20 @@ class KovaAssistant(
         internal const val COARSE_RADIUS_METERS = 30_000.0
 
         /**
-         * Where an Ask Kova search is biased, as (center, radius), or null for no bias. Exact only
-         * when [nearMe] (the model says the search is about the person's surroundings) and
-         * [askedNearby] (their own message asked for nearby places); a coarse area when only the
-         * model says so; nothing otherwise, so a search about another city carries no position.
+         * Where an Ask Kova search is biased, as (center, radius), or null for no bias. Never
+         * without [nearMe] (the model says the search is about the person's surroundings), and
+         * never more precise than the person's own words allow ([ToolGrants.Location]).
          */
-        internal fun searchBias(nearMe: Boolean, askedNearby: Boolean, here: LatLng?): Pair<LatLng, Double>? {
+        internal fun searchBias(nearMe: Boolean, allowed: ToolGrants.Location, here: LatLng?): Pair<LatLng, Double>? {
             if (!nearMe || here == null) return null
-            if (askedNearby) return here to 4_000.0
-            fun coarse(v: Double) = Math.round(v * 10.0) / 10.0
-            return LatLng(coarse(here.latitude), coarse(here.longitude)) to COARSE_RADIUS_METERS
+            return when (allowed) {
+                ToolGrants.Location.NONE -> null
+                ToolGrants.Location.EXACT -> here to 4_000.0
+                ToolGrants.Location.COARSE -> {
+                    fun coarse(v: Double) = Math.round(v * 10.0) / 10.0
+                    LatLng(coarse(here.latitude), coarse(here.longitude)) to COARSE_RADIUS_METERS
+                }
+            }
         }
     }
 }

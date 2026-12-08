@@ -9,6 +9,9 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Send an Ask Kova search the exact location only when the person's own words refer to themselves ("near me", "around me", "my location", "where I am", "close to me"). A bare "nearest", "closest" or "nearby" sends an area rounded to about 11 km, and a message that names another place ("the nearest pharmacy to Union Station") sends no location.
+- Set aside an earlier build's shared list that can't be opened at the update with its owner unknown, not as the guest's. If it opens later, **Try again** gives it to the account whose last sync matches it exactly, and otherwise keeps it set aside for whoever holds the phone to recover or discard. It never goes into the guest's favorites by default.
+- Keep a restored copy marked for recovery until the first server pull after **Try again**. That pull matches places by title and address as well as ID, so a place deleted on another device doesn't come back under the new ID this phone saved it with.
 - Offer **Try again** and **Discard** for set-aside places from the update to whoever holds the phone, signed in or not. Set aside only the earlier list that can't be opened, so the readable one stays available to recover. In a batch that an earlier build set aside whole, restore each list that opens.
 - Send Ask Kova searches the exact location only when the message asks for nearby places and the search is about the person's surroundings. If only Gemini marks a search as nearby, send an area rounded to about 11 km. A search about another city sends no location.
 - Keep a place deleted on another device from coming back through **Try again** when the recovered copy re-saved it under a new ID. Recovery now matches places by title and address, ignoring case and spacing.

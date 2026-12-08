@@ -955,6 +955,57 @@ class RemoteGateTests {
         assertTrue(sync.unreadablePlaces.value > 0)
     }
 
+    @Test fun tryAgainBeforeTheFirstPullStillMergesAsARecoveryAndKeepsRemoteDeletions() = runTest {
+        val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
+        val ds = HookedStore(androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
+        disk = ds
+        val here = LatLng(40.7, -74.0)
+        val kept = fav("Kept")
+        val gone = fav("Gone")
+        // Synced: Kept and Gone. Then, on this phone only, Gone re-saved under a new id and a new place.
+        val first = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
+        first.switchTo("user-1")
+        first.applySynced("user-1", first.snapshot()!!.revision, listOf(kept, gone), emptyList(),
+            base = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-01T00:00:00.000Z", 3))
+        first.removeFavorite(gone.id)
+        first.toggleFavorite(gone.title, gone.subtitle, here)
+        first.toggleFavorite("Unsynced", "2 St", here)
+        first.guestLists()
+        assertTrue("re-saved under a new id", first.favorites.value.any { it.title == "Gone" && it.id != gone.id })
+        val bad = ds.data.first().asMap().filterKeys { it.name.endsWith("user-1") }.values.filterIsInstance<String>()
+            .map { it.removePrefix("aesgcm:v1:") }.toSet()
+        // The account's lists will not open at the next launch, until they do.
+        var unreadable = true
+        val box = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun open(sealed: ByteArray, label: String): ByteArray {
+                if (unreadable && java.util.Base64.getEncoder().encodeToString(sealed) in bad) throw javax.crypto.AEADBadTagException("tag")
+                return testPlacesBox.open(sealed, label)
+            }
+        }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        this@RemoteGateTests.store = store
+        store.switchTo("user-1")
+        assertTrue(store.syncInput("user-1").recovering)
+
+        // Try again succeeds before the first pull: the own copy and its base come back.
+        unreadable = false
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertTrue(store.syncInput("user-1").restoredCopy)
+
+        // Meanwhile another device deleted Gone and added a place.
+        val other = fav("From another phone")
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(kept, other), emptyList(), "2026-12-02T00:00:00.000Z", 4) }
+        val sync = SyncCoordinator(store, backend, backgroundScope)
+        sync.start()
+        eventually("the first pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+
+        assertEquals(setOf("Kept", "From another phone", "Unsynced"), store.favorites.value.map { it.title }.toSet())
+        assertEquals("the deletion was not undone under the new id", setOf("Kept", "From another phone", "Unsynced"),
+            backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
+        assertFalse("cleared once a pull has landed", store.syncInput("user-1").restoredCopy)
+    }
+
     @Test fun aCheckViolationWithoutServerTimeDoesNotRetryTheWrite() = runTest {
         val backend = FakeBackend()
         val sync = coordinator(backend)

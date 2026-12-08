@@ -466,22 +466,71 @@ class SecurityReviewTests {
         val fake = Hostile(listOf(
             "[${call("search_places", """{"query":"pizza in Chicago"}""")}]",
             """[{"text":"Here."}]""",
-            // The model claims near_me, but the person never asked for nearby places.
+            // The model claims near_me, but the message names another city.
             "[${call("search_places", """{"query":"pizza in Chicago","near_me":true}""")}]",
+            """[{"text":"Here."}]""",
+            // The model claims near_me, and the message names no place either way.
+            "[${call("search_places", """{"query":"deep dish pizza","near_me":true}""")}]",
             """[{"text":"Here."}]""",
         ))
         val (a, _) = assistantWith(fake)
         a.userLocation = { LatLng(40.712776, -74.005974) }
         a.send("find pizza in Chicago")
         a.send("best deep dish pizza in Chicago")
+        a.send("best deep dish pizza")
 
-        assertEquals(2, fake.searchBodies.size)
+        assertEquals(3, fake.searchBodies.size)
         assertFalse("no bias at all", fake.searchBodies[0].contains("locationBias"))
-        val coarse = fake.searchBodies[1]
+        assertFalse("another city named: no position, whatever the model says", fake.searchBodies[1].contains("locationBias"))
+        val coarse = fake.searchBodies[2]
         assertFalse(coarse.contains("40.712776"))
         assertFalse(coarse.contains("-74.005974"))
         assertTrue("rounded to about 11 km", coarse.contains("40.7") && coarse.contains("-74.0"))
         assertTrue(coarse.contains("30000"))
+    }
+
+    @Test fun nearestToAnotherPlaceNeverSendsTheExactPositionButNearMeDoes() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("search_places", """{"query":"pharmacy near Union Station Chicago","near_me":true}""")}]",
+            """[{"text":"Here."}]""",
+            "[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]",
+            """[{"text":"Here."}]""",
+            "[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]",
+            """[{"text":"Here."}]""",
+            "[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]",
+            """[{"text":"Here."}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.712776, -74.005974) }
+        a.send("Find the nearest pharmacy to Union Station in Chicago")
+        a.send("find the nearest pharmacy")
+        a.send("find a pharmacy near me")
+        a.send("what's the closest pharmacy to me?")
+
+        assertEquals(4, fake.searchBodies.size)
+        assertFalse("a named reference point: no position at all", fake.searchBodies[0].contains("locationBias"))
+        val bare = fake.searchBodies[1]
+        assertFalse("a bare nearest: coarse only", bare.contains("40.712776") || bare.contains("-74.005974"))
+        assertTrue(bare.contains("30000"))
+        for (own in fake.searchBodies.drop(2)) {
+            assertTrue("the person's own words: exact", own.contains("40.712776") && own.contains("-74.005974"))
+        }
+    }
+
+    @Test fun onlyTheirOwnWordsGrantTheExactPosition() {
+        fun at(message: String) = ToolGrants.of(message).location
+        for (m in listOf("coffee near me", "pizza around me", "use my location", "what's open where I am",
+                "anything close to me?", "bars near here", "the closest gas station to me", "food in my neighborhood")) {
+            assertEquals(m, ToolGrants.Location.EXACT, at(m))
+        }
+        for (m in listOf("find the nearest pharmacy", "closest gas station", "anything nearby?", "coffee")) {
+            assertEquals(m, ToolGrants.Location.COARSE, at(m))
+        }
+        for (m in listOf("Find the nearest pharmacy to Union Station in Chicago", "the closest pharmacy to Union Station",
+                "coffee near Times Square", "coffee near me in Brooklyn", "pizza in Chicago", "hotels around the Louvre",
+                "bakeries at Grand Central", "the nearest pharmacy to Union Station near me")) {
+            assertEquals(m, ToolGrants.Location.NONE, at(m))
+        }
     }
 
     @Test fun aTurnThatResolvedANamedFavoriteIsPrivateForFavorites() = runTest {

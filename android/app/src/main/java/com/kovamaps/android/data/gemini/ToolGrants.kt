@@ -33,11 +33,22 @@ data class ToolGrants(
     /** The message said not to: it grants nothing, and nothing refused in its turn is offered either. */
     val negated: Boolean = false,
     /**
-     * The message asked for places near the person ("near me", "nearby", "closest"...): only then
-     * may a search carry their exact position. The model's own near_me flag alone gets a coarse one.
+     * How precisely a search may carry the person's position, from their own words ([Location]).
+     * The model's near_me flag is needed as well: without it a search carries none.
      */
-    val nearby: Boolean = false,
+    val location: Location = Location.COARSE,
 ) {
+    /**
+     * What a message lets a search know of where the person is.
+     * - [EXACT]: the person spoke of themselves ("near me", "around me", "my location",
+     *   "where I am", "close to me") and named no other place.
+     * - [COARSE]: no place named either way (a bare "nearest", "closest", "nearby", or nothing):
+     *   the position rounded to about 11 km.
+     * - [NONE]: the message names another place ("nearest to Union Station", "in Chicago"),
+     *   whatever else it says: the search is about there, not about the person.
+     */
+    enum class Location { NONE, COARSE, EXACT }
+
     /** One tool call to one destination: what a tapped confirmation allows, and nothing else. */
     data class Offer(val tool: String, val target: String)
 
@@ -84,7 +95,15 @@ data class ToolGrants(
         private val SAVE = Regex("""\b(save|favou?rite|bookmark|remember)\b|\badd\b.*\bto (my )?(favou?rites|list|saved)\b""")
         private val NAVIGATE = Regex("""\b(take me|navigate|navigation|let'?s go|start (the |a )?(route|drive|trip|navigation)|drive me|head(ing)? (to|there|home)|go (to|there|home)|get me (to|there|home))\b""")
         private val DIRECTIONS = Regex("""\b(directions?|route|how (long|far)|get (to|there|home)|drive|driving|walk|walking|bike|biking|cycl(e|ing)|transit|train|subway|bus|eta|arrive|arrival|distance|far|minutes?|commute)\b""")
-        private val NEARBY = Regex("""\b(near (?:me|here|by|where i am)|nearby|around (?:me|here)|close (?:to me|by)|closest|nearest|where i am|my (?:location|area|neighbou?rhood)|in (?:this|the) (?:area|neighbou?rhood)|walking distance|within (?:a |an )?(?:\d+|few|couple(?: of)?) (?:minutes?|mins?|blocks?|miles?|km|kilometers?|kilometres?))\b""")
+        /** The person speaking of themselves (or of "here", where they are). */
+        private val SELF = Regex("""\b(?:(?:near|nearby|around|close to|closest to|nearest to|next to|to|by|of|from) (?:me|here|where i am|where i'm at)|where i am|where i'm at|my (?:current )?(?:location|position|area|neighbou?rhood)|(?:this|my) (?:area|neighbou?rhood))\b""")
+        /**
+         * Another place given as the reference point, once the person's own words ([SELF]) are
+         * taken out: "near X", "in X", "at X", "around X", "from X", "the nearest pharmacy to X".
+         * Kept deliberately broad: a false match ("near me at night") only costs precision, and
+         * never sends a position.
+         */
+        private val ELSEWHERE = Regex("""\b(?:near|around|in|at|outside|from)\s+\w|\b(?:near|nearest|closest|close|next)\b[^.,;!?]*?\bto\s+\w""")
         private val AFFIRM = Regex("""^(yes|yeah|yep|yup|sure|ok|okay|please|do it|go|go ahead|start|start it|sounds good|let'?s do it|yes please|ok go|yes do it)[.!\s]*$""")
 
         /** Where an action goes, as the app compares it: a place id, a rounded point, or a name. */
@@ -128,10 +147,19 @@ data class ToolGrants(
         fun confirmed(tool: String, target: String) = ToolGrants(offer = Offer(tool, target))
 
         /** The grants for [message]. A bare "yes" (or any other message) never accepts a refused action. */
+        /** What [m] (normalized) lets a search know of where the person is ([Location]). */
+        internal fun location(m: String): Location {
+            val self = SELF.containsMatchIn(m)
+            if (ELSEWHERE.containsMatchIn(SELF.replace(m, " , "))) return Location.NONE
+            return if (self) Location.EXACT else Location.COARSE
+        }
+
         fun of(message: String): ToolGrants {
             val m = normalize(message)
-            if (NEGATION.containsMatchIn(m)) return ToolGrants(negated = true)
-            if (AFFIRM.matches(m)) return ToolGrants()
+            // Searches are allowed in every turn, so the position they may carry is worked out
+            // for every message, a negated or bare one included.
+            if (NEGATION.containsMatchIn(m)) return ToolGrants(negated = true, location = location(m))
+            if (AFFIRM.matches(m)) return ToolGrants(location = location(m))
             return ToolGrants(
                 favoritesList = FAVORITES_LIST.matches(m),
                 recents = RECENTS_LIST.matches(m) || RECENT_SEARCHES.matches(m),
@@ -139,7 +167,7 @@ data class ToolGrants(
                 directions = DIRECTIONS.containsMatchIn(m),
                 navigate = NAVIGATE.containsMatchIn(m),
                 said = m,
-                nearby = NEARBY.containsMatchIn(m),
+                location = location(m),
             )
         }
     }

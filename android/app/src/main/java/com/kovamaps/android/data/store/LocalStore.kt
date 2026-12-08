@@ -307,6 +307,7 @@ class LocalStore(
                 if (owner != null && encodedBase != null) {
                     putPrivate(it, syncBaseKey(owner), encodedBase)
                     it.remove(repairKey(owner))
+                    it.remove(restoredKey(owner))
                 }
             }
         }
@@ -371,7 +372,13 @@ class LocalStore(
                 dataStore.edit { prefs ->
                     sealLegacy(prefs)
                     if (prefs[LEGACY_GUEST_HELD] == true || prefs[MIGRATED] != true) {
-                        quarantineIfUnreadable(prefs, scopeOf(null))
+                        // The shared list an earlier build kept is nobody's yet: one that cannot
+                        // be read is set aside with its owner unknown, and decided only once it
+                        // opens ([placeUnowned]), as [migrateLegacy] decides a readable one. Only
+                        // when the migration gives it to the guest whatever it holds (nobody ever
+                        // signed in here) is it set aside as the guest's.
+                        val guests = prefs[LEGACY_GUEST_HELD] != true && legacyIsGuests(prefs, owner, settle)
+                        quarantineIfUnreadable(prefs, if (guests) scopeOf(null) else legacyScope)
                         quarantineIfUnreadable(prefs, earlierScope)
                     }
                     if (prefs[LEGACY_GUEST_HELD] == true) {
@@ -404,28 +411,69 @@ class LocalStore(
      */
     private fun migrateLegacy(prefs: androidx.datastore.preferences.core.MutablePreferences, owner: String?, settle: Boolean) {
         if (!prefs.contains(favoritesKey(null)) && !prefs.contains(recentsKey(null))) return
-        val favorites = decode(privateValue(prefs, favoritesKey(null)), FavoritePlace.serializer())
-        val recents = decode(privateValue(prefs, recentsKey(null)), RecentSearch.serializer())
-        val syncedAccounts = prefs.asMap().keys.mapNotNull { k -> k.name.takeIf { it.startsWith("syncBase.") }?.removePrefix("syncBase.") }
-        val proven = syncedAccounts.filter { owner == null || it == owner }
+        val favoritesJson = privateValue(prefs, favoritesKey(null))
+        val recentsJson = privateValue(prefs, recentsKey(null))
+        val proven = provenOwner(prefs, favoritesJson, recentsJson, owner)
+        when {
+            proven != null -> giveLegacyTo(prefs, proven, favoritesJson, recentsJson)
+            legacyIsGuests(prefs, owner, settle) -> return
+            else -> { setAsideLegacy(prefs); return }
+        }
+        prefs.remove(favoritesKey(null))
+        prefs.remove(recentsKey(null))
+    }
+
+    private fun syncedAccounts(prefs: Preferences): List<String> =
+        prefs.asMap().keys.mapNotNull { k -> k.name.takeIf { it.startsWith("syncBase.") }?.removePrefix("syncBase.") }
+
+    /**
+     * Whether the migration gives an earlier build's shared list to the guest whatever it holds:
+     * signed out, settled, and no account ever synced or signed in on this phone.
+     */
+    private fun legacyIsGuests(prefs: Preferences, owner: String?, settle: Boolean): Boolean =
+        owner == null && settle && syncedAccounts(prefs).isEmpty() && !signedInBefore()
+
+    /**
+     * The account that provably owns an earlier build's shared list ([favoritesJson],
+     * [recentsJson]): its sync base is exactly that list. Only [owner]'s base counts while
+     * [owner] is signed in; any account's while signed out. Null when none does.
+     */
+    private fun provenOwner(prefs: MutablePreferences, favoritesJson: String?, recentsJson: String?, owner: String?): String? {
+        val favorites = decode(favoritesJson, FavoritePlace.serializer())
+        val recents = decode(recentsJson, RecentSearch.serializer())
+        return syncedAccounts(prefs).filter { owner == null || it == owner }
             .firstOrNull { id ->
                 if (quarantineIfUnreadable(prefs, scopeOf(id))) return@firstOrNull false
                 val rawBase = privateValue(prefs, syncBaseKey(id)) ?: return@firstOrNull false
                 val base = runCatching { json.decodeFromString(SyncSnapshot.serializer(), rawBase) }.getOrNull()
                 base != null && base.favorites.toSet() == favorites.toSet() && base.recents.toSet() == recents.toSet()
             }
-        when {
-            proven != null -> {
-                if (!prefs.contains(favoritesKey(proven))) {
-                    putPrivate(prefs, favoritesKey(proven), privateValue(prefs, favoritesKey(null)) ?: "[]")
-                    putPrivate(prefs, recentsKey(proven), privateValue(prefs, recentsKey(null)) ?: "[]")
-                }
-            }
-            owner == null && settle && syncedAccounts.isEmpty() && !signedInBefore() -> return
-            else -> { setAsideLegacy(prefs); return }
-        }
-        prefs.remove(favoritesKey(null))
-        prefs.remove(recentsKey(null))
+    }
+
+    /** The proven owner's lists, if it has none yet; its own lists are kept if it has. */
+    private fun giveLegacyTo(prefs: MutablePreferences, account: String, favoritesJson: String?, recentsJson: String?) {
+        if (prefs.contains(favoritesKey(account))) return
+        putPrivate(prefs, favoritesKey(account), favoritesJson ?: "[]")
+        putPrivate(prefs, recentsKey(account), recentsJson ?: "[]")
+    }
+
+    /**
+     * An earlier build's shared list, unreadable at the update and set aside with its owner
+     * unknown, that has now opened ([plain], under its original keys). The same decision as
+     * [migrateLegacy] for a readable one, never the guest by default: the account whose sync
+     * base it provably is ([provenOwner], for [owner] on screen) gets it; anything else is
+     * ambiguous and joins the places set aside at the update, on no one's list until the person
+     * holding the phone recovers or discards them ([recoverEarlierPlaces]).
+     */
+    private fun placeUnowned(p: MutablePreferences, plain: Map<Preferences.Key<String>, String>, owner: String?) {
+        val favoritesJson = plain[favoritesKey(null)]
+        val recentsJson = plain[recentsKey(null)]
+        val proven = provenOwner(p, favoritesJson, recentsJson, owner)
+        if (proven != null) return giveLegacyTo(p, proven, favoritesJson, recentsJson)
+        restoreBatch(p, buildMap {
+            favoritesJson?.let { put(EARLIER_FAVORITES, it) }
+            recentsJson?.let { put(EARLIER_RECENTS, it) }
+        })
     }
 
     private fun setAsideLegacy(prefs: androidx.datastore.preferences.core.MutablePreferences) {
@@ -554,6 +602,7 @@ class LocalStore(
         prefs.remove(recentsKey(accountId))
         prefs.remove(syncBaseKey(accountId))
         prefs.remove(repairKey(accountId))
+        prefs.remove(restoredKey(accountId))
         prefs.asMap().keys.filter { it.name.startsWith(QUARANTINE) && accountOf(it.name) == accountId }
             .forEach { prefs.remove(it) }
     }
@@ -606,7 +655,13 @@ class LocalStore(
 
     // MARK: - Sync base (what this device last agreed on with the server)
 
-    internal data class SyncInput(val base: SyncSnapshot, val recovering: Boolean)
+    /**
+     * What a sync pass merges against. [recovering]: the account's lists could not be read and
+     * are restored from the server whole. [restoredCopy]: Try again put back the account's own
+     * copy (and its base) before any pull; the first pull merges it as a recovered copy
+     * ([SyncSnapshot.restored]), matching places by title and address as well as by id.
+     */
+    internal data class SyncInput(val base: SyncSnapshot, val recovering: Boolean, val restoredCopy: Boolean = false)
 
     internal suspend fun syncInput(accountId: String): SyncInput {
         val prefs = readablePreferences(scopeOf(accountId))
@@ -620,7 +675,7 @@ class LocalStore(
         }
         val raw = privateValue(prefs, syncBaseKey(accountId))
         val base = raw?.let { runCatching { json.decodeFromString(SyncSnapshot.serializer(), it) }.getOrNull() }
-        return SyncInput(base ?: SyncSnapshot.empty, recovering)
+        return SyncInput(base ?: SyncSnapshot.empty, recovering, restoredCopy = prefs[restoredKey(accountId)] == true)
     }
 
     suspend fun syncBase(accountId: String): SyncSnapshot = syncInput(accountId).base
@@ -662,7 +717,13 @@ class LocalStore(
      * other (the places set aside at the update): only the unreadable ones are set aside, so a
      * readable list stays on offer next to an unreadable one.
      */
-    private data class PlaceScope(val owner: String?, val keys: List<Preferences.Key<String>>, val separable: Boolean = false)
+    private data class PlaceScope(
+        val owner: String?,
+        val keys: List<Preferences.Key<String>>,
+        val separable: Boolean = false,
+        /** Set aside with no owner yet ([placeUnowned] decides once it opens). */
+        val unowned: Boolean = false,
+    )
 
     private fun scopeOf(owner: String?) = PlaceScope(owner, buildList {
         add(favoritesKey(owner))
@@ -671,19 +732,24 @@ class LocalStore(
     })
 
     private val earlierScope = PlaceScope(null, listOf(EARLIER_FAVORITES, EARLIER_RECENTS), separable = true)
+    /** An earlier build's shared list at the update: the guest's keys, but nobody's yet. */
+    private val legacyScope = PlaceScope(null, listOf(favoritesKey(null), recentsKey(null)), unowned = true)
     private val _unreadableCount = MutableStateFlow(0)
     /** Unreadable batches belonging to the current account or guest. */
     val unreadableCount: StateFlow<Int> = _unreadableCount
 
-    private var unreadableBatchKeys: List<Set<Preferences.Key<String>>> = emptyList()
+    private var unreadableBatchKeys: List<Pair<String, Set<Preferences.Key<String>>>> = emptyList()
 
     /**
-     * Whether a set-aside batch of [keys] is [owner]'s to see, retry and discard: their own lists,
-     * or the places set aside at the update, which (like [recoverEarlierPlaces] and
-     * [discardEarlierPlaces]) belong to whoever holds the phone, signed in or not.
+     * Whether set-aside batch [batch] of [keys] is [owner]'s to see, retry and discard: their own
+     * lists, or the places set aside at the update (an earlier build's list of unknown owner
+     * included), which (like [recoverEarlierPlaces] and [discardEarlierPlaces]) belong to
+     * whoever holds the phone, signed in or not.
      */
-    private fun belongsTo(keys: Set<Preferences.Key<String>>, owner: String?): Boolean =
-        scopeOf(owner).keys.containsAll(keys) || isEarlierBatch(keys)
+    private fun belongsTo(batch: String, keys: Set<Preferences.Key<String>>, owner: String?): Boolean =
+        isUnownedBatch(batch) || isEarlierBatch(keys) || scopeOf(owner).keys.containsAll(keys)
+
+    private fun isUnownedBatch(batch: String) = batch.startsWith(UNOWNED)
 
     private fun isEarlierBatch(keys: Set<Preferences.Key<String>>): Boolean =
         keys.isNotEmpty() && earlierScope.keys.containsAll(keys)
@@ -700,8 +766,8 @@ class LocalStore(
             val prefs = dataStore.edit { current ->
                 confirmed = canCommit()
                 if (!confirmed) return@edit
-                quarantinedBatches(current).values.filter { belongsTo(it.keys, owner) }
-                    .forEach { batch -> batch.values.forEach { (quarantineKey, _) -> current.remove(quarantineKey) } }
+                quarantinedBatches(current).filter { (batch, values) -> belongsTo(batch, values.keys, owner) }
+                    .values.forEach { batch -> batch.values.forEach { (quarantineKey, _) -> current.remove(quarantineKey) } }
             }
             updateUnreadableCount(prefs)
         }
@@ -709,13 +775,13 @@ class LocalStore(
     }
 
     private fun updateUnreadableCount(prefs: Preferences) = synchronized(lock) {
-        unreadableBatchKeys = quarantinedBatches(prefs).values.map { it.keys }
+        unreadableBatchKeys = quarantinedBatches(prefs).map { (batch, values) -> batch to values.keys }
         refreshUnreadableCount(lists.owner)
     }
 
     /** Recounts for [owner], the owner now on screen (also when it changes, [publish]). */
     private fun refreshUnreadableCount(owner: String?) {
-        _unreadableCount.value = unreadableBatchKeys.count { belongsTo(it, owner) }
+        _unreadableCount.value = unreadableBatchKeys.count { (batch, keys) -> belongsTo(batch, keys, owner) }
     }
 
     /**
@@ -738,7 +804,7 @@ class LocalStore(
     private fun quarantineIfUnreadable(prefs: MutablePreferences, scope: PlaceScope): Boolean {
         val unreadable = unreadableKeys(prefs, scope)
         if (unreadable.isEmpty()) return false
-        val batch = java.util.UUID.randomUUID()
+        val batch = (if (scope.unowned) UNOWNED else "") + java.util.UUID.randomUUID()
         for (key in if (scope.separable) unreadable else scope.keys) {
             prefs.remove(key)?.let { prefs[stringPreferencesKey("$QUARANTINE$batch.${key.name}")] = it }
         }
@@ -763,7 +829,7 @@ class LocalStore(
         } catch (e: Exception) {
             if (isCorrupt(e)) null else throw e
         }
-        val opened = quarantinedBatches(prefs).filterValues { belongsTo(it.keys, onScreen) }.mapNotNull { (batch, values) ->
+        val opened = quarantinedBatches(prefs).filter { (batch, values) -> belongsTo(batch, values.keys, onScreen) }.mapNotNull { (batch, values) ->
             val plain: Map<Preferences.Key<String>, String> = if (isEarlierBatch(values.keys)) {
                 // Independent lists: each one that opens comes back, the rest stay aside.
                 values.entries.mapNotNull { (key, value) -> openOrNull(key, value)?.let { text -> Pair(key, text) } }.toMap()
@@ -796,7 +862,7 @@ class LocalStore(
                         val stored = batches[batch] ?: continue
                         // Discarded meanwhile, or changed: left as it is now.
                         if (stored != seen) continue
-                        restoreBatch(p, plain)
+                        if (isUnownedBatch(batch)) placeUnowned(p, plain, owner) else restoreBatch(p, plain)
                         plain.keys.forEach { key -> stored[key]?.let { (quarantineKey, _) -> p.remove(quarantineKey) } }
                         restored++
                     }
@@ -861,9 +927,13 @@ class LocalStore(
             return
         }
         if (p[repairKey(account)] == true) {
-            // The server has not been asked yet: the account's own copy, as it was.
+            // The server has not been asked yet: the account's own copy, as it was, editable
+            // again. Until a pull lands ([applySynced] with a base), the next sync merges it as a
+            // recovered copy ([SyncInput.restoredCopy]), not by id alone: a place deleted on
+            // another device must not come back under an id this copy re-saved it with.
             plain.forEach { (key, value) -> putPrivate(p, key, value) }
             p.remove(repairKey(account))
+            p[restoredKey(account)] = true
             return
         }
         // Restored from the server since: only what this copy had not synced comes back, and
@@ -944,6 +1014,9 @@ class LocalStore(
         /** The account a per-account key belongs to, or null for any other key. */
         private const val QUARANTINE = "quarantine."
         private fun repairKey(accountId: String) = booleanPreferencesKey("repair@$accountId")
+        private fun restoredKey(accountId: String) = booleanPreferencesKey("restored@$accountId")
+        /** Batch-id prefix of an earlier build's list set aside with its owner unknown. */
+        private const val UNOWNED = "unowned-"
 
         /**
          * A value that will never open: a GCM tag that does not verify (another key, label or
@@ -955,6 +1028,7 @@ class LocalStore(
         internal fun accountOf(key: String): String? = when {
             key.startsWith(QUARANTINE) -> accountOf(key.removePrefix(QUARANTINE).substringAfter('.'))
             key.startsWith("repair@") -> key.removePrefix("repair@")
+            key.startsWith("restored@") -> key.removePrefix("restored@")
             key.startsWith("favorites@") -> key.removePrefix("favorites@")
             key.startsWith("recents@") -> key.removePrefix("recents@")
             key.startsWith("syncBase.") -> key.removePrefix("syncBase.")
