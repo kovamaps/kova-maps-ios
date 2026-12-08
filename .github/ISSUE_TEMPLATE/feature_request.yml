@@ -1,0 +1,20 @@
+name: Feature or improvement
+description: Something Kova Maps should do, or do better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What's hard or missing today?
+    validations: {required: true}
+  - type: textarea
+    id: idea
+    attributes:
+      label: What it should do
+  - type: dropdown
+    id: apps
+    attributes:
+      label: Apps it touches
+      multiple: true
+      options: [iOS (Mapbox), iOS (MapKit), CarPlay, Android, Web, Backend / Supabase]

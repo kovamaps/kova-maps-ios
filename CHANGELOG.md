@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- GitHub setup: issue templates (bug, feature), a pull request template, a Checks workflow that runs the Python data-script and Deno edge-function tests on every PR, CONTRIBUTING.md, SECURITY.md, and AGENTS.md/CLAUDE.md with the issue → PR → merge workflow every agent follows.
 - README: merged the new product homepage from `experiment/mapbox-2` with build 85's notes (no Google or MTA key in the app, the Ride tab hand-off, and the database rollout order, now under "Server setup and rollout").
 - Security review of build 85, round 17 follow-up (Opus 9.1/10, L-1): the guest import's same-spot skip fills a full address only when the account copy has the same underlying title as well as the same shown name, so two streets sharing one custom name ("Mom's") no longer pass a neighbour's full address without a choice. Test: `UserDataScopeTests.testASharedCustomNameGivesNoNeighbourItsFullAddress`.
 - Security review of build 85, round 17 (Opus 8.8/10: a neighbour's full address).

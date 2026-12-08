@@ -1,0 +1,37 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [experiment/mapbox-2, main]
+
+jobs:
+  scripts:
+    name: Data scripts (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Scripts tests
+        run: python -m unittest discover -s Scripts -p "test_*.py" -v
+      - name: Supabase import tests
+        run: |
+          if ls supabase/imports/test_*.py >/dev/null 2>&1; then
+            python -m unittest discover -s supabase/imports -p "test_*.py" -v
+          fi
+
+  edge-functions:
+    name: Edge functions (Deno)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Tests
+        run: |
+          if ls supabase/functions/*/*.test.ts >/dev/null 2>&1; then
+            deno test supabase/functions
+          fi
