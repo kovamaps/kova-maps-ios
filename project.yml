@@ -37,7 +37,7 @@ targets:
       Release: Secrets.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint
+        PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.mapbox
         CODE_SIGN_ENTITLEMENTS: Waypoint/Waypoint.entitlements
         # CarPlay's entitlement (com.apple.developer.carplay-maps) is one Apple grants by
         # application, not something a paid account just has. Until that request is approved,
@@ -81,7 +81,7 @@ targets:
       - path: Waypoint/Services/NavigationWidgetDataStore.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.mapbox.widgets
         CODE_SIGN_ENTITLEMENTS: WaypointWidgets/WaypointWidgets.entitlements
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: Q9AGJR7SC5
