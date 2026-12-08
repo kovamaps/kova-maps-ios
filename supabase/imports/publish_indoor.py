@@ -11,8 +11,14 @@ older builds keep finding what they read. Last, `indoor/v1/index.json` lists eve
 ("row_column" → whether it has anything in it): the app reads it about once a day and never asks
 R2 about a cell missing from it. Needs `pip install boto3`.
 
+One publisher at a time per prefix: a run first creates `indoor/v1/.publish.lock` with a
+conditional put (If-None-Match: *), so a second run fails at once instead of interleaving its
+uploads and manifest with the first one's. The lock is removed when the run ends. A run killed
+mid-way leaves it behind; it is never broken automatically (two runs could both decide it is
+stale): pass `--break-lock` once you know no other run is going.
+
 R2_ACCOUNT, R2_BUCKET, R2_KEY_ID and R2_SECRET come from the environment."""
-import hashlib, json, os, pathlib, re, sys
+import hashlib, json, os, pathlib, re, socket, sys, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 
 SRC = pathlib.Path(__file__).resolve().parent.parent.parent / "IndoorCells"
@@ -31,6 +37,33 @@ def manifest(published):
         if m: cells[f"{m.group(1)}_{m.group(2)}"] = non_empty
     return json.dumps({"version": 1, "cells": cells}, separators=(",", ":"), sort_keys=True)
 
+LOCK = PREFIX + ".publish.lock"
+
+class Locked(Exception):
+    """Another publisher holds the prefix."""
+
+def acquire_lock(s3, bucket, owner):
+    """Creates the lock object, only if none exists; raises Locked when one does."""
+    from botocore.exceptions import ClientError
+    body = json.dumps({"owner": owner, "host": socket.gethostname(), "at": time.time()}).encode()
+    try:
+        s3.put_object(Bucket=bucket, Key=LOCK, Body=body, ContentType="application/json", IfNoneMatch="*")
+    except ClientError as e:
+        code = e.response.get("Error", {}).get("Code", "")
+        status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if status in (409, 412) or code in ("PreconditionFailed", "ConditionalRequestConflict"):
+            try: held = s3.get_object(Bucket=bucket, Key=LOCK)["Body"].read().decode()
+            except ClientError: held = "?"
+            raise Locked(f"{LOCK} is held ({held}); rerun with --break-lock if that run is gone") from e
+        raise
+
+def release_lock(s3, bucket, owner):
+    """Removes the lock if it is still this run's."""
+    from botocore.exceptions import ClientError
+    try: held = json.loads(s3.get_object(Bucket=bucket, Key=LOCK)["Body"].read())
+    except ClientError: return
+    if held.get("owner") == owner: s3.delete_object(Bucket=bucket, Key=LOCK)
+
 def main():
     import boto3
     from botocore.config import Config
@@ -38,6 +71,15 @@ def main():
                       aws_access_key_id=os.environ["R2_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET"],
                       region_name="auto", config=Config(max_pool_connections=32, retries={"max_attempts": 8, "mode": "adaptive"}))
     bucket = os.environ["R2_BUCKET"]
+    if "--break-lock" in sys.argv: s3.delete_object(Bucket=bucket, Key=LOCK)
+    owner = uuid.uuid4().hex
+    try: acquire_lock(s3, bucket, owner)
+    except Locked as e: sys.exit(str(e))
+    try: publish(s3, bucket)
+    finally: release_lock(s3, bucket, owner)
+
+def publish(s3, bucket):
+    # Listed under the lock, so no other run changes the bucket between this and the manifest.
     # Always listed: the manifest covers cells kept on R2 that this checkout no longer has.
     have = {}
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=PREFIX):

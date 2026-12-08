@@ -88,6 +88,12 @@ final class IndoorViewModel {
     @ObservationIgnored private var redrawScheduled = false
     /// A same-cell settle's check for a copy gone stale; cancelled when the camera moves on.
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// The one refresh of a settled cell and its neighbours, shared by every camera callback
+    /// in that cell until it finishes.
+    @ObservationIgnored private var sameCellRefresh: Task<Void, Never>?
+    /// The current cell's load has run to its end (its back-off included): only then does a
+    /// settle in the same cell refresh it.
+    @ObservationIgnored private var loadSettled = false
 
     /// Coalesced: a burst of arrivals is one redraw, of the cells around the camera at that point,
     /// dropped if the camera moves to another cell (or zooms out) while it is worked out.
@@ -489,6 +495,8 @@ final class IndoorViewModel {
             loadTask?.cancel()
             loadTask = nil
             refreshTask?.cancel()
+            sameCellRefresh?.cancel()
+            sameCellRefresh = nil
             lastCell = nil
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
@@ -507,6 +515,9 @@ final class IndoorViewModel {
             let generation = loadGeneration
             loadTask?.cancel()
             refreshTask?.cancel()
+            sameCellRefresh?.cancel()
+            sameCellRefresh = nil
+            loadSettled = false
             loadTask = Task { [service] in
                 let neighbours = IndoorMapService.neighbours(of: cell)
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
@@ -553,6 +564,7 @@ final class IndoorViewModel {
                 await cdnNeighbours
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 await show()
+                self.loadSettled = true
             }
         } else {
             let generation = loadGeneration
@@ -563,11 +575,24 @@ final class IndoorViewModel {
                 let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
                 guard generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
                 self.apply(hood, around: currentCenter, distance: self.cameraDistance)
-                // Settled in the same cell: a copy that has gone stale, or a recheck that has come
-                // due, is fetched now. `load` joins one already running, so this never doubles up.
-                guard await !service.hasLoaded(cell, includesLandside: landside) else { return }
-                _ = await service.load(cell, includesLandside: landside)
-                await service.loadNeighboursFromCDN(IndoorMapService.neighbours(of: cell))
+            }
+            // Settled in the same cell: a copy gone stale, or a recheck come due, is fetched now,
+            // for the centre and each neighbour on its own (a fresh centre doesn't hide a stale
+            // neighbour, and the centre's Overpass request doesn't hold the neighbours back).
+            // One refresh is shared by overlapping callbacks; `load` joins work already running.
+            guard sameCellRefresh == nil, loadSettled else { return }
+            sameCellRefresh = Task { [service] in
+                let neighbours = IndoorMapService.neighbours(of: cell)
+                async let around: Void = service.loadNeighboursFromCDN(neighbours)
+                if await !service.hasLoaded(cell, includesLandside: landside) {
+                    _ = await service.load(cell, includesLandside: landside)
+                }
+                await around
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
+                self.sameCellRefresh = nil
+                let hood = await service.neighbourhood(in: [cell] + neighbours)
+                guard !Task.isCancelled, generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
+                self.apply(hood, around: currentCenter, distance: self.cameraDistance)
             }
         }
     }
