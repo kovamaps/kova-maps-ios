@@ -367,7 +367,8 @@ class SecurityReviewTests {
     @Test fun everyCommonNegativeContractionNegates() {
         val none = args("{}")
         val contractions = listOf("mustn't", "shouldn't", "can't", "won't", "wouldn't", "couldn't", "needn't", "shan't", "ain't",
-            "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't", "didn't", "doesn't", "don't")
+            "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't", "didn't", "doesn't", "don't",
+            "daren't", "oughtn't", "mightn't", "mayn't", "usedn't")
         for (word in contractions) {
             for (form in listOf(word, word.replace("'", "’"), word.replace("'", "`"), word.replace("'", ""))) {
                 val grants = ToolGrants.of("you $form take me to Joe's")
@@ -377,7 +378,8 @@ class SecurityReviewTests {
         }
         assertTrue(ToolGrants.of("never show my favorites").negated)
         assertTrue(ToolGrants.of("you can not take me to Joe's").negated)
-        assertFalse("a word that merely ends in -nt is not a negation", ToolGrants.of("take me to the restaurant").negated)
+        for (word in listOf("restaurant", "want", "event", "pint", "giant", "count", "front", "isntanbul"))
+            assertFalse("$word merely contains -nt", ToolGrants.of("take me to the $word").negated)
         assertTrue(ToolGrants.of("take me to the restaurant").allows("start_navigation", none))
     }
 
@@ -431,6 +433,29 @@ class SecurityReviewTests {
         assertTrue(fake.places.isEmpty())
         val back = Json.parseToJsonElement(fake.gemini[1]).jsonObject["contents"].toString()
         assertFalse("the list was not read out", back.contains("Secret Spot"))
+    }
+
+    @Test fun aTurnThatResolvedANamedFavoriteIsPrivateForFavorites() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("get_directions", """{"name":"Home"}""")}]",
+            """[{"text":"Home, at 10 Elm St, is 12 minutes away."}]""",
+            """[{"text":"Hello."}]""",
+            """[{"text":"Your favorites."}]""",
+        ))
+        val (a, store) = assistantWith(fake)
+        store.toggleFavorite("Home", "10 Elm St", LatLng(40.75, -73.98))
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("take me home")
+        assertEquals("the favorite was looked up and routed", 1, fake.routes.get())
+        a.send("Hello")
+        val later = fake.gemini[2]
+        assertFalse("the answer about the favorite is redacted", later.contains("10 Elm St"))
+        assertFalse(later.contains("12 minutes"))
+        assertFalse("its tool call is redacted too", later.contains("functionCall"))
+        assertFalse("and its route result", later.contains("functionResponse"))
+        assertTrue(later.contains("take me home"))
+        a.send("show my favorites")
+        assertTrue("a fresh grant of favorites sees it again", fake.gemini[3].contains("10 Elm St"))
     }
 
     // MARK: - Incoming intents

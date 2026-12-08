@@ -704,7 +704,7 @@ class RemoteGateTests {
         assertEquals("still signed in", "user-1", sync.account.value?.id)
         assertTrue(store.favorites.value.any { it.title == "Unsynced" })
         // The person has been told and still wants out.
-        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, discardUnsynced = true))
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, confirmed = asked))
         assertEquals(null, sync.account.value)
         assertEquals(null, store.owner.value)
         assertFalse(disk.data.first().privateJsonValues().contains("Unsynced"))
@@ -728,8 +728,47 @@ class RemoteGateTests {
         assertEquals(1, asked.unreadable)
         assertEquals("user-1", store.owner.value)
         assertTrue("nothing deleted without asking", setAside() > 0)
-        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, discardUnsynced = true))
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, confirmed = asked))
         assertEquals(0, setAside())
+    }
+
+    @Test fun anEditAfterTheSignOutQuestionIsAskedAboutAgain() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullError = java.io.IOException("offline")
+        store.toggleFavorite("Unsynced", "7 G St", LatLng(40.7, -74.0))
+        val asked = sync.signOut() as SyncCoordinator.SignOutResult.Unsynced
+        // Asked, not signed out: the lists take edits again while the dialog is up.
+        store.toggleFavorite("Added while asked", "8 H St", LatLng(40.7, -74.0))
+        assertTrue(store.favorites.value.any { it.title == "Added while asked" })
+        val again = sync.signOut(asked.target, confirmed = asked)
+        assertEquals("the confirmation was for fewer changes", 2, (again as SyncCoordinator.SignOutResult.Unsynced).count)
+        assertEquals("user-1", sync.account.value?.id)
+        assertTrue(store.favorites.value.any { it.title == "Added while asked" })
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(again.target, confirmed = again))
+        assertEquals(null, store.owner.value)
+    }
+
+    @Test fun noEditLandsBetweenTheUnsyncedCheckAndTheDelete() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        var lateAccepted: Boolean? = null
+        backend.onSignOut = {
+            // Mid sign-out (the network call): the lists are read-only.
+            lateAccepted = store.toggleFavorite("Late edit", "9 J St", LatLng(40.7, -74.0)) ||
+                store.favorites.value.any { it.title == "Late edit" }
+        }
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut())
+        assertEquals(false, lateAccepted)
+        assertFalse(disk.data.first().privateJsonValues().contains("Late edit"))
+        // The guest's lists, now on screen, are editable as usual.
+        assertTrue(store.toggleFavorite("Guest edit", "", LatLng(40.7, -74.0)))
     }
 
     @Test fun discardConfirmationFromAnEarlierSignInCannotSignOutTheNewSession() = runTest {
@@ -743,7 +782,7 @@ class RemoteGateTests {
         val confirmation = sync.signOut() as SyncCoordinator.SignOutResult.Unsynced
         backend.signIn("user-1")
         eventually("the second sign-in") { sync.signOutTarget() != confirmation.target }
-        assertEquals(SyncCoordinator.SignOutResult.Stale, sync.signOut(confirmation.target, discardUnsynced = true))
+        assertEquals(SyncCoordinator.SignOutResult.Stale, sync.signOut(confirmation.target, confirmed = confirmation))
         assertEquals(0, backend.signOuts)
         assertEquals("user-1", sync.account.value?.id)
     }
@@ -831,7 +870,7 @@ class RemoteGateTests {
         eventually("the sign-in to be heard") { sync.account.value?.id == "user-1" }
         backend.signIn("user-2")
         eventually("the second sign-in") { sync.account.value?.id == "user-2" }
-        sync.signOut(discardUnsynced = true)
+        sync.signOut().let { if (it is SyncCoordinator.SignOutResult.Unsynced) sync.signOut(it.target, confirmed = it) }
         assertEquals("in, someone else, out", 3, changes)
         assertEquals(listOf("user-2"), removed.toList())
     }
@@ -1261,7 +1300,7 @@ class RemoteGateTests {
         sync.status.first { it is SyncCoordinator.Status.Idle }
         var notedFirst = false
         backend.onSignOut = { notedFirst = "user-1" in store.pendingRemovals() }
-        sync.signOut(discardUnsynced = true)
+        sync.signOut().let { if (it is SyncCoordinator.SignOutResult.Unsynced) sync.signOut(it.target, confirmed = it) }
         assertTrue("noted before the session left", notedFirst)
         assertTrue("and taken off once done", store.pendingRemovals().isEmpty())
     }

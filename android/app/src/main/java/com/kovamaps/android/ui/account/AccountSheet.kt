@@ -272,7 +272,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                     unsynced = null
                     signingOut = true
                     scope.launch {
-                        val result = try { sync.signOut(asked.target, discardUnsynced = true) } catch (e: Exception) {
+                        val result = try { sync.signOut(asked.target, confirmed = asked) } catch (e: Exception) {
                             deleteError = com.kovamaps.android.data.net.SafeErrors.text(e, "Couldn't sign out. Try again.")
                             return@launch
                         } finally { signingOut = false }

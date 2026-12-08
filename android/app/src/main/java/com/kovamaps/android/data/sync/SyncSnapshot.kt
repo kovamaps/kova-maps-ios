@@ -73,9 +73,13 @@ data class SyncSnapshot(
         fun restored(recovered: SyncSnapshot, current: SyncSnapshot, base: SyncSnapshot, now: String): SyncSnapshot {
             val favorites = restoreItems(recovered.favorites, current.favorites, base.favorites) { it.id }
                 .distinctBy { "${it.title}\u0001${it.subtitle}" }
+            // Deduplicated before the time sort: [restoreItems] lists the entries current holds
+            // first, so a current recent beats a recovered one for the same place (title and
+            // address) whatever their timestamps. Sorting first would let an older copy's clock
+            // pick the winner.
             val recents = restoreItems(recovered.recents, current.recents, base.recents) { it.id }
-                .sortedByDescending { it.date }
                 .distinctBy { "${it.title}\u0001${it.subtitle}" }
+                .sortedByDescending { it.date }
                 .take(MAX_RECENTS)
             return SyncSnapshot(favorites, recents, now)
         }

@@ -25,6 +25,10 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Let the current lists win every conflict when **Try again** restores an account after the server restore. An item changed since the recovered copy's base keeps its current value.
 - Recognise every common negative contraction (any word ending in n't, with or without the apostrophe) when checking Ask Kova messages for negation.
 - Report a stop update as failed when no saved trip record is left to update, and warn about each trip only once.
+- Make the account's lists read-only from the sign-out check until they leave the phone, so no edit lands between being counted and being deleted. A confirmation given before a later edit is asked again.
+- Keep the current recent when a restored recent names the same place, whatever its timestamp. Duplicates are removed before sorting by time.
+- Treat an Ask Kova turn that looked up a saved favorite by name (home, work, or another) as private for favorites, including its route, distance, and arrival time.
+- Match negative contractions typed without an apostrophe by auxiliary stem (darent, oughtnt, maynt, cant, wont, and others), without catching words such as restaurant or want.
 - Ask Kova requires an explicit request for favorites or recents. Negation holds across punctuation, and place names such as History Museum do not grant access to private lists.
 - Seal favorites, recents, sync bases, and saved trips with Android Keystore-backed AES-GCM. Replace existing plaintext when first read.
 - Align the standalone database schema with the shared version and clock contract, and withhold reporter IDs through column grants. The version migration is required before this build ships.

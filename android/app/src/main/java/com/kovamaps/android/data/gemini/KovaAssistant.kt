@@ -186,6 +186,7 @@ class KovaAssistant(
                     if ((call.name == "list_favorites" && "favorites" in result) ||
                         (call.name == "list_recents" && "recents" in result)
                     ) listsRead += call.name
+                    listsRead += limits.privateReads
                     GeminiClient.Part.FunctionResponse(call.name, result)
                 }
                 history += GeminiClient.Content("user", responses)
@@ -275,6 +276,12 @@ class KovaAssistant(
     /** One turn's grants and how many billed calls it has made. */
     private class TurnLimits(val grants: ToolGrants) {
         var billed = 0
+        /**
+         * Private lists a tool read from without listing them: a favorite looked up by name
+         * ("take me home"). The route, distance and arrival time worked out for it describe
+         * that favorite, so the turn is private for the list as if it had been read.
+         */
+        val privateReads = mutableSetOf<String>()
         /** The one offerable call refused this turn; several different ones offer nothing (ambiguous). */
         var refused: Pair<String, JsonObject>? = null
             private set
@@ -399,7 +406,7 @@ class KovaAssistant(
                 }
                 "get_directions", "start_navigation" -> {
                     val origin = userLocation() ?: return error("The user's location is unavailable. Ask them to enable location.")
-                    val destination = resolvePlace(args, mine, grants) ?: return error("Could not find that destination.")
+                    val destination = resolvePlace(args, mine, limits) ?: return error("Could not find that destination.")
                     val coordinate = destination.coordinate ?: return error("That place has no coordinates.")
                     val mode = TravelMode.entries.firstOrNull { it.name.equals(args.str("mode"), ignoreCase = true) } ?: TravelMode.DRIVE
                     val found = routes.compute(origin, coordinate, mode)
@@ -425,7 +432,7 @@ class KovaAssistant(
                     } to listOf(destination)
                 }
                 "save_favorite" -> {
-                    val place = resolvePlace(args, mine, grants) ?: return error("Could not find that place.")
+                    val place = resolvePlace(args, mine, limits) ?: return error("Could not find that place.")
                     val coordinate = place.coordinate ?: return error("That place has no coordinates.")
                     stillMine()
                     val subtitle = place.formattedAddress ?: place.shortFormattedAddress ?: ""
@@ -458,7 +465,8 @@ class KovaAssistant(
     }
 
     /** A place by id from this conversation, or by name through a fresh search. */
-    private suspend fun resolvePlace(args: JsonObject, mine: Long, grants: ToolGrants): Place? {
+    private suspend fun resolvePlace(args: JsonObject, mine: Long, limits: TurnLimits): Place? {
+        val grants = limits.grants
         fun know(place: Place) { if (!isCurrent(mine)) throw Superseded(); knownPlaces[place.id] = place }
         args.str("place_id")?.let { id -> knownPlaces[id]?.let { return it }; runCatching { places.details(id) }.getOrNull()?.let { know(it); return it } }
         val lat = args.num("latitude"); val lng = args.num("longitude")
@@ -469,6 +477,7 @@ class KovaAssistant(
             // The person's favorites are looked at only when their message was about them.
             // One named favorite, only when the person said that name: the list is not read out.
             if (grants.mayResolveFavorite(name)) ownLists().favorites.firstOrNull { it.displayTitle.equals(name, ignoreCase = true) }?.let { f ->
+                limits.privateReads += "list_favorites"
                 return Place.bare(f.displayTitle, f.subtitle, f.coordinate)
             }
             val hit = places.searchText(name, userLocation(), radiusMeters = 30_000.0, maxResults = 1).firstOrNull() ?: return null

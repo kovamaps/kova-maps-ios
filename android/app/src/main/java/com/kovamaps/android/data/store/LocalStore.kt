@@ -82,6 +82,8 @@ class LocalStore(
         /** Goes up with every change of the lists or their owner. */
         val revision: Long = 0,
         val recovering: Boolean = false,
+        /** Read-only while a sign-out counts and removes them ([freeze]). */
+        val frozen: Boolean = false,
     )
 
     /** The lists on screen, read in one go, with the [revision] they were read at. */
@@ -207,13 +209,31 @@ class LocalStore(
     fun clearRecents() = edit { it.copy(recents = emptyList()) }
 
     /**
+     * Makes [accountId]'s lists read-only, as they are on screen, until they leave it or [thaw]:
+     * edits are refused, so what a sign-out counted as unsynced is exactly what it removes.
+     * Returns the lists' revision, or null when they are not on screen (nothing to edit).
+     */
+    fun freeze(accountId: String): Long? = synchronized(lock) {
+        val now = lists
+        if (!now.ready || now.owner != accountId) return null
+        lists = now.copy(frozen = true)
+        now.revision
+    }
+
+    /** Ends [freeze]: [accountId]'s lists take edits again, if they are still on screen. */
+    fun thaw(accountId: String) = synchronized(lock) {
+        val now = lists
+        if (now.owner == accountId && now.frozen) lists = now.copy(frozen = false)
+    }
+
+    /**
      * A local edit: [change] gets the lists as they are and returns them as they should be (or
      * null for no change). Refused before the first [switchTo] and while a switch is under way.
      */
     private fun edit(change: (Lists) -> Lists?) {
         val changed = synchronized(lock) {
             val now = lists
-            if (!now.ready || now.recovering) return@synchronized false
+            if (!now.ready || now.recovering || now.frozen) return@synchronized false
             val next = change(now)?.takeIf { it != now }?.copy(revision = ++revisions) ?: return@synchronized false
             lists = next
             publish(next)
@@ -451,7 +471,7 @@ class LocalStore(
     ): Int? {
         val (before, next, added) = synchronized(lock) {
             val now = lists
-            if (!now.ready || now.recovering) return null
+            if (!now.ready || now.recovering || now.frozen) return null
             val newFavorites = favorites.filter { g -> now.favorites.none { it.title == g.title && it.subtitle == g.subtitle } }
             val newRecents = recents.filter { g -> now.recents.none { it.title == g.title && it.subtitle == g.subtitle } }
             val next = now.copy(
@@ -704,7 +724,7 @@ class LocalStore(
         }
         val before = synchronized(lock) {
             val now = lists
-            if (!now.ready) return@withLock 0
+            if (!now.ready || now.frozen) return@withLock 0
             lists = now.copy(ready = false) // edits wait for the write
             now
         }

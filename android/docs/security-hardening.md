@@ -157,7 +157,12 @@ server copy alone during recovery and resumes local edits after the restored lis
 Set-aside data cannot be opened, so Kova cannot tell whether it holds edits the server never got.
 Signing out treats each set-aside batch of the account as possibly the only copy. Sign-out stops
 with the unsynced-changes confirmation, which says the set-aside data will be deleted, and the data
-is removed only after **Sign out anyway**. Another account signing in still removes the previous
+is removed only after **Sign out anyway**. From the unsynced check until the account leaves the
+screen, its lists are read-only (`LocalStore.freeze`), so no edit lands between the count and the
+deletion. A failed sign-out makes them editable again. The confirmation carries the lists' revision.
+If anything changed after it was shown, or the counts grew, sign-out asks again instead of deleting.
+When **Try again** restores recents, duplicates of the same place (title and address) are removed
+before sorting by time, so the current entry wins whatever its timestamp. Another account signing in still removes the previous
 account's data from the phone, set-aside batches included. That privacy rule is unchanged.
 
 Discarding the ciphertext leaves the server recovery pending. Guest imports, recovery of older
@@ -178,11 +183,15 @@ keep the person's message but replace that turn's tool calls, results, and answe
 line. The earlier entries are sent again only to a turn whose own words grant every list that turn
 read. A tapped confirmation never counts as such a grant. A turn whose request carried such an
 earlier span unredacted is itself private for the same lists: its tool calls and answer may quote
-them, so they are redacted in later requests on the same terms.
+them, so they are redacted in later requests on the same terms. A turn that looked up a saved
+favorite by name ("take me home") is private for favorites in the same way. The route summary,
+distance, and arrival time describe where that favorite is.
 
 A negated message grants no private reads or actions. Negation covers any word ending in "n't"
-(don't, can't, won't, mustn't, shan't, ain't, isn't, ...), the same contractions typed without the
-apostrophe, "do not", "cannot", "never", "not", and similar words. It also
+(don't, can't, won't, mustn't, shan't, ain't, isn't, ...). It also covers the same contractions typed
+without the apostrophe, matched as an auxiliary stem plus "nt" (do, ca, wo, would, could, should,
+must, need, sha, ai, is, are, was, were, have, has, had, might, may, ought, dare, ...). Further
+negations are "do not", "cannot", "never", "not", and similar words. It also
 offers no confirmation button for an action the model tried anyway. Before negation is checked, the
 message is NFKC-normalised. Apostrophe look-alikes (U+2018, U+2019, U+201B, U+02BC, U+02B9, the
 backtick, U+00B4, U+2032, U+FF07) are read as `'`.

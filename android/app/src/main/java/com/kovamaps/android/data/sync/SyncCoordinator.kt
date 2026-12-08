@@ -383,7 +383,13 @@ class SyncCoordinator(
          * Signing out would remove [count] changes not yet on the server, and [unreadable] batches
          * of data set aside as unreadable that may hold more (they cannot be opened to tell).
          */
-        data class Unsynced(val count: Int, val target: SignOutTarget, val unreadable: Int = 0) : SignOutResult
+        data class Unsynced(
+            val count: Int,
+            val target: SignOutTarget,
+            val unreadable: Int = 0,
+            /** The lists' revision the person was told about: a later edit needs asking again. */
+            internal val revision: Long? = null,
+        ) : SignOutResult
     }
 
     /**
@@ -393,14 +399,17 @@ class SyncCoordinator(
      *
      * Edits not yet pushed get one short chance to reach the server first (a pass already running
      * is waited for). If some still have not, nothing happens and [SignOutResult.Unsynced] says
-     * how many, unless [discardUnsynced]: the person has been told and still wants out.
+     * how many, unless [confirmed] is that answer, given back: the person has been told and still
+     * wants out. From the check to the switch away the account's lists are read-only
+     * ([LocalStore.freeze]), so no edit can land between being counted and being deleted; and a
+     * confirmation for lists that changed after it was shown is asked again.
      *
      * The session leaves this phone even when the server cannot be told (offline): the SDK's
      * copy is cleared locally whatever the logout call does.
      */
     suspend fun signOut(
         target: SignOutTarget? = signOutTarget(),
-        discardUnsynced: Boolean = false,
+        confirmed: SignOutResult.Unsynced? = null,
     ): SignOutResult = withContext(NonCancellable) {
         kotlinx.coroutines.withTimeoutOrNull(SIGN_OUT_PUSH_MILLIS) { syncAndWait() }
         // Under the lock, so a pass in the middle of its writes finishes them first and none
@@ -415,25 +424,43 @@ class SyncCoordinator(
                 (held != null && (held.key != target.sessionKey || held.account.id != target.accountId))) {
                 return@withContext SignOutResult.Stale
             }
-            if (!discardUnsynced) {
+            // Read-only from here: an edit can no longer slip in between the count and the delete.
+            val revision = store.freeze(target.accountId)
+            try {
                 val unsynced = store.unsyncedChanges(target.accountId)
                 // Set-aside data may hold the only copy of edits: never removed without asking.
                 val unreadable = store.unreadableBatches(target.accountId)
-                if (unsynced > 0 || unreadable > 0) return@withContext SignOutResult.Unsynced(unsynced, target, unreadable)
+                val asked = SignOutResult.Unsynced(unsynced, target, unreadable, revision)
+                val agreed = confirmed != null && confirmed.target == target && confirmed.revision == revision &&
+                    unsynced <= confirmed.count && unreadable <= confirmed.unreadable
+                if ((unsynced > 0 || unreadable > 0) && !agreed) {
+                    store.thaw(target.accountId)
+                    return@withContext asked
+                }
+            } catch (e: Throwable) {
+                store.thaw(target.accountId)
+                throw e
             }
             // In this order, so no failure or crash part-way can leave the session behind: the
             // removal is noted first, then the session leaves (always, even offline), then the
             // lists. The note is taken off only once the session is gone from storage too; a
             // launch after a crash or a failed write in between finishes the removal.
-            leaving?.let { store.markForRemoval(it.id) }
             try {
-                backend.signOut()
-            } catch (e: SupabaseBackend.CredentialsKept) {
-                credentialsKept = true
+                leaving?.let { store.markForRemoval(it.id) }
+                try {
+                    backend.signOut()
+                } catch (e: SupabaseBackend.CredentialsKept) {
+                    credentialsKept = true
+                }
+                restoreRetry?.cancel()
+                changeAccount(null)
+                leaving?.let { store.clearAccount(it.id) }
+            } catch (e: Throwable) {
+                // Signed out part-way: the removal note finishes it at the next launch. Until
+                // then the lists stay as they are, editable again if still on screen.
+                store.thaw(target.accountId)
+                throw e
             }
-            restoreRetry?.cancel()
-            changeAccount(null)
-            leaving?.let { store.clearAccount(it.id) }
             onAccountLeft(leaving)
             if (leaving != null && !credentialsKept) store.unmarkRemoval(leaving.id)
         }

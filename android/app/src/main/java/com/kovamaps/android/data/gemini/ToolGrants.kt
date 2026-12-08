@@ -106,13 +106,15 @@ data class ToolGrants(
                 .replace(APOSTROPHES, "'").lowercase().trim()
 
         /** Negation applies to protected tools throughout the message. */
-        // Any word ending in n't (don't, can't, won't, mustn't, shan't, ain't, isn't...), the same
-        // contractions typed without the apostrophe, and the negating words themselves.
+        // Any word ending in n't (don't, can't, won't, mustn't, shan't, ain't, isn't...); the same
+        // contractions typed without the apostrophe, matched by their stem ("ca" + "nt" is cant,
+        // "wo" + "nt" is wont, "dare" + "nt" is darent), so no form of a listed auxiliary is
+        // missed while "restaurant" or "want" still are not negations; and the negating words.
         private const val CONTRACTED = "\\w+n't"
-        private const val BARE_CONTRACTIONS = "dont|doesnt|didnt|cant|wont|wouldnt|couldnt|shouldnt|mustnt|neednt|" +
-            "shant|aint|isnt|arent|wasnt|werent|havent|hasnt|hadnt|mightnt|oughtnt"
+        private const val AUXILIARY_STEMS = "do|does|did|ca|can|wo|would|could|should|must|need|sha|shall|ai|" +
+            "is|are|was|were|have|has|had|might|may|ought|dare|use|used"
         private val NEGATION = Regex(
-            """\b($CONTRACTED|$BARE_CONTRACTIONS|do not|does not|did not|can not|cannot|never|not|no|without|stop|cancel|avoid|except|nor|neither)\b""",
+            """\b($CONTRACTED|(?:$AUXILIARY_STEMS)nt|do not|does not|did not|can not|cannot|never|not|no|without|stop|cancel|avoid|except|nor|neither)\b""",
         )
         // Capture the whole destination. A word inside a different place name is never enough.
         private val DESTINATION = Regex("""^(?:(?:please\s+)?(?:take me(?: to)?|navigate to|drive me(?: to)?|go to|head to|get me to|(?:get |show me )?directions to|(?:how (?:do i get|far is|long to (?:drive|walk|bike)) to))\s+)?(.+?)[.!?]*$""")

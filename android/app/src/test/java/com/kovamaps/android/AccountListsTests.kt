@@ -401,6 +401,20 @@ class AccountListsTests {
         assertTrue("added only in the recovered copy: comes back", store.titles().contains("Fresh"))
     }
 
+    @Test fun restoredKeepsTheCurrentRecentForTheSamePlaceWhateverItsTime() {
+        fun recent(id: String, title: String, date: String) = com.kovamaps.android.data.model.RecentSearch(id, title, "1 A St", 40.7, -74.0, date)
+        val current = recent("now-1", "Cafe", "2026-12-01T00:00:00.000Z")
+        // Same place (title and address) under another id, with a later clock: an older copy coming back.
+        val recovered = recent("old-1", "Cafe", "2026-12-07T00:00:00.000Z")
+        val other = recent("old-2", "Library", "2026-11-01T00:00:00.000Z")
+        val out = SyncSnapshot.restored(
+            SyncSnapshot(emptyList(), listOf(recovered, other), "t"),
+            SyncSnapshot(emptyList(), listOf(current), "t"),
+            SyncSnapshot.empty, "now",
+        ).recents
+        assertEquals(listOf("now-1", "old-2"), out.map { it.id })
+    }
+
     @Test fun restoredLetsTheCurrentListsWinEveryConflict() {
         fun snap(vararg places: com.kovamaps.android.data.model.FavoritePlace) = SyncSnapshot(places.toList(), emptyList(), "t")
         val a = place("A"); val b = place("B"); val c = place("C"); val d = place("D")
