@@ -421,6 +421,23 @@ final class NavigationReplayTests: XCTestCase {
     /// The lane row's latch belongs to one trip and step: on within range, held while slowing,
     /// off at the next step (so the exit's row never labels the fork), and off the moment a fix
     /// says the car may have missed the turn.
+    func testProbeLaneLatchOnHighwayExit() {
+        let path = Path([(0, 0), (2_000, 0), (2_400, -120)])
+        let r = route(path, steps: [("Take the exit", 0, "TURN_SLIGHT_RIGHT"), ("Arrive", 2_000, "ARRIVE_STOP")])
+        let lanes = LaneGuidanceService()
+        var log: [String] = []
+        var everShown = false
+        _ = replay(r, trace(path, speed: { _ in 28 }, hz: 1, duration: 80)) { t, nav in
+            lanes.updateVisibility(for: nav)
+            if lanes.shownKey != nil { everShown = true }
+            if Int(t * 2) % 10 == 0 {
+                log.append("t=\(t) step=\(nav.currentStepIndex) d=\(nav.distanceToNextManeuver.map { Int($0) } ?? -1) v=\(nav.currentSpeed ?? -1) guide=\(nav.isOnRouteForGuidance) snap=\(nav.isSnapped) shown=\(String(describing: lanes.shownKey?.step))")
+            }
+        }
+        print(log.joined(separator: "\n"))
+        XCTAssertTrue(everShown)
+    }
+
     func testLaneRowIsLatchedPerStep() {
         let lanes = LaneGuidanceService()
         let trip = UUID()

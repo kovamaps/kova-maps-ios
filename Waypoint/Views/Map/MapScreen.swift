@@ -523,6 +523,9 @@ struct MapScreen: View {
                 viewModel.skipInitialCentering()
                 directionsViewModel.mode = .automobile
                 navigationViewModel.start(route: route, destinationName: "Navigation replay", destinationCoordinate: coordinates.last!)
+                if UserDefaults.standard.bool(forKey: "WaypointDebugLanes"), let trip = navigationViewModel.route?.id {
+                    laneGuidance.debugShow(trip: trip, step: navigationViewModel.currentStepIndex + 1)
+                }
                 trackingMode = .follow
                 isCameraUserControlled = false
                 viewModel.cameraPosition = .camera(MapCamera(centerCoordinate: coordinates[0], distance: 450, heading: 90, pitch: 55))

@@ -370,6 +370,19 @@ final class LaneGuidanceService {
         return lanes(forTrip: trip, step: step)
     }
 
+    #if DEBUG
+    /// `-WaypointDebugLanes YES` with the debug navigation fixture: a three-lane row, right lane
+    /// lit, loaded and latched for this trip and step, so the phone and car rows can be looked
+    /// at without a drive. Debug builds only.
+    func debugShow(trip: UUID, step: Int) {
+        lanes = [Lane(id: 0, indications: [.through], isRecommended: false),
+                 Lane(id: 1, indications: [.through, .slightRight], isRecommended: true),
+                 Lane(id: 2, indications: [.slightRight], isRecommended: true)]
+        loaded = Key(trip: trip, step: step)
+        shownKey = Key(trip: trip, step: step)
+    }
+    #endif
+
     /// Past this the latched row comes down.
     nonisolated static let hideBeyondMetres: Double = 850
 
