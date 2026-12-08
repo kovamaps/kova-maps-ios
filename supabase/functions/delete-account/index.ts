@@ -39,8 +39,8 @@
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { createRemoteJWKSet, decodeJwt, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
 import {
-  type Abandoned, BATCH_DEADLINE_MS, type Job, type JobStore, removeQueuedScreenshots, retryDue,
-  type ScreenshotStore, settle,
+  type Abandoned, BATCH_DEADLINE_MS, type Job, type JobStore, type OrphanSweep, queueOrphanScreenshots,
+  removeQueuedScreenshots, retryDue, type ScreenshotStore, settle,
 } from './queue.ts'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
@@ -187,6 +187,17 @@ function screenshotStore(admin: SupabaseClient, signal?: AbortSignal): Screensho
   }
 }
 
+/** The standalone orphan sweep (`public.queue_orphan_screenshots`), on the service-role client. */
+function orphanSweep(admin: SupabaseClient, signal?: AbortSignal): OrphanSweep {
+  return {
+    async queueOrphans() {
+      const call = admin.rpc('queue_orphan_screenshots', {})
+      const { data, error } = await (signal ? call.abortSignal(signal) : call)
+      return { data: typeof data === 'number' ? data : 0, error }
+    },
+  }
+}
+
 Deno.serve(async (request) => {
   if (request.method !== 'POST') return json(405, { error: 'POST only' })
   const authorization = request.headers.get('Authorization') ?? ''
@@ -205,10 +216,17 @@ Deno.serve(async (request) => {
     const report = await retryDue(jobStore(admin, deadline), (token, clientID) => revoke(token, clientID, deadline))
     for (const problem of report.body.bookkeepingErrors) console.error(`Revocation queue: ${problem}`)
     report.abandoned.forEach(logAbandoned)
+    // Screenshots whose feedback row never arrived (standalone installs; Tower's digest does
+    // its own), then everything queued, those included.
+    const orphans = await queueOrphanScreenshots(orphanSweep(admin, deadline))
     const screenshots = await removeQueuedScreenshots(screenshotStore(admin, deadline))
-    for (const problem of screenshots.errors) console.error(`Screenshot queue: ${problem}`)
-    const status = report.status === 500 || screenshots.errors.length > 0 ? 500 : report.status
-    return json(status, { ...report.body, screenshotsRemoved: screenshots.removed, screenshotErrors: screenshots.errors.length })
+    const screenshotErrors = [...orphans.errors, ...screenshots.errors]
+    for (const problem of screenshotErrors) console.error(`Screenshot queue: ${problem}`)
+    const status = report.status === 500 || screenshotErrors.length > 0 ? 500 : report.status
+    return json(status, {
+      ...report.body, orphanedScreenshotsQueued: orphans.queued, screenshotsRemoved: screenshots.removed,
+      screenshotErrors: screenshotErrors.length,
+    })
   }
 
   // 1. Who is asking comes from their own session token, never from the body.

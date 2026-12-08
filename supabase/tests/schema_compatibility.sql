@@ -21,7 +21,11 @@ insert into auth.sessions (id, user_id, aal) values
 insert into auth.identities (user_id, provider) values ('00000000-0000-0000-0000-000000000091', 'apple');
 -- Feedback the account sent, one with a screenshot it uploaded, and someone else's.
 insert into storage.objects (bucket_id, name, owner_id) values
-    ('feedback-screenshots', '00000000-0000-4000-8000-000000000095.jpg', '00000000-0000-0000-0000-000000000091');
+    ('feedback-screenshots', '00000000-0000-4000-8000-000000000095.jpg', '00000000-0000-0000-0000-000000000091'),
+    -- Uploaded by the account before its feedback row was written (the row never arrived).
+    ('feedback-screenshots', '00000000-0000-4000-8000-000000000099.jpg', '00000000-0000-0000-0000-000000000091'),
+    -- Someone else's upload with no row yet: not the deleted account's.
+    ('feedback-screenshots', '00000000-0000-4000-8000-00000000009a.jpg', '00000000-0000-0000-0000-000000000092');
 insert into public.feedback (id, user_id, kind, message, screenshot_path) values
     ('00000000-0000-4000-8000-000000000095', '00000000-0000-0000-0000-000000000091', 'bug', 'mine, with a screenshot',
      '00000000-0000-4000-8000-000000000095.jpg'),
@@ -155,9 +159,9 @@ do $$ begin
     if not exists (select 1 from public.feedback where id = '00000000-0000-4000-8000-000000000097') then
         raise exception 'another account''s feedback was deleted';
     end if;
-    if (select array_agg(name) from public.pending_screenshot_deletions)
-       is distinct from array['00000000-0000-4000-8000-000000000095.jpg'] then
-        raise exception 'the screenshot was not queued for removal';
+    if (select array_agg(name order by name) from public.pending_screenshot_deletions)
+       is distinct from array['00000000-0000-4000-8000-000000000095.jpg', '00000000-0000-4000-8000-000000000099.jpg'] then
+        raise exception 'the account''s screenshots (bound, and uploaded without a feedback row) were not both queued, or another account''s was';
     end if;
     if to_regclass('kova_private.screenshot_tombstones') is not null then
         if not exists (select 1 from kova_private.screenshot_tombstones where name = '00000000-0000-4000-8000-000000000095.jpg') then
@@ -173,6 +177,36 @@ do $$ begin
         raise exception 'the screenshot queue is readable by the browser roles';
     end if;
 end $$;
+
+-- Orphan sweep: a screenshot no feedback row points at, older than a day, is queued on a
+-- standalone install (the delete-account worker removes it); a newer one waits. Under Tower,
+-- whose digest owns the sweep, nothing is queued here. Only the service role may run it.
+insert into storage.objects (bucket_id, name, owner_id, created_at) values
+    ('feedback-screenshots', '00000000-0000-4000-8000-0000000000a1.jpg', null, now() - interval '2 days'),
+    ('feedback-screenshots', '00000000-0000-4000-8000-0000000000a2.jpg', null, now() - interval '1 hour');
+do $$ begin
+    if has_function_privilege('anon', 'public.queue_orphan_screenshots(integer)', 'execute')
+       or has_function_privilege('authenticated', 'public.queue_orphan_screenshots(integer)', 'execute')
+       or not has_function_privilege('service_role', 'public.queue_orphan_screenshots(integer)', 'execute') then
+        raise exception 'the orphan sweep must be the service role''s only';
+    end if;
+end $$;
+set local role service_role;
+do $$
+declare queued integer := public.queue_orphan_screenshots(500);
+begin
+    if to_regprocedure('kova_private.tombstone_screenshot(text)') is not null then
+        if queued <> 0 then raise exception 'the iOS orphan sweep ran under Tower'; end if;
+    else
+        if queued < 1
+           or not exists (select 1 from public.pending_screenshot_deletions where name = '00000000-0000-4000-8000-0000000000a1.jpg')
+           or exists (select 1 from public.pending_screenshot_deletions where name = '00000000-0000-4000-8000-0000000000a2.jpg')
+           or exists (select 1 from public.pending_screenshot_deletions where name = '00000000-0000-4000-8000-000000000097.jpg') then
+            raise exception 'the orphan sweep queued the wrong screenshots';
+        end if;
+    end if;
+end $$;
+reset role;
 
 -- The plain-RPC path (no Apple identity) deletes feedback the same way.
 insert into auth.sessions (id, user_id, aal) values

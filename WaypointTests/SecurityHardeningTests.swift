@@ -338,6 +338,78 @@ final class UserDataScopeTests: XCTestCase {
         XCTAssertEqual(Array(r.map(\.title).prefix(3)), ["A", "C", "B"], "newest first, one per place")
     }
 
+    // MARK: - Import identity
+
+    /// A saved address, as an address card saves it (empty subtitle, full address kept).
+    private func address(_ street: String, _ full: String, _ latitude: Double, _ longitude: Double) -> FavoritePlace {
+        FavoritePlace(id: UUID(), title: street, subtitle: "", latitude: latitude, longitude: longitude,
+                      isAddress: true, address: full)
+    }
+
+    /// Two "100 Main St" in different towns are two places: the import keeps both, and only
+    /// what the account really holds comes off the guest list.
+    @MainActor
+    func testTwoMainStreetsInDifferentTownsBothSurviveTheImport() throws {
+        let illinois = address("100 Main St", "100 Main St, Springfield, IL 62701", 39.80, -89.65)
+        let massachusetts = address("100 Main St", "100 Main St, Springfield, MA 01103", 42.10, -72.59)
+        XCTAssertFalse(illinois.isSamePlace(as: massachusetts))
+        let merged = FavoritesStore.merging([illinois], with: [massachusetts])
+        XCTAssertEqual(merged.map(\.address), [illinois.address, massachusetts.address])
+
+        // The same address written another way, a few metres off: still the same place, not a duplicate.
+        let again = address("100 Main St", "100 Main Street, Springfield, IL", 39.80005, -89.65)
+        XCTAssertEqual(FavoritesStore.merging([illinois], with: [again]).count, 1)
+
+        // Recents too: an address's subtitle is empty, so where it is tells them apart.
+        let r1 = RecentSearch(id: UUID(), title: "100 Main St", subtitle: "", latitude: 39.80, longitude: -89.65, date: Date())
+        let r2 = RecentSearch(id: UUID(), title: "100 Main St", subtitle: "", latitude: 42.10, longitude: -72.59,
+                              date: Date().addingTimeInterval(-60))
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).count, 2)
+
+        // End to end: the guest's Massachusetts address and recent go into the account that
+        // already holds Illinois, and come off the guest list once the account has them.
+        let guest = MemoryKV(), accounts = MemoryKV()
+        let location = UserDataLocation(guest: guest, accounts: accounts)
+        let favorites = FavoritesStore(location: location, scope: .guest, followsAccount: true)
+        let recents = RecentSearchesStore(location: location, scope: .guest, followsAccount: true)
+        favorites.applySynced([massachusetts])
+        recents.applySynced([r2])
+        let accountStore = AccountStore(store: MemoryKV())
+        let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
+                                          backend: StubBackend(configured: false), baseDefaults: flags, location: location,
+                                          clearWidget: {}, clearFeedback: { _ in })
+        favorites.onChange = nil
+        recents.onChange = nil
+        let account = Account(id: "11111111-aaaa-4bbb-8ccc-333333333333", provider: .apple)
+        let offered = UserDataVault.guestSnapshot(location: location)
+        accountStore.signIn(account)
+        defer { accountStore.signOut() }
+        favorites.applySynced([illinois])
+        recents.applySynced([r1])
+        coordinator.offerGuestImport(offered)
+        coordinator.importGuestData()
+        XCTAssertEqual(Set(favorites.favorites.compactMap(\.address)), [illinois.address!, massachusetts.address!])
+        XCTAssertEqual(recents.recents.count, 2)
+        XCTAssertNil(guest.data(forKey: guestKey(UserDataVault.favoritesKey)), "held by the account now: off the guest list")
+        XCTAssertNil(guest.data(forKey: guestKey(UserDataVault.recentsKey)))
+    }
+
+    /// Only an entry the account holds (itself or the same place) is cleared from the guest list:
+    /// a distinct address the account doesn't have stays.
+    func testAGuestEntryTheAccountDoesntHoldIsNeverCleared() {
+        let illinois = address("100 Main St", "100 Main St, Springfield, IL 62701", 39.80, -89.65)
+        let massachusetts = address("100 Main St", "100 Main St, Springfield, MA 01103", 42.10, -72.59)
+        let r1 = RecentSearch(id: UUID(), title: "100 Main St", subtitle: "", latitude: 39.80, longitude: -89.65, date: Date())
+        let r2 = RecentSearch(id: UUID(), title: "100 Main St", subtitle: "", latitude: 42.10, longitude: -72.59, date: Date())
+        let offered = SyncSnapshot(favorites: [massachusetts], recents: [r2], updatedAt: Date())
+        let kept = SyncCoordinator.kept(offered, favorites: [illinois], recents: [r1])
+        XCTAssertTrue(kept.favorites.isEmpty)
+        XCTAssertTrue(kept.recents.isEmpty)
+        let held = SyncCoordinator.kept(offered, favorites: [illinois, massachusetts], recents: [r1, r2])
+        XCTAssertEqual(held.favorites.map(\.id), [massachusetts.id])
+        XCTAssertEqual(held.recents.map(\.id), [r2.id])
+    }
+
     @MainActor
     func testSignInOffersTheGuestPlacesAndSignOutClearsTheAccount() throws {
         let guest = MemoryKV(), accounts = MemoryKV()

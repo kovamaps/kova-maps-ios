@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   ATTEMPT_BUDGET_MS, backoffMs, BATCH_DEADLINE_MS, type Job, type JobStore, LEASE_MS, MAX_AGE_MS, MAX_ATTEMPTS,
-  removeQueuedScreenshots, retryDue, type ScreenshotStore, settle,
+  queueOrphanScreenshots, removeQueuedScreenshots, retryDue, type ScreenshotStore, settle,
 } from './queue.ts'
 
 /** An in-memory pending_apple_revocations, with switches to make each call fail. */
@@ -300,4 +300,19 @@ test('a refused removal keeps the names queued with the error', async () => {
   assert.equal(forgotten.removed, 1)
   assert.equal(store.bucket.size, 0)
   assert.match(forgotten.errors[0], /could not forget/)
+})
+
+test('orphaned screenshots are queued, then removed in the same pass', async () => {
+  const store = new FakeScreenshots()
+  store.bucket = new Set(['orphan.jpg', 'kept.jpg'])
+  const sweep = { async queueOrphans() { store.queue.push('orphan.jpg'); return { data: 1 } } }
+  assert.deepEqual(await queueOrphanScreenshots(sweep), { queued: 1, errors: [] })
+  assert.deepEqual(await removeQueuedScreenshots(store), { removed: 1, errors: [] })
+  assert.deepEqual([...store.bucket], ['kept.jpg'])
+})
+
+test('a failed orphan sweep is reported, and the queue is still worked', async () => {
+  const result = await queueOrphanScreenshots({ async queueOrphans() { return { error: new Error('rpc refused') } } })
+  assert.equal(result.queued, 0)
+  assert.match(result.errors[0], /rpc refused/)
 })

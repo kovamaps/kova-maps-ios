@@ -51,4 +51,38 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
         guard let customTitle, !customTitle.isEmpty else { return title }
         return customTitle
     }
+
+    /// What makes two favorites the same place: the rule the app uses everywhere
+    /// (`PlaceIdentity`), so an import never takes one saved place for another.
+    var identity: PlaceIdentity {
+        PlaceIdentity(title: title, subtitle: subtitle, isAddress: isAddress == true, address: address,
+                      latitude: latitude, longitude: longitude)
+    }
+
+    func isSamePlace(as other: FavoritePlace) -> Bool { identity.isSame(as: other.identity) }
+}
+
+/// When two saved places are the same place. A place goes by its name and subtitle. A
+/// building's address goes by its full address or by where it is, because "100 Main St" is in
+/// every town and an address card's subtitle is empty. Where it is also covers the geocoder
+/// writing the same address another way between two taps: two towns' Main Streets are never
+/// 100 m apart. An address and a place are never the same.
+struct PlaceIdentity {
+    let title: String
+    let subtitle: String
+    let isAddress: Bool
+    let address: String?
+    let latitude: Double
+    let longitude: Double
+
+    static let sameAddressWithin: CLLocationDistance = 100
+
+    func isSame(as other: PlaceIdentity) -> Bool {
+        guard title == other.title else { return false }
+        guard isAddress || other.isAddress else { return subtitle == other.subtitle }
+        guard isAddress, other.isAddress else { return false }
+        if let address, let otherAddress = other.address, address == otherAddress { return true }
+        return CLLocation(latitude: latitude, longitude: longitude)
+            .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude)) <= Self.sameAddressWithin
+    }
 }

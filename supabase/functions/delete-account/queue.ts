@@ -183,6 +183,19 @@ export interface ScreenshotStore {
 
 export const SCREENSHOT_BATCH = 100
 
+/** Queues feedback screenshots no feedback row points at, older than a day
+ *  (`public.queue_orphan_screenshots`: a standalone install's sweep; under Tower it queues nothing,
+ *  Tower's digest owns it). Run before `removeQueuedScreenshots`, so the same pass removes them. */
+export interface OrphanSweep {
+  queueOrphans(): Promise<Outcome<number>>
+}
+
+export async function queueOrphanScreenshots(sweep: OrphanSweep): Promise<{ queued: number; errors: string[] }> {
+  const { data, error } = await sweep.queueOrphans()
+  if (error) return { queued: 0, errors: [`could not queue orphaned screenshots: ${message(error)}`] }
+  return { queued: data ?? 0, errors: [] }
+}
+
 /** One pass over the queue: at most `limit` names, removed together. */
 export async function removeQueuedScreenshots(
   store: ScreenshotStore, limit = SCREENSHOT_BATCH,

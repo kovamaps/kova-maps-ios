@@ -239,10 +239,15 @@ alter table public.pending_screenshot_deletions enable row level security;
 revoke all on public.pending_screenshot_deletions from public, anon, authenticated;
 grant all on public.pending_screenshot_deletions to service_role;
 
--- Deletes the account's feedback and queues its screenshots. With Tower 0027 installed each name
--- is tombstoned first, as admin_delete_feedback does, so it can't be uploaded or bound again and
+-- Deletes the account's feedback and queues its screenshots: the ones its feedback points at, and
+-- every screenshot Storage records the account as having uploaded (`owner_id`, or the older
+-- `owner`), including one uploaded before its feedback row was written (the app uploads first,
+-- then inserts the row) or whose row never arrived. With Tower 0027 installed each name is
+-- tombstoned first, as admin_delete_feedback does, so it can't be uploaded or bound again and
 -- Tower's own cleanup may remove it too. Runs with the request's claims cleared, so Tower's audit
--- trigger keeps no copy of the deleted messages (it logs only an admin caller's edits).
+-- trigger keeps no copy of the deleted messages (it logs only an admin caller's edits). An upload
+-- that lands after this sweep (in flight during the deletion) has no feedback row, so the orphan
+-- sweep below (or Tower's) removes it within a day.
 create or replace function kova_private.forget_account_feedback(target uuid)
 returns void
 language plpgsql
@@ -254,11 +259,19 @@ set request.jwt.claim.sub = ''
 as $$
 declare
     shots text[];
+    uploaded text[];
     shot text;
 begin
     with gone as (delete from public.feedback f where f.user_id = target returning f.screenshot_path)
     select coalesce(array_agg(distinct g.screenshot_path) filter (where g.screenshot_path is not null), '{}')
       into shots from gone g;
+    if to_regclass('storage.objects') is not null then
+        execute $q$select coalesce(array_agg(distinct o.name::text), '{}') from storage.objects o
+                    where o.bucket_id = 'feedback-screenshots'
+                      and coalesce(nullif(to_jsonb(o) ->> 'owner_id', ''), nullif(to_jsonb(o) ->> 'owner', '')) = $1$q$
+            into strict uploaded using target::text;
+        shots := array(select distinct unnest(shots || uploaded));
+    end if;
     foreach shot in array shots loop
         if to_regprocedure('kova_private.tombstone_screenshot(text)') is not null then
             perform kova_private.tombstone_screenshot(shot);
@@ -268,6 +281,40 @@ begin
 end;
 $$;
 revoke all on function kova_private.forget_account_feedback(uuid) from public, anon, authenticated;
+
+-- Standalone installs: queues feedback screenshots no feedback row points at, older than a day,
+-- for the delete-account worker (`{"retryPending": true}`) to remove through the Storage API.
+-- These are uploads whose feedback insert never arrived, including one that landed while its
+-- account was being deleted. Same rule as Tower 0027's `storage_orphan_screenshots`. With Tower
+-- installed (its tombstones exist) this queues nothing: Tower's daily digest owns the sweep.
+-- Service role only. Returns how many names it queued.
+create or replace function public.queue_orphan_screenshots(max_rows integer default 500)
+returns integer
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+    queued integer := 0;
+begin
+    if to_regclass('storage.objects') is null
+       or to_regprocedure('kova_private.tombstone_screenshot(text)') is not null then
+        return 0;
+    end if;
+    execute $q$insert into public.pending_screenshot_deletions (name)
+               select o.name::text from storage.objects o
+                where o.bucket_id = 'feedback-screenshots' and o.created_at < now() - interval '1 day'
+                  and not exists (select 1 from public.feedback f where f.screenshot_path = o.name)
+                order by o.created_at limit $1
+               on conflict (name) do nothing$q$
+        using least(greatest(coalesce(max_rows, 500), 1), 1000);
+    get diagnostics queued = row_count;
+    return queued;
+end;
+$$;
+revoke all on function public.queue_orphan_screenshots(integer) from public, anon, authenticated;
+grant execute on function public.queue_orphan_screenshots(integer) to service_role;
 
 -- The edge function calls this with claims from the token it verified with Auth.
 -- Reuse the check inside the deletion transaction so an intervening revocation is effective.
@@ -1075,6 +1122,9 @@ begin
         end if;
         if has_function_privilege(role_name, 'kova_private.forget_account_feedback(uuid)', 'execute') then
             raise exception 'check failed: % can run forget_account_feedback', role_name;
+        end if;
+        if has_function_privilege(role_name, 'public.queue_orphan_screenshots(integer)', 'execute') then
+            raise exception 'check failed: % can run queue_orphan_screenshots', role_name;
         end if;
     end loop;
     if not exists (select 1 from pg_trigger where tgrelid = 'public.sync_snapshots'::regclass and tgname = 'sync_snapshots_newest_wins')

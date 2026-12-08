@@ -370,14 +370,13 @@ final class SyncCoordinator {
         removeFromGuest(Self.kept(pending.imported, favorites: agreed.favorites, recents: agreed.recents))
     }
 
-    /// The part of `offered` an account's lists now hold.
+    /// The part of `offered` an account's lists now hold: the entry itself (its id) or the same
+    /// place by the identity the app uses (`FavoritePlace.isSamePlace`, `RecentSearch.isSamePlace`).
+    /// Only these come off the guest list; one the import skipped or the account dropped stays.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
-        func place(_ title: String, _ subtitle: String) -> String { "\(title)\u{1}\(subtitle)" }
-        let favoriteIDs = Set(favorites.map(\.id)), favoritePlaces = Set(favorites.map { place($0.title, $0.subtitle) })
-        let recentIDs = Set(recents.map(\.id)), recentPlaces = Set(recents.map { place($0.title, $0.subtitle) })
-        return SyncSnapshot(
-            favorites: offered.favorites.filter { favoriteIDs.contains($0.id) || favoritePlaces.contains(place($0.title, $0.subtitle)) },
-            recents: offered.recents.filter { recentIDs.contains($0.id) || recentPlaces.contains(place($0.title, $0.subtitle)) },
+        SyncSnapshot(
+            favorites: offered.favorites.filter { o in favorites.contains { $0.id == o.id || $0.isSamePlace(as: o) } },
+            recents: offered.recents.filter { o in recents.contains { $0.id == o.id || $0.isSamePlace(as: o) } },
             updatedAt: Date()
         )
     }

@@ -124,14 +124,15 @@ final class RecentSearchesStore {
         save()
     }
 
+    /// Newest first, one per place (`RecentSearch.isSamePlace`: two "100 Main St" in different
+    /// towns are two places), at most `maxCount`.
     static func merging(_ existing: [RecentSearch], with incoming: [RecentSearch]) -> [RecentSearch] {
-        var seen = Set<String>()
-        var ids = Set<UUID>()
-        return (existing + incoming)
-            .sorted { $0.date > $1.date }
-            .filter { ids.insert($0.id).inserted && seen.insert("\($0.title)\u{1}\($0.subtitle)").inserted }
-            .prefix(maxCount)
-            .map { $0 }
+        var result: [RecentSearch] = []
+        for item in (existing + incoming).sorted(by: { $0.date > $1.date }) where result.count < maxCount {
+            if result.contains(where: { $0.id == item.id || $0.isSamePlace(as: item) }) { continue }
+            result.append(item)
+        }
+        return result
     }
 
     private func load() {
