@@ -14,7 +14,8 @@ def setUpModule():
     ci.PLACEMENTS = os.path.join(_TMP.name, "placements.json")
 
 
-def fresh():
+def fresh(refresh=True):
+    ci.REFRESH = refresh
     ci.OVERPASS_CACHE.clear()
     for f in ("placements.json", os.path.join("kova-camera-import", "overpass.json")):
         try:
@@ -126,11 +127,35 @@ class Intersection(unittest.TestCase):
         fresh()
         with mock.patch("urllib.request.urlopen", return_value=self.overpass([node(27.9, -82.5)])):
             first = list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"])())
-        ci.OVERPASS_CACHE.clear()
-        os.remove(ci._cache_path("overpass.json"))
+        with open(ci.PLACEMENTS) as f:
+            written = f.read()
+        ci.REFRESH = False
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no network")):
             again = list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"])())
         self.assertEqual(first, again)
+        with open(ci.PLACEMENTS) as f:
+            self.assertEqual(f.read(), written)          # a normal run does not rewrite the file
+
+    def test_normal_run_needs_complete_placements(self):
+        fresh(refresh=False)
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no network")):
+            with self.assertRaises(ci.ImportFailed):
+                list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"])())
+
+    def test_refresh_ignores_old_cache_but_reuses_this_run(self):
+        fresh()
+        stale = {"at": 0, "result": {"point": [27.5, -82.5], "reason": None, "ways": []}}
+        ci.cache_put(ci._cache_path("overpass.json"), "a st|b st|27,-83,28,-82", stale)
+        with mock.patch("urllib.request.urlopen", return_value=self.overpass([node(27.9, -82.5)])) as get:
+            rows = list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St", "NB A St & B St"])())
+        self.assertEqual([r["lat"] for r in rows], [27.9, 27.9])
+        self.assertEqual(get.call_count, 1)
+
+    def test_placement_outside_bounds_is_not_placed(self):
+        fresh()
+        with mock.patch("urllib.request.urlopen", return_value=self.overpass([node(29.5, -82.5)])):
+            self.assertEqual(list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"],
+                                            allowed_missing=["A St & B St"])()), [])
 
     def test_expected_placed_count(self):
         fresh()
@@ -198,10 +223,17 @@ class Rows(unittest.TestCase):
                 ci.arcgis("https://example/layer")
 
     def test_arcgis_short_pull_fails(self):
-        pages = [{"count": 3}, {"features": [{}, {}]}]
+        ids = {"objectIdFieldName": "OBJECTID", "objectIds": [1, 2, 3]}
+        feat = lambda i: {"attributes": {"OBJECTID": i}}  # noqa: E731
+        for pages in ([ids, {"features": [feat(1), feat(2)]}],                       # one short
+                      [ids, {"features": [feat(1), feat(2), feat(2)]}],              # one repeated
+                      [ids, {"features": [feat(1), feat(2), feat(4)]}]):             # shifted
+            with mock.patch.object(ci, "get", side_effect=pages):
+                with self.assertRaises(ci.ImportFailed):
+                    ci.arcgis("https://example/layer")
+        pages = [ids, {"features": [feat(1), feat(2)], "exceededTransferLimit": True}, {"features": [feat(3)]}]
         with mock.patch.object(ci, "get", side_effect=pages):
-            with self.assertRaises(ci.ImportFailed):
-                ci.arcgis("https://example/layer")
+            self.assertEqual(len(ci.arcgis("https://example/layer")), 3)
 
     def test_unknown_code_left_out(self):
         kind = ci.mapped("la", "F", {"Red Light Camera": "red_light"})
@@ -224,7 +256,7 @@ class Publishing(unittest.TestCase):
     def test_dc_rows_publish_as_dc_ddot_not_cli_key(self):
         calls = []
 
-        def run(sql, token):
+        def run(sql):
             calls.append(sql)
             return "1" if "live_count" in sql else "1"
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
@@ -249,12 +281,12 @@ class Publishing(unittest.TestCase):
         self.assertFalse(ci.shrink_refused(0, 5))
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
-                ci.upload([row(1, 38.9, -77.0)], run=lambda sql, token: "20")
+                ci.upload([row(1, 38.9, -77.0)], run=lambda sql: "20")
 
     def test_retried_batch_and_publish(self):
         seen = []
 
-        def run(sql, token):
+        def run(sql):
             seen.append(sql)
             if "publish" in sql and seen.count(sql) == 1:
                 raise ci.ImportFailed("connection reset")
@@ -280,7 +312,7 @@ class Publishing(unittest.TestCase):
     def test_upload_batches_stage_then_publish_once(self):
         calls = []
 
-        def run(sql, token):
+        def run(sql):
             calls.append(sql)
             if "live_count" in sql:
                 return "1000"
@@ -291,15 +323,17 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
+        self.assertTrue(all(c.startswith("select kova_import.") and "($1, " in c and "\\bind :token" in c
+                            for c in calls))
         self.assertEqual(kinds, ["live_count", "stage", "stage", "stage", "publish"])
-        self.assertIn(", 1200, false);", calls[-1])
+        self.assertIn(", 1200, false) \\bind", calls[-1])
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[1:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
 
     def test_upload_refuses_a_short_publish(self):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
-                ci.upload([row(1, 38.9, -77.0)], run=lambda sql, token: "0" if "live" in sql else "2")
+                ci.upload([row(1, 38.9, -77.0)], run=lambda sql: "0" if "live" in sql else "2")
 
     def test_conflicting_limits_become_unknown(self):
         a, b = row(1, 39.0, -77.1), row(2, 39.0, -77.1)
@@ -308,6 +342,30 @@ class Publishing(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertIsNone(merged[0]["mph"])
         self.assertEqual(a["mph"], 25)   # the input rows are not changed
+
+    def test_repeated_ids_fail_before_rows_merge(self):
+        with self.assertRaises(ci.ImportFailed):
+            ci.prepared([row(1, 39.0, -77.1), row(1, 39.0, -77.1)])
+
+
+def dc_record(i, status="Live", mobility=None, kind="Speed"):
+    return {"attributes": {"OBJECTID": i, "ENFORCEMENT_TYPE": kind, "CAMERA_STATUS": status,
+                           "DEVICE_MOBILITY": mobility, "CAMERA_LATITUDE": 38.9, "CAMERA_LONGITUDE": -77.0,
+                           "LOCATION_DESCRIPTION": "4100 BLK MINNESOTA AVE NE NE/B", "SPEED_LIMIT": 25}}
+
+
+class Dc(unittest.TestCase):
+    def test_feed_cases(self):
+        feed = [dc_record(1, mobility="Fixed"), dc_record(2, mobility="Portable"), dc_record(3),
+                dc_record(4, mobility="\xa0"), dc_record(5, status="Warning"), dc_record(6, status="Test"),
+                dc_record(7, status="Configuration"), dc_record(8, kind="Red Light"),
+                dc_record(9, kind="Clear Lane"), dc_record(10, mobility=" Portable ")]
+        with mock.patch.object(ci, "arcgis", return_value=feed):
+            rows = list(ci.dc())
+        self.assertEqual([r["id"] for r in rows], ["dc:1", "dc:3", "dc:4", "dc:8"])
+        self.assertEqual(rows[0]["travel_bearing"], 45)
+        self.assertEqual(rows[0]["mph"], 25)
+        self.assertIsNone(rows[3]["mph"])
 
 
 class Layer(unittest.TestCase):

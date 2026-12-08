@@ -2,11 +2,12 @@
 """Enforcement cameras from official agency data, published into public.enforcement_cameras.
 
 Usage: cameras_import.py SOURCE [--upload [--allow-shrink]] [--stale-ok] [--refresh-placements]
-  SOURCE is a key of SOURCES; without --upload, the rows are printed as JSON. --upload needs
-  KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN for a session's temporary importer role
-  (enforcement_cameras.sql). A run that would lose more than 10% of a source's rows is refused
-  without --allow-shrink. Text-list sources are placed from the committed camera_placements.json;
-  --refresh-placements asks Overpass again for every entry and rewrites it.
+  SOURCE is a key of SOURCES; without --upload, the rows are printed as JSON. --upload publishes
+  as a session's temporary importer role (enforcement_cameras.sql). A run that would lose more than 10% of a source's rows is refused
+  without --allow-shrink. Text-list sources are placed from the committed camera_placements.json
+  only; --refresh-placements asks Overpass again for every entry and rewrites it.
+  --upload reads KOVA_IMPORT_DSN (no password in it), KOVA_IMPORT_PASSWORD and KOVA_IMPORT_TOKEN
+  from the environment; none of them reaches a command line.
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
 travel_bearing is the direction of the traffic the camera enforces (the app points the beam
 back at it).
@@ -27,17 +28,32 @@ def get(url, params):
         return json.load(r)
 
 
+DC_URL = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Public_Safety_WebMercator/MapServer/47"
+
+
+def dc_eligible(a):
+    """Whether a DDOT feed record is a camera the app alerts for: an enforcement type it shows,
+    CAMERA_STATUS "Live" (issuing tickets; "Warning" sites only send warning notices, and
+    "Configuration" and "Test" ones are not running), and not DEVICE_MOBILITY "Portable" (moved
+    between sites). DDOT fills DEVICE_MOBILITY only on its newer records (Fixed or Portable since
+    2023); a blank (None or a non-breaking space) records nothing, and no site code mixes a blank
+    with Fixed or Portable. Every red-light and stop-sign record is blank, so a blank is read as a
+    fixed installation, which those are."""
+    mobility = (a.get("DEVICE_MOBILITY") or "").replace("\xa0", " ").strip()
+    return (a.get("ENFORCEMENT_TYPE") in DC_KINDS and a.get("CAMERA_STATUS") == "Live"
+            and mobility != "Portable" and bool(a.get("CAMERA_LATITUDE")) and bool(a.get("CAMERA_LONGITUDE")))
+
+
+DC_KINDS = {"Speed": "speed", "Red Light": "red_light", "Stop Sign": "stop_sign"}
+
+
 def dc():
-    """DC DDOT Automated Safety Cameras (CC BY 4.0): speed, red-light and stop-sign cameras."""
-    url = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Public_Safety_WebMercator/MapServer/47"
-    kinds = {"Speed": "speed", "Red Light": "red_light", "Stop Sign": "stop_sign"}
-    for f in arcgis(url, "ACTIVE_STATUS='Active'"):
+    """DC DDOT Automated Safety Cameras (CC BY 4.0), filtered by dc_eligible."""
+    for f in arcgis(DC_URL, "ACTIVE_STATUS='Active'"):
         a = f["attributes"]
-        kind = kinds.get(a.get("ENFORCEMENT_TYPE"))
-        if not kind or a.get("CAMERA_STATUS") not in ("Live", "Warning"):
+        if not dc_eligible(a):
             continue
-        if not a.get("CAMERA_LATITUDE") or not a.get("CAMERA_LONGITUDE"):
-            continue
+        kind = DC_KINDS[a["ENFORCEMENT_TYPE"]]
         desc = (a.get("LOCATION_DESCRIPTION") or "").strip()
         m = re.search(r"\b(NE|NW|SE|SW|N|S|E|W)\s*/\s*B\b", desc, re.I)
         mph = a.get("SPEED_LIMIT")
@@ -98,10 +114,13 @@ def checked(page, what):
 
 
 def arcgis(url, where="1=1"):
-    """Every feature of an ArcGIS layer, in WGS84, paged. Fails on an error payload or when the
-    pages do not add up to the layer's own count."""
-    expected = checked(get(url + "/query", {"where": where, "returnCountOnly": "true", "f": "json"}),
-                       url)["count"]
+    """Every feature of an ArcGIS layer, in WGS84, paged. The layer's object ids are fetched
+    first; the import fails on an error payload, or unless the pages bring back exactly that set
+    of ids, each once (a page skipped, repeated or shifted by an edit mid-pull)."""
+    ids = checked(get(url + "/query", {"where": where, "returnIdsOnly": "true", "f": "json"}), url)
+    field, expected = ids.get("objectIdFieldName"), ids.get("objectIds")
+    if not field or not isinstance(expected, list):
+        raise ImportFailed(f"{url}: no object ids")
     features, offset = [], 0
     while True:
         page = checked(get(url + "/query", {"where": where, "outFields": "*", "outSR": 4326, "f": "json",
@@ -111,8 +130,10 @@ def arcgis(url, where="1=1"):
         if not page.get("exceededTransferLimit") or not got:
             break
         offset += len(got)
-    if len(features) != expected:
-        raise ImportFailed(f"{url}: got {len(features)} features, layer reports {expected}")
+    got_ids = [f.get("attributes", {}).get(field) for f in features]
+    if len(got_ids) != len(set(got_ids)) or set(got_ids) != set(expected):
+        raise ImportFailed(f"{url}: got {len(got_ids)} features ({len(set(got_ids))} ids), "
+                           f"layer has {len(expected)} ids")
     return features
 
 
@@ -279,7 +300,7 @@ def overpass_intersection(a, b, bbox, budget=240):
     if key in OVERPASS_CACHE:
         return OVERPASS_CACHE[key]
     disk = "|".join(key)
-    cached = _read_cache(_cache_path("overpass.json")).get(disk)
+    cached = None if REFRESH else _read_cache(_cache_path("overpass.json")).get(disk)
     if isinstance(cached, dict) and "result" in cached and (
             cached["result"]["point"] or time.time() - cached["at"] < NEGATIVE_TTL):
         hit = dict(cached["result"], point=tuple(cached["result"]["point"]) if cached["result"]["point"] else None)
@@ -401,6 +422,8 @@ def place(entry, bbox):
     hit = overpass_intersection(a, b, bbox)
     if not hit["point"]:
         return None, None, f"{hit['reason']} crossing"
+    if not in_bbox(hit["point"][0], hit["point"][1], bbox):
+        return None, None, f"crossing at {hit['point']} outside the source's bounds"
     if bearing is not None:
         axis = road_axis(hit["ways"], hit["point"])
         if axis is None or not fits_axis(bearing, axis):
@@ -411,26 +434,36 @@ def place(entry, bbox):
 
 
 def listed(source, kind, bbox, entries, allowed_missing=(), mph=None):
-    """Cameras an agency lists only as crossings ("Street A & Street B", "Dir A at B"). Each is
-    placed once with place() and the result committed to camera_placements.json, so a re-import
-    does not depend on that day's OSM or Overpass; --refresh-placements places them all again.
-    The import fails when an entry outside allowed_missing cannot be placed, and when an entry in
-    allowed_missing is placed after all (so the list is kept true)."""
+    """Cameras an agency lists only as crossings ("Street A & Street B", "Dir A at B").
+    Their places come from camera_placements.json, committed with the code, so an import never
+    depends on that day's OSM or Overpass: a normal run asks nothing and writes nothing, and fails
+    when an entry has no committed placement. --refresh-placements places every entry again with
+    place() (lookups made earlier in the same run are reused, older cached answers are not) and
+    rewrites the file. Either way the run fails when an entry outside allowed_missing is not
+    placed, and when an entry in allowed_missing is placed after all."""
     BOUNDS[source] = bbox
     unknown = set(allowed_missing) - set(entries)
     assert not unknown, f"{source}: allowed_missing not in the list: {unknown}"
 
     def run():
-        saved = _read_cache(PLACEMENTS).get(source, {}) if not REFRESH else {}
+        saved = _read_cache(PLACEMENTS).get(source, {})
+        if not REFRESH:
+            absent = [e for e in entries if e not in saved]
+            if absent:
+                raise ImportFailed(f"{source}: no committed placement for {absent}; "
+                                   "run with --refresh-placements and commit camera_placements.json")
         placed, seen, missing = {}, {}, []
         for entry in entries:
-            if entry in saved:
+            if not REFRESH:
                 spot = saved[entry]
             else:
                 point, bearing, why = place(entry, bbox)
                 spot = {"lat": point[0], "lon": point[1], "bearing": bearing} if point else None
                 if why:
                     print(f"  {source}: {why} for {entry}", file=sys.stderr)
+            if spot is not None and not in_bbox(spot["lat"], spot["lon"], bbox):
+                print(f"  {source}: placement of {entry} is outside the bounds, not placed", file=sys.stderr)
+                spot = None
             placed[entry] = spot
             slug = unique_slug(entry, seen)
             if spot is None:
@@ -439,8 +472,8 @@ def listed(source, kind, bbox, entries, allowed_missing=(), mph=None):
             yield {"id": f"{source}:{slug}", "source": source, "kind": kind, "lat": spot["lat"],
                    "lon": spot["lon"], "travel_bearing": spot["bearing"], "mph": mph, "name": entry}
         SKIPPED[source] = missing
-        if placed != saved:
-            save_placements(source, placed)   # kept even when the check below fails, for review
+        if REFRESH:
+            save_placements(source, placed)   # written even when the check below fails, for review
         if set(missing) != set(allowed_missing):
             raise ImportFailed(f"{source}: not placed {sorted(set(missing) - set(allowed_missing))}, "
                                f"placed though listed missing {sorted(set(allowed_missing) - set(missing))}")
@@ -850,6 +883,7 @@ def shrink_refused(live, new, allow=False):
 def prepared(rows):
     """Rows ready to publish: one canonical source, inside bounds, duplicates merged, no repeats."""
     source = canonical_source(rows)
+    check_rows(source, rows)               # repeated ids are an error even where rows would merge
     rows = collapse(in_bounds(source, rows))
     check_rows(source, rows)
     return source, rows
@@ -866,15 +900,27 @@ def check_rows(source, rows):
         raise ImportFailed(f"{source}: repeated ids {sorted(dupes)[:5]}; nothing replaced")
 
 
-def psql(sql, token):
-    """Runs SQL as the temporary importer role (KOVA_IMPORT_DSN) and returns the last output line."""
-    import os
+def psql(sql):
+    """Runs SQL on stdin as the temporary importer role and returns the last output line. The
+    password reaches psql as PGPASSWORD and the token as KOVA_IMPORT_TOKEN, both in the
+    environment: argv carries only a DSN without a password. Statements bind the token as
+    query parameter $1 (\\getenv, then \\bind), so it is never spliced into SQL text."""
     import subprocess
-    out = subprocess.run(["psql", os.environ["KOVA_IMPORT_DSN"], "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1",
-                          "-v", f"token={token}"], input=sql, capture_output=True, text=True, timeout=300)
+    dsn = os.environ["KOVA_IMPORT_DSN"]
+    if "password" in dsn.lower():
+        raise ImportFailed("KOVA_IMPORT_DSN must not hold the password; put it in KOVA_IMPORT_PASSWORD")
+    env = dict(os.environ, PGPASSWORD=os.environ["KOVA_IMPORT_PASSWORD"], PGCONNECT_TIMEOUT="15")
+    out = subprocess.run(["psql", dsn, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"],
+                         input="\\getenv token KOVA_IMPORT_TOKEN\n" + sql, env=env,
+                         capture_output=True, text=True, timeout=300)
     if out.returncode:
         raise ImportFailed(out.stderr.strip()[-500:])
     return out.stdout.strip().splitlines()[-1]
+
+
+def call(fn, *args):
+    """A kova_import function call with the token bound as $1: literal SQL arguments follow it."""
+    return f"select kova_import.{fn}($1, {', '.join(args)}) \\bind :token \\g\n"
 
 
 def _literal(rows):
@@ -890,11 +936,9 @@ def upload(rows, allow_shrink=False, run=psql, attempts=3):
     role. Every batch is staged under one import id (a retried batch is a no-op), then publish
     swaps the staged rows in for the live source in one locked transaction, after checking the
     staged count, the bounds and the shrink guard. A failed run leaves the table as it was."""
-    import os
     import uuid
     source, rows = prepared(rows)
-    token = os.environ["KOVA_IMPORT_TOKEN"]
-    live = int(run(f"select kova_import.live_count(:'token', '{source}');", token))
+    live = int(run(call("live_count", f"'{source}'")))
     if shrink_refused(live, len(rows), allow_shrink):
         raise ImportFailed(f"{source}: {len(rows)} rows would replace {live}; pass --allow-shrink")
     imp = uuid.uuid4()
@@ -902,15 +946,15 @@ def upload(rows, allow_shrink=False, run=psql, attempts=3):
     def retried(sql):
         for i in range(attempts):
             try:
-                return run(sql, token)
+                return run(sql)
             except ImportFailed:
                 if i == attempts - 1:
                     raise
 
     for i in range(0, len(rows), 500):
-        retried(f"select kova_import.stage(:'token', '{imp}', '{source}', {_literal(rows[i:i + 500])});")
-    total = int(retried(f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, "
-                        f"{'true' if allow_shrink else 'false'});"))
+        retried(call("stage", f"'{imp}'", f"'{source}'", _literal(rows[i:i + 500])))
+    total = int(retried(call("publish", f"'{imp}'", f"'{source}'", str(len(rows)),
+                             "true" if allow_shrink else "false")))
     if total != len(rows):
         raise ImportFailed(f"{source}: published {total} rows, expected {len(rows)}")
     return source, total
