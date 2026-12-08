@@ -33,4 +33,14 @@ final class KnownVenueTests: XCTestCase {
         XCTAssertEqual(found?.shortName, "Small")
         XCTAssertNil(KnownVenue.at(CLLocationCoordinate2D(latitude: 41, longitude: -74), in: [big, small]))
     }
+
+    /// Royal Hawaiian Center and International Market Place are 260 m apart on Kalakaua Avenue:
+    /// each mall's edge nearest the other (inside its OpenStreetMap outline) is still that mall.
+    func testNeighbouringWaikikiMallsEachKeepTheirOwnOutline() {
+        let venues = KnownVenue.bundled
+        let royalHawaiianEastEnd = CLLocationCoordinate2D(latitude: 21.27765, longitude: -157.82752)
+        let marketPlaceWestEdge = CLLocationCoordinate2D(latitude: 21.27869, longitude: -157.82720)
+        XCTAssertEqual(KnownVenue.at(royalHawaiianEastEnd, in: venues)?.name, "Royal Hawaiian Center")
+        XCTAssertEqual(KnownVenue.at(marketPlaceWestEdge, in: venues)?.name, "International Market Place")
+    }
 }

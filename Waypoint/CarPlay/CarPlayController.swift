@@ -17,6 +17,24 @@ enum CarPlayTemplateResult {
             Logger.navigation.error("CarPlay template change failed (\(what, privacy: .public)): \(error?.localizedDescription ?? "no reason given", privacy: .public)")
         }
     }
+
+    /// Logs the result, then runs `action` on the main actor.
+    ///
+    /// Built here, outside the main actor, on purpose. A closure written inside the
+    /// main-actor controller is main-actor isolated, and Swift 6 checks that isolation when the
+    /// closure runs: CarPlay does not promise to call template completions on the main thread,
+    /// and one called anywhere else stops the app at that check. The hop is explicit instead.
+    static func then(_ what: String, _ action: @escaping @MainActor @Sendable () -> Void) -> (Bool, Error?) -> Void {
+        { success, error in
+            logged(what)(success, error)
+            Task { @MainActor in action() }
+        }
+    }
+
+    /// For `dismissNavigationAlert`, whose completion carries only whether it went.
+    static func afterDismiss(_ action: @escaping @MainActor @Sendable () -> Void = {}) -> (Bool) -> Void {
+        { _ in Task { @MainActor in action() } }
+    }
 }
 
 /// Everything the car screen does, driving the same engine the phone does.
@@ -76,7 +94,6 @@ final class CarPlayController: NSObject {
     private var sessionTrip = -1
     private var roadNameTrip = -1
     private var shownThen = false
-    private var searchGeneration = 0
     private var isTornDown = false
     private var dashboardObserver: NSObjectProtocol?
     private var flagObserver: NSObjectProtocol?
@@ -117,8 +134,10 @@ final class CarPlayController: NSObject {
     private var shownRouteID: RouteOption.ID?
     /// The driver asked to see the whole route; the map stops following until they tap back.
     private var isShowingOverview = false
-    private var searchCompletion: (([CPListItem]) -> Void)?
-    private var searchResults: [MKMapItem] = []
+    /// The car keyboard's search: debounced, one handler answered per edit.
+    private lazy var search = CarPlaySearch(lookup: CarPlaySearch.mapKitLookup { [weak self] in
+        self?.locationManager.currentLocation
+    })
 
     init(interfaceController: CPInterfaceController, mapViewController: CarPlayMapViewController,
          navigation: NavigationViewModel = .shared) {
@@ -134,26 +153,28 @@ final class CarPlayController: NSObject {
         mapTemplate.tripEstimateStyle = .dark
         configureButtons()
         observeFavorites()
+        observeVoiceMute()
         // Shortcuts from the Dashboard card once the map is the root, so a list pushed for
         // one has something to go on top of.
-        interfaceController.setRootTemplate(mapTemplate, animated: false) { [weak self] done, error in
-            CarPlayTemplateResult.logged("set map")(done, error)
-            Task { @MainActor in self?.observeDashboardShortcuts() }
-        }
+        interfaceController.setRootTemplate(mapTemplate, animated: false,
+                                             completion: CarPlayTemplateResult.then("set map") { [weak self] in
+            self?.observeDashboardShortcuts()
+        })
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
         if navigation.onAnnouncement == nil {
             // The notification too, through the same service as the phone's screen (Settings →
-            // Notifications → Next Turn in Background). It posts only while the app is not
+            // Notifications → Turns and Alerts in Background). It posts only while the app is not
             // active; with the car screen in front iOS may count the app active, and then the
             // car's own guidance card is what shows the turn.
             navigation.onAnnouncement = { [voice] text in
                 voice.speak(text)
                 NavigationNotificationService.shared.postNextTurn(text)
             }
-            // Camera and speed warnings are spoken only: the notification is the next turn,
-            // and a warning posted under its identifier would replace the turn it shows.
-            navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
+            navigation.onAlert = { [voice] text in
+                voice.speak(text, isAlert: true)
+                NavigationNotificationService.shared.postNextTurn(text, isAlert: true)
+            }
             ownsVoice = true
             navigation.voiceOwner = ownerToken
         }
@@ -182,6 +203,9 @@ final class CarPlayController: NSObject {
         // The sign comes down on the service's clock too, with no fix to prompt it.
         speedLimits.onExpire = { [weak self] in self?.applySpeedLimit() }
         observeTrip()
+        // Places chosen on the phone from now on; one chosen before the car connected is old news.
+        handledHandoff = CarHandoff.shared.latest?.sequence ?? 0
+        observeHandoff()
         // A trip already under way on the phone when the car connects.
         syncWithTrip()
 
@@ -215,9 +239,11 @@ final class CarPlayController: NSObject {
             // column of four left no room for the speed limit sign above it (2026-11-19).
             let mute = CPBarButton(image: UIImage(systemName: CarScreen.shared.isVoiceMuted
                                                   ? "speaker.slash.fill" : "speaker.wave.2.fill")!) { [weak self] _ in
+                // The trip's one mute state, kept in step with the phone's voice (MapScreen), so
+                // the tap flips what is heard whichever screen owns the voice. The car's own voice
+                // is set at once, not after the observer runs, so no prompt slips between.
                 CarScreen.shared.isVoiceMuted.toggle()
                 self?.voice.isMuted = CarScreen.shared.isVoiceMuted
-                self?.configureButtons()
             }
             // Zoom as on Apple's car map: on top of the automatic zoom, kept for the trip.
             mapTemplate.mapButtons = [overview, zoomIn, zoomOut]
@@ -312,6 +338,25 @@ final class CarPlayController: NSObject {
         }
     }
 
+    /// The trip's mute state, from whichever screen changed it: the car's own voice follows it
+    /// and the speaker button is redrawn, including for a trip the phone started or one already
+    /// running when the car connected.
+    /// Stops once the car disconnects: a torn-down controller kept alive elsewhere would
+    /// otherwise go on setting a voice nothing uses and redrawing a bar no car shows.
+    private func observeVoiceMute() {
+        guard !isTornDown else { return }
+        withObservationTracking {
+            _ = CarScreen.shared.isVoiceMuted
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.isTornDown else { return }
+                self.voice.isMuted = CarScreen.shared.isVoiceMuted
+                self.configureButtons()
+                self.observeVoiceMute()
+            }
+        }
+    }
+
     /// Re-lays the bar out when Home is set or cleared on the phone while the car is connected.
     private func observeFavorites() {
         withObservationTracking {
@@ -334,6 +379,40 @@ final class CarPlayController: NSObject {
                 self?.observeTrip()
             }
         }
+    }
+
+    /// Watches places chosen on the phone, so the driver gets the trip there without typing.
+    private func observeHandoff() {
+        withObservationTracking {
+            _ = CarHandoff.shared.latest
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.isTornDown else { return }
+                self.observeHandoff()
+                // Tapping through results on the phone settles on one before the car is told.
+                self.handoffWait?.cancel()
+                self.handoffWait = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard !Task.isCancelled, let self, !self.isTornDown else { return }
+                    self.takeHandoff()
+                }
+            }
+        }
+    }
+
+    private var handledHandoff = 0
+    private var handoffWait: Task<Void, Never>?
+
+    private func takeHandoff() {
+        guard let place = CarHandoff.shared.latest, place.sequence > handledHandoff else { return }
+        handledHandoff = place.sequence
+        // A drive under way is not replaced by a place browsed on the phone. One the phone
+        // starts arrives through the shared trip instead (`syncWithTrip`).
+        guard navigationSession == nil, RemoteFlags.allows(.carPlay) else { return }
+        // The driver is busy on the car (search, a list, an alert): leave the screen alone.
+        guard interfaceController.templates.count <= 1, interfaceController.presentedTemplate == nil else { return }
+        dashboardWait?.cancel()
+        previewTrip(to: place.coordinate, named: place.name)
     }
 
     private func syncWithTrip() {
@@ -460,7 +539,8 @@ final class CarPlayController: NSObject {
                                  metresRemaining: navigation.remainingDistance)
         }
         // Where the car is on the route, not the raw fix: limits are stored along the road's
-        // centreline.
+        // centreline. Only where a trusted fix measured it, though: an untrusted match (the
+        // first fix down a missed exit) would renew the old road's limit; the raw fix then.
         // The fix's accuracy, speed and time kept: the speed-limit expiry needs them.
         // Only when this fix itself matched the route (not a held puck or a grace for one
         // outlier): otherwise the fix as it is, and the table is not asked.
@@ -498,7 +578,8 @@ final class CarPlayController: NSObject {
     private func follow(_ location: CLLocation) {
         let live = navigation.route.map {
             MapboxLiveRoute(routeID: $0.id, coordinates: $0.coordinates,
-                            spans: RemoteFlags.allows(.trafficColoring)
+                            // Traffic off in Settings → Map, or switched off from Kova Tower: plain.
+                            spans: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring)
                                 ? $0.congestionSpans.map { .init(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
                                 : [])
         }
@@ -508,7 +589,7 @@ final class CarPlayController: NSObject {
                                  path: Self.pathAhead(navigation),
                                  followsCamera: !isShowingOverview,
                                  distanceToTurn: navigation.distanceToNextManeuver,
-                                 vehicle: navigation.vehicle)
+                                 vehicle: navigation.isActive ? navigation.vehicle : nil)
     }
 
     /// The next 64 points of the route, without copying the rest of it first.
@@ -531,6 +612,7 @@ final class CarPlayController: NSObject {
         trackingTask = nil
         locationManager.stop()
         isTornDown = true
+        handoffWait?.cancel()
         dashboardWait?.cancel()
         if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
         if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
@@ -538,7 +620,10 @@ final class CarPlayController: NSObject {
         presentedTollBanner = nil
         previewAsk += 1
         CarScreen.shared.speedLimit = nil
-        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        // Not mid-trip: the mute state is the trip's, and the phone carries on speaking it.
+        if !navigation.isActive {
+            CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        }
         // Hand the shared trip's callbacks back, so the next car to connect installs its own.
         // Left in place, a reconnected car's mute button muted a voice nothing was using.
         // Only if they are still the car's. Opened after the car connected, the phone's screen
@@ -553,6 +638,7 @@ final class CarPlayController: NSObject {
         speedLimits.onExpire = nil
         CameraAlertCenter.shared.onNewAlert[ownerToken] = nil
         arrivalTask?.cancel()
+        search.cancel()
     }
 
     /// Directions the way the phone asks for them: the same service, the driver's toll and
@@ -652,6 +738,13 @@ final class CarPlayController: NSObject {
         // Drawn only when the lanes change, not on every fix.
         let image = lanes.flatMap { CarLaneStrip.image(for: $0) }
         shownLanes = (step, signature)
+        // The same lanes as data, for the instrument cluster and head-up display. The car
+        // screen itself still shows the image row: CarPlay draws lane guidance only as metadata.
+        // Not linked to the turn card: that link is unowned and can't be cleared, so a card
+        // outliving its lanes would point at freed memory. The current guidance carries it.
+        let guidance = image == nil ? nil : lanes.flatMap { CarLaneStrip.guidance(for: $0) }
+        if let guidance { session.add([guidance]) }
+        session.currentLaneGuidance = guidance
         let wanted: [CPManeuver]
         if let image {
             let row = CPManeuver()
@@ -863,7 +956,7 @@ final class CarPlayController: NSObject {
             for: trip)
     }
 
-    /// "Toll Camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
+    /// "Speed camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
     /// dialog to dismiss at 60 mph.
     private func showCameraBanner(_ alert: SpeedCameraAlert) {
         guard !isTornDown, navigationSession != nil else { return }
@@ -875,11 +968,8 @@ final class CarPlayController: NSObject {
         let distance: String
         if alert.level == .inZone {
             distance = alert.camera.type.isToll ? (alert.camera.name ?? "Now") : "Now"
-        } else if usesMiles {
-            let feet = metres * 3.28084
-            distance = feet < 1_000 ? "\(Int((feet / 50).rounded() * 50)) ft" : String(format: "%.1f mi", metres / 1_609.344)
         } else {
-            distance = metres < 1_000 ? "\(Int((metres / 10).rounded() * 10)) m" : String(format: "%.1f km", metres / 1_000)
+            distance = SpeedCameraAlert.formatted(metres: metres, usesMiles: usesMiles)
         }
         let title = CameraAlertCenter.spokenWarning(for: alert)
         var subtitle = [distance]
@@ -896,14 +986,12 @@ final class CarPlayController: NSObject {
         // CarPlay may refuse to show two at once.
         let isToll = alert.camera.type.isToll
         if mapTemplate.currentNavigationAlert != nil {
-            mapTemplate.dismissNavigationAlert(animated: false) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, !self.isTornDown, self.navigationSession != nil,
-                          !isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
-                    self.mapTemplate.present(navigationAlert: banner, animated: true)
-                    self.presentedTollBanner = isToll ? banner : nil
-                }
-            }
+            mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss { [weak self] in
+                guard let self, !self.isTornDown, self.navigationSession != nil,
+                      !isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
+                self.mapTemplate.present(navigationAlert: banner, animated: true)
+                self.presentedTollBanner = isToll ? banner : nil
+            })
         } else {
             mapTemplate.present(navigationAlert: banner, animated: true)
             presentedTollBanner = isToll ? banner : nil
@@ -916,7 +1004,7 @@ final class CarPlayController: NSObject {
         guard !isTornDown, !RemoteFlags.allows(.tollTrafficCameras), let banner = presentedTollBanner else { return }
         presentedTollBanner = nil
         guard mapTemplate.currentNavigationAlert === banner else { return }
-        mapTemplate.dismissNavigationAlert(animated: true) { _ in }
+        mapTemplate.dismissNavigationAlert(animated: true, completion: CarPlayTemplateResult.afterDismiss())
     }
 
     private func presentAlert(_ message: String) {
@@ -966,7 +1054,6 @@ final class CarPlayController: NSObject {
         previewAsk += 1
         setTripTracking(true)
         isShowingOverview = false
-        configureButtons()
         maneuvers = [:]
         shownRouteID = route.id
         navigation.isWalking = false
@@ -979,6 +1066,11 @@ final class CarPlayController: NSObject {
         // A new generation, perhaps over a trip still gliding: its dot, zoom and turn hold are
         // not carried into this one.
         mapViewController.beginTrip()
+        // The shared start set the trip's one mute from Settings' Voice Guidance; the car's
+        // voice takes it from there.
+        voice.adoptTripMute()
+        // Drawn after the start, so the speaker button shows this trip's mute from the outset.
+        configureButtons()
         sessionTrip = navigation.tripGeneration
         shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         mapViewController.draw(route: route.coordinates)
@@ -1087,6 +1179,7 @@ final class CarPlayController: NSObject {
     /// The trip used to end the instant the car was within 30 m, and the screen went back to
     /// a bare map before the driver had seen where the place was.
     private func showArrival(in session: CPNavigationSession) {
+        session.currentLaneGuidance = nil
         let name = navigation.destinationName.isEmpty ? "your destination" : navigation.destinationName
         let card = CPManeuver()
         card.instructionVariants = ["Arrived at \(name)", "Arrived"]
@@ -1151,7 +1244,7 @@ final class CarPlayController: NSObject {
     /// Ends the trip from the car: the shared trip stops, so the phone's screen ends with it.
     private func endNavigation(forPreview: Bool = false) {
         ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation)
-        clearTrip(forPreview: forPreview)
+        clearTrip(forPreview: forPreview, endingTrip: true)
         navigation.end()
         // Shared with the phone: reset only when the trip itself ends.
         laneGuidance.reset()
@@ -1162,18 +1255,21 @@ final class CarPlayController: NSObject {
     /// Puts the car screen back to the plain map. Leaves the shared trip alone.
     /// `forPreview`: a trip preview is about to take the screen, with its own buttons and
     /// framing, so neither is set here first.
-    private func clearTrip(forPreview: Bool = false) {
+    /// `endingTrip`: the car is ending the shared trip itself, so it is still active here but
+    /// its mute is done with.
+    private func clearTrip(forPreview: Bool = false, endingTrip: Bool = false) {
         maneuvers = [:]
         // The lane service and the camera warnings are shared with the phone: only the car's
         // own row and banner go here; they are reset when the trip ends.
         shownLanes = nil
         laneRow = nil
+        navigationSession?.currentLaneGuidance = nil
         if !navigation.isActive {
             laneGuidance.reset()
             CameraAlertCenter.shared.clear()
             NavigationNotificationService.shared.clear()
         }
-        if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
+        if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss()) }
         navigationSession = nil
         setTripTracking(false)
         activeTrip = nil
@@ -1190,9 +1286,15 @@ final class CarPlayController: NSObject {
         limitRequest?.cancel()
         limitRequest = nil
         isShowingOverview = false
-        // The speaker button mutes one trip; the next starts from the setting again.
-        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
-        voice.resetToPreference()
+        // The speaker button mutes one trip; the next starts from the setting again. A trip the
+        // phone has already started in its place keeps its own mute (set at its start, perhaps
+        // tapped since): only with no trip running does the setting come back here.
+        if navigation.isActive, !endingTrip {
+            voice.adoptTripMute()
+        } else {
+            CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+            voice.resetToPreference()
+        }
         mapViewController.clearRoute()
         guard !forPreview else { return }
         configureButtons()
@@ -1203,6 +1305,10 @@ final class CarPlayController: NSObject {
 // MARK: - CPMapTemplateDelegate
 
 extension CarPlayController: CPMapTemplateDelegate {
+    /// Opts in to sharing the trip's maneuvers and lane guidance with the car's instrument
+    /// cluster and head-up display, where the car supports it.
+    nonisolated func mapTemplateShouldProvideNavigationMetadata(_ mapTemplate: CPMapTemplate) -> Bool { true }
+
     /// Lane rows show as their arrows alone, full width, under the turn card.
     nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
         let id = ObjectIdentifier(maneuver)
@@ -1253,44 +1359,8 @@ extension CarPlayController: CPSearchTemplateDelegate {
         updatedSearchText searchText: String,
         completionHandler: @escaping ([CPListItem]) -> Void
     ) {
-        // Every edit makes earlier searches stale, cleared text included: counted after this
-        // check, deleting back to one letter let the search before it refill the list.
-        searchGeneration += 1
-        let generation = searchGeneration
-        guard searchText.count >= 2 else {
-            searchResults = []
-            completionHandler([])
-            return
-        }
-        // Only the latest search fills the list; an earlier one that answers late hands back
-        // what is showing now.
-        Task { [weak self] in
-            guard let self else { return completionHandler([]) }
-            let request = MKLocalSearch.Request()
-            request.naturalLanguageQuery = searchText
-            if let location = self.locationManager.currentLocation {
-                request.region = MKCoordinateRegion(
-                    center: location.coordinate, latitudinalMeters: 30_000, longitudinalMeters: 30_000
-                )
-            }
-            let response = try? await MKLocalSearch(request: request).start()
-            guard generation == self.searchGeneration, !self.isTornDown else {
-                return completionHandler(self.searchResults.map(Self.searchRow))
-            }
-            // CarPlay caps how many rows a car will show while moving, so this is trimmed here
-            // rather than handing over a list the system silently truncates.
-            let items = Array((response?.mapItems ?? []).prefix(12))
-            self.searchResults = items
-            // Each row carries the place it stands for. Matched back by name, two branches of
-            // one chain both led to whichever came first.
-            completionHandler(items.map(Self.searchRow))
-        }
-    }
-
-    private static func searchRow(_ item: MKMapItem) -> CPListItem {
-        let row = CPListItem(text: item.name ?? "Place", detailText: item.placemark.title)
-        row.userInfo = item
-        return row
+        guard !isTornDown else { return completionHandler([]) }
+        search.update(text: searchText, completion: completionHandler)
     }
 
     func searchTemplate(
@@ -1298,12 +1368,24 @@ extension CarPlayController: CPSearchTemplateDelegate {
         selectedResult item: CPListItem,
         completionHandler: @escaping () -> Void
     ) {
-        if let match = item.userInfo as? MKMapItem ?? searchResults.first(where: { $0.name == item.text }) {
-            interfaceController.popToRootTemplate(animated: true) { [weak self] _, _ in
-                self?.previewTrip(to: match)
-            }
-        }
+        // Answered first and once, whatever happens next.
         completionHandler()
+        let match = search.place(for: item)
+        // Any search still out is answered and dropped: the search screen is going.
+        search.cancel()
+        guard let match, !isTornDown else { return }
+        recents.add(SearchResult(mapItem: match))
+        // The preview pops the search off itself once its route is in. Build 82 popped here
+        // too, from a main-actor closure CarPlay may call off the main thread.
+        previewTrip(to: match)
+    }
+
+    /// The keyboard's Search key: the first result, if there is one, as Apple's car map does.
+    func searchTemplateSearchButtonPressed(_ searchTemplate: CPSearchTemplate) {
+        guard !isTornDown, let first = search.results.first else { return }
+        search.cancel()
+        recents.add(SearchResult(mapItem: first))
+        previewTrip(to: first)
     }
 }
 

@@ -237,7 +237,7 @@ final class IndoorAppleAuditTests: XCTestCase {
         var seen = Set<Int64>()
         for row in rows {
             for column in columns {
-                guard let url = Bundle.main.url(forResource: "indoor_\(row)_\(column)", withExtension: "json"),
+                guard let url = IndoorMapService.bundledURL(for: .init(row: row, column: column)),
                       let data = try? Data(contentsOf: url),
                       let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data) else { continue }
                 for feature in response.features where seen.insert(feature.id).inserted { all.append(feature) }

@@ -1,0 +1,25 @@
+import XCTest
+@testable import Waypoint
+
+/// The map data licences screen: Apache-2.0 and CDLA-Permissive-2.0 ask for their full text to go
+/// with the data, so both must ship in the app bundle and load.
+final class DataLicenceTests: XCTestCase {
+    func testBundledLicenceTextsLoad() throws {
+        let foursquare = try XCTUnwrap(DataLicence.all.first { $0.id == "foursquare" })
+        let apache = try XCTUnwrap(foursquare.text, "Apache-2.0.txt is missing from the bundle")
+        XCTAssertTrue(apache.contains("Apache License"))
+        XCTAssertTrue(apache.contains("Version 2.0, January 2004"))
+        XCTAssertTrue(apache.contains("END OF TERMS AND CONDITIONS"))
+
+        let overture = try XCTUnwrap(DataLicence.all.first { $0.id == "overture" })
+        let cdla = try XCTUnwrap(overture.text, "CDLA-Permissive-2.0.txt is missing from the bundle")
+        XCTAssertTrue(cdla.contains("Community Data License Agreement - Permissive - Version 2.0"))
+    }
+
+    func testEverySourceWithAFileHasItsText() {
+        for licence in DataLicence.all where licence.textFile != nil {
+            XCTAssertNotNil(licence.text, "\(licence.id) names a licence file that isn't bundled")
+        }
+        XCTAssertEqual(Set(DataLicence.all.map(\.id)).count, DataLicence.all.count)
+    }
+}

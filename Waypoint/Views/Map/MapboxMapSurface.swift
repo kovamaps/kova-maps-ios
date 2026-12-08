@@ -106,6 +106,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var appliedInitialCamera = false
     /// What the map's viewport is bound to: nil (the starting camera) until the map has taken
     /// that camera, then `.idle` for good. See `mapViewport`. This lives exactly as long as the
@@ -119,7 +120,18 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var baseMapQuery = MapboxBaseMapQuery()
     /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
     @State private var powerStateTick = 0
+    /// Set by a pan or pinch, cleared by the next commanded position: a fitted route is only
+    /// refitted to a new card width while the user hasn't moved the map off it.
+    @State private var movedSinceFit = false
     let position: MapCameraPosition
+    /// Bumped with every route fit (`MapViewModel.fitRevision`), so a fit to the same framing
+    /// as before still applies, and counts as being back on the framing after a pan.
+    var fitRevision = 0
+    /// Bumped once the sheet has settled after a rotation or fold: the route is framed again
+    /// for the new layout, unless the map has been moved off the framing.
+    var layoutRefitRevision = 0
+    /// A rotation's refit is owed and will come once the sheet settles.
+    var layoutFitOwed = false
     let flight: MapCameraFlight?
     let mode: MapMode
     /// The map's light, chosen separately from the phone's appearance.
@@ -159,12 +171,44 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
     var widensRoads = false
     var topCoverage: CGFloat = 0
+    /// Width of a card docked down the leading edge, which a fitted route must stay clear of.
+    var leadingCoverage: CGFloat = 0
+    /// Whether a framed route (`position.rect`) is still on show and may be framed again when
+    /// the docked card or the window changes. Off once directions close, so the map doesn't
+    /// fly back to a route that is no longer drawn.
+    var refitsFramedRoute = false
     /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
     /// search pill, chips and layers button never cover the required Mapbox attribution.
     var ornamentTopInset: CGFloat = 0
     /// How far above the bottom edge the credits ride, so they sit clear of the tab bar or the
     /// card instead of under the search chrome at the top.
     var ornamentBottomInset: CGFloat = 0
+    /// How far right of the leading edge the credits start, past a card docked down that edge,
+    /// so the wordmark and (i) are never underneath it.
+    var ornamentLeadingInset: CGFloat = 0
+    /// During a trip, the credits' height above the bottom edge when the trip bar doesn't span
+    /// the window (iPhone Duo open). Nil rides them just above a full-width trip bar.
+    var navigationOrnamentBottom: CGFloat? = nil
+    /// During a trip, how much further in from the trailing edge the credits start, past a
+    /// column of trip buttons standing on the same card (see `tripCreditsTrailingInset`).
+    var navigationOrnamentTrailingInset: CGFloat = 0
+    /// The trailing column of buttons the corner credits line up with: the trip buttons, or
+    /// the location and map-mode pair beside a card. Its width, its margin inside the safe area,
+    /// and whether it stands on iPhone Duo's status column (`MapOrnamentLayout.hasStatusColumn`)
+    /// instead.
+    var trailingColumnWidth: CGFloat = 60
+    var trailingColumnMargin: CGFloat = MapOrnamentLayout.buttonColumnMargin
+    var trailingColumnOnStatusColumn = false
+    /// The screen's trailing safe-area inset (the status column's, a notch's or none), which
+    /// Mapbox measures the credits' margins from. Passed in so a rotation updates them.
+    var trailingSafeInset: CGFloat = 0
+    /// Browsing with a card up on a wide window: the credits sit in the bottom-right corner
+    /// under the trailing column (at `ornamentBottomInset`) rather than bottom left past the card.
+    var browsingCreditsInCorner = false
+    /// During a trip on an upright phone: the credits sit bottom left, just above the recenter
+    /// button and lined up with it (`MapOrnamentLayout.tripCreditsAboveRecenter`), at
+    /// `navigationOrnamentBottom`, mirroring the trip buttons on the right.
+    var navigationCreditsLeading = false
     /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
@@ -174,12 +218,37 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onBearingChange: (Double) -> Void = { _ in }
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
+    /// A building was tapped, at a point inside it. Its address is looked up by whoever owns
+    /// selection (`SearchViewModel.selectBuilding`), so a newer tap or a dismiss outdates it.
+    var onSelectBuilding: (CLLocationCoordinate2D) -> Void = { _ in }
+    /// A gesture that moves the map began (not a tap: `MapboxTapSelection.movesMap`).
+    var onMapMoveGesture: () -> Void = {}
+    /// The venue's outline was tapped: its card, with the camera left where it is.
+    var onSelectVenue: (MKMapItem) -> Void = { _ in }
+    /// The venue whose outline holds a tapped building (`VenueTapTargets.venue(at:)`).
+    var venueAt: (CLLocationCoordinate2D, Double) -> MKMapItem? = { _, _ in nil }
+    /// A place card is up: a building tap doesn't swap it for an address.
+    var hasOpenCard = false
+    /// Where the search's result pins are: a near-miss on one opens nothing under it.
+    var pinCoordinates: [CLLocationCoordinate2D] = []
+    /// Whether a shown floor plan of ours holds the point at that zoom: a building tap there is
+    /// the plan's, and opens nothing (`IndoorViewModel.planHolds`).
+    var planHolds: (CLLocationCoordinate2D, Double) -> Bool = { _, _ in false }
+    /// A tap nothing on the map took: it outdates a building's address still being looked up.
+    var onEmptyTap: () -> Void = {}
+    /// Building taps open cards; off on a trip and a route preview.
+    var allowsBuildingTaps = true
+    /// The map went away (the car took it, the screen closed): lookups it started are moot.
+    var onTeardown: () -> Void = {}
     /// The base map's place labels on screen and the stretch of map they were read over, each
     /// time the map settles close enough for the street search, so it only adds the shops
     /// Mapbox lacks instead of naming them twice. Nil where the street search is off.
     var onBaseMapPlaces: MapboxBaseMapQuery.Report? = nil
     /// Where the camera is while it glides after the dot (no idle then), for the street search.
     var onStreetCamera: MapboxBaseMapQuery.StreetCamera? = nil
+    /// The camera on every frame it moves, centre and distance (`onCameraChange` waits for the map
+    /// to settle, which a camera following the dot never does). The receiver throttles.
+    var onLiveCamera: (@MainActor (CLLocationCoordinate2D, Double) -> Void)? = nil
     /// The map turned or tilted past what the latest read speaks for: fill-ins wait for a new one.
     var onFillInsStale: MapboxBaseMapQuery.FillInsStale? = nil
     /// An exact camera to open on in place of `position` (a debug zoom, `DebugCamera`), applied
@@ -241,6 +310,28 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return true
     }
 
+    /// About 10pt of slack around a place's icon.
+    static var placeTapRadius: CGFloat { 10 }
+
+    /// The venue's own card, from its target (`VenueTapTargets`), with no card up. Inside
+    /// a plan, a tap is the floor's (`IndoorPlanLayers`' unit taps).
+    private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext, map: MapboxMap?, size: CGSize) -> Bool {
+        guard MapboxTapSelection.venueOpens(hasOpenCard: hasOpenCard),
+              !isNearPin(context, map: map, size: size),
+              !planHolds(context.coordinate, Double(map?.cameraState.zoom ?? 0)) else { return false }
+        guard let item = MapboxTapSelection.venueItem(properties: feature.properties, geometry: feature.geometry)
+        else { return false }
+        onSelectVenue(item)
+        return true
+    }
+
+    /// Whether the tap is a near-miss on a result pin (`MapboxTapSelection.isNearPin`).
+    private func isNearPin(_ context: InteractionContext, map: MapboxMap?, size: CGSize) -> Bool {
+        guard let map, !pinCoordinates.isEmpty else { return false }
+        return MapboxTapSelection.isNearPin(context.point, pins: pinCoordinates.map { map.point(for: $0) },
+                                            visible: CGRect(origin: .zero, size: size))
+    }
+
     private static func setTileCache(on map: MapboxMap?, megabytes: UInt64) {
         map?.setTileCacheBudget(size: .megabytes(Int(megabytes)))
     }
@@ -277,7 +368,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                              show3dFacades: fineDetail,
                              show3dLandmarks: shows3DBuildings,
                              show3dTrees: showsStyleTrees,
-                             showLandmarkIcons: fineDetail)
+                             showLandmarkIcons: fineDetail && !flattenBuildings)
         }
         // Transit takes the faded theme (Apple's muted transit base) and keeps
         // whatever light you picked — it no longer snaps to day.
@@ -294,7 +385,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          show3dFacades: fineDetail,
                          show3dLandmarks: shows3DBuildings,
                          show3dTrees: showsStyleTrees,
-                         showLandmarkIcons: fineDetail)
+                         showLandmarkIcons: fineDetail && !flattenBuildings)
     }
 
     /// The map itself with its own (Mapbox) modifiers. Split from `body` so neither half is too
@@ -307,7 +398,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // (builds 31 to 33, seen on the CarPlay Simulator).
         MapboxMaps.Map(viewport: mapViewport(height: geometry.size.height)) {
             content()
-            TapInteraction(.standardPoi) { poi, _ in
+            // A finger is wider than an icon: about 10pt of slack, as Apple's map gives.
+            TapInteraction(.standardPoi, radius: Self.placeTapRadius) { poi, _ in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
                                                           longitude: poi.coordinate.longitude), address: nil)
                 item.name = poi.name
@@ -319,6 +411,53 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
             TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
             TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
+            // Standard's landmark icons (a library, a tower), named as its POIs are.
+            TapInteraction(.standardLandmarkIcons, radius: Self.placeTapRadius) { landmark, _ in
+                guard let item = MapboxTapSelection.landmarkItem(name: landmark.name, shortName: landmark.shortName,
+                                                                  geometry: landmark.geometry) else { return false }
+                onSelectPlace(item)
+                return true
+            }
+            // A venue itself, the mall or station, from zoom 14 (`VenueTapTargets`), with no card
+            // up. Its targets lie under place labels, landmark icons and buildings
+            // (`VenueTapTargets.slot`), and the floor plan, dots, gates and the "Look Inside"
+            // badge above it all; a venue hands its taps to its plan once the plan is on screen.
+            TapInteraction(.layer(VenueTapTargets.farLayerID)) { selectVenue($0, $1, map: proxy.map, size: geometry.size) }
+            TapInteraction(.layer(VenueTapTargets.nearLayerID)) { selectVenue($0, $1, map: proxy.map, size: geometry.size) }
+            // A building: Standard gives it no name, so its card is its address, as Apple's is.
+            // Not over another card, nor on a trip or a route preview (`buildingOpens`).
+            TapInteraction(.standardBuildings) { building, context in
+                guard MapboxTapSelection.buildingOpens(hasOpenCard: hasOpenCard, allowsBuildingTaps: allowsBuildingTaps)
+                else { return false }
+                // In order (`MapboxTapSelection.buildingTap`): a near-miss on a result pin, then a
+                // shown floor plan, then the venue's own outline, else the building's address.
+                let zoom = Double(proxy.map?.cameraState.zoom ?? 0)
+                let nearPin = isNearPin(context, map: proxy.map, size: geometry.size)
+                let inPlan = !nearPin && planHolds(context.coordinate, zoom)
+                let venue = nearPin || inPlan ? nil : venueAt(context.coordinate, zoom)
+                switch MapboxTapSelection.buildingTap(nearPin: nearPin, inPlan: inPlan, venue: venue?.name) {
+                case .nearPin, .plan:
+                    onEmptyTap()
+                    return true
+                case .venue:
+                    if let venue { onSelectVenue(venue) }
+                    return true
+                case .building:
+                    break
+                }
+                let at = MapboxTapSelection.buildingAnchor(of: building.geometry, tappedAt: context.coordinate)
+                guard CLLocationCoordinate2DIsValid(at) else { return false }
+                onSelectBuilding(at)
+                return true
+            }
+            // Map-wide: Mapbox calls it only for a tap no feature interaction above returned true
+            // for (water, a road, a card-blocked building). It outdates a building's address still
+            // being looked up, as a tap elsewhere on Apple's map does, and returns false so it
+            // never stops anything else.
+            TapInteraction { _ in
+                onEmptyTap()
+                return false
+            }
         }
         .mapStyle(chosenStyle)
         // Every camera this app sets carries its own padding (`MapboxCameraBridge`, the glide,
@@ -332,7 +471,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // a hot phone ask for 60 instead — see `MapboxFrameRate`.
         .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
                    preferred: MapboxFrameRate.current(following: glide))
-        .ornamentOptions(ornaments(trailing: Self.trailingStatusColumnInset))
+        // The status column is on the physical right; right to left that's the leading side,
+        // where the trip credits never go.
+        .ornamentOptions(ornaments())
         .onMapLoadingError { error in
             // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
             guard mode == .satellite, error.type == .tile || error.type == .source,
@@ -340,7 +481,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             else { return }
             DispatchQueue.main.async { onImageryUnavailable() }
         }
-        .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
+        .gestureHandlers(MapGestureHandlers(onBegin: { type in
+            movedSinceFit = true
+            onGesture()
+            if MapboxTapSelection.movesMap(type) { onMapMoveGesture() }
+        }))
         .onStyleLoaded { _ in
             releaseStartingViewport()
             // A style reload (mode or light change) drops every layer added by hand,
@@ -363,6 +508,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 MapboxGreenLayers.sync(on: map, cover: greenery)
                 MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
                 syncWideRoads(on: map)
+                #if DEBUG
+                DebugPerfSweep.start(on: map)
+                #endif
             }
             // Hold more decoded tiles in memory than the default screen-sized budget, so
             // zooming back out or swinging the map around after a fold/unfold redraws
@@ -386,7 +534,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 map.setCamera(to: startingCamera)
                 return
             }
-            apply(position, proxy: proxy, height: geometry.size.height, animated: false)
+            apply(position, proxy: proxy, size: geometry.size, animated: false)
             // A position that names no place ("automatic") leaves a new map on its
             // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
             // the car handed the map back after a trip in Florida. Open on the phone.
@@ -424,6 +572,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                          fillInsStale: onFillInsStale)
             }
             let bearing = event.cameraState.bearing
+            if let onLiveCamera {
+                let state = event.cameraState
+                let distance = MapboxCameraBridge.distance(zoom: state.zoom, latitude: state.center.latitude,
+                                                           height: geometry.size.height)
+                // Next turn of the run loop, as below: never written from inside the map's update.
+                DispatchQueue.main.async { onLiveCamera(state.center, distance) }
+            }
             // Handed over on the next turn of the run loop. The map reports a camera
             // change from inside the very update that moved it, and writing view state
             // there is the "modifying state during view update" fault SwiftUI logs.
@@ -516,19 +671,51 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
             }
         }
-        .onDisappear { glideDriver.stop() }
+        .onDisappear {
+            glideDriver.stop()
+            onTeardown()
+        }
         .onChange(of: position) { _, value in
+            movedSinceFit = false
             if glide, let camera = value.camera {
                 glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
             } else {
-                apply(value, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
+                apply(value, proxy: proxy, size: geometry.size, animated: !reduceMotion)
             }
         }
         .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+        .onChange(of: layoutRefitRevision) { _, _ in
+            guard MapOrnamentLayout.layoutRefitApplies(refits: refitsFramedRoute, framed: position.rect != nil,
+                                                       followsPuck: followsPuck, movedSinceFit: movedSinceFit) else { return }
+            apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
+        }
+        .onChange(of: fitRevision) { _, _ in
+            movedSinceFit = false
+            guard position.rect != nil, !followsPuck else { return }
+            apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
+        }
+        // A framed route is framed again when the docked card's reach or the map's size
+        // changes: the reach arrives a frame or more after the fit (first presentation, a
+        // cached route) and changes on a fold or rotation. Framed for the old layout, the
+        // route sat half under the card. Not on the bottom sheet's height: that refit is made
+        // once per detent change after the sheet settles (`MapScreen`). Not once the map has been moved off the framing, nor
+        // after directions close.
+        .onChange(of: [leadingCoverage, geometry.size.width, geometry.size.height]) { old, new in
+            // Not while a fit is owed, nor for a width change (a rotation or fold): that one is
+            // made once the sheet settles (`MapScreen`), and its request lands an update after
+            // this, so `layoutFitOwed` can't be relied on here alone.
+            guard !layoutFitOwed, old[1] == new[1],
+                  MapOrnamentLayout.layoutRefitApplies(refits: refitsFramedRoute, framed: position.rect != nil,
+                                                       followsPuck: followsPuck, movedSinceFit: movedSinceFit) else { return }
+            apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
+        }
         .onChange(of: bottomCoverage) { _, _ in
+            // Only a camera following the dot re-centres here. The coverage comes from the
+            // sheet's settled height (150ms still), so a drag doesn't move it every frame; a
+            // framed route is refit by the detent change instead (`MapScreen`).
             if followsPuck, let camera = position.camera {
                 if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                else { apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion) }
+                else { apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion) }
             }
         }
         // A new venue or another Mapbox floor: asked again once the map has drawn it.
@@ -537,6 +724,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         .onChange(of: flight) { _, value in
             guard !followsPuck, let value, let map = proxy.map else { return }
+            // A flight leaves the framing as surely as a pan does.
+            movedSinceFit = true
             let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
                                    heading: value.heading, pitch: value.pitch)
             let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
@@ -758,13 +947,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     /// Mapbox anchors to UIKit's safe area. The SwiftUI map fills it, so its
     /// GeometryReader no longer sees the Duo's status-column inset.
-    private static var trailingStatusColumnInset: CGFloat {
-        guard let window = UIApplication.shared.connectedScenes
-            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return 0 }
-        return MapOrnamentLayout.statusColumnInset(safeTrailing: window.safeAreaInsets.right, size: window.bounds.size)
+    /// The corner credits' trailing margins, lined up with the trailing column wherever it stands.
+    private func cornerCreditsMargins(beside: CGFloat) -> (wordmark: CGFloat, attribution: CGFloat) {
+        let columnTrailing = MapOrnamentLayout.buttonColumnTrailing(statusColumn: trailingColumnOnStatusColumn,
+                                                                    safeTrailing: trailingSafeInset,
+                                                                    buttonSize: trailingColumnWidth,
+                                                                    margin: trailingColumnMargin)
+        return MapOrnamentLayout.cornerCreditsMargins(columnTrailing: columnTrailing, beside: beside,
+                                                      safeTrailing: trailingSafeInset)
     }
 
-    private func ornaments(trailing: CGFloat) -> OrnamentOptions {
+    private func ornaments() -> OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
         // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
@@ -777,23 +970,49 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // safe area is the status column down the right side, which only occupies the top,
             // and it left the wordmark ~110pt in from an empty corner.
             // Leave room for the 44-point attribution button and its full tap target.
-            options.logo.position = .bottomRight
-            options.logo.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(54, statusColumn: trailing), y: bottomCoverage - 22)
-            options.attributionButton.position = .bottomRight
-            options.attributionButton.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(8, statusColumn: trailing), y: bottomCoverage - 24)
+            // With the trip bar in the bottom-left corner (iPhone Duo open), the bottom-right
+            // corner is empty; riding at the trip bar's height put the wordmark under the
+            // report button in the middle of the right edge.
+            let logoY = navigationOrnamentBottom ?? bottomCoverage - 22
+            // Trailing, so right to left they mirror into the corner the trip bar leaves empty.
+            // Their trailing edge lines up with the trip buttons', on the status column or not.
+            if navigationCreditsLeading {
+                let leading = MapOrnamentLayout.recenterCreditsMargins
+                options.logo.position = .bottomLeading
+                options.logo.margins = CGPoint(x: leading.wordmark, y: logoY)
+                options.attributionButton.position = .bottomLeading
+                options.attributionButton.margins = CGPoint(x: leading.attribution, y: logoY - 2)
+                return options
+            }
+            let margins = cornerCreditsMargins(beside: navigationOrnamentTrailingInset)
+            options.logo.position = .bottomTrailing
+            options.logo.margins = CGPoint(x: margins.wordmark, y: logoY)
+            options.attributionButton.position = .bottomTrailing
+            options.attributionButton.margins = CGPoint(x: margins.attribution, y: logoY - 2)
+        } else if browsingCreditsInCorner {
+            // A wide window with a card up: the bottom-right corner, under the location and
+            // map-mode column (lifted to make room) and lined up with it. Bottom left they sat
+            // in the middle of the map, past a docked card, beside nothing.
+            let margins = cornerCreditsMargins(beside: 0)
+            options.logo.position = .bottomTrailing
+            options.logo.margins = CGPoint(x: margins.wordmark, y: ornamentBottomInset)
+            options.attributionButton.position = .bottomTrailing
+            options.attributionButton.margins = CGPoint(x: margins.attribution, y: ornamentBottomInset - 2)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.
-            options.logo.position = .bottomLeft
-            options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
-            options.attributionButton.position = .bottomLeft
-            options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
+            // Leading, like the panel or card the inset clears.
+            options.logo.position = .bottomLeading
+            options.logo.margins = CGPoint(x: 12 + ornamentLeadingInset, y: ornamentBottomInset)
+            options.attributionButton.position = .bottomLeading
+            options.attributionButton.margins = CGPoint(x: 96 + ornamentLeadingInset, y: ornamentBottomInset + 2)
         }
         return options
     }
 
-    private func apply(_ position: MapCameraPosition, proxy: MapboxMaps.MapProxy, height: Double, animated: Bool) {
+    private func apply(_ position: MapCameraPosition, proxy: MapboxMaps.MapProxy, size: CGSize, animated: Bool) {
         guard let map = proxy.map else { return }
+        let height = Double(size.height)
         let options: CameraOptions
         if let camera = position.camera {
             options = cameraOptions(camera, height: height)
@@ -808,8 +1027,26 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             let bounds = CoordinateBounds(
                 southwest: MKMapPoint(x: rect.minX, y: rect.maxY).coordinate,
                 northeast: MKMapPoint(x: rect.maxX, y: rect.minY).coordinate)
-            options = map.camera(for: bounds, padding: UIEdgeInsets(top: 80, left: 40, bottom: bottomCoverage + 30, right: 40),
-                                 bearing: 0, pitch: 0, maxZoom: 19, offset: nil)
+            // The docked card is on the leading side: the physical right, right to left.
+            let rtl = layoutDirection == .rightToLeft
+            // Never more padding than leaves a band to frame the route in: a sheet pulled to
+            // full height covers 90% of the window, and asked to fit inside less than nothing
+            // the camera zoomed away behind it.
+            let padding = MapOrnamentLayout.fitPadding(top: 80, bottom: bottomCoverage + 30, side: 40,
+                                                       leading: leadingCoverage, rightToLeft: rtl,
+                                                       size: size)
+            // Framed against a camera with no padding of its own: the older `camera(for:padding:)`
+            // also counted the map's current padding, which on a trip is the follow camera's (the
+            // dot held low on the screen), and kept it. "Show whole route" on a short trip then
+            // fitted the route into a sliver and zoomed out over the whole city, low on screen.
+            let corners = [bounds.southwest, bounds.northeast,
+                           CLLocationCoordinate2D(latitude: bounds.southwest.latitude, longitude: bounds.northeast.longitude),
+                           CLLocationCoordinate2D(latitude: bounds.northeast.latitude, longitude: bounds.southwest.longitude)]
+            var fitted = (try? map.camera(for: corners, camera: CameraOptions(padding: .zero, bearing: 0, pitch: 0),
+                                          coordinatesPadding: padding, maxZoom: 19, offset: nil))
+                ?? map.camera(for: bounds, padding: padding, bearing: 0, pitch: 0, maxZoom: 19, offset: nil)
+            fitted.padding = .zero
+            options = fitted
         } else { return }
         if animated { proxy.camera?.ease(to: options, duration: cameraEaseDuration, curve: .linear) }
         else { map.setCamera(to: options) }
@@ -2061,18 +2298,271 @@ private enum IndoorProbeGeneration {
 
 /// Where the Mapbox wordmark and (i) sit during a trip.
 enum MapOrnamentLayout {
-    /// How much of the map view's own trailing inset is the iPhone Duo's status column: all of
-    /// it in portrait when it is that wide, none otherwise. In landscape the trailing inset is
-    /// a notch or the home indicator, which the wordmark must stay clear of. Read from the map
-    /// view's geometry, so it follows rotation and the column coming and going.
-    static func statusColumnInset(safeTrailing: CGFloat, size: CGSize) -> CGFloat {
-        size.height > size.width && safeTrailing > 20 ? safeTrailing : 0
+    /// Whether a window's trailing inset is iPhone Duo's status column: a column runs down one
+    /// side only, while a phone on its side reserves the same inset both sides (the notch or
+    /// Dynamic Island's, mirrored). Physical sides, read from the window, so it holds closed and
+    /// open, upright and on its side, and follows the column coming and going.
+    static func hasStatusColumn(safeLeading: CGFloat, safeTrailing: CGFloat) -> Bool {
+        safeTrailing > 20 && safeTrailing - safeLeading > 20
     }
 
-    /// Converts a screen-edge margin to Mapbox's safe-area coordinates. The bottom of the
-    /// Duo's status column is empty, so this can place an ornament inside the column.
-    static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
-        wanted - statusColumn
+    /// How much of the map view's trailing inset is the status column: all of it, or none.
+    static func statusColumnInset(safeLeading: CGFloat, safeTrailing: CGFloat) -> CGFloat {
+        hasStatusColumn(safeLeading: safeLeading, safeTrailing: safeTrailing) ? safeTrailing : 0
     }
 
+    /// How far the status column's clock and signal ring are centred in from the window's
+    /// trailing edge, closed and open. The trip buttons stand on that line, under them.
+    static let statusColumnCentreInset: CGFloat = 48
+    /// The trip buttons' trailing margin inside the safe area where there's no status column.
+    static let buttonColumnMargin: CGFloat = 16
+
+    /// How far in from the window's trailing edge a column of buttons' trailing edge sits:
+    /// centred on the status column where there is one (however much of the edge the column's
+    /// safe area reserves, which differs between phones), else `margin` inside the safe area.
+    static func buttonColumnTrailing(statusColumn: Bool, safeTrailing: CGFloat, buttonSize: CGFloat,
+                                     margin: CGFloat = buttonColumnMargin) -> CGFloat {
+        statusColumn ? statusColumnCentreInset - buttonSize / 2 : safeTrailing + margin
+    }
+
+    /// How far a column of `width` pads past its overlay's trailing edge (negative) to stand
+    /// centred on the status column, from an overlay inset `overhang` from the window's edge
+    /// with `margin` of its own padding: the reach across both, less the column's own inset.
+    static func statusColumnPadding(width: CGFloat, overhang: CGFloat, margin: CGFloat) -> CGFloat {
+        statusColumnCentreInset - width / 2 - overhang - margin
+    }
+
+    /// Whether the browsing credits go in the bottom-right corner, under the location and
+    /// map-mode column, on a wide window with a card up. Only where that corner is free: past
+    /// a card docked down the leading edge (the open Duo on its side, where bottom left they
+    /// floated in the middle of the map beside the card), or above a bottom sheet spanning an
+    /// upright window (the open Duo upright, where they ride on it). A card centred along the
+    /// bottom of a window on its side (an iPhone in landscape) covers that corner: there they
+    /// stay bottom left, beside it. Not with the card at full height, where the column hugs
+    /// the top of the window and the credits ride the card's edge beside it, nor with the
+    /// keyboard up, where the credits rise above the keyboard and the column needn't follow.
+    /// Turned the other way, a column down the leading edge isn't one (`hasStatusColumn`): the
+    /// buttons then keep their margin inside the safe area, which is where they always were.
+    static func browsingCreditsInCorner(isWide: Bool, hasCard: Bool, dockedLeading: Bool,
+                                        windowDocksCards: Bool, fullHeightCard: Bool = false,
+                                        keyboardUp: Bool = false) -> Bool {
+        isWide && hasCard && !fullHeightCard && !keyboardUp && (dockedLeading || !windowDocksCards)
+    }
+
+    /// How far a trailing column rises off its usual bottom to leave the corner credits room
+    /// beneath it: the wordmark's ~22pt and the (i) button's 44pt frame, less what overlaps.
+    static let cornerCreditsLift: CGFloat = 44
+
+    /// How far the trip overlay must reach past its own trailing edge to stand the buttons on the
+    /// status column: the gap between it (laid out inside the safe area) and the window's edge.
+    static func statusColumnOverhang(windowWidth: CGFloat, overlayMaxX: CGFloat) -> CGFloat {
+        max(0, windowWidth - overlayMaxX)
+    }
+
+    /// Whether the trip credits go bottom left, above the recenter button, instead of the
+    /// trailing side: an upright phone (not a wide window), not on a transit trip (whose credits
+    /// stand on its card), with the trip buttons standing on the trip bar on the right (not on
+    /// iPhone Duo's status column). There, above the right-hand column, they floated partway up
+    /// the map; the bottom-left corner above the recenter button mirrors that column and is
+    /// clear of the street-name pill (centred, level with the recenter button) and the trip bar.
+    static func tripCreditsAboveRecenter(isWide: Bool, onTransitCard: Bool, buttonsOnBar: Bool) -> Bool {
+        !isWide && !onTransitCard && buttonsOnBar
+    }
+
+    /// The recenter button's own height, 48pt, which the credits stand on, with a gap.
+    static func recenterCreditsBottom(buttonBottom: CGFloat, buttonHeight: CGFloat = 48) -> CGFloat {
+        buttonBottom + buttonHeight + 8
+    }
+
+    /// Leading margins in Mapbox's safe-area space: the wordmark's left edge on the recenter
+    /// button's (16pt in, the trip overlay's margin), the (i) button past the ~84pt wordmark.
+    static let recenterCreditsMargins: (wordmark: CGFloat, attribution: CGFloat) = (16, 100)
+
+    /// The (i) button's 44pt frame centres a ~22pt glyph: its visible trailing edge is this far in.
+    static let attributionGlyphInset: CGFloat = 11
+    /// The wordmark's margin past the (i) button's: the button's 44pt and a 2pt gap.
+    static let wordmarkBesideAttribution: CGFloat = 46
+
+    /// The corner credits' trailing margins (wordmark, then (i) button) in Mapbox's safe-area
+    /// space: the (i) glyph's trailing edge lines up with the trip buttons' trailing edge
+    /// (`columnTrailing`, from the window's edge), plus `beside` when they stand next to the
+    /// buttons rather than above or below them. `safeTrailing` is the map's trailing inset.
+    static func cornerCreditsMargins(columnTrailing: CGFloat, beside: CGFloat,
+                                   safeTrailing: CGFloat) -> (wordmark: CGFloat, attribution: CGFloat) {
+        let attribution = max(4, columnTrailing - attributionGlyphInset) + beside - safeTrailing
+        return (attribution + wordmarkBesideAttribution, attribution)
+    }
+
+    /// Whether a change of the directions card's detent should frame the whole route again:
+    /// any change that gives the map more room (down from full height, or to collapsed), and
+    /// lifting it from collapsed back to rest. Not going up to full height, where nothing fits.
+    static func detentChangeRefitsRoute(from old: PresentationDetent, to new: PresentationDetent) -> Bool {
+        let directions: Set<PresentationDetent> = [.large, .directionsRest, .directionsCollapsed]
+        guard directions.contains(old), directions.contains(new), new != .large, old != new else { return false }
+        return old == .large || new == .directionsCollapsed || old == .directionsCollapsed
+    }
+
+    /// Whether a window docks the search card down a side (iOS 27's leading placement): one
+    /// wider than tall, or one wide enough whatever its shape (an iPad held upright). Only the
+    /// open Duo held upright (669 wide) is wide yet gets a bottom sheet. Used before the card
+    /// has been measured, and to rule out a narrow upright window's reading.
+    static func windowDocksCards(width: CGFloat, height: CGFloat) -> Bool {
+        width > height || width >= 700
+    }
+
+    /// How far in from a side edge a docked card may start: its own margin (about 12pt) plus
+    /// a landscape safe area.
+    static let dockedEdgeTolerance: CGFloat = 40
+
+    /// Whether a framed route is framed again for a new layout: only while directions show a
+    /// framed route, not following the dot, and not once the map has been moved off it.
+    static func layoutRefitApplies(refits: Bool, framed: Bool, followsPuck: Bool, movedSinceFit: Bool) -> Bool {
+        refits && framed && !followsPuck && !movedSinceFit
+    }
+
+    /// The padding a route is framed inside, kept to leave at least `minimumBand` points of map
+    /// each way. The leading card's reach goes on the physical side it sits on.
+    static func fitPadding(top: CGFloat, bottom: CGFloat, side: CGFloat, leading: CGFloat,
+                           rightToLeft: Bool, size: CGSize, minimumBand: CGFloat = 120) -> UIEdgeInsets {
+        let bottom = max(0, min(bottom, size.height - top - minimumBand))
+        let covered = min(side + leading, max(side, size.width - side - minimumBand))
+        return UIEdgeInsets(top: top, left: rightToLeft ? side : covered,
+                            bottom: bottom, right: rightToLeft ? covered : side)
+    }
+
+    /// How far a card docked down one side reaches into the window, from its frame in window
+    /// space: its trailing edge when it sits on the left, the window's width less its leading
+    /// edge when on the right. That holds whichever way right-to-left frames come back, and
+    /// it is capped at three quarters of the window so a bad reading can't cover the map.
+    /// A card that isn't docked down a side reaches nowhere sideways: on an upright window iOS
+    /// gives a bottom sheet (the open Duo held upright measured nearly full width), and on any
+    /// window a card spanning nearly the whole width is one.
+    /// Docked means hugging a side edge, within `dockedEdgeTolerance` (its margin plus a safe
+    /// area); a sheet inset from both edges is a bottom sheet, however off-centre it sits.
+    /// `sideInset` is the window's larger horizontal safe-area inset: on a Pro iPhone on its
+    /// side the Dynamic Island's 62pt puts a docked card's edge 60-75pt in, so the tolerance is
+    /// that inset plus a margin, and never less than `dockedEdgeTolerance`.
+    static func dockedCardReach(frame: CGRect, windowWidth: CGFloat, windowHeight: CGFloat,
+                                sideInset: CGFloat = 0) -> CGFloat {
+        guard windowWidth > 0, frame.width > 0, windowDocksCards(width: windowWidth, height: windowHeight),
+              frame.width < windowWidth * 0.9 else { return 0 }
+        let tolerance = max(dockedEdgeTolerance, sideInset + 24)
+        let reach: CGFloat
+        if frame.minX <= tolerance {
+            reach = frame.maxX
+        } else if frame.maxX >= windowWidth - tolerance {
+            reach = windowWidth - frame.minX
+        } else {
+            return 0
+        }
+        return (min(max(0, reach), windowWidth * 0.75) / 4).rounded() * 4
+    }
+
+    /// Where the bottom-right trip credits sit, measured up from the map's bottom safe area,
+    /// or nil to ride just above the driving bar. A transit card spans the bottom of every
+    /// window, so the wordmark and the 44pt (i) button clear its top (`transitCardTop`, in the
+    /// same safe-area space); otherwise a wide window's empty bottom-right corner.
+    /// On a wide window the trip bar is `tripBarWidth` wide in the bottom-leading corner, so the
+    /// corner credits only fit beside it with room for the wordmark and (i) (about 140pt from
+    /// the trailing edge) and a gap; on a narrower wide window they ride above the bar.
+    /// Riding above the bar, they would sit beside the bottom trip button, under it on a narrow
+    /// iPhone (the wordmark ran under the report button), so with the buttons standing on the
+    /// bar (`buttonColumnTop`, the top of the column in the same space) they sit on top of it.
+    static func tripCreditsBottom(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat,
+                                  transitCardTop: CGFloat?, buttonColumnTop: CGFloat? = nil) -> CGFloat? {
+        if let transitCardTop { return transitCardTop + 8 }
+        if isWide && windowWidth >= tripBarWidth + 8 + cornerCreditsFootprint { return 8 }
+        return buttonColumnTop.map { $0 + 8 }
+    }
+
+    /// On a transit trip the credits stand on the card at the same height as the trip
+    /// buttons, whose column runs `buttonColumnWidth` in from the trailing edge at a 16pt
+    /// margin; the 44pt (i) sat under it. They start past that column, which keeps them clear
+    /// of the recenter button on the leading side too. Elsewhere they sit below the buttons.
+    static func tripCreditsTrailingInset(onTransitCard: Bool, buttonsBeside: Bool,
+                                         buttonColumnWidth: CGFloat) -> CGFloat {
+        onTransitCard && buttonsBeside ? buttonColumnWidth + 16 : 0
+    }
+
+    /// How far in from the trailing edge the trip credits reach: the wordmark's 54pt margin
+    /// and its ~85pt width.
+    static let cornerCreditsFootprint: CGFloat = 140
+
+    /// How far the bottom-left credits rise above a software keyboard on a wide window, where
+    /// the map stays live beside the search panel but the keyboard spans the whole width.
+    /// `bottomInset` is the screen's bottom safe area, which grows by the keyboard;
+    /// `keyboardFreeBottomInset` is the same inset with the keyboard ignored, which is what the
+    /// map's ornaments are already placed above. Narrow windows and trips are left alone: the
+    /// search page covers the whole map there, and a trip has no keyboard.
+    static func keyboardLift(bottomInset: CGFloat, keyboardFreeBottomInset: CGFloat,
+                             isWide: Bool, isNavigating: Bool) -> CGFloat {
+        guard isWide, !isNavigating else { return 0 }
+        let overlap = bottomInset - keyboardFreeBottomInset
+        return overlap > 1 ? overlap + 8 : 0
+    }
+
+    /// How far right of the leading edge the bottom-left credits start on a wide window: past
+    /// the search panel, or past a card docked down the leading edge (`measuredCardEdge`, where
+    /// it ends). Before the card has been measured, `fallbackCardEdge` stands in, so the first frame isn't drawn underneath it.
+    static func leadingInset(isWide: Bool, isNavigating: Bool, searchPanelWidth: CGFloat?,
+                             hasDockedCard: Bool, measuredCardEdge: CGFloat?,
+                             fallbackCardEdge: CGFloat) -> CGFloat {
+        guard isWide, !isNavigating else { return 0 }
+        if let searchPanelWidth { return searchPanelWidth + 16 }
+        if hasDockedCard {
+            let edge = measuredCardEdge ?? fallbackCardEdge
+            return edge > 0 ? edge + 8 : 0
+        }
+        return 0
+    }
+
+}
+
+/// The one route fit owed once the sheet settles: asked for by a detent change (an explicit
+/// fit, which also brings a panned map back) or by a rotation or fold (a layout refit, which
+/// leaves a panned map alone). Made when the sheet's settled height lands, or at a deadline
+/// if it never changes, and only once per settle.
+struct PendingRouteFit: Equatable {
+    enum Kind: Int, Comparable {
+        case layout, explicit
+        static func < (a: Kind, b: Kind) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    private(set) var pending: Kind?
+    private(set) var requestedAt: Date?
+    /// A height is settling right now; its settle, not the deadline, makes the fit.
+    private(set) var heightSettling = false
+
+    mutating func heightStartedSettling() { heightSettling = true }
+
+    /// A settle under way was dropped without landing: the deadline makes the fit after all.
+    mutating func heightSettleAbandoned() { heightSettling = false }
+
+    /// The fallback deadline passed: the fit to make, unless a height is still settling (then
+    /// the settle makes it, so a slow sheet isn't framed at its old height).
+    mutating func deadline(at time: Date) -> Kind? {
+        guard !heightSettling else { return nil }
+        return settle(measuredAt: time)
+    }
+
+    mutating func request(_ kind: Kind, at time: Date) {
+        pending = max(pending ?? kind, kind)
+        requestedAt = time
+    }
+
+    /// The sheet has settled on a height it reached at `measuredAt`: the fit to make now, if
+    /// one is owed. A settle on a reading taken before the request (one already under way when
+    /// the detent changed) is the old layout's and is ignored. Cleared once taken.
+    mutating func settle(measuredAt: Date) -> Kind? {
+        heightSettling = false
+        guard let pending, let requestedAt, measuredAt >= requestedAt else { return nil }
+        self.pending = nil
+        self.requestedAt = nil
+        return pending
+    }
+
+    mutating func cancel() {
+        pending = nil
+        requestedAt = nil
+    }
 }

@@ -75,8 +75,13 @@ struct GoogleTransitService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        try GoogleCallGate.spend(.transitRoute)
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        if GoogleCallGate.isQuotaError(status: status) {
+            GoogleCallGate.reportQuotaExceeded(.routes)
+            throw GooglePlacesError.disabled
+        }
         guard (200..<300).contains(status) else {
             let detail = String(data: data, encoding: .utf8)?.prefix(300) ?? ""
             Logger.navigation.error("Transit routing failed (\(status)): \(detail)")

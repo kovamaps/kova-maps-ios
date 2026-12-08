@@ -5,7 +5,7 @@ import XCTest
 /// Opens at JFK Terminal 4, which ships bundled, so it doesn't wait on Overpass.
 final class IndoorControlsTests: XCTestCase {
     func testBrowseDirectoryAndFloorButton() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.underTest()
         app.launchArguments += ["-WaypointDebugCamera", "40.6442,-73.7826,600"]
         app.launch()
 

@@ -12,7 +12,7 @@ final class OfflineURLProtocol: URLProtocol {
 
     static var session: URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [OfflineURLProtocol.self]
+        configuration.protocolClasses = [OfflineURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return URLSession(configuration: configuration)
     }
 }
@@ -269,6 +269,60 @@ final class LaneVerificationTests: XCTestCase {
         }.joined(separator: ",")
         let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace), "mapbox:straight|right*")
+    }
+
+    /// A 3-degree split: the arms are within the match radius of each other up to 170 m on,
+    /// and only the trace's later points show Mapbox followed the sibling arm. Not its lanes.
+    func testShallowForkDivergingLateIsAnArmMismatch() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let angle = 3.0 * .pi / 180
+        let exit = (1...15).map { at(Double($0) * 20 * sin(angle), 300 + Double($0) * 20 * cos(angle)) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let slightLanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
+        func body(lateShift: Double, from: Double = 175) -> Data {
+            let snapped = trace.path.map { point -> String in
+                let north = (point.latitude - junction.latitude) * 111_320
+                let shift = north > from ? lateShift / (111_320 * cos(point.latitude * .pi / 180)) : 0
+                return #"{"location":[\#(point.longitude - shift),\#(point.latitude)]}"#
+            }.joined(separator: ",")
+            return Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(junction, bearings: [3, 180, 355], into: 1, out: 0, lanes: slightLanes))]}]}]}]}"#.utf8)
+        }
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 14), at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch)
+        }
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 0), at: junction, trace: trace), "on its own arm all along")
+        // Off the arm from 140 m: one run across the 170 m cutoff, not two short ones.
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 14, from: 140), at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch)
+        }
+    }
+
+    /// A gentle maneuver whose own node is missing from Mapbox's list: a signal 15 m on along
+    /// the same road passes every bearing check, but is not this junction. Inconclusive.
+    func testGentleManeuverNodeDisplacedAlongTheRoadIsNotTaken() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let angle = 3.0 * .pi / 180
+        let exit = (1...15).map { at(Double($0) * 20 * sin(angle), 300 + Double($0) * 20 * cos(angle)) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let lanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
+        let displaced = at(15 * sin(angle), 300 + 15 * cos(angle))
+        let data = response(trace: trace, [node(displaced, bearings: [3, 183, 270], into: 1, out: 0, lanes: lanes)])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
+        }
+        // A split node (two shallow ways out) 15 m on: the fork's own gore, placed differently
+        // by the two maps. Taken.
+        let split = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes)])
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: split, at: junction, trace: trace))
+        // Two shallow legs, but the second is a one-way feeder coming in: no split. Refused.
+        let feeder = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes, entry: [true, false, false])])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: feeder, at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
+        }
+        let atJunction = response(trace: trace, [node(junction, bearings: [3, 180, 270], into: 1, out: 0, lanes: lanes)])
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: atJunction, at: junction, trace: trace))
     }
 
     /// One-way streets 25 m apart in opposite directions look like a divided road; a row whose
@@ -619,6 +673,57 @@ final class CameraReviewFixTests: XCTestCase {
         XCTAssertEqual(alertable.map(\.id), [ahead.id, radar.id])
     }
 
+    /// A route MapKit says is toll-free warns of no toll, even one on its line (the Express Toll
+    /// Lanes' gantries, 25-30 m off I-95's free lanes); one it says has tolls, or one nobody
+    /// said about, still judges by the line.
+    func testTollFreeRouteWarnsOfNoToll() {
+        let start = CLLocationCoordinate2D(latitude: 40.60, longitude: -74.05)
+        func east(_ metres: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: start.latitude,
+                                   longitude: start.longitude + metres / (111_320 * cos(start.latitude * .pi / 180)))
+        }
+        let gantry = toll(1, east(800).latitude, east(800).longitude)
+        let radar = SpeedCamera(id: UUID(), coordinate: east(900), headingDegrees: 270, beamAngle: 60,
+                                rangeMeters: 200, type: .fixedRadar)
+        for (hasTolls, expected) in [(false, [radar.id]), (true, [gantry.id, radar.id]), (nil, [gantry.id, radar.id])] as [(Bool?, [UUID])] {
+            let navigation = NavigationViewModel()
+            navigation.coastsAutomatically = false
+            var now = Date()
+            navigation.clock = { now }
+            var route = RouteOption(coordinates: [start, east(3_000)], travelTime: 200, distanceMeters: 3_000, summary: "", transitSteps: [])
+            route.hasTolls = hasTolls
+            navigation.start(route: route, destinationName: "x", destinationCoordinate: east(3_000))
+            navigation.update(with: CLLocation(coordinate: east(500), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 20, timestamp: now))
+            now = now.addingTimeInterval(0.1)
+            XCTAssertEqual(CameraAlertCenter.alertable([gantry, radar], navigation: navigation, speed: 20).map(\.id), expected,
+                           "hasTolls \(String(describing: hasTolls))")
+        }
+    }
+
+    /// A tolled trip (the Fort McHenry Tunnel) past the Express Toll Lanes: their gantry 28 m off
+    /// the free lanes is not this trip's toll; one on the line is.
+    func testParallelTollLaneGantryIsNotOnATolledRoute() {
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        let start = CLLocationCoordinate2D(latitude: 39.30, longitude: -76.55)
+        func east(_ metres: Double, north: Double = 0) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: start.latitude + north / 111_320,
+                                   longitude: start.longitude + metres / (111_320 * cos(start.latitude * .pi / 180)))
+        }
+        var now = Date()
+        navigation.clock = { now }
+        var route = RouteOption(coordinates: [start, east(3_000)], travelTime: 200, distanceMeters: 3_000, summary: "", transitSteps: [])
+        route.hasTolls = true
+        navigation.start(route: route, destinationName: "x", destinationCoordinate: east(3_000))
+        navigation.update(with: CLLocation(coordinate: east(500), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        now = now.addingTimeInterval(0.1)
+        let expressLane = toll(1, east(800, north: 28).latitude, east(800, north: 28).longitude)
+        let onTheLine = toll(2, east(900, north: 6).latitude, east(900, north: 6).longitude)
+        XCTAssertEqual(CameraAlertCenter.alertable([expressLane, onTheLine], navigation: navigation, speed: 20).map(\.id), [onTheLine.id])
+    }
+
     /// A wide gantry whose lowest id is the far carriageway's booth, 60 m off the route, with a
     /// lane of it on the route: merged (through `combined`, as on the map) it still warns, from
     /// the lane on the route, under the group's id.
@@ -953,13 +1058,12 @@ final class SpeedLimitPositionTests: XCTestCase {
 }
 
 final class OrnamentAndFixScreeningTests: XCTestCase {
-    func testStatusColumnInsetOnlyInPortrait() {
+    func testStatusColumnIsOneSided() {
         typealias Surface = MapOrnamentLayout
-        XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 64, size: CGSize(width: 400, height: 860)), 64)
-        XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 59, size: CGSize(width: 860, height: 400)), 0, "a notch in landscape")
-        XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 0, size: CGSize(width: 400, height: 860)), 0)
-        XCTAssertEqual(64 + Surface.ornamentMargin(8, statusColumn: 64), 8, "eight points from the screen edge")
-        XCTAssertEqual(Surface.ornamentMargin(44, statusColumn: 0), 44)
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 0, safeTrailing: 64), 64, "closed Duo, upright")
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 0, safeTrailing: 84), 84, "open Duo, on its side")
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 59, safeTrailing: 59), 0, "a notch in landscape")
+        XCTAssertEqual(Surface.statusColumnInset(safeLeading: 0, safeTrailing: 0), 0)
     }
 
     func testLocationScreening() {

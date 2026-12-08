@@ -36,7 +36,7 @@ struct NavigationSettingsView: View {
         Form {
             Section {
                 Picker("Preferred Travel", selection: $preferredTravelMode) {
-                    ForEach(DirectionsViewModel.Mode.allCases, id: \.rawValue) { mode in
+                    ForEach(DirectionsViewModel.Mode.preferable, id: \.rawValue) { mode in
                         Label(mode.label, systemImage: mode.symbolName).tag(mode.rawValue)
                     }
                 }
@@ -62,14 +62,16 @@ struct NavigationSettingsView: View {
                     }
                     Toggle("Pause Spoken Audio", isOn: $pausesSpokenAudio)
                     Button("Play Sample", systemImage: "play.circle") { preview.speak() }
+                        .tint(.settingsAction)
                         .disabled(!VoicePreview.isAvailable)
                         .tint(.settingsAction)
                 }
-                .disabled(voiceMuted)
+                // Left open with Voice Guidance off: a trip's speaker button can still turn the
+                // voice on, and it speaks with the voice and volume chosen here.
             } header: {
                 Text("Voice")
             } footer: {
-                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder. Samples play when no trip is under way.")
+                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder. Voice Guidance sets how each trip starts; during a trip, use its speaker button. Samples play when no trip is under way.")
             }
 
             Section {
@@ -139,13 +141,17 @@ struct NavigationSettingsView: View {
 /// trip is under way, since the trip's voice shares the session and hands it back itself.
 @MainActor
 final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
-    /// Made on first use: SwiftUI builds a `VoicePreview` each time the Profile list redraws the
-    /// row that opens this page, and only the first is kept.
-    private lazy var synthesizer: AVSpeechSynthesizer = {
-        let synthesizer = AVSpeechSynthesizer()
-        synthesizer.delegate = self
-        return synthesizer
-    }()
+    /// Made on the first sample, not with the page: `@State` builds a VoicePreview each time
+    /// the page's view is rebuilt and keeps only the first.
+    private var madeSynthesizer: AVSpeechSynthesizer?
+    private var synthesizer: AVSpeechSynthesizer {
+        if let madeSynthesizer { return madeSynthesizer }
+        let made = AVSpeechSynthesizer()
+        made.delegate = self
+        madeSynthesizer = made
+        return made
+    }
+    private var isSpeaking: Bool { madeSynthesizer?.isSpeaking ?? false }
     /// Session calls can block, so they stay off the main thread, in order.
     private let sessionQueue = VoiceGuidanceService.audioSessionQueue
     private var holdsSession = false
@@ -164,12 +170,12 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     /// (a trip starting muted, say) the sample hands the session back itself, or music would
     /// stay ducked: its own cancel skips that once a trip is under way.
     static func cutOff(handingOver: Bool = true) {
-        guard let active, active.holdsSession || active.isStarting || active.synthesizer.isSpeaking else { return }
+        guard let active, active.holdsSession || active.isStarting || active.isSpeaking else { return }
         active.generation += 1
         active.isStarting = false
         let held = active.holdsSession
         active.holdsSession = false
-        active.synthesizer.stopSpeaking(at: .immediate)
+        active.madeSynthesizer?.stopSpeaking(at: .immediate)
         if held, !handingOver {
             active.sessionQueue.async {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -213,8 +219,8 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     func stop() {
         generation += 1
         isStarting = false
-        if synthesizer.isSpeaking {
-            synthesizer.stopSpeaking(at: .immediate)
+        if isSpeaking {
+            madeSynthesizer?.stopSpeaking(at: .immediate)
         } else {
             release()
         }
@@ -240,7 +246,7 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     /// A sample replaced by the next one (another voice tapped) cancels the first: only the
     /// last one to end hands the session back.
     private func releaseIfIdle() {
-        guard !synthesizer.isSpeaking, !isStarting else { return }
+        guard !isSpeaking, !isStarting else { return }
         release()
     }
 }
@@ -298,9 +304,9 @@ struct VoicePickerView: View {
     }
 
     static func availableVoices(language: String = AVSpeechSynthesisVoice.currentLanguageCode()) -> [AVSpeechSynthesisVoice] {
-        let prefix = language.split(separator: "-").first.map(String.init) ?? language
-        return AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix(prefix) && !$0.voiceTraits.contains(.isNoveltyVoice) }
+        // Same language by its code, not a text prefix: "fi" must not match "fil" (Filipino).
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { VoiceGuidanceService.sameLanguage($0.language, language) && !$0.voiceTraits.contains(.isNoveltyVoice) }
             .sorted { ($0.quality.rawValue, $1.name) > ($1.quality.rawValue, $0.name) }
     }
 

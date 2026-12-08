@@ -175,6 +175,77 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var announcement = Announcement()
     }
 
+    /// Tower's Google Maps Platform spend controls (`app_config` key `google`):
+    /// `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 800}`. `enabled: false` is
+    /// the kill switch; the budgets are billed calls per device per local day. See `GoogleCallGate`.
+    struct GoogleSpend: Codable, Equatable, Sendable {
+        var enabled = true
+        var dailyBudget = GoogleCallGate.defaultDailyBudget
+        var dailyPhotoBudget = GoogleCallGate.defaultDailyPhotoBudget
+        var dailyLookupBudget = GoogleCallGate.defaultDailyLookupBudget
+        var dailyFallbackPhotoBudget = GoogleCallGate.defaultDailyFallbackPhotoBudget
+        /// Read photos through the shared cached endpoint (`/places/photo-cached`) first. Off by
+        /// default: the route isn't deployed, and Google's terms don't allow a shared photo cache
+        /// today (kova-web docs/photo-cache.md). Switch on in Tower once both change.
+        var photoEndpoint = false
+        /// When that endpoint fails (or is switched off), fetch from Google directly, at most
+        /// `dailyFallbackPhotoBudget` a day. Off means a failed endpoint shows placeholders
+        /// instead of spending from this device.
+        var photoDirectFallback = true
+        /// How long a photo stays on the phone. Clamped to 0...30 days (`photoCacheDaysRange`); 0
+        /// keeps nothing on disk and deletes what is there.
+        var photoCacheDays = PhotoCache.defaultDays
+
+        static let photoCacheDaysRange = 0...30
+
+        init(enabled: Bool = true, dailyBudget: Int = GoogleCallGate.defaultDailyBudget,
+             dailyPhotoBudget: Int = GoogleCallGate.defaultDailyPhotoBudget,
+             dailyLookupBudget: Int = GoogleCallGate.defaultDailyLookupBudget,
+             dailyFallbackPhotoBudget: Int = GoogleCallGate.defaultDailyFallbackPhotoBudget,
+             photoEndpoint: Bool = false, photoDirectFallback: Bool = true,
+             photoCacheDays: Int = PhotoCache.defaultDays) {
+            self.enabled = enabled
+            self.dailyBudget = dailyBudget
+            self.dailyPhotoBudget = dailyPhotoBudget
+            self.dailyLookupBudget = dailyLookupBudget
+            self.dailyFallbackPhotoBudget = dailyFallbackPhotoBudget
+            self.photoEndpoint = photoEndpoint
+            self.photoDirectFallback = photoDirectFallback
+            self.photoCacheDays = photoCacheDays
+        }
+
+        /// Every key optional, so a config cached by any earlier build still reads back.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+            dailyBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyBudget)) ?? GoogleCallGate.defaultDailyBudget
+            dailyPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyPhotoBudget)) ?? GoogleCallGate.defaultDailyPhotoBudget
+            dailyLookupBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyLookupBudget)) ?? GoogleCallGate.defaultDailyLookupBudget
+            dailyFallbackPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyFallbackPhotoBudget)) ?? GoogleCallGate.defaultDailyFallbackPhotoBudget
+            photoEndpoint = (try? c.decodeIfPresent(Bool.self, forKey: .photoEndpoint)) ?? false
+            photoDirectFallback = (try? c.decodeIfPresent(Bool.self, forKey: .photoDirectFallback)) ?? true
+            photoCacheDays = (try? c.decodeIfPresent(Int.self, forKey: .photoCacheDays)) ?? PhotoCache.defaultDays
+        }
+
+        func budget(for bucket: GoogleCallGate.Bucket) -> Int {
+            switch bucket {
+            case .data: dailyBudget
+            case .photos: dailyPhotoBudget
+            case .lookups: dailyLookupBudget
+            case .fallbackPhotos: dailyFallbackPhotoBudget
+            }
+        }
+
+        /// The on-phone photo lifetime in seconds, never past 30 days. 0: no disk cache.
+        var photoCacheLifetime: TimeInterval {
+            TimeInterval(min(max(photoCacheDays, Self.photoCacheDaysRange.lowerBound), Self.photoCacheDaysRange.upperBound)) * 86_400
+        }
+    }
+
+    /// Nil when Tower sends no `google` row (and in configs cached by older builds).
+    var googleSpend: GoogleSpend?
+    var googleSpendOrDefault: GoogleSpend { googleSpend ?? GoogleSpend() }
+
     /// The global maintenance switch as Tower sent it. Use `maintenance` to act on.
     var globalMaintenance = Maintenance()
     var globalAnnouncement = Announcement()
@@ -202,7 +273,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case globalMaintenance = "maintenance", globalAnnouncement = "announcement"
-        case minimumVersion, latestVersion, features, platformOverride
+        case minimumVersion, latestVersion, features, platformOverride, googleSpend
     }
 
     var minimumVersion = MinimumVersion()
@@ -210,6 +281,31 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     var features = Features()
 
     static let normal = RemoteConfig()
+
+    /// A Tower switch typed as a JSON bool, a 0/1 number or the string "true"/"false". Anything
+    /// else is nil, so the default stays.
+    static func flag(_ value: Any?) -> Bool? {
+        switch value {
+        case let b as Bool: return b
+        case let n as NSNumber: return n.intValue != 0
+        case let s as String:
+            switch s.trimmingCharacters(in: .whitespaces).lowercased() {
+            case "true", "yes", "on", "1": return true
+            case "false", "no", "off", "0": return false
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+
+    /// A Tower number typed as a JSON number or a string ("1"). Anything else is nil.
+    static func number(_ value: Any?) -> Int? {
+        switch value {
+        case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID(): return n.intValue
+        case let s as String: return Int(s.trimmingCharacters(in: .whitespaces))
+        default: return nil
+        }
+    }
 
     /// Builds a config from the REST response: an array of `{key, value}` rows. Unknown keys are
     /// ignored and each known key is decoded on its own, so one bad value can't spoil the rest.
@@ -257,6 +353,21 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                     override.announcement = announcement
                 }
                 config.platformOverride = override
+            case "google":
+                if let v = value as? [String: Any] {
+                    var spend = GoogleSpend()
+                    spend.enabled = Self.flag(v["enabled"]) ?? true
+                    // A missing, zero-or-less or non-number budget keeps the default: a typo
+                    // in Tower must not switch Google off for everyone.
+                    if let budget = Self.number(v["daily_budget"]), budget > 0 { spend.dailyBudget = budget }
+                    if let budget = Self.number(v["daily_photo_budget"]), budget > 0 { spend.dailyPhotoBudget = budget }
+                    if let budget = Self.number(v["daily_lookup_budget"]), budget > 0 { spend.dailyLookupBudget = budget }
+                    if let budget = Self.number(v["daily_fallback_photo_budget"]), budget > 0 { spend.dailyFallbackPhotoBudget = budget }
+                    spend.photoEndpoint = Self.flag(v["photo_endpoint"]) ?? false
+                    spend.photoDirectFallback = Self.flag(v["photo_direct_fallback"]) ?? true
+                    if let days = Self.number(v["photo_cache_days"]), days >= 0 { spend.photoCacheDays = days }
+                    config.googleSpend = spend
+                }
             case "announcement":
                 if let a = try? decoder.decode(Announcement.self, from: json) { config.announcement = a }
             default:
@@ -359,10 +470,20 @@ struct RemoteMessage: Codable, Equatable, Identifiable, Sendable {
 
 /// What this build tells Tower about itself at check-in (`report_client`, contract section 3).
 enum ClientCheckIn {
+    /// UI tests launch the app with this argument (`XCUIApplication.underTest()`).
+    static let uiTestArgument = "-UITests"
+
+    /// A test run rather than a person at the screen: unit tests hosting the app (channel
+    /// `test`) or UI tests driving it (channel `dev`, marked by `uiTestArgument`). Paid work
+    /// nobody looks at, such as the Discover prefetch, is skipped.
+    static var isAutomatedRun: Bool {
+        channel == "test" || ProcessInfo.processInfo.arguments.contains(uiTestArgument)
+    }
+
     /// Every `app_config` key and feature switch this build honours, so Tower can show which
     /// builds a switch actually reaches before someone flips it. One entry per `Feature` case:
     /// a switch added to the app has to be named here or the test fails.
-    static let configKeys: [String] = ["maintenance", "min_version", "latest_version", "announcement", "platform_overrides"]
+    static let configKeys: [String] = ["maintenance", "min_version", "latest_version", "announcement", "platform_overrides", "google"]
         + RemoteConfig.Feature.allCases.map { "features." + key(for: $0) }
 
     static func key(for feature: RemoteConfig.Feature) -> String {

@@ -515,8 +515,9 @@ struct SearchSheet: View {
                 .foregroundStyle(.secondary)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(aroundMe.results) { place in
+                // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                LazyHStack(spacing: 12) {
+                    ForEach(Array(aroundMe.results.enumerated()), id: \.element.id) { index, place in
                         AroundMeResultCard(
                             place: place,
                             imageURL: aroundMe.photoURL(for: place),
@@ -524,6 +525,11 @@ struct SearchSheet: View {
                         ) {
                             Haptics.select()
                             selectDiscover(place)
+                        }
+                        .task {
+                            try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                            guard !Task.isCancelled else { return }
+                            GooglePhotoLoader.prefetch(aroundMe.results, after: index) { aroundMe.photoURL(for: $0) }
                         }
                     }
                 }
@@ -617,7 +623,8 @@ struct SearchSheet: View {
             }
         } else {
             Section {
-                ForEach(viewModel.categoryResults) { place in
+                let results = viewModel.categoryResults
+                ForEach(Array(results.enumerated()), id: \.element.id) { index, place in
                     SuggestedRow(
                         place: place,
                         imageURL: viewModel.photoURL(forCategoryResult: place),
@@ -625,6 +632,14 @@ struct SearchSheet: View {
                     ) {
                         Haptics.select()
                         selectDiscover(place)
+                    }
+                    // The rows just below get their photos started as this one shows, so a
+                    // scroll lands on photos rather than placeholders. Never the whole list.
+                    .task {
+                        // Only once this row has stayed on screen: a fling cancels it first.
+                        try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                        guard !Task.isCancelled else { return }
+                        GooglePhotoLoader.prefetch(results, after: index) { viewModel.photoURL(forCategoryResult: $0) }
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
                     .listRowSeparator(.hidden)

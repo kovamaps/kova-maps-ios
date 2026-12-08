@@ -27,7 +27,10 @@ struct NextDestinationProvider: TimelineProvider {
         // The app force-reloads this widget's timeline on every real change (trip start/update/
         // end), so this fallback refresh only matters if that ever gets missed — frequent during
         // an active trip so the ETA doesn't visibly go stale, rare otherwise.
-        let nextRefresh: Date = entry.snapshot == nil ? .now.addingTimeInterval(3600) : .now.addingTimeInterval(300)
+        let nextRefresh: Date = entry.snapshot.map {
+            // At the latest, the moment the trip goes stale, so an orphaned one drops off.
+            min(.now.addingTimeInterval(300), $0.arrivalDate.addingTimeInterval(NavigationWidgetDataStore.staleAfterArrival + 1))
+        } ?? .now.addingTimeInterval(3600)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 }
@@ -46,7 +49,7 @@ struct NextDestinationWidgetView: View {
                 Spacer(minLength: 4)
                 Text(snapshot.arrivalDate, style: .time)
                     .font(.title2.weight(.semibold))
-                Text("\(snapshot.remainingMinutes) min")
+                Text(TripDuration.text(minutes: snapshot.remainingMinutes))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

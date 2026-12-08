@@ -18,6 +18,11 @@ final class RecentSearchesStore {
     init(store: KeyValueStore = NSUbiquitousKeyValueStore.default) {
         self.store = store
         load()
+        // Another store on the same storage (the phone's search, while the car's list is
+        // open) saved: read it again. iCloud's notice covers only other devices, so a place
+        // searched on the phone never reached the car's Recents until the car reconnected.
+        NotificationCenter.default.addObserver(self, selector: #selector(localChange(_:)),
+                                               name: Self.didChangeLocally, object: nil)
         if let ubiquitousStore = store as? NSUbiquitousKeyValueStore {
             NotificationCenter.default.addObserver(
                 self,
@@ -34,6 +39,14 @@ final class RecentSearchesStore {
     }
 
     @objc private func externalChange() {
+        load()
+    }
+
+    static let didChangeLocally = Notification.Name("RecentSearchesStore.didChangeLocally")
+
+    @objc private func localChange(_ note: Notification) {
+        guard let other = note.object as? RecentSearchesStore, other !== self,
+              (other.store as AnyObject) === (store as AnyObject) else { return }
         load()
     }
 
@@ -87,5 +100,6 @@ final class RecentSearchesStore {
         guard let data = try? JSONEncoder().encode(recents) else { return }
         store.set(data, forKey: defaultsKey)
         (store as? NSUbiquitousKeyValueStore)?.synchronize()
+        NotificationCenter.default.post(name: Self.didChangeLocally, object: self)
     }
 }

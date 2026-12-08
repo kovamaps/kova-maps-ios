@@ -111,6 +111,9 @@ struct PlaceDetailContent: View {
                                 if near { viewModel.loadReviews() }
                             }
 
+                        if !place.isFromGoogle {
+                            appleCardPrompt
+                        }
                         aboutSection(place)
                         ratingsSection(place)
                         goodToKnowSection(place)
@@ -137,6 +140,7 @@ struct PlaceDetailContent: View {
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+                            appleCardPrompt
                             Text(errorMessage)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -344,6 +348,11 @@ struct PlaceDetailContent: View {
                 .offset(y: -stretch)
             }
             .frame(height: 230)
+        } else if let cover = PlacePhoto.url(for: place, maxWidthPx: 400) {
+            // No Google photos on this card yet (still loading, or Google is off for now): the
+            // cover its list row already showed, from the phone only. Never a purchase of its
+            // own, so it can't buy the photo the full card is about to fetch anyway.
+            CachedCoverPhoto(url: cover)
         } else {
             Color.clear.frame(height: 56)
         }
@@ -415,6 +424,38 @@ struct PlaceDetailContent: View {
                 }
             }
         }
+    }
+
+    /// Shown when the card is built from Apple's data instead of Google's (Google unreachable,
+    /// paused by `GoogleCallGate`, or no Google match): MapKit's own place card has Apple's
+    /// photos, ratings and hours, so the user is one tap from them rather than left with a
+    /// name and a phone number.
+    private var appleCardPrompt: some View {
+        Button {
+            Task { await showAppleCard() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "apple.logo")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Photos, ratings and hours")
+                        .font(.subheadline.weight(.semibold))
+                    Text(isResolvingAppleCard ? "Loading…" : "View in Apple Maps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.top, 16)
+        .accessibilityHint("Opens Apple's place card")
     }
 
     /// Resolves and presents Apple's card for this place.
@@ -511,7 +552,11 @@ struct PlaceDetailContent: View {
     /// Horizontally scrolling photo cards, mirroring Apple's "From the Business / All Photos".
     private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            // Lazy: every photo is a billed Google request. Only the cards on screen as the card
+            // opens (the first one or two at 200 pt) load; the rest load as they're swiped to.
+            // The per-device photo budget (`GoogleCallGate`) still caps them. Must stay lazy:
+            // `PlacePhotoShowcaseTests` pins it.
+            LazyHStack(spacing: 10) {
                 ForEach(Array(photos.prefix(10).enumerated()), id: \.element.id) { index, photo in
                     Button {
                         openLightbox(photos, at: index)
@@ -632,7 +677,17 @@ struct PlaceDetailContent: View {
                 let candidates = photos.prefix(10).compactMap { photo in
                     viewModel.photoURL(for: photo).map { (name: photo.name, url: $0) }
                 }
+                // Reads only photos already on the device (no billed fetch of its own), so it's
+                // rerun as the showcase is swiped and more photos arrive.
                 menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                let urls = Set(candidates.map(\.url))
+                for await loaded in NotificationCenter.default.notifications(named: GooglePhotoLoader.didLoad) {
+                    // Only this place's photos (at any width the detector would accept).
+                    guard let url = loaded.object as? URL,
+                          urls.contains(url) || candidates.contains(where: { GooglePhotoLoader.largerVariants(of: $0.url).contains(url) })
+                    else { continue }
+                    menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                }
             }
         }
     }
@@ -833,8 +888,17 @@ struct PlaceDetailContent: View {
                     switch phase {
                     case .success(let image):
                         image.resizable().aspectRatio(contentMode: contentMode)
-                    default:
+                    case .empty:
                         Rectangle().fill(.quaternary)
+                    case .failure:
+                        // Not the loading tile: a photo that won't come says so, as Apple's do.
+                        Rectangle().fill(.quaternary)
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .font(.title2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .accessibilityLabel("Photo unavailable")
                     }
                 }
             } else {
@@ -850,6 +914,30 @@ struct PlaceDetailContent: View {
     }
 }
 
+
+/// A place card's cover from the phone's photo cache only: the photo its list row showed, at once,
+/// while the card's own photos load. Nothing cached: the card keeps its short photo-less header.
+private struct CachedCoverPhoto: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 230)
+                    .clipped()
+                    .accessibilityIdentifier("placeCachedCoverPhoto")
+            } else {
+                Color.clear.frame(height: 56)
+            }
+        }
+        .task(id: url) { image = await GooglePhotoLoader.cached(url) }
+    }
+}
 
 /// The hero photo's tap area: its whole frame, with holes where the floating controls sit.
 /// Filled even-odd, so each hole (kept inside the frame and apart from the others) is cut out.

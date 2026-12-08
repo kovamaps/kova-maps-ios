@@ -114,6 +114,28 @@ final class LaneGuidanceService {
     /// the arrows for it rather than leaving them up over the next — and so a second trip that
     /// happens to start at the same step number doesn't inherit the first one's lanes.
     private var loaded: Key?
+    /// The junction being approached within lookup distance, if any: until it has its answer,
+    /// OpenStreetMap's slot is not spent on prefetching.
+    private var liveKey: Key?
+    /// The junction being approached whose lookup failed and is waiting to retry.
+    private var liveWaiting: Key?
+    /// When the junction being approached may be asked again after its lookup (or its stale
+    /// strip's refresh) failed.
+    private var liveRetry: (key: Key, at: TimeInterval)?
+    /// Nothing about to ask OpenStreetMap for the junction being approached: it has its answer,
+    /// or its lookup failed and waits (a Mapbox outage, when OSM matters most for the next).
+    /// A wait that is over counts as about to ask, whether or not the retry has started yet:
+    /// the live load reads the disk before it claims the slot, and a prefetch scheduled on the
+    /// same fix must not take OpenStreetMap's slot in that gap.
+    /// Unless the junction has since been answered with nothing left to refresh (a fresh row
+    /// on disk, an answer from a load that no longer owned the slot, no trace to ask about):
+    /// that retry never runs, and must not hold the prefetch off for the rest of the step.
+    private var liveSettled: Bool {
+        guard let liveKey else { return true }
+        if loaded == liveKey, staleRetry != liveKey { return true }
+        if let retry = liveRetry, retry.key == liveKey, clock.now() >= retry.at { return false }
+        return loaded == liveKey || liveWaiting == liveKey
+    }
 
     /// The lanes, only if they are the ones loaded for this trip and step: a lookup still
     /// out for the junction just passed must not label the next one.
@@ -129,6 +151,10 @@ final class LaneGuidanceService {
     /// Seconds on a clock that never steps backwards (uptime), for the Overpass gap: a wall
     /// clock set back mid-drive must not block lookups until it catches up. Mapbox has no gap.
     private var lastOverpassRequest: TimeInterval = -.infinity
+    /// The last Overpass request actually sent, and the slots reserved by waits still under
+    /// way: a cancelled wait hands its slot back to whichever of these is latest.
+    private var lastOverpassSent: TimeInterval = -.infinity
+    private var overpassReservations: [UUID: TimeInterval] = [:]
     /// The trip and step whose row is on show. Latched: on once the junction is close enough,
     /// off only past 850 m or at another step, so slowing for the exit (below the highway
     /// speed that set the 800 m range) does not take the arrows away when they matter.
@@ -136,15 +162,34 @@ final class LaneGuidanceService {
     /// The upcoming junctions already warmed into the disk cache this session.
     private var prefetchSignature: String?
     private var prefetchTask: Task<Void, Never>?
+    /// Prefetches let go at a new step, still finishing (tests wait for them).
+    private var retiredPrefetchTasks: [UUID: Task<Void, Never>] = [:]
     /// Steps of this signature already queued or skipped, and the junctions still to warm.
+    /// Steps already looked at for prefetching (duplicates included).
     private var prefetchQueued: Set<Int> = []
+    /// Junctions ahead whose OSM prefetch waits for a free slot.
+    private var osmPending: [Junction] = []
+    /// The distinct junctions queued for this step: only these count toward the two.
+    /// (Metres left to the end of the route at each.)
+    private var prefetchJunctions: [Double] = []
     private var prefetchQueue: [Junction] = []
     private var prefetchToken: UUID?
     /// Mapbox requests under way, by junction, each with the token of the call that owns it.
     private var mapboxRequests: [String: (token: UUID, task: Task<MapboxResult, Never>)] = [:]
     /// Mapbox answers already in, for ten minutes (the trip's junctions just ahead).
     private var mapboxAnswers: [String: (result: MapboxResult, at: TimeInterval)] = [:]
-    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    /// Seconds on a clock that never steps backwards (uptime), and sleeping on it: the
+    /// four-second Overpass gap and the retry waits. Given at init, so tests run both on a
+    /// clock of their own.
+    struct Clock {
+        var now: @MainActor () -> TimeInterval
+        var sleep: @MainActor (TimeInterval) async -> Void
+
+        static var uptime: Clock {
+            Clock(now: { ProcessInfo.processInfo.systemUptime }, sleep: { try? await Task.sleep(for: .seconds($0)) })
+        }
+    }
+    private let clock: Clock
     /// Junctions whose lookup failed, and when they may be asked again.
     private var retryAfter: [String: TimeInterval] = [:]
     private var staleRetry: Key?
@@ -250,6 +295,9 @@ final class LaneGuidanceService {
             + "|near:" + (trace.map { String(Int(($0.sideBearing / 10).rounded()) * 10 % 360) } ?? "-")
             + "|arm:" + (trace?.armSignature ?? "-")
             + "|" + (effectiveManeuver(maneuver, trace: trace) ?? "-")
+            // A worked-out KEEP or SLIGHT now asks OSM too (a fork told apart by its geometry):
+            // a "no lanes" stored before that, from Mapbox alone, is not reused.
+            + (osmCanPaint(effectiveManeuver(maneuver, trace: trace)) ? "" : "|fork")
     }
 
     nonisolated private static func cacheKey(at coordinate: CLLocationCoordinate2D, bearing: CLLocationDirection?) -> String {
@@ -269,8 +317,9 @@ final class LaneGuidanceService {
         (speed ?? 0) >= 20 ? 800 : 400
     }
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, clock: Clock = .uptime) {
         self.session = session
+        self.clock = clock
     }
 
     func reset() {
@@ -285,9 +334,16 @@ final class LaneGuidanceService {
         inFlight = nil
         prefetchTask?.cancel()
         prefetchTask = nil
+        for task in retiredPrefetchTasks.values { task.cancel() }
+        retiredPrefetchTasks = [:]
         prefetchSignature = nil
+        liveKey = nil
+        liveWaiting = nil
+        liveRetry = nil
         prefetchQueued = []
+        prefetchJunctions = []
         prefetchQueue = []
+        osmPending = []
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
         mapboxAnswers = [:]
@@ -328,13 +384,16 @@ final class LaneGuidanceService {
 
     /// Stops the work under way for the route's junctions, keeping what is cached.
     private func suspend() {
-        guard inFlight != nil || prefetchTask != nil || !mapboxRequests.isEmpty || !lanes.isEmpty || loaded != nil else { return }
+        guard inFlight != nil || prefetchTask != nil || !retiredPrefetchTasks.isEmpty || !mapboxRequests.isEmpty || !lanes.isEmpty || loaded != nil else { return }
         inFlight?.cancel(); inFlight = nil; inFlightKey = nil; inFlightToken = nil
         prefetchTask?.cancel(); prefetchTask = nil
+        for task in retiredPrefetchTasks.values { task.cancel() }
+        retiredPrefetchTasks = [:]
         // The network requests themselves, not only the tasks waiting on them.
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
-        prefetchQueue = []; prefetchQueued = []; prefetchSignature = nil
+        prefetchQueue = []; prefetchQueued = []; prefetchJunctions = []; osmPending = []; prefetchSignature = nil
+        liveKey = nil; liveWaiting = nil; liveRetry = nil
         activeLoad = nil
         lanes = []; loaded = nil; staleRetry = nil
     }
@@ -380,13 +439,21 @@ final class LaneGuidanceService {
             // A new step, route or line: what was queued for the old one is moot.
             prefetchSignature = signature
             prefetchQueued = []
+            prefetchJunctions = []
             prefetchQueue = []
+            osmPending = []
+            // A prefetch still running for the old one is let go, not cancelled: the Mapbox
+            // request it waits on may be the new step's own lookup, shared. Its junction takes
+            // no OpenStreetMap slot and queues nothing (it no longer holds the token); one
+            // still ahead is queued afresh below, and Mapbox's answer is reused.
+            if let running = prefetchTask, let old = prefetchToken { retiredPrefetchTasks[old] = running }
+            prefetchToken = nil
+            prefetchTask = nil
         }
-        guard prefetchQueued.count < 2 else { return }
-        let next = navigation.nextStep?.startCoordinate
+        // (Two junctions queued stops only the search below: a pending OSM retry still runs.)
         var j = navigation.currentStepIndex + 2
         // Junctions further than 1,200 m now are looked at again on later fixes as they close.
-        while prefetchQueued.count < 2, route.steps.indices.contains(j) {
+        while prefetchJunctions.count < 2, route.steps.indices.contains(j) {
             defer { j += 1 }
             guard !prefetchQueued.contains(j) else { continue }
             guard let distance = navigation.distanceToStep(j) else { continue }
@@ -394,11 +461,27 @@ final class LaneGuidanceService {
             guard let coordinate = route.steps[j].startCoordinate,
                   let pivot = navigation.routeIndex(ofStep: j) else { continue }
             // Distinct junctions only: two steps at one node are one row.
-            if let next, Self.metres([next.latitude, next.longitude], coordinate) < 20 { prefetchQueued.insert(j); continue }
+            // A duplicate step (of the junction being looked up, or of one already queued) is
+            // marked seen without using up one of the two. Duplicate by place along the route
+            // (within 5 m), not distance alone: a slip-lane fork 15 m on is a junction of its own.
+            // Kept as metres left to the end of the route at each junction, which do not change
+            // as the car drives on.
+            let leftAt = navigation.remainingDistance - distance
+            let lookedUp = navigation.distanceToStep(navigation.currentStepIndex + 1).map { navigation.remainingDistance - $0 }
+            let seen = [lookedUp].compactMap { $0 } + prefetchJunctions
+            if seen.contains(where: { abs($0 - leftAt) < 5 }) { prefetchQueued.insert(j); continue }
             guard let junction = Self.junction(route: route.coordinates, pivot: pivot, at: coordinate,
                                                maneuver: route.steps[j - 1].maneuver, bearing: nil) else { continue }
             prefetchQueued.insert(j)
+            prefetchJunctions.append(leftAt)
             prefetchQueue.append(junction)
+        }
+        // A junction whose OSM fallback found the slot busy: tried again once it is free and
+        // the junction being approached has nothing running (Mapbox's answer is reused).
+        if !osmPending.isEmpty, prefetchTask == nil, inFlight == nil, liveSettled,
+           clock.now() >= lastOverpassRequest + 4 {
+            prefetchQueue.append(contentsOf: osmPending)
+            osmPending = []
         }
         guard !prefetchQueue.isEmpty, prefetchTask == nil else { return }
         let token = UUID()
@@ -406,26 +489,88 @@ final class LaneGuidanceService {
         prefetchTask = Task { @MainActor [weak self] in
             while let service = self, !Task.isCancelled, service.prefetchToken == token, !service.prefetchQueue.isEmpty {
                 let junction = service.prefetchQueue.removeFirst()
-                await service.warm(junction)
+                await service.warm(junction, token: token)
             }
-            if let service = self, service.prefetchToken == token { service.prefetchTask = nil }
+            guard let service = self else { return }
+            if service.prefetchToken == token { service.prefetchTask = nil }
+            // Let go at a new step: off that list once done.
+            service.retiredPrefetchTasks[token] = nil
         }
     }
 
     /// Puts one junction's row in the disk cache, unless it is there or known unmatched.
-    private func warm(_ junction: Junction) async {
+    private func warm(_ junction: Junction, token: UUID) async {
         if let cached = await Self.laneCache.cached(forKey: junction.cacheKey), cached.isFresh { return }
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
         if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
+        // Let go (a new step, route or line) during the disk reads: no Mapbox request is
+        // bought for the old junction. One still ahead is queued afresh.
+        guard !Task.isCancelled, prefetchToken == token else { return }
         // Mapbox only: OpenStreetMap's four-second slot is kept for the junction being
         // approached, which asks it itself if Mapbox has nothing. Only a usable row is stored:
         // Mapbox's "no lanes" alone is not the final answer for a turn OSM may paint.
         let result = await mapboxShared(junction)
-        guard !Task.isCancelled, case .lanes(let raw) = result, Self.isRenderable(raw),
-              !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
+        guard !Task.isCancelled else { return }
+        guard case .lanes(let raw) = result, Self.isRenderable(raw),
+              !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else {
+            // Nothing usable from Mapbox: the lane tile for the junction is fetched now (one file
+            // off a CDN, no request gap), so the live lookup answers from memory on the run-in
+            // instead of spending its first seconds on the download.
+            guard !Task.isCancelled else { return }
+            let tile = await LaneTileService.shared.ways(near: junction.coordinate)
+            guard !Task.isCancelled else { return }
+            // The tile lights this turn's lanes: the live lookup answers from it in memory.
+            // Overpass is not asked, and nothing goes on disk to outlive a newer tile.
+            if let tile, let raw = Self.osmRow(in: tile, for: junction, allRoads: false),
+               !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty { return }
+            // Where a covered tile shows no paint on the way in at all, the live lookup would
+            // not ask Overpass either (`lookUp`'s `pointless`): nor does the prefetch.
+            if Self.overpassIsPointless(for: junction, tile: tile) { return }
+            // A tile covers the junction: an Overpass row written to disk here would hide the
+            // tile's (and every later tile's) answer for a month. The live lookup asks Overpass
+            // itself if it must.
+            guard tile == nil else { return }
+            // Covered, but the CDN didn't answer for the tile: the same, so no Overpass row goes
+            // on disk to outlive the tile once it loads.
+            guard await !LaneTileService.shared.covers(junction.coordinate) else { return }
+            await warmFromOSM(junction, token: token)
+            return
+        }
         await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
                                    forKey: junction.cacheKey)
         SpeedLimitService.diag("lanes prefetched \(junction.cacheKey) -> \(raw)")
+    }
+
+    /// No usable Mapbox row for a junction ahead: OpenStreetMap's paint fetched now, so a turn
+    /// close behind the current one has it ready. Only when the four-second slot is free at
+    /// once and the junction being approached has no lookup running (it keeps priority); a
+    /// usable row is stored as the live lookup would store it.
+    private func warmFromOSM(_ junction: Junction, token: UUID) async {
+        // A prefetch cancelled (off the route) or let go (a new step, route or line) takes no
+        // slot and queues nothing.
+        guard Self.osmCanPaint(junction.maneuver), !Task.isCancelled, prefetchToken == token else { return }
+        guard inFlight == nil, liveSettled, clock.now() >= lastOverpassRequest + 4 else {
+            // Busy: kept for a later fix, not dropped.
+            if !osmPending.contains(where: { $0.cacheKey == junction.cacheKey }) { osmPending.append(junction) }
+            return
+        }
+        lastOverpassRequest = clock.now()
+        lastOverpassSent = lastOverpassRequest
+        let osm = await fetch(for: junction)
+        guard !Task.isCancelled, case .answered(let raw?, _) = osm,
+              !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
+        await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
+                                   forKey: junction.cacheKey)
+        SpeedLimitService.diag("lanes prefetched from osm \(junction.cacheKey) -> \(raw)")
+    }
+
+    /// An unnamed step whose covered tile shows no paint on the way in: Overpass's roads would
+    /// unlock nothing there, so the shared server is not asked.
+    private static func overpassIsPointless(for junction: Junction, tile: [OverpassResponse.Element]?) -> Bool {
+        !osmCanPaint(junction.maneuver) && tile.map {
+            approachLanes(in: $0, at: junction.coordinate, travelling: junction.trace.inBearing,
+                          approach: junction.trace.approach) == nil
+        } == true
     }
 
     /// One junction's lookup, worked out once: where it is, the route around it, the turn.
@@ -475,7 +620,7 @@ final class LaneGuidanceService {
     private func mapboxShared(_ junction: Junction) async -> MapboxResult {
         // A prefetch that finished a moment before the junction became current: its answer is
         // used, not bought again.
-        if let done = mapboxAnswers[junction.cacheKey], Self.uptime - done.at < 600 { return done.result }
+        if let done = mapboxAnswers[junction.cacheKey], clock.now() - done.at < 600 { return done.result }
         if let running = mapboxRequests[junction.cacheKey] { return await running.task.value }
         let token = UUID()
         let session = session
@@ -487,8 +632,8 @@ final class LaneGuidanceService {
         if mapboxRequests[junction.cacheKey]?.token == token {
             mapboxRequests[junction.cacheKey] = nil
             if case .failed = result {} else if !Task.isCancelled {
-                mapboxAnswers = mapboxAnswers.filter { Self.uptime - $0.value.at < 600 }
-                mapboxAnswers[junction.cacheKey] = (result, Self.uptime)
+                mapboxAnswers = mapboxAnswers.filter { clock.now() - $0.value.at < 600 }
+                mapboxAnswers[junction.cacheKey] = (result, clock.now())
             }
         }
         return result
@@ -523,37 +668,43 @@ final class LaneGuidanceService {
                 await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
             case .notMatched:
                 mapboxUnmatched = true
-            case .failed:
+            case .failed, .displaced:
                 lookup = .failed
             }
             SpeedLimitService.diag("lanes mapbox \(junction.cacheKey) unmatched=\(mapboxUnmatched) -> \(lookup.summary)")
         }
         let usable: Bool = { if case .answered(.some, _) = lookup { true } else { false } }()
-        if !usable, allowOverpass, Self.osmCanPaint(junction.maneuver), !Task.isCancelled {
-            if let ways = await LaneTileService.shared.ways(near: junction.coordinate),
-               !Task.isCancelled,
-               let raw = Self.approachLanes(in: ways, at: junction.coordinate,
-                                            travelling: junction.trace.inBearing, approach: junction.trace.approach),
+        if !usable, allowOverpass, !Task.isCancelled {
+            let tile = await LaneTileService.shared.ways(near: junction.coordinate)
+            if let tile, !Task.isCancelled,
+               let raw = Self.osmRow(in: tile, for: junction, allRoads: false),
                !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
                 return .answered(raw, cacheOnDisk: false)
             }
-            await waitForOverpassSlot()
-            // Left the route while waiting for the slot: nothing is sent.
-            guard !Task.isCancelled else { return .failed }
-            let osm = await fetch(at: junction.coordinate, bearing: junction.trace.inBearing, approach: junction.trace.approach)
-            SpeedLimitService.diag("lanes osm \(junction.cacheKey) -> \(osm.summary)")
-            switch (lookup, osm) {
-            case (_, .answered(.some, _)): lookup = osm
-            // Mapbox's own "no lanes here" stands only once OSM has answered too: a timed-out
-            // Overpass leaves the question open, retried, never a month of "no lanes".
-            case (_, .failed): lookup = .failed
-            // If Mapbox failed, OSM's "nothing" is not proof either (OSM rarely tags lanes).
-            case (.failed, _) where !mapboxUnmatched: lookup = .failed
-            default: break
-            }
-            if case .answered(let raw?, _) = lookup, Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
-                // OSM's paint lights nothing for this turn either: no strip, not stored.
-                lookup = .failed
+            // An unnamed step (a possible fork) needs the roads around it, which only Overpass
+            // has; but where a covered tile shows no paint on the way in at all, there is
+            // nothing for those roads to unlock, and the shared server is not asked: the step
+            // stands as it did before OSM could answer unnamed steps.
+            let pointless = Self.overpassIsPointless(for: junction, tile: tile)
+            if !pointless {
+                await waitForOverpassSlot()
+                // Left the route while waiting for the slot: nothing is sent.
+                guard !Task.isCancelled else { return .failed }
+                let osm = await fetch(for: junction)
+                SpeedLimitService.diag("lanes osm \(junction.cacheKey) -> \(osm.summary)")
+                switch (lookup, osm) {
+                case (_, .answered(.some, _)): lookup = osm
+                // Mapbox's own "no lanes here" stands only once OSM has answered too: a timed-out
+                // Overpass leaves the question open, retried, never a month of "no lanes".
+                case (_, .failed): lookup = .failed
+                // If Mapbox failed, OSM's "nothing" is not proof either (OSM rarely tags lanes).
+                case (.failed, _) where !mapboxUnmatched: lookup = .failed
+                default: break
+                }
+                if case .answered(let raw?, _) = lookup, Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
+                    // OSM's paint lights nothing for this turn either: no strip, not stored.
+                    lookup = .failed
+                }
             }
         }
         let answeredWithLanes: Bool = { if case .answered(.some, _) = lookup { true } else { false } }()
@@ -575,10 +726,21 @@ final class LaneGuidanceService {
     private func waitForOverpassSlot() async {
         // The slot is reserved before waiting for it, so the live lookup and a prefetch that
         // both wait cannot wake together and send two requests at once.
-        let start = max(Self.uptime, lastOverpassRequest + 4)
+        let start = max(clock.now(), lastOverpassRequest + 4)
         lastOverpassRequest = start
-        let wait = start - Self.uptime
-        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        let reservation = UUID()
+        overpassReservations[reservation] = start
+        let wait = start - clock.now()
+        if wait > 0 { await clock.sleep(wait) }
+        overpassReservations[reservation] = nil
+        if Task.isCancelled {
+            // Cancelled while waiting (left the route, a new step): nothing is sent, so the
+            // slot is handed back to the latest request sent or still waiting. Two overlapping
+            // cancellations do not restore each other's abandoned slots.
+            lastOverpassRequest = max(lastOverpassSent, overpassReservations.values.max() ?? -.infinity)
+        } else {
+            lastOverpassSent = max(lastOverpassSent, start)
+        }
     }
 
     /// Called on each fix during a drive. Everything it needs about the trip is passed in so this
@@ -603,9 +765,11 @@ final class LaneGuidanceService {
 
         // Far enough out that this junction isn't the one being driven into yet.
         guard distanceToManeuver <= fetchWithinMetres else {
+            liveKey = nil
             clearIfShowing()
             return
         }
+        liveKey = key
         // New geometry for the same step (road matching landed): what was worked out for the
         // old line goes, shown arrows included.
         let geometry = Self.fingerprint(route, pivot: pivotIndex)
@@ -684,11 +848,16 @@ final class LaneGuidanceService {
         }
         // No trace (navigation and the geometry disagree, or too little route): no lanes from
         // any source. OSM alone, with the car's course from a kilometre out, is a guess.
-        guard let junction else { lanes = []; loaded = key; return }
+        guard let junction else {
+            lanes = []; loaded = key
+            if staleRetry == key { staleRetry = nil }
+            if liveRetry?.key == key { liveRetry = nil }
+            return
+        }
         let cacheKey = junction.cacheKey
         if staleRetry == key {
             // Only the refresh is due; the stale strip is already up.
-            if let until = retryAfter[cacheKey], Self.uptime < until { return }
+            if let until = retryAfter[cacheKey], clock.now() < until { holdForRetry(key, until: until); return }
         }
         var showingStale = staleRetry == key
         let cached = staleRetry != key ? await Self.laneCache.cached(forKey: cacheKey) : nil
@@ -701,13 +870,17 @@ final class LaneGuidanceService {
             lanes = cached.value.raw.map { Self.parse($0, for: junction.maneuver, bend: junction.bend) } ?? []
             // Fresh is the whole answer. An expired entry still goes up straight away — junctions
             // get repainted far less often than they get driven — but it's refreshed underneath.
-            if cached.isFresh { return }
+            // A failed lookup's retry for this junction is moot once it is answered from disk.
+            if cached.isFresh {
+                if liveRetry?.key == key { liveRetry = nil }
+                return
+            }
             showingStale = true
             // Due a refresh from now on.
             staleRetry = key
         }
         // Checked after the disk: a junction whose refresh failed still shows what is stored.
-        if let until = retryAfter[cacheKey], Self.uptime < until { return }
+        if let until = retryAfter[cacheKey], clock.now() < until { holdForRetry(key, until: until); return }
 
         loaded = key
         if !showingStale {
@@ -736,13 +909,16 @@ final class LaneGuidanceService {
                 if self.loaded == key, self.lanes.isEmpty { self.loaded = nil }
                 // A stale strip stays up, and its refresh is retried after the wait.
                 if self.loaded == key, !self.lanes.isEmpty { self.staleRetry = key }
+                self.liveWaiting = key
                 // Mapbox bills each request: a junction that failed waits 8 s, then 5 min.
                 let wait: TimeInterval = self.retryAfter[cacheKey] == nil ? 8 : 300
-                self.retryAfter[cacheKey] = Self.uptime + wait
+                self.retryAfter[cacheKey] = self.clock.now() + wait
+                self.liveRetry = (key, self.clock.now() + wait)
                 return
             }
             // Only the request that still owns the slot, for the line still on show, publishes.
             let owns = !Task.isCancelled && self.inFlightToken == token && self.loadedGeometry == geometry
+            if owns, self.liveRetry?.key == key { self.liveRetry = nil }
             if owns, self.staleRetry == key, self.loaded == key { self.staleRetry = nil }
             // An answer for a line no longer on show is not written down either.
             if owns, cacheOnDisk {
@@ -757,43 +933,57 @@ final class LaneGuidanceService {
         await task.value
     }
 
-    private func fetch(
-        at coordinate: CLLocationCoordinate2D,
-        bearing: CLLocationDirection?,
-        approach: [CLLocationCoordinate2D]
-    ) async -> Lookup {
+    /// The junction being approached is waiting out a failed lookup's backoff, perhaps one
+    /// recorded before a suspension (off the route and back) or for the same junction under an
+    /// earlier step's key (a reroute): marked waiting, with its retry due when the backoff ends,
+    /// so the prefetch ahead is not held off meanwhile and does not take the slot as it ends.
+    private func holdForRetry(_ key: Key, until: TimeInterval) {
+        liveWaiting = key
+        liveRetry = (key, until)
+    }
+
+    private func fetch(for junction: Junction) async -> Lookup {
+        let coordinate = junction.coordinate
         // Every way within 30m of the junction carrying any flavour of turn:lanes, with its
         // geometry — the geometry is what says whether it's the road being driven or the one
-        // crossing it.
+        // crossing it — and every road there a car drives, lane-tagged or not, whose arms tell
+        // which side of a fork the route takes (one missing would make a middle arm an edge
+        // one). No count limit: Overpass returns ways by id, and a cut could drop that arm.
+        let around = "around:30,\(coordinate.latitude),\(coordinate.longitude)"
         let query = """
-        [out:json][timeout:5];way(around:30,\(coordinate.latitude),\(coordinate.longitude))[~"^turn:lanes"~"."];out geom 12;
+        [out:json][timeout:5];(way(\(around))[~"^turn:lanes"~"."];way(\(around))[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?$"];);out geom;
         """
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        // Short: a junction a few hundred metres off is no use answered after it.
-        request.timeoutInterval = 4
-        request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
+        let body = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
             .data(using: .utf8)
-
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+        // The camera service's servers, tried in turn with an app name, so one full server or a
+        // block on anonymous clients doesn't leave every junction without lanes. Short in all:
+        // a junction a few hundred metres off is no use answered after it.
+        let started = Date()
+        for endpoint in SpeedCameraService.overpassEndpoints {
+            let left = Self.overpassBudget - Date().timeIntervalSince(started)
+            guard left > 1, !Task.isCancelled, let url = URL(string: endpoint) else { break }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = min(4, left)
+            request.setValue("KovaMaps/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+            request.httpBody = body
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
             guard !Task.isCancelled else { return .failed }
-            let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
+            guard let decoded = try? JSONDecoder().decode(OverpassResponse.self, from: data) else { continue }
             // A 200 that says the query ran out of time or memory is no answer: not written
             // down for 30 days as "no lanes here".
             if let remark = decoded.remark, remark.localizedCaseInsensitiveContains("error")
                 || remark.localizedCaseInsensitiveContains("timed out") || remark.localizedCaseInsensitiveContains("runtime") {
-                return .failed
+                continue
             }
-            return .answered(Self.approachLanes(
-                in: decoded.elements, at: coordinate, travelling: bearing, approach: approach
-            ))
-        } catch {
-            return .failed
+            return .answered(Self.osmRow(in: decoded.elements, for: junction, allRoads: true))
         }
+        return .failed
     }
+
+    /// The longest the lane lookup may take across every Overpass server.
+    nonisolated static let overpassBudget: TimeInterval = 8
 
     // MARK: Mapbox lanes
 
@@ -822,6 +1012,10 @@ final class LaneGuidanceService {
         /// The way out 20 m on: what a node's own exit bearing is compared against (a ramp
         /// that curls within 60 m has already turned away from its first 20).
         var exitBearing: Double = 0
+        /// The route 60 m past the junction: which arm of a fork it is on.
+        var nearPoint: CLLocationCoordinate2D?
+        /// The route 120 m past the junction, where a fork's arms have pulled further apart.
+        var farPoint: CLLocationCoordinate2D?
     }
 
     nonisolated static func metres(_ a: [Double], _ b: CLLocationCoordinate2D) -> Double {
@@ -946,7 +1140,8 @@ final class LaneGuidanceService {
                      sideBearing: bearing(route[nearest], near),
                      armSignature: String(format: "%.4f,%.4f", arm.latitude, arm.longitude), armPoint: arm,
                      approach: [before, point(at: -20), route[nearest]], pivotAlong: pathAlong,
-                     exitBearing: distance(route[nearest], point(at: 20)) > 2 ? bearing(route[nearest], point(at: 20)) : bearing(route[nearest], near))
+                     exitBearing: distance(route[nearest], point(at: 20)) > 2 ? bearing(route[nearest], point(at: 20)) : bearing(route[nearest], near),
+                     nearPoint: near, farPoint: point(at: 120))
     }
 
     nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
@@ -1024,6 +1219,9 @@ final class LaneGuidanceService {
         /// The match past the junction moved away from the route's arm: Mapbox followed the
         /// other arm of a fork. Not asked again for a day (it would follow it again).
         case armMismatch
+        /// The node found sits along the road from the maneuver and is no split (a signal on
+        /// past a gentle maneuver): the same answer each time, so held for ten minutes.
+        case displaced
     }
 
     /// The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
@@ -1087,6 +1285,26 @@ final class LaneGuidanceService {
             k = near.min { all[$0].distance < all[$1].distance }
         }
         guard let k else { throw MapboxLaneError.notMatched }
+        // A gentle maneuver on a straight road: the bearings cannot tell this junction from a
+        // signal 15 m on along the same road. A node displaced more than 12 m along the route
+        // from the maneuver point (the junction itself missing from Mapbox's list) is not
+        // taken, unless it is itself a split: a second way out within 45 degrees of straight on
+        // (a fork or exit node, whose gore two maps often place 12-20 m apart). A signal's other
+        // ways are at right angles. Remembered for ten minutes, not asked again on each fix.
+        if let trace, let along = all[k].along, angleDifference(trace.inBearing, trace.exitBearing) <= 45,
+           abs(along - trace.pivotAlong) > 12 {
+            let node = all[k].intersection
+            var isSplit = false
+            if let bearings = node.bearings, let incoming = node.incoming, bearings.indices.contains(incoming) {
+                let ahead = (bearings[incoming] + 180).truncatingRemainder(dividingBy: 360)
+                // Only ways the car may take (a one-way feeder coming in is no way out).
+                isSplit = bearings.indices.filter { i in
+                    let enterable = node.entry.map { e in e.indices.contains(i) ? e[i] : true } ?? true
+                    return i != incoming && angleDifference(bearings[i], ahead) <= 45 && enterable
+                }.count >= 2
+            }
+            if !isSplit { throw MapboxLaneError.displaced }
+        }
         // Past the junction, every trace point must have been matched onto the route's own arm:
         // at a shallow fork both arms fit the bearing check, and a point snapped more than 12 m
         // from where it was sent means Mapbox followed the other one (whose lanes these are).
@@ -1102,6 +1320,14 @@ final class LaneGuidanceService {
             // side) than before it mean Mapbox followed the other arm of a fork. Retried, not
             // written off for a week.
             var before: [Double] = [], after: [Double] = [], early: [(index: Int, value: Double)] = []
+            // A shallow fork's arms may still be within the match radius of each other at 170 m
+            // (a 3-degree split is 9 m apart there): its later points are judged too, on a
+            // longer run.
+            var late: [(index: Int, value: Double)] = []
+            let gentle = angleDifference(trace.inBearing, trace.sideBearing) <= 45
+            // The late run ends where the route itself turns away (onto the next road, drawn
+            // as one line by one map and two carriageways by the other).
+            var lateEnded = false
             var earlyAlong: [Int: Double] = [:]
             var sentAfter = 0
             // Probes sent where the arms part (the window the arm is judged over), whatever came
@@ -1133,6 +1359,13 @@ final class LaneGuidanceService {
                     if candidate.along > trace.pivotAlong + from, candidate.along <= trace.pivotAlong + 170 {
                         early.append((index, signed))
                         earlyAlong[index] = candidate.along
+                    } else if gentle, candidate.along > trace.pivotAlong + 170, !lateEnded {
+                        if angleDifference(candidate.course, trace.exitBearing) > 30 {
+                            lateEnded = true
+                        } else {
+                            late.append((index, signed))
+                            earlyAlong[index] = candidate.along
+                        }
                     }
                 }
             }
@@ -1149,11 +1382,16 @@ final class LaneGuidanceService {
             // outliers does not join them) both off the arm.
             // A run of probes off the arm, adjacent in the trace (a dropped probe breaks the run),
             // spanning at least 20 m of road: not one noisy point, nor two a few metres apart.
+            // Past a shallow fork the run may go on beyond 170 m: one run across the cutoff. A
+            // run that starts within the first 170 m needs 20 m; one wholly further on, 40 m.
             let offIndices = Set(early.filter { abs($0.value - baseline) > 10 }.map(\.index))
-            for start in offIndices.sorted() where !offIndices.contains(start - 1) {
+            let lateOff = Set(late.filter { abs($0.value - baseline) > 10 }.map(\.index))
+            let anyOff = offIndices.union(lateOff)
+            for start in anyOff.sorted() where !anyOff.contains(start - 1) {
                 var end = start
-                while offIndices.contains(end + 1) { end += 1 }
-                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= 20 { throw MapboxLaneError.armMismatch }
+                while anyOff.contains(end + 1) { end += 1 }
+                let needed = offIndices.contains(start) ? 20.0 : 40.0
+                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= needed { throw MapboxLaneError.armMismatch }
             }
         }
         let node = all[k].intersection
@@ -1312,6 +1550,8 @@ final class LaneGuidanceService {
         case noLanes
         case notMatched
         case armMismatch
+        /// See `MapboxLaneError.displaced`: not usable, but remembered (unlike `failed`).
+        case displaced
         case failed
     }
 
@@ -1328,6 +1568,8 @@ final class LaneGuidanceService {
             return .notMatched
         } catch MapboxLaneError.armMismatch {
             return .armMismatch
+        } catch MapboxLaneError.displaced {
+            return .displaced
         } catch {
             return .failed
         }
@@ -1351,10 +1593,15 @@ final class LaneGuidanceService {
     ) -> String? {
         let junction = MKMapPoint(coordinate)
         var candidates: [(score: Double, value: String)] = []
+        let decoded: [(tags: [String: String], points: [MKMapPoint])] = elements.compactMap { element in
+            guard let tags = element.tags, let geometry = element.geometry, geometry.count > 1 else { return nil }
+            return (tags, geometry.map { MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)) })
+        }
+        func laneTags(_ tags: [String: String]) -> [String: String] {
+            tags.filter { $0.key.hasPrefix("turn:lanes") || $0.key == "oneway" }
+        }
 
-        for element in elements {
-            guard let tags = element.tags, let geometry = element.geometry, geometry.count > 1 else { continue }
-            let points = geometry.map { MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)) }
+        for (index, (tags, points)) in decoded.enumerated() {
 
             // Direction the way runs where it meets the junction.
             guard let nearest = points.indices.min(by: {
@@ -1365,8 +1612,11 @@ final class LaneGuidanceService {
             // short of it (a side street 20 m before the turn) has its own junction's paint. A
             // divided road's near carriageway, 15-30 m back, is left to Mapbox, which can see the
             // crossing.
+            // A motorway's diverge node sits at the painted gore, which the route's own corner can
+            // miss by a lane or two at that scale; there is no cross street there to mistake.
+            let tolerance = ["motorway", "motorway_link"].contains(tags["highway"] ?? "") ? 20.0 : 8.0
             let gap = junction.distance(to: points[nearest])
-            guard gap <= 8 else { continue }
+            guard gap <= tolerance else { continue }
             let ahead = min(nearest + 1, points.count - 1)
             let behind = max(nearest - 1, 0)
             guard ahead != behind else { continue }
@@ -1408,7 +1658,7 @@ final class LaneGuidanceService {
             guard let value, !value.isEmpty else { continue }
 
             // The way in the direction of travel.
-            let directed = runsForward ? points : Array(points.reversed())
+            var directed = runsForward ? points : Array(points.reversed())
             // How far the junction is from where this way finishes in the direction of travel.
             // The approach ends at the junction; the road out of it starts there and runs away.
             let score = junction.distance(to: directed[directed.count - 1])
@@ -1416,11 +1666,48 @@ final class LaneGuidanceService {
             // at this junction. One that passes through it and ends 20 m on, at the next
             // junction, carries that junction's paint; one that ends well away from it is the
             // road out (or another road).
-            guard score <= 8 else { continue }
+            guard score <= tolerance else { continue }
+            // The wider motorway reach is for a way ending short of the corner only: one ending
+            // past it is the stretch beyond the diverge, with the next junction's paint.
+            if tolerance > 8, directed.count > 1 {
+                let end = directed[directed.count - 1], before = directed[directed.count - 2]
+                let span = max(before.distance(to: end), 1e-6)
+                let pointsPerMetre = 1 / MKMetersPerMapPointAtLatitude(coordinate.latitude)
+                let past = ((end.x - junction.x) * (end.x - before.x) + (end.y - junction.y) * (end.y - before.y))
+                    / (span * pointsPerMetre * pointsPerMetre)
+                if past > 8 { continue }
+            }
+            // One stretch of paint split across ways (at a bridge, a lane count change on the
+            // far side, a speed limit): the ways ending where this one starts with the very same
+            // lane tags are its earlier part, joined on so its length and its last 40 m are the
+            // road's, not a 15 m stub's. A median link's way in is another road, tagged
+            // otherwise, so it is never joined.
+            var length = zip(directed, directed.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+            let own = laneTags(tags)
+            // An earlier part is drawn the same way as this one, or its tags (`:forward`, a
+            // one-way's direction) would mean the other direction of traffic: so it ends where
+            // this one starts when this one is drawn with the traffic, and starts there when
+            // drawn against it. A way that only leaves the same node is another road.
+            let joinsAtEnd = runsForward
+            var used: Set<Int> = [index]
+            // At most three earlier parts.
+            while length < 60, used.count < 4, let head = directed.first,
+                  let next = decoded.indices.first(where: { other in
+                      guard !used.contains(other), laneTags(decoded[other].tags) == own else { return false }
+                      let way = decoded[other].points
+                      let atEnd = way[way.count - 1].distance(to: head) <= 2, atStart = way[0].distance(to: head) <= 2
+                      return joinsAtEnd ? atEnd : atStart
+                  }) {
+                used.insert(next)
+                let way = decoded[next].points
+                // Oriented to end where the joined stretch starts.
+                let ordered = joinsAtEnd ? way : Array(way.reversed())
+                length += zip(ordered, ordered.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+                directed = Array(ordered.dropLast()) + directed
+            }
             // A short link across a divided road's median (a few metres between the two
             // carriageways) carries its own arrows for the second half of the turn: not the
             // approach.
-            let length = zip(directed, directed.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
             guard length >= 30 else { continue }
             // The last 40 m of it must be the route's last 40 m into the junction: the same
             // way, the same direction, within a lane or two.
@@ -1434,6 +1721,145 @@ final class LaneGuidanceService {
         if candidates.count > 1, candidates[1].score - best.score < 3, candidates[1].value != best.value { return nil }
         return best.value
     }
+
+    /// OSM's row for one junction, ready for `parse`. A named turn takes the approach's paint as
+    /// it is. A step Apple named nothing (a motorway exit or a fork, where MapKit's route bends
+    /// under 15 degrees) has only a side worked out from the route's bend, which alone could
+    /// light an exit lane on a main road curving past it; so its paint is used only when the
+    /// roads themselves show a fork there and which arm of it the route is on, and the row
+    /// carries that side with it (`forkPrefix`), through the disk cache and back.
+    /// `allRoads`: whether `elements` holds every road at the junction (Overpass's answer), not
+    /// only lane-tagged ways (a lane tile): only then can it show a fork.
+    static func osmRow(in elements: [OverpassResponse.Element], for junction: Junction, allRoads: Bool) -> String? {
+        guard let raw = approachLanes(in: elements, at: junction.coordinate,
+                                      travelling: junction.trace.inBearing, approach: junction.trace.approach) else { return nil }
+        if osmCanPaint(junction.maneuver) { return raw }
+        guard allRoads, let side = forkSide(in: elements, at: junction.coordinate, trace: junction.trace) else { return nil }
+        return forkPrefix + (side == .right ? "R:" : "L:") + raw
+    }
+
+    nonisolated static let forkPrefix = "osmfork:"
+
+    enum ForkSide { case left, right }
+
+    /// Which arm of a fork the route takes, from the roads leaving the junction: where each one
+    /// is 60 m and 120 m from it, against where the route is. Nil unless, at 60 m, there are
+    /// two or more arms, the route is on one of them (within 12 m, and at least 4 m nearer it
+    /// than to any other, so Apple's line running a few metres off cannot pick the wrong arm),
+    /// and that arm is clear of every other to one side by 3 m or more; and, where the arms
+    /// and the route reach 120 m too, the same holds there with the same answer. A three-way
+    /// split with the route in the middle has no side.
+    /// Only for a complete set of the roads there (Overpass's), never a lane tile's lane-tagged
+    /// ways alone: a missing arm would make a middle arm look like an edge one.
+    nonisolated static func forkSide(in elements: [OverpassResponse.Element], at coordinate: CLLocationCoordinate2D,
+                                     trace: Trace) -> ForkSide? {
+        guard let near = trace.nearPoint else { return nil }
+        let junction = MKMapPoint(coordinate)
+        let pointsPerMetre = 1 / MKMetersPerMapPointAtLatitude(coordinate.latitude)
+        let heading = trace.inBearing * .pi / 180
+        // Map points grow east in x and south in y.
+        let ahead = (x: sin(heading), y: -cos(heading))
+        func forward(_ p: MKMapPoint) -> Double { ((p.x - junction.x) * ahead.x + (p.y - junction.y) * ahead.y) / pointsPerMetre }
+        /// Metres right of the line in.
+        func lateral(_ p: MKMapPoint) -> Double { ((p.x - junction.x) * -ahead.y + (p.y - junction.y) * ahead.x) / pointsPerMetre }
+        /// Where a branch first gets `radius` metres from the junction (straight line, the
+        /// same measure as the route's own point), so a way whose node sits a few metres off
+        /// the junction is not measured short.
+        func point(atRadius radius: Double, along line: ArraySlice<MKMapPoint>) -> MKMapPoint? {
+            for (a, b) in zip(line, line.dropFirst()) {
+                let da = junction.distance(to: a), db = junction.distance(to: b)
+                guard da < radius, db >= radius else { continue }
+                let t = (radius - da) / max(db - da, 1e-6)
+                return MKMapPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+            }
+            return nil
+        }
+        // Every road a car drives, with the ways it may carry on into.
+        let roads: [(points: [MKMapPoint], forward: Bool, backward: Bool, highway: String)] = elements.compactMap { element in
+            guard let tags = element.tags, let highway = tags["highway"], let geometry = element.geometry, geometry.count > 1,
+                  !nonVehicleHighways.contains(highway) else { return nil }
+            let oneway = tags["oneway"] ?? ""
+            let reverse = ["-1", "reverse"].contains(oneway)
+            let onlyForward = ["yes", "true", "1"].contains(oneway) || ((highway == "motorway" || highway == "motorway_link") && !reverse)
+            return (geometry.map { MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)) }, !reverse, !onlyForward, highway)
+        }
+        /// A branch carried on through the ways it runs into (up to three), until it is 120 m
+        /// from the junction: OSM often splits a motorway just past a gore. Nil when it ends
+        /// short of 60 m with nothing to carry on into: an arm that cannot be placed, so no side.
+        func extended(_ start: ArraySlice<MKMapPoint>, from road: Int) -> [MKMapPoint]? {
+            var line = Array(start), used: Set<Int> = [road]
+            while let end = line.last, junction.distance(to: end) < 120, used.count < 4 {
+                // Each way that carries on from here, oriented away from it; the straightest one,
+                // so a second split before 120 m is followed the same way every time.
+                let onward: [(index: Int, points: [MKMapPoint])] = roads.indices.compactMap { i in
+                    guard !used.contains(i) else { return nil }
+                    let way = roads[i].points
+                    if roads[i].forward, way[0].distance(to: end) <= 2 { return (i, way) }
+                    if roads[i].backward, way[way.count - 1].distance(to: end) <= 2 { return (i, way.reversed()) }
+                    return nil
+                }
+                let heading = line.count > 1 ? RouteGeometry.bearing(line[line.count - 2].coordinate, end.coordinate) : nil
+                func turn(_ way: [MKMapPoint]) -> Double {
+                    guard let heading, way.count > 1 else { return 0 }
+                    return angleDifference(heading, RouteGeometry.bearing(way[0].coordinate, way[1].coordinate))
+                }
+                guard let next = onward.min(by: { turn($0.points) < turn($1.points) }) else { break }
+                used.insert(next.index)
+                line += next.points.dropFirst()
+            }
+            return point(atRadius: 60, along: line[...]) == nil ? nil : line
+        }
+        var arms: [(near: MKMapPoint, far: MKMapPoint?)] = []
+        for (index, road) in roads.enumerated() {
+            let points = road.points, highway = road.highway
+            let impliedOneway = highway == "motorway" || highway == "motorway_link"
+            guard let n = points.indices.min(by: { junction.distance(to: points[$0]) < junction.distance(to: points[$1]) }),
+                  junction.distance(to: points[n]) <= (impliedOneway ? 20 : 10) else { continue }
+            var branches: [ArraySlice<MKMapPoint>] = []
+            if road.forward { branches.append(points[n...]) }
+            if road.backward { branches.append(ArraySlice(points[...n].reversed())) }
+            for branch in branches {
+                // A way that ends at the junction has no branch on that side (its continuations
+                // are roads of their own here); one going back the way the car came is no arm.
+                guard let last = branch.last, branch.count > 1, junction.distance(to: last) > 5 else { continue }
+                guard let line = extended(branch, from: index) else {
+                    // Heading ahead but ending under 60 m with nowhere to go: not placeable.
+                    if forward(last) > 0 { return nil }
+                    continue
+                }
+                guard let arm = point(atRadius: 60, along: line[...]), forward(arm) > 25 else { continue }
+                // The same road drawn twice (or two ways sharing their first 60 m) is one arm.
+                if !arms.contains(where: { $0.near.distance(to: arm) < 3 }) {
+                    arms.append((arm, point(atRadius: 120, along: line[...])))
+                }
+            }
+        }
+        /// The route's arm (its index) and its side, among the arms' points at one radius.
+        func side(route: MKMapPoint, among points: [MKMapPoint?]) -> (arm: Int, side: ForkSide)? {
+            let placed = points.indices.filter { points[$0] != nil }
+            guard placed.count >= 2 else { return nil }
+            let sorted = placed.sorted { points[$0]!.distance(to: route) < points[$1]!.distance(to: route) }
+            let mine = points[sorted[0]]!
+            guard mine.distance(to: route) <= 12, points[sorted[1]]!.distance(to: route) - mine.distance(to: route) >= 4 else { return nil }
+            let others = sorted.dropFirst().map { points[$0]! }
+            let offset = lateral(mine)
+            if others.allSatisfy({ lateral($0) <= offset - 3 }) { return (sorted[0], .right) }
+            if others.allSatisfy({ lateral($0) >= offset + 3 }) { return (sorted[0], .left) }
+            return nil
+        }
+        guard let first = side(route: MKMapPoint(near), among: arms.map(\.near)) else { return nil }
+        // Checked again at 120 m wherever the arms reach it: the route on the same arm (which
+        // must reach it too), on the same side.
+        if let far = trace.farPoint, arms.contains(where: { $0.far != nil }) {
+            guard arms[first.arm].far != nil, let again = side(route: MKMapPoint(far), among: arms.map(\.far)),
+                  again.arm == first.arm, again.side == first.side else { return nil }
+        }
+        return first.side
+    }
+
+    nonisolated private static let nonVehicleHighways: Set<String> = [
+        "footway", "cycleway", "path", "steps", "pedestrian", "bridleway", "corridor", "elevator", "platform", "construction", "proposed"
+    ]
 
     /// Whether the last ~40 m of a way (in the direction of travel, up to where it meets the
     /// junction) runs along the route's own approach: within 15 m of it on average, and the
@@ -1491,6 +1917,7 @@ final class LaneGuidanceService {
     /// `bend`: how far the route turns at the junction (negative left), from the route itself,
     /// for OSM slight turns with no slight-turn lane painted.
     static func parse(_ raw: String, for maneuver: String?, bend: Double? = nil) -> [Lane] {
+        if raw.hasPrefix(forkPrefix) { return parseFork(raw) }
         // OSM with a name worked out from the geometry (Apple named no maneuver): OSM's lit
         // lanes would come from that guess alone, with nothing to check it against (a main
         // road curving right past an exit-only lane would light the exit). No strip: these
@@ -1569,6 +1996,32 @@ final class LaneGuidanceService {
         return lanes.contains(where: \.isRecommended) ? lanes : []
     }
 
+    /// OSM paint at a fork whose side is known (`osmRow`). Lanes with an arrow into the
+    /// route's arm are the ones to be in. With none painted that way, the arrows into the other
+    /// arm are what the paint says: every lane not given over to them alone carries on into
+    /// the route's. Paint that points neither way says nothing about this fork: no strip.
+    static func parseFork(_ raw: String) -> [Lane] {
+        let body = raw.dropFirst(forkPrefix.count)
+        guard let side = body.first, ["L", "R"].contains(side), body.dropFirst().first == ":" else { return [] }
+        let right = side == "R"
+        let parsed = body.dropFirst(2).components(separatedBy: "|").map { field in
+            field.components(separatedBy: ";").compactMap(Indication.init(osm:))
+        }.map { $0.isEmpty ? [Indication.none] : $0 }
+        guard (2...12).contains(parsed.count) else { return [] }
+        let towards: Set<Indication> = right ? [.slightRight, .right] : [.slightLeft, .left]
+        let away: Set<Indication> = right ? [.slightLeft, .left, .sharpLeft] : [.slightRight, .right, .sharpRight]
+        let lit: [Bool]
+        if parsed.contains(where: { $0.contains(where: towards.contains) }) {
+            lit = parsed.map { $0.contains(where: towards.contains) }
+        } else if parsed.contains(where: { $0.contains(where: away.contains) }) {
+            lit = parsed.map { lane in !lane.allSatisfy(away.contains) && lane.contains { $0 == .through || $0 == .none } }
+        } else {
+            return []
+        }
+        guard lit.contains(true) else { return [] }
+        return parsed.enumerated().map { Lane(id: $0.offset, indications: $0.element, isRecommended: lit[$0.offset]) }
+    }
+
     struct OverpassResponse: Decodable, Sendable {
         let elements: [Element]
         /// Overpass reports a query that ran out of time or memory here, with a 200.
@@ -1583,3 +2036,41 @@ final class LaneGuidanceService {
         }
     }
 }
+
+#if DEBUG
+/// For the retry tests only, never in a release build: how many junctions ahead wait for
+/// OpenStreetMap's slot, the prefetch scheduled on its own (as it is at the start of each fix,
+/// before the live load claims anything), and waiting for the prefetch to finish.
+extension LaneGuidanceService {
+    var pendingOSMPrefetchCount: Int { osmPending.count }
+
+    /// Stores a fresh "no lanes" row on disk for the junction being approached (as a prefetch
+    /// or another trip would have), and returns its key for `removeRow` afterwards.
+    func storeFreshRowForLiveJunction() async -> String? {
+        guard let junction = traceMemo?.junction else { return nil }
+        await Self.laneCache.store(CachedLanes(raw: nil, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
+                                   forKey: junction.cacheKey)
+        return junction.cacheKey
+    }
+
+    /// Removes it again, written to disk at once: a row left behind would answer the same
+    /// junction in every later test run.
+    func removeRow(forKey key: String) async {
+        await Self.laneCache.remove(forKey: key)
+        await Self.laneCache.flush()
+    }
+
+    func schedulePrefetch(for navigation: NavigationViewModel) {
+        prefetchUpcoming(for: navigation)
+    }
+
+    func prefetchFinished() async {
+        while let task = prefetchTask ?? retiredPrefetchTasks.values.first {
+            await task.value
+            // A task let go is taken off its list as it ends; one still current clears itself.
+            if prefetchTask == task { prefetchTask = nil }
+            retiredPrefetchTasks = retiredPrefetchTasks.filter { $0.value != task }
+        }
+    }
+}
+#endif

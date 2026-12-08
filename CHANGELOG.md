@@ -6,6 +6,51 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 84 - 2026-11-30
+- Directions: a new Ride tab opens Uber or Lyft with your destination filled in (Lyft within the US, Canada and Puerto Rico).
+- Indoor maps: floor plans for venues across the country now download when you first look and are saved on the phone, and a venue opens whole with the areas around it. Denver gate C31 and O'Hare gate L28 are now on the right floor.
+- iPhone Duo, open: place and directions cards, map buttons and the Mapbox credits stay clear of each other, the clock and the keyboard; routes stay framed beside the docked card through folds and rotation; You, Discover and Settings keep a readable column in landscape.
+- iPhone Duo: map buttons and Mapbox credits sit neatly in the right-hand column and corner on the open display.
+- Directions: pulling the card down shows the whole route again, and lifting it back keeps the route clear of the card.
+- Photos appear on search, Discover and guide results without a tap. Place card photos still load as you swipe to them, to keep costs down.
+- Explore map: store names fill in as soon as they arrive.
+- Map: tap a landmark icon, a building, or a mall or station's outline to open its card, as in Apple Maps; inside a floor plan a tap opens the store under it.
+- Speed cameras and tolls show as signs on the map instead of a banner; the speed-limit sign turns red if you're over a camera's limit.
+- Speed cameras: about 1,200 official cameras from Washington DC, Arlington VA, Baltimore, Lakeland, Osceola County FL and Chicago join OpenStreetMap's.
+- GPS: steadier position and speed through tunnels, traffic jams and patchy signal, and fewer false reroutes near forks.
+- Lanes: lane guidance is found more often and sooner, also shows on CarPlay cars' instrument cluster and head-up display, and is cleared on arrival.
+- Settings: camera and toll alerts get their own Lock Screen notification instead of replacing the next turn; turning on background alerts asks for permission; Traffic off also removes traffic colors from the route; one voice mute per trip, shared by the phone and CarPlay.
+- Trip time shows hours and minutes ("1:20") once a trip is over an hour, everywhere it appears.
+- Speed sign, cameras and lanes follow the trip's own travel mode, so a drive started on CarPlay is always treated as a drive.
+- Transit: the Mapbox credits no longer overlap the transit card in landscape.
+
+## [1.0.0] build 83 - 2026-11-25
+- CarPlay: fixed a crash when typing an address on the car keyboard; search waits for a pause in typing and the Search key previews the top result.
+- CarPlay: places you pick or route to on your phone show up on the car screen with a Go button, and phone searches appear in CarPlay Recents.
+- Widgets and Live Activities: old trips no longer linger after you arrive.
+
+## [1.0.0] build 82 - 2026-11-25
+- Lower Google costs: photos load as you view them, cheaper nearby search, Apple-first category lists, a per-device daily limit and a remote off switch.
+- Indoor maps closer to Apple Maps: "Look Inside" labels, a floor list with a close button, zoom fade-in, 3D walls and dots for unlabelled places.
+- Indoor: about 100 more gates placed on the right floor (Houston, Philadelphia, JFK and more), plus Capital One Arena, Boston Logan, SFO, Mall of America and King of Prussia.
+- Lane guidance now covers Rhode Island and Massachusetts.
+
+## [1.0.0] build 81 - 2026-11-24
+- Indoor maps look like you've stepped inside: rooms coloured by kind (food, shops, restrooms and more) with outlines, the outside dimmed, the venue floor raised.
+- Many more store names as you zoom in; Apple place searches paced so big malls no longer come up nameless.
+- 83 more venues: 24 airports (PHL, CLT, MDW, STL, PIT and more), 54 malls and 5 stations.
+- Floor buttons only for floors with something named on them.
+- More mall store names from open data, placed on their stated floor; Hudson Yards stores on their real floors.
+- Apple place results are kept in memory only, never saved on the phone.
+
+## Earlier unreleased
+- Indoor maps: Denver, Seattle, Minneapolis-Saint Paul and Houston Intercontinental airports, with their real floors; 45 more gates on their floor (from the gates around them); 13 unnamed shop units named from Overture Maps Places.
+
+## [1.0.0] build 80 - 2026-11-24
+- Lane guidance now shows at highway exits and forks, including New Jersey, and CarPlay shows up to 12 lanes.
+- Indoor maps: 34 more airports, malls and stations; many more gates placed on the right floor; clearer room colors, labels and gate plates; instant floor changes.
+- Settings: Map Data Licences under Acknowledgements.
+
 ## [1.0.0] build 79 - 2026-11-23
 
 - Place card: the close, favorite and share buttons over the photo work again, and the photo viewer's close button closes it.

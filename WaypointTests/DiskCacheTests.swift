@@ -140,6 +140,28 @@ final class DiskCacheTests: XCTestCase {
         XCTAssertEqual(value, ["saved"])
     }
 
+    /// Apple's MapKit places may only be held while the app runs: a memory-only cache serves
+    /// values, never writes a file, deletes a file an older build left, and starts empty next launch.
+    func testMemoryOnlyCacheNeverTouchesDisk() async throws {
+        let name = "memory-only-test-\(UUID().uuidString)"
+        let caches = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+        let file = caches.appendingPathComponent(DiskCache<[String]>.fileName(for: name))
+        try Data("{}".utf8).write(to: file)
+
+        let cache = DiskCache<[String]>(name: name, ttl: 3600, persistent: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "old file is deleted")
+
+        await cache.store(["Joe's Pizza"], forKey: "k")
+        await cache.flush()
+        let served = await cache.value(forKey: "k")
+        XCTAssertEqual(served, ["Joe's Pizza"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "nothing written")
+
+        let nextLaunch = DiskCache<[String]>(name: name, ttl: 3600, persistent: false)
+        let reread = await nextLaunch.value(forKey: "k")
+        XCTAssertNil(reread)
+    }
+
     func testMissingKeyReturnsNil() async {
         let cache = DiskCache<[String]>(name: "test-\(UUID().uuidString)", ttl: 3600)
         let value = await cache.value(forKey: "absent")

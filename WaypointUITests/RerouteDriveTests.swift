@@ -18,7 +18,7 @@ final class RerouteDriveTests: XCTestCase {
     }
 
     func testDrivingOffTheRouteBringsBackANewRoute() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.underTest()
         app.launch()
 
         let searchPill = app.buttons["homeSearchPill"]

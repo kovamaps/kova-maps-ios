@@ -286,9 +286,9 @@ final class StreetPlacesViewModel {
     /// Holds when each empty answer goes stale, so a square read back from disk keeps the
     /// expiry it was given rather than starting a fresh day.
     private let emptyCache: DiskCache<Date>?
-    static let sharedEmptyCache = DiskCache<Date>(name: "street-places-empty-until", ttl: 24 * 3600)
+    static let sharedEmptyCache = DiskCache<Date>(name: "street-places-empty-until", ttl: 24 * 3600, persistent: false)
 
-    /// A place as kept on disk between launches.
+    /// A place as kept in memory for this launch (Apple's places are never written to disk).
     struct SavedPlace: Codable, Sendable {
         let id: String
         let name: String
@@ -308,7 +308,8 @@ final class StreetPlacesViewModel {
         }
     }
 
-    static let sharedCache = DiskCache<[SavedPlace]>(name: "street-places", ttl: 14 * 24 * 3600, retention: 60 * 24 * 3600)
+    /// Apple's MapKit places may not be stored: memory only, for this launch (the old file is deleted).
+    static let sharedCache = DiskCache<[SavedPlace]>(name: "street-places", ttl: 14 * 24 * 3600, persistent: false)
 
     /// Tests pass their own `search` (nil for a failed search) and get no disk cache unless
     /// they ask for one.

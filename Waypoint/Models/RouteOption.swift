@@ -14,6 +14,10 @@ struct RouteOption: Identifiable {
     let transitSteps: [TransitStep]
     var steps: [RouteStep] = []
     var hasTraffic: Bool = false
+    /// Whether MapKit says some stretch of this driving route charges a toll; nil where nobody
+    /// said (other providers, a trip resumed from disk). MapKit gives no amount, so the card says
+    /// "Tolls" and no price rather than a guessed one.
+    var hasTolls: Bool?
     /// Slow and jammed stretches from Google, cut from this route's own geometry. Empty for MapKit routes.
     var congestionSpans: [CongestionSpan] = []
     /// Ordered walk/transit legs for the transit card's icon sequence.
@@ -73,19 +77,19 @@ struct RouteOption: Identifiable {
         return coordinates[coordinates.count / 2]
     }
 
+    /// "45 min", "1:20 hr", "2:05 hrs": the same form and rounding as the trip bar
+    /// (`TripDuration`), so a route reads the same on the card, the map, the share text and
+    /// CarPlay as once the trip is under way (59:40 is "1:00 hr" everywhere).
     var formattedDuration: String {
-        let formatter = travelTime >= 3600 ? Formatters.hoursAndMinutes : Formatters.minutesOnly
-        return formatter.string(from: max(travelTime, 60)) ?? "—"
+        TripDuration.text(minutes: TripDuration.minutes(seconds: travelTime))
     }
 
-    /// Short "12 min" form used on the map bubble.
-    var shortDuration: String {
-        let minutes = max(1, Int((travelTime / 60).rounded()))
-        if minutes >= 60 {
-            let h = minutes / 60, m = minutes % 60
-            return m == 0 ? "\(h) hr" : "\(h) hr \(m)"
-        }
-        return "\(minutes) min"
+    /// The map bubble's form: the same text, already short enough for it.
+    var shortDuration: String { formattedDuration }
+
+    /// For VoiceOver: "1 hour 20 minutes", not "1:20 hr".
+    var spokenDuration: String {
+        TripDuration.spoken(minutes: TripDuration.minutes(seconds: travelTime))
     }
 
     /// Feet (or metres) up close, then miles/kilometres to one decimal, in the unit chosen under

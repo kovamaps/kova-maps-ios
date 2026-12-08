@@ -12,12 +12,34 @@ final class VoiceGuidanceService {
     var isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey) {
         didSet {
             if isMuted { synthesizer.stopSpeaking(at: .immediate) }
+            // The speaker button during a trip is that trip's choice: not undone by the reread.
+            // Written to the trip's one mute state at once, not on the next render, so the other
+            // screen's voice reads it right away (see `speak`).
+            if NavigationViewModel.shared.isActive {
+                trip = NavigationViewModel.shared.tripGeneration
+                if CarScreen.shared.isVoiceMuted != isMuted { CarScreen.shared.isVoiceMuted = isMuted }
+            }
         }
     }
 
     func resetToPreference() {
         isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        trip = NavigationViewModel.shared.tripGeneration
     }
+
+    /// Takes the running trip's mute as it stands (`CarScreen.isVoiceMuted`, set from the
+    /// setting when the trip started), not the setting: a speaker tap on the other screen
+    /// since then is kept.
+    func adoptTripMute() {
+        isMuted = CarScreen.shared.isVoiceMuted
+        trip = NavigationViewModel.shared.tripGeneration
+    }
+
+    /// The trip the mute state was last taken for. A new trip's first prompt reads the trip's
+    /// mute again, whichever screen started it (that trip's start set it from the setting):
+    /// CarPlay's start announced the first step before the phone's trip observer had caught up,
+    /// so a Voice Guidance change made in Settings with the car connected was missed.
+    @ObservationIgnored private var trip: Int?
 
     private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private let speechDelegate = SpeechDelegate()
@@ -35,6 +57,29 @@ final class VoiceGuidanceService {
             Task { @MainActor in self?.releaseSessionIfIdle() }
         }
         synthesizer.delegate = speechDelegate
+        // Made mid-trip (CarPlay reconnecting, the phone's map opened for the first time): it
+        // takes over the trip's mute as it stands (`CarScreen.isVoiceMuted`, kept in step by
+        // both screens), not the setting, and that trip counts as already read.
+        if NavigationViewModel.shared.isActive {
+            isMuted = CarScreen.shared.isVoiceMuted
+            trip = NavigationViewModel.shared.tripGeneration
+        }
+        observeTripMute()
+    }
+
+    /// The other screen's speaker taps reach this voice, and the icon drawn from it, as they
+    /// happen. A render-time `onChange` compared against what the screen last drew, so a mute
+    /// and unmute on the car between two phone renders left the phone's icon showing muted.
+    private func observeTripMute() {
+        withObservationTracking {
+            _ = CarScreen.shared.isVoiceMuted
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if self.isMuted != CarScreen.shared.isVoiceMuted { self.isMuted = CarScreen.shared.isVoiceMuted }
+                self.observeTripMute()
+            }
+        }
     }
 
     func stop() {
@@ -44,6 +89,15 @@ final class VoiceGuidanceService {
     func speak(_ text: String, isAlert: Bool = false) {
         // Switched off from Kova Tower: nothing is spoken; the banner and the map carry on.
         guard RemoteFlags.allows(.voiceGuidance) else { return }
+        if NavigationViewModel.shared.isActive {
+            if trip != NavigationViewModel.shared.tripGeneration {
+                adoptTripMute()
+            } else if isMuted != CarScreen.shared.isVoiceMuted {
+                // The trip's mute as the other screen last set it, read here rather than waiting
+                // for this screen to render: a backgrounded phone still owns the prompts.
+                isMuted = CarScreen.shared.isVoiceMuted
+            }
+        }
         let speaks = !isMuted && (!alertsOnly || isAlert)
         // A Settings voice sample never talks over a real prompt, muted or not.
         VoicePreview.cutOff(handingOver: speaks)

@@ -136,6 +136,19 @@ struct RecentSearchesStoreTests {
         #expect(reloaded.recents.map(\.title) == ["Golden Gate Park"])
     }
 
+    /// The phone's search and the car's Recents each hold a store: a place searched on the
+    /// phone shows in the car's list without reconnecting.
+    @Test func liveInstanceSeesAnotherInstancesAdd() {
+        let backing = InMemoryKeyValueStore()
+        let car = RecentSearchesStore(store: backing)
+        let phone = RecentSearchesStore(store: backing)
+        phone.add(makeResult(title: "Work"))
+        #expect(car.recents.map(\.title) == ["Work"])
+        // A store on other storage is left alone.
+        let other = RecentSearchesStore(store: InMemoryKeyValueStore())
+        #expect(other.recents.isEmpty)
+    }
+
     @Test func capsAtTenMostRecentFirst() {
         let store = RecentSearchesStore(store: InMemoryKeyValueStore())
         for i in 0..<12 {

@@ -16,7 +16,7 @@ struct NavigationLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(context.state.arrivalDate, style: .time).font(.headline)
-                        Text("\(context.state.remainingMinutes) min").font(.caption2).foregroundStyle(.secondary)
+                        Text(TripDuration.text(minutes: context.state.remainingMinutes)).font(.caption2).foregroundStyle(.secondary)
                     }
                     .padding(.trailing, 4)
                 }
@@ -28,7 +28,7 @@ struct NavigationLiveActivityWidget: Widget {
             } compactLeading: {
                 Image(systemName: "location.north.line.fill").foregroundStyle(.blue)
             } compactTrailing: {
-                Text("\(context.state.remainingMinutes)m")
+                Text(TripDuration.compact(minutes: context.state.remainingMinutes))
             } minimal: {
                 Image(systemName: "location.north.line.fill").foregroundStyle(.blue)
             }
@@ -49,7 +49,7 @@ struct NavigationLiveActivityWidget: Widget {
                 .font(.subheadline)
                 .lineLimit(2)
             HStack(spacing: 4) {
-                Text("\(context.state.remainingMinutes) min")
+                Text(TripDuration.text(minutes: context.state.remainingMinutes))
                 Text("·")
                 Text(context.state.remainingDistanceText)
             }

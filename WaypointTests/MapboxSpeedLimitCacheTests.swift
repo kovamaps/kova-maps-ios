@@ -12,7 +12,7 @@ final class MapboxSpeedLimitCacheTests: XCTestCase {
 
     private func service(cache: DiskCache<Data>) -> SpeedLimitService {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [CountingURLProtocol.self]
+        configuration.protocolClasses = [CountingURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return SpeedLimitService(
             session: URLSession(configuration: configuration),
             matchingCache: cache, matchingToken: "pk.test"

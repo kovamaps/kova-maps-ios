@@ -5,7 +5,7 @@ permalink: /privacy
 
 # Waypoint Privacy Policy
 
-**Effective date:** November 8, 2026
+**Effective date:** November 28, 2026
 
 Waypoint is a maps and navigation app for iPhone, made by Daniel Lantigua ("I", "me"). This policy explains what information Waypoint uses, where it goes, and the choices you have. The short version:
 
@@ -52,8 +52,9 @@ To work, Waypoint sends requests to the services below. Each request includes on
 | NYC Open Data | Requests for NYC speed limit data | Speed limits in New York City |
 | MTA | Requests for the stops and routes you're viewing | Subway and bus arrival times |
 | Open-Meteo | Approximate coordinates | Backup weather and air quality |
+| Uber, Lyft | Only when you tap Open for an installed app in the Ride tab: the destination's exact coordinates, and for Uber also its name and address. For a saved place, the name is the label you gave it. Your pickup isn't sent; the app may ask for location access or a pickup address. Get opens the App Store and sends nothing about the trip. For a destination Waypoint doesn't already know the country of (a dropped pin or a saved place, say), the Ride tab asks Apple's geocoder which country it is in. When the destination is in the US, Canada or Puerto Rico, it also asks which country your current location is in, only while the Ride tab is open (and again if you move a couple of hundred metres while it is), since Lyft only takes rides within one of those countries. Both answers only decide whether Lyft is offered | Booking a ride in the app you chose |
 
-Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](https://policies.google.com/privacy) · [Supabase](https://supabase.com/privacy) · [OpenStreetMap Foundation](https://osmfoundation.org/wiki/Privacy_Policy) · [Open-Meteo](https://open-meteo.com/en/terms#privacy)
+Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](https://policies.google.com/privacy) · [Supabase](https://supabase.com/privacy) · [OpenStreetMap Foundation](https://osmfoundation.org/wiki/Privacy_Policy) · [Open-Meteo](https://open-meteo.com/en/terms#privacy) · [Uber](https://www.uber.com/legal/privacy/) · [Lyft](https://www.lyft.com/privacy)
 
 ## 3. How long information is kept
 

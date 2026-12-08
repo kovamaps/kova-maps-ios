@@ -30,7 +30,7 @@ final class DriveSmoothnessTests: XCTestCase {
         XCTAssertGreaterThan(path.count, 2)
         XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: path[0].latitude, longitude: path[0].longitude))
 
-        let app = XCUIApplication()
+        let app = XCUIApplication.underTest()
         app.launch()
         let searchPill = app.buttons["homeSearchPill"]
         XCTAssertTrue(searchPill.waitForExistence(timeout: 20))

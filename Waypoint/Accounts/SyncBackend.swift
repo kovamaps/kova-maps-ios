@@ -45,8 +45,11 @@ struct SyncSnapshot: Codable, Equatable {
     /// Conflicts resolve toward keeping data: an item edited on one side and deleted on the other
     /// survives with the edit, and an item edited on both sides keeps this device's version.
     static func merged(local: SyncSnapshot, remote: SyncSnapshot, base: SyncSnapshot) -> SyncSnapshot {
+        // A saved address has no subtitle: its full address tells "100 Main St" in two towns apart,
+        // as the favourites store does.
         let favorites = mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
-            .uniqued { "\($0.title)\u{1}\($0.subtitle)" }
+            .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) }
+            .uniqued { "\($0.title)\u{1}\($0.subtitle)\u{1}\($0.isAddress == true ? ($0.address ?? "") : "")" }
         // Recents are a most-recent-first list of the last ten, so after merging they're
         // re-deduplicated by place (keeping the newest visit) and re-trimmed.
         let recents = mergeItems(local: local.recents, remote: remote.recents, base: base.recents)
@@ -54,6 +57,22 @@ struct SyncSnapshot: Codable, Equatable {
             .uniqued { "\($0.title)\u{1}\($0.subtitle)" }
             .prefix(RecentSearchesStore.maxCount)
         return SyncSnapshot(favorites: favorites, recents: Array(recents), updatedAt: Date())
+    }
+
+    /// An older build's copy of a saved address comes back without the address fields it can't
+    /// read: this device's are kept, or the address would reopen through a billed place lookup.
+    /// A device that no longer has the item (deleted here, or never synced to it) takes them from
+    /// the last synced copy (`base`) instead.
+    static func keepingAddress(of favorite: FavoritePlace, from local: [FavoritePlace],
+                               base: [FavoritePlace] = []) -> FavoritePlace {
+        guard favorite.isAddress == nil,
+              let mine = local.first(where: { $0.id == favorite.id }) ?? base.first(where: { $0.id == favorite.id }),
+              mine.isAddress == true
+        else { return favorite }
+        var kept = favorite
+        kept.isAddress = mine.isAddress
+        kept.address = kept.address ?? mine.address
+        return kept
     }
 
     /// Merges by `id`, in this device's order with the server's new items appended.

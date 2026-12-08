@@ -21,10 +21,14 @@ enum BicycleRoutingError: Error {
 struct GoogleBicycleService {
     private let apiKey: String
     private let session: URLSession
+    /// False only for tests that answer from a stubbed `URLProtocol` fixture: those never
+    /// reach Google, and the test host's network guard fails any that tries.
+    private let gated: Bool
 
-    init(apiKey: String? = nil, session: URLSession = .shared) {
+    init(apiKey: String? = nil, session: URLSession = .shared, gated: Bool = true) {
         self.apiKey = apiKey ?? Bundle.main.object(forInfoDictionaryKey: "GOOGLE_PLACES_API_KEY") as? String ?? ""
         self.session = session
+        self.gated = gated
     }
 
     private var isConfigured: Bool { !apiKey.isEmpty }
@@ -81,8 +85,13 @@ struct GoogleBicycleService {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
+        if gated { try GoogleCallGate.spend(.bicycleRoute) }
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        if GoogleCallGate.isQuotaError(status: status) {
+            GoogleCallGate.reportQuotaExceeded(.routes)
+            throw GooglePlacesError.disabled
+        }
         if status == 403 { throw BicycleRoutingError.apiNotEnabled }
         guard (200..<300).contains(status) else {
             let detail = String(data: data, encoding: .utf8)?.prefix(300) ?? ""
