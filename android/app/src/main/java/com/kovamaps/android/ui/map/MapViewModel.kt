@@ -594,8 +594,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (_results.value.isNotEmpty()) _results.value.mapNotNull { it.coordinate }.takeIf { it.size > 1 }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
     }
 
+    /** Returns whether the place is a favorite afterwards: the stored state, also when the toggle is refused. */
     fun toggleFavorite(place: Place): Boolean {
-        val coordinate = place.coordinate ?: return false
+        val coordinate = place.coordinate ?: return isFavorite(place)
         val result = store.toggleFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", coordinate)
         _toast.tryEmit(when (result) {
             LocalStore.FavoriteToggle.ADDED -> "Saved to Favorites"
@@ -603,7 +604,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             LocalStore.FavoriteToggle.REJECTED -> "Can't change favorites while signing out"
             LocalStore.FavoriteToggle.UNAVAILABLE -> "Favorites aren't available yet"
         })
-        return result == LocalStore.FavoriteToggle.ADDED
+        return when (result) {
+            LocalStore.FavoriteToggle.ADDED -> true
+            LocalStore.FavoriteToggle.REMOVED -> false
+            // Refused: nothing changed, so the heart keeps showing what is stored.
+            LocalStore.FavoriteToggle.REJECTED, LocalStore.FavoriteToggle.UNAVAILABLE -> isFavorite(place)
+        }
     }
 
     fun isFavorite(place: Place): Boolean = store.isFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "")

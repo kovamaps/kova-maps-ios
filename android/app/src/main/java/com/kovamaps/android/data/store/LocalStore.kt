@@ -657,7 +657,12 @@ class LocalStore(
         return diff(now.favorites, base.favorites) + diff(now.recents, base.recents)
     }
 
-    private data class PlaceScope(val owner: String?, val keys: List<Preferences.Key<String>>)
+    /**
+     * Keys read and set aside together. [separable] keys hold lists that do not depend on each
+     * other (the places set aside at the update): only the unreadable ones are set aside, so a
+     * readable list stays on offer next to an unreadable one.
+     */
+    private data class PlaceScope(val owner: String?, val keys: List<Preferences.Key<String>>, val separable: Boolean = false)
 
     private fun scopeOf(owner: String?) = PlaceScope(owner, buildList {
         add(favoritesKey(owner))
@@ -665,15 +670,23 @@ class LocalStore(
         if (owner != null) add(syncBaseKey(owner))
     })
 
-    private val earlierScope = PlaceScope(null, listOf(EARLIER_FAVORITES, EARLIER_RECENTS))
+    private val earlierScope = PlaceScope(null, listOf(EARLIER_FAVORITES, EARLIER_RECENTS), separable = true)
     private val _unreadableCount = MutableStateFlow(0)
     /** Unreadable batches belonging to the current account or guest. */
     val unreadableCount: StateFlow<Int> = _unreadableCount
 
     private var unreadableBatchKeys: List<Set<Preferences.Key<String>>> = emptyList()
 
+    /**
+     * Whether a set-aside batch of [keys] is [owner]'s to see, retry and discard: their own lists,
+     * or the places set aside at the update, which (like [recoverEarlierPlaces] and
+     * [discardEarlierPlaces]) belong to whoever holds the phone, signed in or not.
+     */
     private fun belongsTo(keys: Set<Preferences.Key<String>>, owner: String?): Boolean =
-        scopeOf(owner).keys.containsAll(keys)
+        scopeOf(owner).keys.containsAll(keys) || isEarlierBatch(keys)
+
+    private fun isEarlierBatch(keys: Set<Preferences.Key<String>>): Boolean =
+        keys.isNotEmpty() && earlierScope.keys.containsAll(keys)
 
     fun unreadableCountFor(owner: String?): Int = synchronized(lock) {
         if (lists.ready && lists.owner == owner) _unreadableCount.value else 0
@@ -711,7 +724,9 @@ class LocalStore(
      * failing for the moment) is rethrown: the read fails and is tried again later, and nothing
      * is set aside on account of it.
      */
-    private fun isUnreadable(prefs: Preferences, scope: PlaceScope): Boolean = scope.keys.any { key ->
+    private fun isUnreadable(prefs: Preferences, scope: PlaceScope): Boolean = unreadableKeys(prefs, scope).isNotEmpty()
+
+    private fun unreadableKeys(prefs: Preferences, scope: PlaceScope): List<Preferences.Key<String>> = scope.keys.filter { key ->
         try {
             privateValue(prefs, key)
             false
@@ -721,9 +736,10 @@ class LocalStore(
     }
 
     private fun quarantineIfUnreadable(prefs: MutablePreferences, scope: PlaceScope): Boolean {
-        if (!isUnreadable(prefs, scope)) return false
+        val unreadable = unreadableKeys(prefs, scope)
+        if (unreadable.isEmpty()) return false
         val batch = java.util.UUID.randomUUID()
-        for (key in scope.keys) {
+        for (key in if (scope.separable) unreadable else scope.keys) {
             prefs.remove(key)?.let { prefs[stringPreferencesKey("$QUARANTINE$batch.${key.name}")] = it }
         }
         scope.owner?.let { prefs[repairKey(it)] = true }
@@ -742,12 +758,19 @@ class LocalStore(
         val prefs = readPreferences()
         val onScreen = synchronized(lock) { lists.owner }
         // Only the owner on screen's batches: another account's are not this person's to open.
+        fun openOrNull(key: Preferences.Key<String>, value: Pair<Preferences.Key<String>, String>): String? = try {
+            sealed.open(value.second, "kova/datastore/${key.name}")
+        } catch (e: Exception) {
+            if (isCorrupt(e)) null else throw e
+        }
         val opened = quarantinedBatches(prefs).filterValues { belongsTo(it.keys, onScreen) }.mapNotNull { (batch, values) ->
-            try {
-                batch to (values to values.mapValues { (key, value) -> sealed.open(value.second, "kova/datastore/${key.name}") })
-            } catch (e: Exception) {
-                if (isCorrupt(e)) null else throw e
+            val plain: Map<Preferences.Key<String>, String> = if (isEarlierBatch(values.keys)) {
+                // Independent lists: each one that opens comes back, the rest stay aside.
+                values.entries.mapNotNull { (key, value) -> openOrNull(key, value)?.let { text -> Pair(key, text) } }.toMap()
+            } else {
+                values.mapValues { (key, value) -> openOrNull(key, value) ?: return@mapNotNull null }
             }
+            if (plain.isEmpty()) null else batch to (values to plain)
         }.toMap()
         if (opened.isEmpty()) {
             updateUnreadableCount(prefs)
@@ -774,7 +797,7 @@ class LocalStore(
                         // Discarded meanwhile, or changed: left as it is now.
                         if (stored != seen) continue
                         restoreBatch(p, plain)
-                        stored.values.forEach { (quarantineKey, _) -> p.remove(quarantineKey) }
+                        plain.keys.forEach { key -> stored[key]?.let { (quarantineKey, _) -> p.remove(quarantineKey) } }
                         restored++
                     }
                     shown = before.copy(

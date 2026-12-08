@@ -71,15 +71,22 @@ data class SyncSnapshot(
          * older ones coming back.
          */
         fun restored(recovered: SyncSnapshot, current: SyncSnapshot, base: SyncSnapshot, now: String): SyncSnapshot {
-            val favorites = restoreItems(recovered.favorites, current.favorites, base.favorites, { it.id }) { it.title to it.subtitle }
+            val favorites = restoreItems(recovered.favorites, current.favorites, base.favorites, { it.id }) { placeKey(it.title, it.subtitle) }
             // Deduplicated before the time sort: [restoreItems] lists the entries current holds
             // first, so a current recent beats a recovered one for the same place (title and
             // address) whatever their timestamps. Sorting first would let an older copy's clock
             // pick the winner.
-            val recents = restoreItems(recovered.recents, current.recents, base.recents, { it.id }) { it.title to it.subtitle }
+            val recents = restoreItems(recovered.recents, current.recents, base.recents, { it.id }) { placeKey(it.title, it.subtitle) }
                 .sortedByDescending { it.date }
                 .take(MAX_RECENTS)
             return SyncSnapshot(favorites, recents, now)
+        }
+
+        /** A place as recovery compares it: title and address, case, width and spacing aside. */
+        internal fun placeKey(title: String, subtitle: String): Pair<String, String> {
+            fun norm(text: String) = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+                .lowercase().trim().replace(Regex("\\s+"), " ")
+            return norm(title) to norm(subtitle)
         }
 
         private fun <T> restoreItems(
@@ -91,6 +98,10 @@ data class SyncSnapshot(
             val currentIds = current.map(id).toSet()
             val recoveredIdsByPlace = recovered.groupBy(place).mapValues { (_, items) -> items.map(id).toSet() }
             val currentPlaces = current.map(place).toSet()
+            // Places current deleted since the base. Matched by place as well as by id: the
+            // recovered copy may hold the same place re-saved under a new id, which must not
+            // bring back a place deleted elsewhere.
+            val deletedPlaces = base.map(place).toSet() - currentPlaces
             val result = ArrayList<T>()
             // In the current order: current's own value when it changed since the base, else
             // recovered's (which may be a deletion).
@@ -103,10 +114,10 @@ data class SyncSnapshot(
                 }
             }
             // Items current does not have: added in recovered (current never had them), or
-            // deleted by current since the base (current wins).
+            // deleted by current since the base, by id or by place (current wins).
             for (item in recovered) {
                 val key = id(item)
-                if (place(item) in currentPlaces || key in currentIds || key in baseById) continue
+                if (place(item) in currentPlaces || place(item) in deletedPlaces || key in currentIds || key in baseById) continue
                 result += item
             }
             return result.distinctBy(place)

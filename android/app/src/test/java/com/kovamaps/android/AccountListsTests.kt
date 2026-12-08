@@ -259,12 +259,65 @@ class AccountListsTests {
         assertEquals(listOf("Readable"), store.titles())
         assertEquals(0, store.guestCount.value)
         assertEquals(0, store.earlierCount.value)
-        assertEquals("the guest's and earlier batches are not this account's to see", 0, store.unreadableCount.value)
+        assertEquals("only the earlier batch, offered to whoever holds the phone", 1, store.unreadableCount.value)
         assertFalse(store.syncInput("user-1").recovering)
         store.switchTo(null)
-        assertEquals("signed out: only the guest batch", 1, store.unreadableCount.value)
+        assertEquals("signed out: the guest batch and the earlier one", 2, store.unreadableCount.value)
         assertTrue(store.discardUnreadablePlaces(null))
-        assertTrue(quarantined(ds.data.first()).single().name.contains("earlier"))
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+    }
+
+    @Test fun earlierPlacesSetAsideStayOnOfferAndCanBeRetriedOrDiscarded() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val first = store(file, ds, owner = "user-1")
+        first.toggleFavorite("Mine", "", here)
+        val earlierFavorites = stringPreferencesKey("earlier.favorites")
+        val earlierRecents = stringPreferencesKey("earlier.recents")
+        ds.edit {
+            it[earlierFavorites] = legacyList("Old favorite")
+            it[earlierRecents] = legacyJson.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(com.kovamaps.android.data.model.RecentSearch.serializer()),
+                listOf(com.kovamaps.android.data.model.RecentSearch("R0", "Old search", "y", 40.7, -74.0, "2026-11-01")),
+            )
+        }
+        first.savedOwner() // seals both in place
+        val sealedRecents = ds.data.first()[earlierRecents]!!.removePrefix("aesgcm:v1:")
+        val box = FlakyBox().apply { badValues = setOf(sealedRecents) }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        store.switchTo("user-1")
+
+        assertEquals(listOf("Mine"), store.titles())
+        assertEquals("the readable favorites are still offered", 1, store.earlierCount.value)
+        assertTrue(quarantined(ds.data.first()).single().name.endsWith(".earlier.recents"))
+        assertEquals("the signed-in person sees the earlier batch", 1, store.unreadableCount.value)
+        assertEquals(0, store.retryUnreadablePlaces())
+        box.badValues = emptySet()
+        assertEquals("Try again reaches the earlier batch", 1, store.retryUnreadablePlaces())
+        assertEquals(2, store.earlierCount.value)
+        assertEquals(0, store.unreadableCount.value)
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+        assertEquals(listOf("Mine"), store.titles())
+
+        // A batch an earlier build set aside whole: the list that opens comes back, the other stays.
+        val now = ds.data.first()
+        ds.edit {
+            it.remove(earlierFavorites); it.remove(earlierRecents)
+            it[stringPreferencesKey("quarantine.old.earlier.favorites")] = now[earlierFavorites]!!
+            it[stringPreferencesKey("quarantine.old.earlier.recents")] = now[earlierRecents]!!
+        }
+        box.badValues = setOf(now[earlierRecents]!!.removePrefix("aesgcm:v1:"))
+        store.switchTo(null)
+        assertEquals(0, store.earlierCount.value)
+        assertEquals("signed out sees it too", 1, store.unreadableCount.value)
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertEquals(1, store.earlierCount.value)
+        assertEquals(1, store.unreadableCount.value)
+        assertTrue(quarantined(ds.data.first()).single().name.endsWith(".earlier.recents"))
+        assertTrue(store.discardUnreadablePlaces(null))
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+        assertEquals(1, store.recoverEarlierPlaces())
+        assertEquals(listOf("Old favorite"), store.titles())
     }
 
     /** [testPlacesBox], except that opening fails with [failure] (all values) or a bad tag ([badValues] only). */
@@ -459,6 +512,24 @@ class AccountListsTests {
         val restored = SyncSnapshot.restored(recovered, current, current, "now")
         assertEquals(listOf(favorite), restored.favorites)
         assertEquals(listOf(recent), restored.recents)
+    }
+
+    @Test fun restoredDoesNotBringBackAPlaceDeletedElsewhereUnderANewId() {
+        val a = place("A").copy(title = "Cafe", subtitle = "1 A St")
+        // The recovered copy holds the same place re-saved as B (another id, other spacing and case).
+        val b = a.copy(id = "B", title = "cafe ", subtitle = "1  a st")
+        val recentA = com.kovamaps.android.data.model.RecentSearch("rA", "Cafe", "1 A St", 40.7, -74.0, "2026-12-01")
+        val recentB = recentA.copy(id = "rB", title = "CAFE", date = "2026-12-07")
+        val base = SyncSnapshot(listOf(a), listOf(recentA), "t")
+        val recovered = SyncSnapshot(listOf(b), listOf(recentB), "t")
+        // The cloud deleted A (and its recent): current no longer has the place.
+        val current = SyncSnapshot(emptyList(), emptyList(), "t")
+        val out = SyncSnapshot.restored(recovered, current, base, "now")
+        assertTrue("the deletion elsewhere wins", out.favorites.isEmpty())
+        assertTrue(out.recents.isEmpty())
+        // A place the base never had is still restored.
+        val added = SyncSnapshot.restored(SyncSnapshot(listOf(b, place("New")), emptyList(), "t"), current, base, "now")
+        assertEquals(listOf("New"), added.favorites.map { it.title })
     }
 
     @Test fun restoredLetsTheCurrentListsWinEveryConflict() {

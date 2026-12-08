@@ -32,6 +32,11 @@ data class ToolGrants(
     val offer: Offer? = null,
     /** The message said not to: it grants nothing, and nothing refused in its turn is offered either. */
     val negated: Boolean = false,
+    /**
+     * The message asked for places near the person ("near me", "nearby", "closest"...): only then
+     * may a search carry their exact position. The model's own near_me flag alone gets a coarse one.
+     */
+    val nearby: Boolean = false,
 ) {
     /** One tool call to one destination: what a tapped confirmation allows, and nothing else. */
     data class Offer(val tool: String, val target: String)
@@ -79,6 +84,7 @@ data class ToolGrants(
         private val SAVE = Regex("""\b(save|favou?rite|bookmark|remember)\b|\badd\b.*\bto (my )?(favou?rites|list|saved)\b""")
         private val NAVIGATE = Regex("""\b(take me|navigate|navigation|let'?s go|start (the |a )?(route|drive|trip|navigation)|drive me|head(ing)? (to|there|home)|go (to|there|home)|get me (to|there|home))\b""")
         private val DIRECTIONS = Regex("""\b(directions?|route|how (long|far)|get (to|there|home)|drive|driving|walk|walking|bike|biking|cycl(e|ing)|transit|train|subway|bus|eta|arrive|arrival|distance|far|minutes?|commute)\b""")
+        private val NEARBY = Regex("""\b(near (?:me|here|by|where i am)|nearby|around (?:me|here)|close (?:to me|by)|closest|nearest|where i am|my (?:location|area|neighbou?rhood)|in (?:this|the) (?:area|neighbou?rhood)|walking distance|within (?:a |an )?(?:\d+|few|couple(?: of)?) (?:minutes?|mins?|blocks?|miles?|km|kilometers?|kilometres?))\b""")
         private val AFFIRM = Regex("""^(yes|yeah|yep|yup|sure|ok|okay|please|do it|go|go ahead|start|start it|sounds good|let'?s do it|yes please|ok go|yes do it)[.!\s]*$""")
 
         /** Where an action goes, as the app compares it: a place id, a rounded point, or a name. */
@@ -133,6 +139,7 @@ data class ToolGrants(
                 directions = DIRECTIONS.containsMatchIn(m),
                 navigate = NAVIGATE.containsMatchIn(m),
                 said = m,
+                nearby = NEARBY.containsMatchIn(m),
             )
         }
     }

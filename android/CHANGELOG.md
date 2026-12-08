@@ -9,6 +9,10 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Offer **Try again** and **Discard** for set-aside places from the update to whoever holds the phone, signed in or not. Set aside only the earlier list that can't be opened, so the readable one stays available to recover. In a batch that an earlier build set aside whole, restore each list that opens.
+- Send Ask Kova searches the exact location only when the message asks for nearby places and the search is about the person's surroundings. If only Gemini marks a search as nearby, send an area rounded to about 11 km. A search about another city sends no location.
+- Keep a place deleted on another device from coming back through **Try again** when the recovered copy re-saved it under a new ID. Recovery now matches places by title and address, ignoring case and spacing.
+- Keep the place card's heart on the stored state when a favorite toggle is rejected during sign-out.
 - Offer and discard unreadable saved places only for the current account or the signed-out guest.
 - Keep current coordinates out of Gemini requests. Nearby search and directions use precise location through their own tools.
 - Keep current favorites and recents when recovery finds the same title and address under a recreated ID.

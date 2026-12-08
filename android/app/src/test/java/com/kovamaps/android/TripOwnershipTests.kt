@@ -129,6 +129,19 @@ class TripOwnershipTests {
         }
     }
 
+    @Test fun aRefusedToggleKeepsTheHeartOnTheStoredState() {
+        val vm = located()
+        val store = app.graph.store
+        val place = Place.bare("Refused Toggle Gallery", "2 B St", museum)
+        runBlocking {
+            store.switchTo("user-1")
+            assertTrue("saved before sign-out", vm.toggleFavorite(place))
+            assertNotNull(store.freeze("user-1"))
+            assertTrue("refused: the heart stays filled", vm.toggleFavorite(place))
+            assertTrue(vm.isFavorite(place))
+        }
+    }
+
     // MARK: - Billed lookups wait for the person
 
     @Test fun aSharedNameIsNotSearchedUntilTheTap() {

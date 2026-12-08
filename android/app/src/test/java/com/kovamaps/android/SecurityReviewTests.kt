@@ -439,7 +439,7 @@ class SecurityReviewTests {
 
     @Test fun onlyNearbySearchAndDirectionsGetTheCurrentCoordinates() = runTest {
         val fake = Hostile(listOf(
-            "[${call("search_places", """{"query":"coffee"}""")}]",
+            "[${call("search_places", """{"query":"coffee","near_me":true}""")}]",
             """[{"text":"Here."}]""",
             "[${call("get_directions", """{"latitude":40.73,"longitude":-74.01}""")}]",
             """[{"text":"No route found."}]""",
@@ -460,6 +460,28 @@ class SecurityReviewTests {
             assertTrue(body.contains("40.712776"))
             assertTrue(body.contains("-74.005974"))
         }
+    }
+
+    @Test fun aSearchAboutAnotherCitySendsNoPositionAndTheModelAloneGetsOnlyACoarseOne() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("search_places", """{"query":"pizza in Chicago"}""")}]",
+            """[{"text":"Here."}]""",
+            // The model claims near_me, but the person never asked for nearby places.
+            "[${call("search_places", """{"query":"pizza in Chicago","near_me":true}""")}]",
+            """[{"text":"Here."}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.712776, -74.005974) }
+        a.send("find pizza in Chicago")
+        a.send("best deep dish pizza in Chicago")
+
+        assertEquals(2, fake.searchBodies.size)
+        assertFalse("no bias at all", fake.searchBodies[0].contains("locationBias"))
+        val coarse = fake.searchBodies[1]
+        assertFalse(coarse.contains("40.712776"))
+        assertFalse(coarse.contains("-74.005974"))
+        assertTrue("rounded to about 11 km", coarse.contains("40.7") && coarse.contains("-74.0"))
+        assertTrue(coarse.contains("30000"))
     }
 
     @Test fun aTurnThatResolvedANamedFavoriteIsPrivateForFavorites() = runTest {

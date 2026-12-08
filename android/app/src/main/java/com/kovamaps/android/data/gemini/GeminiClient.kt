@@ -184,9 +184,12 @@ class GeminiClient(private val http: Http, private val proxy: GoogleProxy, val m
         }
 
         fun number(description: String): JsonObject = buildJsonObject { put("type", "NUMBER"); put("description", description) }
+        fun boolean(description: String): JsonObject = buildJsonObject { put("type", "BOOLEAN"); put("description", description) }
 
         fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.content
         fun JsonObject.num(key: String): Double? = (this[key] as? JsonPrimitive)?.content?.toDoubleOrNull()
+        /** True only for a JSON true (or "true"); anything else, missing included, is false. */
+        fun JsonObject.flag(key: String): Boolean = (this[key] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true
         @Suppress("unused")
         private fun JsonElement.noop() = Unit
     }
