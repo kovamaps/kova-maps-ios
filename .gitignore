@@ -57,3 +57,4 @@ __pycache__/
 docs/indoor-audit/apple-diff.json
 *.pyc
 .*.build-lock
+supabase/imports/*.lock
