@@ -142,6 +142,7 @@ final class PlacePhotoTests: XCTestCase {
                     ids: PlaceIDStore = PlaceIDStore(fileName: nil),
                     cardMatch: (@Sendable (String, CLLocationCoordinate2D) async -> (id: String, photoName: String?)?)? = nil,
                     hold: Hold? = nil,
+                    caller: GoogleProxy.Caller? = nil,
                     now: @escaping @Sendable () -> Date = { Date() }) -> PlacePhotoLoader {
         let network = network, cache = cache
         return PlacePhotoLoader(.init(
@@ -154,7 +155,7 @@ final class PlacePhotoTests: XCTestCase {
             check: Self.check,
             config: { config },
             proxy: Self.proxy,
-            caller: { nil },
+            caller: { caller },
             cachedImage: { cache.get($0) },
             generation: { 0 },
             store: { _, image, url, _, maxAge, _ in cache.store(image, url, maxAge: maxAge) },
@@ -742,6 +743,8 @@ final class PlacePhotoTests: XCTestCase {
         XCTAssertEqual(remembered, .unknown, "not kept for the next account")
         XCTAssertEqual(network.count(endpoint), 0)
         XCTAssertEqual(gate.spent(.photo), 0)
+        XCTAssertEqual(gate.spent(.photoLookup), 1)
+        XCTAssertEqual(gate.used(.photoLookup), 0, "the dropped lookup's spend is handed back")
         XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)))
     }
 
@@ -777,6 +780,42 @@ final class PlacePhotoTests: XCTestCase {
         _ = await job.value
         let noPhoto = await ids.hasNoPhoto(placeID)
         XCTAssertFalse(noPhoto)
+    }
+
+    /// A photo the endpoint returns after a switch is dropped, and its spend handed back.
+    func testAnEndpointPhotoAfterASwitchIsHandedBack() async {
+        network.reply(endpoint, .init(status: 200, body: Self.png))
+        let hold = Hold(endpoint)
+        let gate = Gate()
+        let loader = makeLoader(gate: gate, hold: hold)
+        let url = placeURL
+        let job = Task { await loader.load(url) }
+        await waitUntil { hold.isHolding }
+        AccountSession.advance()
+        hold.release()
+        let image = await job.value
+        XCTAssertNil(image)
+        XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)))
+        XCTAssertEqual(gate.spent(.photo), 1)
+        XCTAssertEqual(gate.used(.photo), 0)
+    }
+
+    /// The session lapsed (401) while the account changed: no signed-out retry for the old job,
+    /// and the spend is handed back.
+    func testNoSignedOutRetryAfterASwitch() async throws {
+        network.reply("/places/textsearch", .init(status: 401, body: Data()))
+        let hold = Hold("/places/textsearch")
+        let gate = Gate()
+        let loader = makeLoader(gate: gate, hold: hold, caller: GoogleProxy.Caller(token: "alice-token", userID: "alice"))
+        let url = try XCTUnwrap(PlacePhoto.url(matching: "Joe's Pizza", at: .init(latitude: 40.7306, longitude: -73.9894), maxWidthPx: 200))
+        let job = Task { await loader.load(url) }
+        await waitUntil { hold.isHolding }
+        AccountSession.advance()
+        hold.release()
+        let image = await job.value
+        XCTAssertNil(image)
+        XCTAssertEqual(network.count("/places/textsearch"), 1, "no second try, signed out or otherwise")
+        XCTAssertEqual(gate.used(.photoLookup), 0)
     }
 
     // MARK: - Apple rows: matched once, kept

@@ -563,13 +563,15 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// A retry of a report whose insert already landed fails on the primary key, which counts as
     /// delivered.
     ///
-    /// A report goes as the account that wrote it (`FeedbackReport.accountID`) only while that
-    /// account is the one open; otherwise (written signed out, by an earlier build, or retried
-    /// from the queue after its writer signed out) it goes as nobody, never as whoever is
-    /// signed in now.
+    /// A report written by an account (`FeedbackReport.accountID`) goes as that account, only
+    /// while it is the one open: otherwise it throws `accountChanged` and nothing is sent, never
+    /// anonymously and never as whoever is signed in now. A report written signed out goes as
+    /// nobody. One whose writer wasn't recorded (queued by an earlier build) is never sent.
     func sendFeedback(_ report: FeedbackReport) async throws {
+        guard report.writerRecorded == true else { throw SyncError.accountChanged }
         let bound: Bound
-        if let writer = report.accountID, let open = appAccountID(), Self.sameUser(writer, open) {
+        if let writer = report.accountID {
+            guard let open = appAccountID(), Self.sameUser(writer, open) else { throw SyncError.accountChanged }
             bound = try await forApp()
             guard let id = bound.userID, Self.sameUser(id.uuidString, writer) else { throw SyncError.accountChanged }
         } else {
@@ -794,11 +796,12 @@ final class SupabaseBackend: AccountBackend, Sendable {
         return bound
     }
 
-    func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
+    @discardableResult
+    func push(_ snapshot: SyncSnapshot, for account: Account) async throws -> SyncPushReceipt {
         let bound = try await bound(forSync: account)
         let time = Self.writeTime(for: snapshot)
         do {
-            try await write(snapshot, at: time, for: account, bound)
+            return try await write(snapshot, at: time, for: account, bound)
         } catch let error as PostgrestError where Self.isClockRefusal(error) {
             // The clock here runs more than five minutes ahead of the database's. Once more,
             // stamped by the database's clock (the refusal's `server_time=` detail), never at or
@@ -807,7 +810,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
             guard let retry = Self.retryTime(after: error, replacing: snapshot), retry < time else { throw SyncError.clockAhead }
             do {
                 try bound.checkCurrent()
-                try await write(snapshot, at: retry, for: account, bound)
+                return try await write(snapshot, at: retry, for: account, bound)
             } catch let error as PostgrestError where Self.isClockRefusal(error) {
                 throw SyncError.clockAhead
             }
@@ -838,16 +841,18 @@ final class SupabaseBackend: AccountBackend, Sendable {
     static let staleWriteCode = "40001"
     static let futureTimeCode = "23514"
 
-    private func write(_ snapshot: SyncSnapshot, at time: Date, for account: Account, _ bound: Bound) async throws {
+    private func write(_ snapshot: SyncSnapshot, at time: Date, for account: Account, _ bound: Bound) async throws -> SyncPushReceipt {
         let row = SyncRow(userID: account.id, favorites: snapshot.favorites, recents: snapshot.recents, updatedAt: time)
         // A conditional write, so two devices syncing at once can't overwrite each other's
         // additions: only the row this device pulled is replaced. Lost the race: pull and
         // merge again (`SyncCoordinator`).
         //
-        // As the web app does: the write counts only if the row came back holding exactly this
-        // write's time. Zero rows (another device wrote first), a stale-write refusal from the
-        // database's newest-wins trigger, or another time is a conflict, never an
-        // acknowledgement.
+        // The write counts only if exactly one row came back, one version on from the row pulled
+        // (so no other write landed on it), holding this write: its time, or, where a server
+        // clamp stamped an earlier time (Tower 0027's `sync_snapshots_touch`, while it's
+        // installed), exactly the content sent. Zero rows (another device wrote first), a
+        // stale-write refusal from the database's newest-wins trigger, another version, or
+        // another time with other content is a conflict, never an acknowledgement.
         //
         // The condition is the row's `version` (the database moves it on with every changing
         // write, whoever makes it, so two writes can never share it the way two times can), and
@@ -863,11 +868,11 @@ final class SupabaseBackend: AccountBackend, Sendable {
                     .eq("user_id", value: account.id)
                     .eq("updated_at", value: pulled.updatedAt)
                     .eq("version", value: String(counter))
-                    .select("updated_at,version")
+                    .select(Self.writtenColumns)
                     .execute()
                     .value
             } else {
-                written = try await bound.rest.from("sync_snapshots").insert(row).select("updated_at,version").execute().value
+                written = try await bound.rest.from("sync_snapshots").insert(row).select(Self.writtenColumns).execute().value
             }
         } catch let error as PostgrestError where error.code == "23505" || error.code == Self.staleWriteCode {
             // 23505: another device made the row first. 40001: the stored copy is newer.
@@ -876,12 +881,48 @@ final class SupabaseBackend: AccountBackend, Sendable {
             // No `version` column: PostgREST refuses the select and the write rolls back.
             throw SyncError.serverOutdated
         }
-        guard written.count == 1, Self.isSameWrite(written[0].updatedAt, time) else { throw SyncError.conflict }
-        // Exactly one write landed on the row pulled: this one. (Its time is always after the
-        // pulled row's, so the database moved the version on.)
+        // Exactly one write landed on the row pulled: this one. (Its content or time differs
+        // from the pulled row's, so the database moved the version on.)
         let expected = pulled?.counter.map { $0 + 1 } ?? 1
-        guard written[0].version == expected else { throw SyncError.conflict }
+        guard written.count == 1, written[0].version == expected else { throw SyncError.conflict }
+        var stamp = written[0]
+        if !Self.isSameWrite(stamp.updatedAt, time) {
+            // Stamped with another time: this write only if the row holds what was sent. Read
+            // back when the reply didn't carry the content.
+            if stamp.favorites == nil || stamp.recents == nil {
+                try bound.checkCurrent()
+                let rows: [SyncRowStamp] = try await bound.rest.from("sync_snapshots").select(Self.writtenColumns)
+                    .eq("user_id", value: account.id).limit(1).execute().value
+                guard let reread = rows.first, reread.version == expected else { throw SyncError.conflict }
+                stamp = reread
+            }
+            guard let favorites = stamp.favorites, let recents = stamp.recents,
+                  try Self.holdsWhatWasSent(SyncContent(favorites: favorites, recents: recents), snapshot, bound.rest.configuration)
+            else { throw SyncError.conflict }
+        }
+        let updatedAt = Self.revisionDate(Self.revision(stamp.updatedAt))
+            ?? Self.revisionDate(Self.revision(stamp.updatedAt) + "Z") ?? time
+        return SyncPushReceipt(updatedAt: updatedAt,
+                               revision: PulledRevision(updatedAt: Self.revision(stamp.updatedAt), counter: stamp.version).encoded)
     }
+
+    /// What a sync write reads back: its stamp, and the content to recognise it by.
+    static let writtenColumns = "updated_at,version,favorites,recents"
+
+    /// Whether `stored` is what `snapshot` sent, compared after the same trip through the
+    /// client's encoder and decoder (the dates in recents come back at the precision sent).
+    static func holdsWhatWasSent(_ stored: SyncContent, _ snapshot: SyncSnapshot,
+                                 _ configuration: PostgrestClient.Configuration) throws -> Bool {
+        let sent = SyncContent(favorites: snapshot.favorites, recents: snapshot.recents)
+        let roundTripped = try configuration.decoder.decode(SyncContent.self, from: configuration.encoder.encode(sent))
+        return stored == roundTripped
+    }
+}
+
+/// The places part of a sync row.
+struct SyncContent: Codable, Equatable {
+    let favorites: [FavoritePlace]
+    let recents: [RecentSearch]
 }
 
 private struct ClientReport: Encodable, Sendable {
@@ -952,11 +993,14 @@ private struct FeedbackRow: Encodable {
     }
 }
 
-/// What a sync write returned: the `updated_at` the row holds now.
+/// What a sync write returned: the `updated_at` and `version` the row holds now, and its content
+/// when the reply carries it.
 private struct SyncRowStamp: Decodable {
     let updatedAt: String
     let version: Int64?
-    enum CodingKeys: String, CodingKey { case updatedAt = "updated_at", version }
+    let favorites: [FavoritePlace]?
+    let recents: [RecentSearch]?
+    enum CodingKeys: String, CodingKey { case updatedAt = "updated_at", version, favorites, recents }
 }
 
 /// The part of Auth's user that says which providers are linked.

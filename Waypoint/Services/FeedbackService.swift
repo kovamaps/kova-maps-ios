@@ -66,22 +66,47 @@ struct FeedbackQueue: Sendable {
         try? FileManager.default.removeItem(at: url(for: id))
     }
 
-    /// Sends everything queued. Sent reports are removed; failures bump their attempt count and
-    /// stay, until `maxAttempts`. Returns how many were sent.
+    /// Whether `account` (nil: signed out) wrote `report`. Account ids compare without case.
+    static func isWriter(_ account: String?, of report: FeedbackReport) -> Bool {
+        report.accountID?.lowercased() == account?.lowercased()
+    }
+
+    /// Deletes every queued report `accountID` wrote (and the screenshots stored in them), plus
+    /// any whose writer isn't known: at that account's sign-out or deletion, so nothing it
+    /// wrote is sent afterwards, as anyone.
+    func purge(accountID: String) {
+        for report in pending() where report.writerRecorded != true || Self.isWriter(accountID, of: report) {
+            remove(report.id)
+        }
+    }
+
+    /// Sends what `openAccount` (nil: signed out) may send: reports it wrote, signed-out ones
+    /// as nobody. A report another account wrote stays for that account (its sign-out deletes
+    /// it); one with no recorded writer is deleted unsent. Sent reports are removed; failures
+    /// bump their attempt count and stay, until `maxAttempts`. A send refused because the
+    /// account changed meanwhile costs no attempt, and a report purged while its send was out
+    /// isn't written back. Returns how many were sent.
     @discardableResult
-    func flush(using sender: some FeedbackSending) async -> Int {
+    func flush(using sender: some FeedbackSending, openAccount: String? = nil) async -> Int {
         guard sender.isConfigured else { return 0 }
         var sent = 0
         for var report in pending() {
+            guard report.writerRecorded == true else {
+                remove(report.id)
+                continue
+            }
+            if report.accountID != nil, !Self.isWriter(openAccount, of: report) { continue }
             do {
                 try await sender.sendFeedback(report)
                 remove(report.id)
                 sent += 1
+            } catch SyncError.accountChanged {
+                continue
             } catch {
                 report.attempts += 1
                 if report.attempts >= Self.maxAttempts {
                     remove(report.id)
-                } else {
+                } else if FileManager.default.fileExists(atPath: url(for: report.id).path) {
                     try? enqueue(report)
                 }
             }
@@ -135,6 +160,7 @@ final class FeedbackService {
     func submit(_ report: FeedbackReport) async -> Outcome {
         var report = report
         report.accountID = currentAccountID()
+        report.writerRecorded = true
         guard RemoteFlags.allows(.feedback) else {
             return .failed("Feedback is paused right now. Please try again later.")
         }
@@ -164,7 +190,7 @@ final class FeedbackService {
         guard !flushing, !NetworkMonitor.isOffline, RemoteFlags.allows(.feedback) else { return }
         flushing = true
         defer { flushing = false }
-        await queue.flush(using: sender)
+        await queue.flush(using: sender, openAccount: currentAccountID())
     }
 
     /// Builds diagnostics from the live app state.

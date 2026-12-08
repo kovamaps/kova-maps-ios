@@ -36,6 +36,7 @@ final class AccountIsolationTests: XCTestCase {
         let guest: MemoryKV
         let accounts: MemoryKV
         let location: UserDataLocation
+        let feedback: FeedbackQueue
     }
 
     private func rig(backend: StubBackend, signedIn account: Account?,
@@ -47,11 +48,14 @@ final class AccountIsolationTests: XCTestCase {
         let scope = UserDataScope.scope(for: account)
         let favorites = FavoritesStore(location: location, scope: scope, followsAccount: true)
         let recents = RecentSearchesStore(location: location, scope: scope, followsAccount: true)
+        let feedback = FeedbackQueue(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("isolation-feedback-\(UUID().uuidString)"))
         let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
                                           backend: backend, baseDefaults: flags, location: location, clearWidget: {},
-                                          clearPlaceData: { true }, appleAuthorizationCode: appleCode)
+                                          clearPlaceData: { true }, clearFeedback: { feedback.purge(accountID: $0) },
+                                          appleAuthorizationCode: appleCode)
         return Rig(coordinator: coordinator, favorites: favorites, recents: recents, accountStore: accountStore,
-                   guest: guest, accounts: accounts, location: location)
+                   guest: guest, accounts: accounts, location: location, feedback: feedback)
     }
 
     private func settle(_ coordinator: SyncCoordinator) async {
@@ -155,6 +159,60 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertEqual(backend.deleted, [])
         XCTAssertTrue(r.accountStore.isSignedIn)
         XCTAssertFalse(r.coordinator.isChangingAccount)
+    }
+
+    // MARK: - Clamped writes
+
+    /// The server stamps an earlier time than the one sent (Tower 0027's clamp): the sync
+    /// completes, and the merge base records the server's time.
+    func testAClampedWriteBecomesTheMergeBaseWithTheServersTime() async throws {
+        let backend = StubBackend()
+        let stamped = Date(timeIntervalSince1970: 1_800_000_000)
+        backend.stampsAt = stamped
+        let r = rig(backend: backend, signedIn: alice)
+        r.favorites.applySynced([favorite("Alice's office")])
+        let synced = await r.coordinator.sync()
+        XCTAssertTrue(synced)
+        XCTAssertEqual(backend.pushes, 1, "acknowledged once, not pushed again as a conflict")
+        let data = try XCTUnwrap(flags.data(forKey: UserDataVault.syncBaseKey(for: alice.id)))
+        let base = try JSONDecoder().decode(SyncSnapshot.self, from: data)
+        XCTAssertEqual(base.updatedAt, stamped)
+        XCTAssertEqual(base.favorites.map(\.title), ["Alice's office"])
+        XCTAssertFalse(r.coordinator.hasUnsyncedChanges(for: alice))
+    }
+
+    // MARK: - Queued feedback
+
+    private func queueFeedback(_ r: Rig) throws -> (alice: FeedbackReport, guest: FeedbackReport) {
+        var alice = FeedbackReport(kind: .bug, message: "Alice's", screenshot: Data([1, 2, 3]))
+        alice.accountID = self.alice.id
+        let guest = FeedbackReport(kind: .bug, message: "signed out")
+        try r.feedback.enqueue(alice)
+        try r.feedback.enqueue(guest)
+        return (alice, guest)
+    }
+
+    func testSignOutDeletesTheFeedbackItQueued() async throws {
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        await settle(r.coordinator)
+        let queued = try queueFeedback(r)
+        let outcome = await r.coordinator.signOut()
+        XCTAssertEqual(outcome, .signedOut)
+        XCTAssertEqual(r.feedback.pending().map(\.id), [queued.guest.id], "Alice's report and its screenshot are gone")
+    }
+
+    func testHeldPlacesDontHoldQueuedFeedback() throws {
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        let queued = try queueFeedback(r)
+        r.coordinator.clearDeviceCopy(of: alice, keepingPlaces: true)
+        XCTAssertEqual(r.feedback.pending().map(\.id), [queued.guest.id])
+    }
+
+    func testDeletingTheAccountDeletesTheFeedbackItQueued() async throws {
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        let queued = try queueFeedback(r)
+        try await r.coordinator.deleteAccount()
+        XCTAssertEqual(r.feedback.pending().map(\.id), [queued.guest.id])
     }
 
     // MARK: - Parked car
@@ -1110,6 +1168,58 @@ final class SyncWritePathTests: XCTestCase {
         XCTAssertEqual(requests.value, 1)
     }
 
+    /// Tower 0027's `sync_snapshots_touch` stamps `least(sent, now())`: with this phone's clock a
+    /// little ahead the row comes back with an earlier time. Committed all the same: one
+    /// version on and holding exactly what was sent, it's acknowledged, with the server's time
+    /// and revision. Other content, or another version, is still a conflict.
+    func testAClampedWriteIsAcknowledgedByItsContent() async throws {
+        let clamped = "2026-12-06T04:39:00.250+00:00"
+        let reply = Box(#"[{"updated_at":"\#(clamped)","version":8,"favorites":[],"recents":[]}]"#)
+        let reread = Box(#"[]"#)
+        let methods = Box<[String]>([])
+        StubbedURLProtocol.handler = { request in
+            guard request.url?.path.hasPrefix("/rest/") == true else { return (200, Data("{}".utf8)) }
+            methods.value.append(request.httpMethod ?? "")
+            return (200, Data((request.httpMethod == "GET" ? reread.value : reply.value).utf8))
+        }
+        let backend = SupabaseBackend(connection: Self.connection(sessionFor: Self.u1), appAccountID: { Self.u1 })
+        let account = Account(id: Self.u1, provider: .apple)
+        let snapshot = SyncSnapshot(favorites: [], recents: [], updatedAt: Date(), revision: "2026-12-06T04:38:00.000000Z#7")
+
+        let receipt = try await backend.push(snapshot, for: account)
+        XCTAssertEqual(receipt.revision, "2026-12-06T04:39:00.250Z#8", "the server's own stamp")
+        XCTAssertEqual(receipt.updatedAt, Formatters.iso8601FractionalSeconds.date(from: "2026-12-06T04:39:00.250Z"))
+        XCTAssertEqual(methods.value, ["PATCH"], "the reply carried the content: no read-back")
+
+        // Another write's content at that version: not this one.
+        let other = String(decoding: try JSONEncoder().encode([favorite("Someone else's")]), as: UTF8.self)
+        reply.value = #"[{"updated_at":"\#(clamped)","version":8,"favorites":\#(other),"recents":[]}]"#
+        do {
+            try await backend.push(snapshot, for: account)
+            XCTFail("other content is a conflict")
+        } catch SyncError.conflict {}
+
+        // Two versions on: someone else's write landed too.
+        reply.value = #"[{"updated_at":"\#(clamped)","version":9,"favorites":[],"recents":[]}]"#
+        do {
+            try await backend.push(snapshot, for: account)
+            XCTFail("two writes on the pulled row")
+        } catch SyncError.conflict {}
+
+        // A reply without the content: read back and compared.
+        reply.value = #"[{"updated_at":"\#(clamped)","version":8}]"#
+        reread.value = #"[{"updated_at":"\#(clamped)","version":8,"favorites":[],"recents":[]}]"#
+        methods.value = []
+        let readBack = try await backend.push(snapshot, for: account)
+        XCTAssertEqual(methods.value, ["PATCH", "GET"])
+        XCTAssertEqual(readBack.revision, "2026-12-06T04:39:00.250Z#8")
+        reread.value = #"[{"updated_at":"\#(clamped)","version":9,"favorites":[],"recents":[]}]"#
+        do {
+            try await backend.push(snapshot, for: account)
+            XCTFail("moved on again by the time it was read back")
+        } catch SyncError.conflict {}
+    }
+
     func testTheServersEchoOfTheWriteTimeIsRecognised() throws {
         let sent = try XCTUnwrap(Formatters.iso8601FractionalSeconds.date(from: "2026-12-06T04:40:14.125Z"))
         XCTAssertTrue(SupabaseBackend.isSameWrite("2026-12-06T04:40:14.125+00:00", sent))
@@ -1288,13 +1398,22 @@ final class ForeignSessionTests: XCTestCase {
             }
             XCTAssertEqual(seen.count, 0, "not one request while the session is someone else's")
 
-            // Feedback written signed out, or by the previous account, still goes: as nobody.
+            // Feedback written by the previous account isn't sent at all: not as anyone else, and
+            // not anonymously. Neither is a report whose writer wasn't recorded.
             var theirs = FeedbackReport(kind: .bug, message: "hi")
             theirs.accountID = Self.previous
-            for report in [FeedbackReport(kind: .bug, message: "hi"), theirs] {
-                try await backend.sendFeedback(report)
+            var unknown = FeedbackReport(kind: .bug, message: "hi")
+            unknown.writerRecorded = nil
+            for report in [theirs, unknown] {
+                do {
+                    try await backend.sendFeedback(report)
+                    XCTFail("not sent")
+                } catch SyncError.accountChanged {}
             }
-            XCTAssertEqual(seen.count, 2)
+            XCTAssertEqual(seen.count, 0)
+            // Written signed out: goes, as nobody.
+            try await backend.sendFeedback(FeedbackReport(kind: .bug, message: "hi"))
+            XCTAssertEqual(seen.count, 1)
             for request in seen.all {
                 XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key")
                 let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.bodyData)) as? [String: Any])

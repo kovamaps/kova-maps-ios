@@ -53,7 +53,10 @@ final class StubBackend: AccountBackend, @unchecked Sendable {
         pulled.revision = revision.map(String.init)
         return pulled
     }
-    func push(_ snapshot: SyncSnapshot, for account: Account) async throws {
+    /// The server's clock, when it stamps a write itself (Tower 0027's clamp) instead of keeping
+    /// the time sent.
+    var stampsAt: Date?
+    func push(_ snapshot: SyncSnapshot, for account: Account) async throws -> SyncPushReceipt {
         // "Started" only once the hold is in place, so a release right after can't miss it.
         if holdPush {
             await withCheckedContinuation { held = $0; pushStarted = true }
@@ -65,8 +68,12 @@ final class StubBackend: AccountBackend, @unchecked Sendable {
         guard snapshot.revision == revision.map(String.init) else { throw SyncError.conflict }
         pushes += 1
         pushed.append(snapshot)
-        server = snapshot
-        revision = (revision ?? 0) + 1
+        var stored = snapshot
+        if let stampsAt { stored.updatedAt = stampsAt }
+        server = stored
+        let next = (revision ?? 0) + 1
+        revision = next
+        return SyncPushReceipt(updatedAt: stored.updatedAt, revision: String(next))
     }
     func releasePush() { held?.resume(); held = nil }
     func signInWithApple(idToken: String, nonce: String) async throws -> Account { Account(id: "x", provider: .apple) }

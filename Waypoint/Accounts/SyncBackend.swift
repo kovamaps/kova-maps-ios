@@ -15,8 +15,17 @@ protocol SyncBackend: Sendable {
     func pull(for account: Account) async throws -> SyncSnapshot
     /// Replaces the server's copy with this one, but only if the server still holds
     /// `snapshot.revision` (nil: no copy at all). Otherwise throws `SyncError.conflict`: another
-    /// device wrote in between, and its write must be merged rather than overwritten.
-    func push(_ snapshot: SyncSnapshot, for account: Account) async throws
+    /// device wrote in between, and its write must be merged rather than overwritten. Returns
+    /// what the server stamped on the write it committed.
+    func push(_ snapshot: SyncSnapshot, for account: Account) async throws -> SyncPushReceipt
+}
+
+/// What a push left on the server: the row's `updated_at` as the database stamped it (a server
+/// clamp, such as Tower 0027's `sync_snapshots_touch`, may have moved it back from the time
+/// sent) and the row's new revision. The merge base records these, not the time sent.
+struct SyncPushReceipt: Equatable, Sendable {
+    let updatedAt: Date
+    let revision: String
 }
 
 /// What `SyncCoordinator` needs of the account server: sync plus the sign-in, sign-out and
@@ -213,5 +222,5 @@ enum SyncError: LocalizedError {
 /// The shipped default until a real backend exists.
 struct UnconfiguredBackend: SyncBackend {
     func pull(for account: Account) async throws -> SyncSnapshot { throw SyncError.notConfigured }
-    func push(_ snapshot: SyncSnapshot, for account: Account) async throws { throw SyncError.notConfigured }
+    func push(_ snapshot: SyncSnapshot, for account: Account) async throws -> SyncPushReceipt { throw SyncError.notConfigured }
 }

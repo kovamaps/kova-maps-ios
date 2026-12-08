@@ -166,7 +166,8 @@ struct MapScreen: View {
     @State private var buildingFootprints = BuildingFootprintService()
     @State private var currentRoad = CurrentRoadService()
     /// A trip that was running when the app last went away, offered back on launch.
-    @State private var resumableTrip: ActiveTripStore.SavedTrip?
+    /// The Resume Trip offer, bound to the account session it was read in.
+    @State private var resumableTrip: ActiveTripStore.ResumeOffer?
     /// Set when a reroute couldn't be computed, so the retry can fire the moment the connection
     /// comes back rather than waiting for the driver to drift off the route again.
     @State private var needsRerouteRetry = false
@@ -458,7 +459,7 @@ struct MapScreen: View {
             // Only offered when nothing is running — an intent that started a trip on launch is
             // the newer intention.
             if !navigationViewModel.isActive {
-                resumableTrip = ActiveTripStore.shared.resumableTrip()
+                resumableTrip = ActiveTripStore.shared.resumableTrip().map { ActiveTripStore.ResumeOffer(trip: $0) }
             }
         }
         .onChange(of: networkMonitor.isConnected) { _, isConnected in
@@ -494,7 +495,10 @@ struct MapScreen: View {
         // the widget the sign-out just cleared.
         // No parked car either: the drive was the outgoing account's, and the store has already
         // switched to the incoming one.
+        // A Resume Trip offer still up is the outgoing person's trip: it goes, with the saved copy.
         .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+            resumableTrip = nil
+            ActiveTripStore.shared.clear()
             if navigationViewModel.isActive { endTrip(parksCar: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
@@ -4105,17 +4109,18 @@ struct MapScreen: View {
                     set: { if !$0 { resumableTrip = nil } }
                 ),
                 presenting: resumableTrip
-            ) { trip in
+            ) { offer in
                 Button("Resume") {
-                    resume(trip)
+                    // Only in the account session it was offered in.
+                    if let trip = offer.tripIfCurrent() { resume(trip) }
                     resumableTrip = nil
                 }
                 Button("Not Now", role: .cancel) {
                     ActiveTripStore.shared.clear()
                     resumableTrip = nil
                 }
-            } message: { trip in
-                Text("Kova Maps was navigating to \(trip.destinationName) when it closed.")
+            } message: { offer in
+                Text("Kova Maps was navigating to \(offer.trip.destinationName) when it closed.")
             }
             .overlay {
                 if isReportingIncident {

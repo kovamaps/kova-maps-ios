@@ -48,6 +48,9 @@ final class SyncCoordinator {
     private let clearAccountData: (String) -> Void
     /// The account's parked-car pin, cleared even when its places are held over a sign-out.
     private let clearParkedCar: (String) -> Void
+    /// The feedback the account queued on this device (screenshots included), cleared at its
+    /// sign-out and deletion even when its places are held: nothing it wrote is sent after.
+    private let clearFeedback: (String) -> Void
     private let clearWidget: () -> Void
     /// A fresh Sign in with Apple authorization code, for the deletion to revoke Kova's Apple
     /// tokens with (`AppleSignIn.freshAuthorizationCode`; a stub in tests).
@@ -69,6 +72,7 @@ final class SyncCoordinator {
             ActiveTripStore.shared.clear()
         },
         clearPlaceData: @escaping () async -> Bool = { await CacheMaintenance.clearPlaceData() },
+        clearFeedback: @escaping (String) -> Void = { FeedbackQueue().purge(accountID: $0) },
         appleAuthorizationCode: @escaping () async throws -> String = { try await AppleSignIn.freshAuthorizationCode() }
     ) {
         self.favoritesStore = favoritesStore
@@ -78,8 +82,12 @@ final class SyncCoordinator {
         self.baseDefaults = baseDefaults
         self.guestSnapshot = { UserDataVault.guestSnapshot(location: location) }
         self.removeFromGuest = { UserDataVault.removeFromGuest($0, location: location) }
-        self.clearAccountData = { UserDataVault.clearAccount($0, location: location, flags: baseDefaults) }
+        self.clearAccountData = {
+            UserDataVault.clearAccount($0, location: location, flags: baseDefaults)
+            clearFeedback($0)
+        }
         self.clearParkedCar = { UserDataVault.clearParkedCar($0, location: location) }
+        self.clearFeedback = clearFeedback
         self.clearWidget = clearWidget
         self.appleAuthorizationCode = appleAuthorizationCode
         self.clearPlaceData = clearPlaceData
@@ -586,6 +594,7 @@ final class SyncCoordinator {
             if keepingPlaces {
                 UserDataVault.markHeld(account.id, flags: baseDefaults)
                 clearParkedCar(account.id)
+                clearFeedback(account.id)
             } else {
                 clearAccountData(account.id)
             }
@@ -660,11 +669,18 @@ final class SyncCoordinator {
                     // revision on and another device's conditional write against the old one
                     // fails (the clock alone could repeat it, or run behind the server's).
                     merged.updatedAt = Self.writeTime(after: remote.updatedAt)
-                    try await backend.push(merged, for: account)
+                    let receipt = try await backend.push(merged, for: account)
                     // Signed out (or cleared) while the push was in flight: the base is gone on
                     // purpose. Writing it back would make the next sign-in read the server's
                     // places as deleted on this device.
                     guard stillCurrent() else { return false }
+                    // The base records the write as the server committed it: its time (a clamp
+                    // may have moved it back from the one sent) and its revision.
+                    merged.updatedAt = receipt.updatedAt
+                    merged.revision = receipt.revision
+                } else {
+                    // Nothing to write: the server's copy is the agreed one, at its own time.
+                    merged.updatedAt = remote.updatedAt
                 }
                 // Only now, with the server holding `merged`, does this device take it on: a
                 // push that lost the race leaves nothing applied, so the retry merges the

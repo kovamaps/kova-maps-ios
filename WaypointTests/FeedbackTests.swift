@@ -121,9 +121,13 @@ final class FeedbackValidationTests: XCTestCase {
 private final class FakeSender: FeedbackSending, @unchecked Sendable {
     var isConfigured = true
     var shouldFail = false
+    var error: Error = URLError(.notConnectedToInternet)
     var sent: [UUID] = []
+    /// Runs as a send starts (an account change landing mid-send).
+    var duringSend: (() -> Void)?
     func sendFeedback(_ report: FeedbackReport) async throws {
-        if shouldFail { throw URLError(.notConnectedToInternet) }
+        duringSend?()
+        if shouldFail { throw error }
         sent.append(report.id)
     }
 }
@@ -198,6 +202,82 @@ final class FeedbackQueueTests: XCTestCase {
         let pending = queue.pending()
         XCTAssertEqual(pending.count, FeedbackQueue.maxQueued)
         XCTAssertEqual(pending.first?.message, "3", "oldest dropped first")
+    }
+
+    // MARK: - Whose report it is
+
+    private func report(_ message: String, by account: String?) -> FeedbackReport {
+        var r = report(message)
+        r.accountID = account
+        return r
+    }
+
+    /// Alice is open: her reports and signed-out ones go; Bob's stays for Bob, unsent and
+    /// uncounted (his sign-out deletes it).
+    func testAFlushSendsOnlyAsTheReportsWriter() async throws {
+        let queue = FeedbackQueue(directory: directory)
+        let guest = report("guest", by: nil), alice = report("alice", by: "ALICE"), bob = report("bob", by: "bob")
+        for r in [guest, alice, bob] { try queue.enqueue(r) }
+        let sender = FakeSender()
+        let sent = await queue.flush(using: sender, openAccount: "alice")
+        XCTAssertEqual(sent, 2)
+        XCTAssertEqual(Set(sender.sent), [guest.id, alice.id])
+        XCTAssertEqual(queue.pending().map(\.id), [bob.id])
+        XCTAssertEqual(queue.pending().first?.attempts, 0)
+
+        // Signed out: Bob's still isn't sent (it would have to go anonymously).
+        await queue.flush(using: sender, openAccount: nil)
+        XCTAssertEqual(sender.sent.count, 2)
+    }
+
+    /// A report queued by an earlier build has no recorded writer: never sent, as anyone.
+    func testAReportWithNoRecordedWriterIsDeletedUnsent() async throws {
+        let queue = FeedbackQueue(directory: directory)
+        var old = report("old")
+        old.writerRecorded = nil
+        try queue.enqueue(old)
+        let sender = FakeSender()
+        await queue.flush(using: sender, openAccount: nil)
+        XCTAssertTrue(sender.sent.isEmpty)
+        XCTAssertTrue(queue.pending().isEmpty)
+    }
+
+    /// Sign-out or deletion of Alice: her queued reports go, screenshot files and all; the
+    /// guest's and Bob's stay.
+    func testPurgeDeletesTheAccountsReportsAndScreenshots() throws {
+        let queue = FeedbackQueue(directory: directory)
+        let alice = report("alice", by: "alice"), guest = report("guest", by: nil), bob = report("bob", by: "bob")
+        var unknown = report("unknown")
+        unknown.writerRecorded = nil
+        for r in [alice, guest, bob, unknown] { try queue.enqueue(r) }
+        queue.purge(accountID: "ALICE")
+        XCTAssertEqual(Set(queue.pending().map(\.id)), [guest.id, bob.id])
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertFalse(files.contains("\(alice.id.uuidString).json"), "the file holding her screenshot is gone")
+        XCTAssertFalse(files.contains("\(unknown.id.uuidString).json"))
+    }
+
+    /// The account changes while a send is out: the refusal costs no attempt.
+    func testARefusalForAnAccountChangeCostsNoAttempt() async throws {
+        let queue = FeedbackQueue(directory: directory)
+        try queue.enqueue(report("alice", by: "alice"))
+        let sender = FakeSender()
+        sender.shouldFail = true
+        sender.error = SyncError.accountChanged
+        await queue.flush(using: sender, openAccount: "alice")
+        XCTAssertEqual(queue.pending().first?.attempts, 0)
+    }
+
+    /// Alice signs out while her report's send is out and failing: the purge isn't undone by
+    /// the failure writing the report back.
+    func testAPurgeDuringASendIsNotUndone() async throws {
+        let queue = FeedbackQueue(directory: directory)
+        try queue.enqueue(report("alice", by: "alice"))
+        let sender = FakeSender()
+        sender.shouldFail = true
+        sender.duringSend = { queue.purge(accountID: "alice") }
+        await queue.flush(using: sender, openAccount: "alice")
+        XCTAssertTrue(queue.pending().isEmpty)
     }
 
     func testCorruptFileIsSkipped() throws {

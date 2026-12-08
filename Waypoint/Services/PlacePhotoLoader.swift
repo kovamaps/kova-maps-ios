@@ -460,8 +460,10 @@ actor PlacePhotoLoader {
         do {
             (data, response) = try await deps.send(first)
             if let http = response as? HTTPURLResponse, http.statusCode == 401, user != nil, proxy.isProxyResponse(http) {
-                // The session lapsed: once more signed out, unless that allowance is paused.
-                guard (try? GoogleProxy.mayRetrySignedOut(kind)) != nil, let retry = build(nil) else {
+                // The session lapsed: once more signed out, unless that allowance is paused, or
+                // the account changed while the first try was out (the retry would be for a job
+                // that no longer belongs to anyone open).
+                guard isOpen(session), (try? GoogleProxy.mayRetrySignedOut(kind)) != nil, let retry = build(nil) else {
                     giveBack()
                     return .gated
                 }
@@ -469,14 +471,20 @@ actor PlacePhotoLoader {
                 user = nil
             }
         } catch {
-            if Self.neverSent(error) {
+            // Never sent, or the account changed while it was out (whatever came of it is
+            // dropped): handed back.
+            if Self.neverSent(error) || !isOpen(session) {
                 giveBack()
                 return .gated
             }
             return .unanswered
         }
-        // Asked for another account: nothing from it is kept or shown.
-        guard deps.account() == started else { return .gated }
+        // Asked for another account: nothing from it is kept or shown, and the spend is handed
+        // back (a prepaid one stands for the endpoint's own request, which stays counted).
+        guard deps.account() == started else {
+            giveBack()
+            return .gated
+        }
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 200
         guard (200..<300).contains(status) else {
@@ -583,9 +591,10 @@ actor PlacePhotoLoader {
         do {
             (data, response) = try await deps.send(request)
         } catch {
-            if Self.neverSent(error) {
+            if Self.neverSent(error) || !isOpen(session) {
                 // The phone is offline, not the endpoint down: nothing spent, no rest, and no
                 // fallback (it couldn't reach Google either). The next appearance tries again.
+                // Or the account changed while it was out: dropped, and handed back.
                 deps.refund(reservation)
                 return .gated
             }
@@ -593,8 +602,12 @@ actor PlacePhotoLoader {
             // A timeout or dropped connection may have bought the photo upstream.
             return .uncertain
         }
-        // Asked for another account: not kept, and nothing else is bought for it.
-        guard deps.account() == started else { return .gated }
+        // Asked for another account: not kept, nothing else is bought for it, and the spend is
+        // handed back.
+        guard deps.account() == started else {
+            deps.refund(reservation)
+            return .gated
+        }
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 200
         if status == 429 || status == 503 {
