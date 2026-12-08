@@ -157,6 +157,65 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertFalse(r.coordinator.isChangingAccount)
     }
 
+    // MARK: - Parked car
+
+    private func pinKey(_ account: Account) -> String {
+        UserDataScope.account(account.id).key(UserDataVault.parkedCarKey)
+    }
+
+    /// Alice parks, then signs out: her pin leaves the phone, and the guest (or Bob, next) never
+    /// sees it.
+    func testSignOutTakesTheParkedCarWithIt() async {
+        let backend = StubBackend()
+        let r = rig(backend: backend, signedIn: alice)
+        await settle(r.coordinator)
+        let parking = ParkedCarStore(store: r.accounts, scope: .account(alice.id), followsAccount: true)
+        parking.park(at: .init(latitude: 40.75, longitude: -73.99))
+        XCTAssertNotNil(r.accounts.data(forKey: pinKey(alice)))
+        let outcome = await r.coordinator.signOut()
+        XCTAssertEqual(outcome, .signedOut)
+        XCTAssertNil(r.accounts.data(forKey: pinKey(alice)), "Alice's pin is gone from this phone")
+        XCTAssertEqual(parking.scope, .guest)
+        XCTAssertNil(parking.parkedCar, "the guest sees no pin")
+        r.accountStore.signIn(bob)
+        XCTAssertEqual(parking.scope, .account(bob.id))
+        XCTAssertNil(parking.parkedCar, "nor does Bob")
+    }
+
+    /// Places held over a sign-out (never synced) stay; the pin still goes.
+    func testHeldPlacesDontHoldTheParkedCar() {
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        r.favorites.applySynced([favorite("Alice's office")])
+        let parking = ParkedCarStore(store: r.accounts, scope: .account(alice.id), followsAccount: true)
+        parking.park(at: .init(latitude: 40.75, longitude: -73.99))
+        r.coordinator.clearDeviceCopy(of: alice, keepingPlaces: true)
+        XCTAssertNotNil(r.accounts.data(forKey: UserDataScope.account(alice.id).key(UserDataVault.favoritesKey)), "places held")
+        XCTAssertNil(r.accounts.data(forKey: pinKey(alice)), "the pin isn't")
+        XCTAssertNil(parking.parkedCar)
+    }
+
+    func testDeletingTheAccountDeletesItsParkedCar() async throws {
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        let parking = ParkedCarStore(store: r.accounts, scope: .account(alice.id), followsAccount: true)
+        parking.park(at: .init(latitude: 40.75, longitude: -73.99))
+        try await r.coordinator.deleteAccount()
+        XCTAssertNil(r.accounts.data(forKey: pinKey(alice)))
+        XCTAssertNil(parking.parkedCar)
+    }
+
+    /// Deleting Alice while Bob is open (a late reply) takes Alice's pin, not Bob's.
+    func testClearingAnAccountLeavesTheOthersParkedCar() {
+        let accounts = MemoryKV()
+        let location = UserDataLocation(guest: MemoryKV(), accounts: accounts)
+        let alicePin = ParkedCarStore(store: accounts, scope: .account(alice.id), followsAccount: false)
+        alicePin.park(at: .init(latitude: 40.75, longitude: -73.99))
+        let bobPin = ParkedCarStore(store: accounts, scope: .account(bob.id), followsAccount: false)
+        bobPin.park(at: .init(latitude: 51.5, longitude: -0.12))
+        UserDataVault.clearAccount(alice.id, location: location, flags: flags)
+        XCTAssertNil(accounts.data(forKey: pinKey(alice)))
+        XCTAssertNotNil(accounts.data(forKey: pinKey(bob)))
+    }
+
     // MARK: - The SDK's session
 
     /// Sign-out removes the session before the change is announced: whatever the announcement

@@ -111,9 +111,15 @@ actor PlacePhotoLoader {
     static let failureBackoff: TimeInterval = 300
 
     private let deps: Dependencies
-    private var running: [URL: Task<UIImage?, Never>] = [:]
-    private var purchasing: [URL: Task<Answer<UIImage?>, Never>] = [:]
-    private var lookingUp: [String: Task<Answer<(String, String?)?>, Never>] = [:]
+    /// In-flight work, shared only between callers in the same account session: a load started
+    /// before a sign-out or account switch is never handed to a caller after it.
+    struct Job<Key: Hashable & Sendable>: Hashable, Sendable {
+        var key: Key
+        var session: Int
+    }
+    private var running: [Job<URL>: Task<UIImage?, Never>] = [:]
+    private var purchasing: [Job<URL>: Task<Answer<UIImage?>, Never>] = [:]
+    private var lookingUp: [Job<String>: Task<Answer<(String, String?)?>, Never>] = [:]
     /// A 429 on the free lookups rests only them, briefly: it mustn't take place cards away.
     private var lookupsPausedUntil: Date?
     static let lookupPause: TimeInterval = 300
@@ -144,41 +150,61 @@ actor PlacePhotoLoader {
     /// rows just below the one on screen get, so their photos come faster once they're seen.
     /// Google's photo policies say not to prefetch photos for places the user hasn't seen.
     func warm(_ url: URL) async {
+        let session = deps.account()
         guard let source = PlacePhoto.source(of: url), case .match = source,
-              await knownPlace(for: source) == nil else { return }
+              await knownPlace(for: source) == nil, isOpen(session) else { return }
         if let until = failedUntil[url], deps.now() < until { return }
-        if case .failed = await sharedLookUp(source) { rest(url) }
+        if case .failed = await sharedLookUp(source, session: session), isOpen(session) { rest(url) }
     }
+
+    /// Whether the account session a job started under (`AccountSession.generation` then) is
+    /// still the one open. Checked after every suspension: a job that crossed a sign-out or an
+    /// account switch stops there, spending, storing and showing nothing more.
+    private func isOpen(_ session: Int) -> Bool { deps.account() == session }
 
     /// The photo, from the phone, the shared cache or (when allowed) Google. Concurrent callers
     /// for the same URL share one load; a caller that goes away doesn't cancel it once started,
     /// so a row scrolled past still lands in the cache for next time. (`GooglePhotoImage` waits
     /// for a row to stay on screen briefly before calling this, so a fling buys nothing.)
+    ///
+    /// Bound to the account session it starts in: it is shared only with callers in that same
+    /// session, stops at the first step that finds the account changed, and hands nothing to a
+    /// caller once it has.
     func load(_ url: URL) async -> UIImage? {
-        if let task = running[url] { return await task.value }
-        let task = Task { await self.fetch(url) }
-        running[url] = task
+        let session = deps.account()
+        let job = Job(key: url, session: session)
+        if let task = running[job] {
+            let image = await task.value
+            return isOpen(session) ? image : nil
+        }
+        let task = Task { await self.fetch(url, session: session) }
+        running[job] = task
         let image = await task.value
-        running[url] = nil
-        return image
+        running[job] = nil
+        return isOpen(session) ? image : nil
     }
 
     /// What a Google or endpoint step came back with: an answer, a "no" from the gate (asked
     /// again next time, free), or a failure (rests `failureBackoff` before being asked again).
     enum Answer<Value: Sendable>: Sendable { case value(Value), gated, failed }
 
-    private func fetch(_ url: URL) async -> UIImage? {
+    private func fetch(_ url: URL, session: Int) async -> UIImage? {
         guard let source = PlacePhoto.source(of: url) else { return nil }
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "KovaStubPhotos") { return StubPhoto.image(for: source) }
         #endif
         var known = await knownPlace(for: source)
-        if let (id, name) = known, let image = await cachedImage(placeID: id, photoName: name, width: source.width) {
-            return image
+        guard isOpen(session) else { return nil }
+        if let (id, name) = known {
+            let image = await cachedImage(placeID: id, photoName: name, width: source.width)
+            guard isOpen(session) else { return nil }
+            if let image { return image }
         }
         if let until = failedUntil[url], deps.now() < until { return nil }
         if known == nil {
-            switch await sharedLookUp(source) {
+            let answer = await sharedLookUp(source, session: session)
+            guard isOpen(session) else { return nil }
+            switch answer {
             case .value(let found?): known = found
             case .value(nil), .gated: return nil
             case .failed: rest(url); return nil
@@ -189,14 +215,16 @@ actor PlacePhotoLoader {
         // shelf card for the same place share it.
         let key = PlacePhoto.cacheURL(placeID: id, width: source.width)
         if let until = failedUntil[key], deps.now() < until { return nil }
-        if let task = purchasing[key] {
-            if case .value(let image) = await task.value { return image }
+        let job = Job(key: key, session: session)
+        if let task = purchasing[job] {
+            if case .value(let image) = await task.value, isOpen(session) { return image }
             return nil
         }
-        let task = Task { await self.purchase(placeID: id, knownName: knownName, width: source.width) }
-        purchasing[key] = task
+        let task = Task { await self.purchase(placeID: id, knownName: knownName, width: source.width, session: session) }
+        purchasing[job] = task
         let answer = await task.value
-        purchasing[key] = nil
+        purchasing[job] = nil
+        guard isOpen(session) else { return nil }
         switch answer {
         case .value(let image): return image
         case .gated: return nil
@@ -213,21 +241,28 @@ actor PlacePhotoLoader {
     }
 
     /// One lookup per row, whatever width its views ask for.
-    private func sharedLookUp(_ source: PlacePhoto.Source) async -> Answer<(String, String?)?> {
+    private func sharedLookUp(_ source: PlacePhoto.Source, session: Int) async -> Answer<(String, String?)?> {
         guard case .match(let name, let lat, let lng, let span, _) = source else { return .value(nil) }
-        let key = PlaceIDStore.key(name: name, latitude: lat, longitude: lng, spanMetres: span)
-        if let task = lookingUp[key] { return await task.value }
-        let task = Task { await self.lookUp(source) }
-        lookingUp[key] = task
+        let job = Job(key: PlaceIDStore.key(name: name, latitude: lat, longitude: lng, spanMetres: span), session: session)
+        if let task = lookingUp[job] {
+            let answer = await task.value
+            return isOpen(session) ? answer : .gated
+        }
+        let task = Task { await self.lookUp(source, session: session) }
+        lookingUp[job] = task
         let answer = await task.value
-        lookingUp[key] = nil
-        return answer
+        lookingUp[job] = nil
+        return isOpen(session) ? answer : .gated
     }
 
-    private func purchase(placeID id: String, knownName: String?, width: Int) async -> Answer<UIImage?> {
+    private func purchase(placeID id: String, knownName: String?, width: Int, session: Int) async -> Answer<UIImage?> {
         // Another row may have bought this place's photo while the id was being found.
-        if let image = await cachedImage(placeID: id, photoName: knownName, width: width) { return .value(image) }
-        if await deps.ids.hasNoPhoto(id, now: deps.now()) { return .value(nil) }
+        let cached = await cachedImage(placeID: id, photoName: knownName, width: width)
+        guard isOpen(session) else { return .gated }
+        if let cached { return .value(cached) }
+        let noPhoto = await deps.ids.hasNoPhoto(id, now: deps.now())
+        guard isOpen(session) else { return .gated }
+        if noPhoto { return .value(nil) }
         let config = deps.config()
         guard config.enabled else { return .gated }
 
@@ -242,11 +277,12 @@ actor PlacePhotoLoader {
             let endpointUp = endpointIsUp()
             if !endpointUp, endpointThrottled { return .gated }
             if endpointUp {
-                switch await viaEndpoint(placeID: id, width: width) {
+                switch await viaEndpoint(placeID: id, width: width, session: session) {
                 case .image(let image): return .value(image)
                 case .noPhoto(let keepFor):
                     // At most a day: a misconfigured deploy answering 404 can't blank places for a week.
-                    await deps.ids.markNoPhoto(id, for: min(keepFor ?? Self.endpointNoPhotoLifetime, Self.endpointNoPhotoLifetime), now: deps.now())
+                    await deps.ids.markNoPhoto(id, for: min(keepFor ?? Self.endpointNoPhotoLifetime, Self.endpointNoPhotoLifetime),
+                                               now: deps.now(), since: session)
                     return .value(nil)
                 case .gated: return .gated
                 case .uncertain: return .failed
@@ -256,7 +292,8 @@ actor PlacePhotoLoader {
             guard config.photoDirectFallback, !endpointIsThrottled() else { return .failed }
             // The fallback cap first, before any lookup it would need: with the cap used up, a
             // nameless row costs nothing at all. Handed back on every exit that buys nothing.
-            guard let slot = try? deps.spend(.photoFallback, await deps.caller()?.userID) else { return .gated }
+            let user = await deps.caller()?.userID
+            guard isOpen(session), let slot = try? deps.spend(.photoFallback, user) else { return .gated }
             fallback = slot
         }
         let refundFallback = { [deps] in fallback.map(deps.refund) }
@@ -265,11 +302,14 @@ actor PlacePhotoLoader {
         while true {
             if photoName == nil {
                 askedDetails = true
-                switch await photoNameViaDetails(placeID: id) {
+                let details = await photoNameViaDetails(placeID: id, session: session)
+                // The account changed meanwhile: nothing bought, the slot handed back.
+                guard isOpen(session) else { refundFallback(); return .gated }
+                switch details {
                 case .value(let name?): photoName = name
                 case .value(nil):
                     refundFallback()
-                    await deps.ids.markNoPhoto(id, now: deps.now())
+                    await deps.ids.markNoPhoto(id, now: deps.now(), since: session)
                     return .value(nil)
                 case .gated: refundFallback(); return .gated
                 case .failed: refundFallback(); return .failed
@@ -278,7 +318,7 @@ actor PlacePhotoLoader {
             guard let name = photoName else { refundFallback(); return .failed }
             // Another row may have met the server's cap while this one was finding its photo.
             if endpointIsThrottled() { refundFallback(); return .gated }
-            switch await direct(photoName: name, placeID: id, width: width, prepaid: prepaid) {
+            switch await direct(photoName: name, placeID: id, width: width, prepaid: prepaid, session: session) {
             case .bought(let image): return .value(image)
             case .gated: refundFallback(); return .gated
             case .unanswered: return .failed
@@ -314,17 +354,24 @@ actor PlacePhotoLoader {
     }
 
     /// Finds an Apple row's Google id with the free lookup. `.value(nil)`: nothing there.
-    private func lookUp(_ source: PlacePhoto.Source) async -> Answer<(String, String?)?> {
+    /// The answer is remembered under the account session the job started in (`since:`), so
+    /// one that lands after a sign-out or account switch is dropped, never kept for the next
+    /// account.
+    private func lookUp(_ source: PlacePhoto.Source, session: Int) async -> Answer<(String, String?)?> {
         guard case .match(let name, let lat, let lng, let span, _) = source else { return .value(nil) }
-        if case .none = await deps.ids.lookup(name: name, latitude: lat, longitude: lng, spanMetres: span, now: deps.now()) {
-            return .value(nil)
-        }
-        switch await textSearchID(name: name, latitude: lat, longitude: lng, spanMetres: span) {
+        let stored = await deps.ids.lookup(name: name, latitude: lat, longitude: lng, spanMetres: span, now: deps.now())
+        guard isOpen(session) else { return .gated }
+        if case .none = stored { return .value(nil) }
+        let found = await textSearchID(name: name, latitude: lat, longitude: lng, spanMetres: span, session: session)
+        guard isOpen(session) else { return .gated }
+        switch found {
         case .value(let id?):
-            await deps.ids.remember(id, name: name, latitude: lat, longitude: lng, verified: false, spanMetres: span, now: deps.now())
+            await deps.ids.remember(id, name: name, latitude: lat, longitude: lng, verified: false, spanMetres: span,
+                                    now: deps.now(), since: session)
             return .value((id, nil))
         case .value(nil):
-            await deps.ids.remember(nil, name: name, latitude: lat, longitude: lng, verified: false, spanMetres: span, now: deps.now())
+            await deps.ids.remember(nil, name: name, latitude: lat, longitude: lng, verified: false, spanMetres: span,
+                                    now: deps.now(), since: session)
             return .value(nil)
         case .gated: return .gated
         case .failed: return .failed
@@ -333,12 +380,12 @@ actor PlacePhotoLoader {
 
     /// Google's free id-only Text Search around the row, through the proxy (its contract takes a
     /// circle bias, the span's radius). `.value(nil)`: Google answered with nothing there.
-    private func textSearchID(name: String, latitude: Double, longitude: Double, spanMetres: Int) async -> Answer<String?> {
+    private func textSearchID(name: String, latitude: Double, longitude: Double, spanMetres: Int, session: Int) async -> Answer<String?> {
         // `places.id` only: Google's free "IDs Only" Text Search. Any other field is billed.
         let route = GoogleProxy.Route.textSearch(query: name, bias: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
                                                  radius: Double(spanMetres), fieldMask: "places.id")
         let data: Data
-        switch await sendToGoogle(.route(route), kind: .photoLookup) {
+        switch await sendToGoogle(.route(route), kind: .photoLookup, session: session) {
         case .data(let answer): data = answer
         case .gated: return .gated
         case .refused, .unanswered: return .failed
@@ -350,10 +397,10 @@ actor PlacePhotoLoader {
 
     /// The first photo's name from a photos-only Place Details call: Google's free "IDs Only"
     /// Details SKU. `.value(nil)`: the place has no photo.
-    private func photoNameViaDetails(placeID: String) async -> Answer<String?> {
+    private func photoNameViaDetails(placeID: String, session: Int) async -> Answer<String?> {
         guard GoogleProxy.isPlaceID(placeID) else { return .failed }
         let data: Data
-        switch await sendToGoogle(.route(.placeDetails(id: placeID, fieldMask: "photos")), kind: .photoLookup) {
+        switch await sendToGoogle(.route(.placeDetails(id: placeID, fieldMask: "photos")), kind: .photoLookup, session: session) {
         case .data(let answer): data = answer
         case .gated: return .gated
         case .refused, .unanswered: return .failed
@@ -375,13 +422,16 @@ actor PlacePhotoLoader {
     /// and hands the spend back when the request was refused (nothing billed) or never left the
     /// phone. A timeout or dropped connection keeps it: it may have been billed. The proxy's
     /// refusals pause what its budget covers (`GoogleProxy.check`); a 429 on a lookup also rests
-    /// the lookups here briefly. An answer that arrives after an account change is dropped.
+    /// the lookups here briefly. Bound to the job's account session (`session`): nothing is sent
+    /// once it has changed (the caller read may be the next account's), and an answer that
+    /// arrives after a change is dropped.
     private func sendToGoogle(_ call: ProxyCall, kind: GoogleCallGate.Kind,
-                              prepaid: GoogleCallGate.Reservation? = nil) async -> GoogleReply {
+                              prepaid: GoogleCallGate.Reservation? = nil, session: Int) async -> GoogleReply {
         if kind == .photoLookup, let until = lookupsPausedUntil, deps.now() < until { return .gated }
-        guard let proxy = deps.proxy else { return .gated }
-        let started = deps.account()
+        guard let proxy = deps.proxy, isOpen(session) else { return .gated }
+        let started = session
         let caller = await deps.caller()
+        guard isOpen(session) else { return .gated }
         var user = caller?.userID
         func build(_ bearer: String?) -> URLRequest? {
             switch call {
@@ -512,17 +562,23 @@ actor PlacePhotoLoader {
         }
     }
 
-    private func viaEndpoint(placeID: String, width: Int) async -> EndpointResult {
+    private func viaEndpoint(placeID: String, width: Int, session: Int) async -> EndpointResult {
         guard let proxy = deps.proxy else { return .failed(nil) }
         var components = URLComponents(url: Self.endpointURL(proxy: proxy), resolvingAgainstBaseURL: false)
         components?.queryItems = [URLQueryItem(name: "place", value: placeID), URLQueryItem(name: "w", value: String(width))]
         guard let url = components?.url else { return .failed(nil) }
-        let started = deps.account()
+        let started = session
         let caller = await deps.caller()
+        // The caller read may already be the next account's: nothing goes out for this job.
+        guard isOpen(session) else { return .gated }
         var request = Self.request(url)
         proxy.authorize(&request, bearer: caller?.token)
         guard let reservation = try? deps.spend(.photo, caller?.userID) else { return .gated }
         let generation = await deps.generation()
+        guard isOpen(session) else {
+            deps.refund(reservation)
+            return .gated
+        }
         let data: Data, response: URLResponse
         do {
             (data, response) = try await deps.send(request)
@@ -630,11 +686,12 @@ actor PlacePhotoLoader {
     /// The proxy's photo route, on the photo budget (or the endpoint's kept spend, `prepaid`). The
     /// caller holds the fallback slot.
     private func direct(photoName: String, placeID: String, width: Int,
-                        prepaid: GoogleCallGate.Reservation?) async -> DirectResult {
+                        prepaid: GoogleCallGate.Reservation?, session: Int) async -> DirectResult {
         guard let url = Self.directURL(photoName: photoName, width: width, proxy: deps.proxy) else { return .gated }
-        let started = deps.account()
+        let started = session
         let generation = await deps.generation()
-        switch await sendToGoogle(.photo(url), kind: .photo, prepaid: prepaid) {
+        guard isOpen(session) else { return .gated }
+        switch await sendToGoogle(.photo(url), kind: .photo, prepaid: prepaid, session: session) {
         case .gated: return .gated
         case .refused(let status): return .refused(status: status)
         case .unanswered: return .unanswered

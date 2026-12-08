@@ -1,6 +1,7 @@
 -- Official speed / red-light camera positions (cameras_import.py loads them).
 -- Applied to production 2026-11-27 (migration enforcement_cameras); Tower migration 0026 added
--- the per-source switch inside cameras_in_box. Additive only: builds 3 and 4 never read it.
+-- the per-source switch inside cameras_in_box, and Tower 0027 its box check (kept when this file
+-- is re-run: see the guard below). Additive only: builds 3 and 4 never read it.
 -- Rows are loaded through a temporary kova_import schema and login role that exist only for an
 -- import session and are dropped afterwards; they are not part of the schema (see the end).
 
@@ -20,18 +21,49 @@ create index if not exists enforcement_cameras_lat_lon on public.enforcement_cam
 -- (service_role, Supabase's server-side key, bypasses RLS here as on every table).
 alter table public.enforcement_cameras enable row level security;
 
-create or replace function public.cameras_in_box(p_south double precision, p_west double precision,
-                                                p_north double precision, p_east double precision)
-returns json language sql stable security definer set search_path = public, pg_temp as $$
-  select coalesce(json_agg(json_build_object('id', id, 'kind', kind, 'lat', lat, 'lon', lon,
-         'bearing', travel_bearing, 'mph', mph, 'name', name)), '[]'::json)
-  from (select * from public.enforcement_cameras
-        where lat between p_south and p_north and lon between p_west and p_east
-          and source <> all (public.disabled_regions('camera_sources'))  -- Tower's per-source switch
-        limit 2000) c;
-$$;
-revoke all on function public.cameras_in_box(double precision,double precision,double precision,double precision) from public;
-grant execute on function public.cameras_in_box(double precision,double precision,double precision,double precision) to anon, authenticated;
+-- Tower owns this RPC where its migration 0027_security_hardening ran (kova-admin, section on box
+-- queries): there it checks the box first (kova_private.check_box: finite, ordered corners, at most
+-- 0.6° a side) and runs with an empty search_path. Re-running this file must never put back the
+-- unchecked version below, so the same guard as speed_limits_in_box in supabase/schema.sql:
+--   * Tower installed and its definition in place: left alone.
+--   * Tower installed but the function replaced by an earlier copy of this file: Tower 0027's
+--     definition restored, verbatim.
+--   * No Tower (a standalone project): the plain version, as before.
+do $cameras$ begin
+    if to_regprocedure('kova_private.check_box(double precision,double precision,double precision,double precision)') is not null then
+        if coalesce((select position('kova_private.check_box' in p.prosrc) > 0 from pg_proc p where p.oid =
+            to_regprocedure('public.cameras_in_box(double precision,double precision,double precision,double precision)')), false) then
+            return;
+        end if;
+        create or replace function public.cameras_in_box(p_south double precision, p_west double precision, p_north double precision, p_east double precision)
+        returns json language plpgsql stable security definer set search_path = ''
+        as $body$ begin
+            perform kova_private.check_box(p_south, p_west, p_north, p_east);
+            return (select coalesce(json_agg(json_build_object('id', c.id, 'kind', c.kind, 'lat', c.lat, 'lon', c.lon,
+                    'bearing', c.travel_bearing, 'mph', c.mph, 'name', c.name)), '[]'::json)
+               from (select * from public.enforcement_cameras e
+                      where e.lat between p_south and p_north and e.lon between p_west and p_east
+                        and e.source <> all (public.disabled_regions('camera_sources'))
+                      limit 2000) c);
+        end $body$;
+    else
+        create or replace function public.cameras_in_box(p_south double precision, p_west double precision,
+                                                        p_north double precision, p_east double precision)
+        returns json language sql stable security definer set search_path = public, pg_temp as $body$
+          select coalesce(json_agg(json_build_object('id', id, 'kind', kind, 'lat', lat, 'lon', lon,
+                 'bearing', travel_bearing, 'mph', mph, 'name', name)), '[]'::json)
+          from (select * from public.enforcement_cameras
+                where lat between p_south and p_north and lon between p_west and p_east
+                  and source <> all (public.disabled_regions('camera_sources'))  -- Tower's per-source switch
+                limit 2000) c;
+        $body$;
+    end if;
+    -- Tower 0027's grants (kova_private.api_grants): the two API roles, nobody else.
+    revoke all on function public.cameras_in_box(double precision,double precision,double precision,double precision)
+        from public, anon, authenticated;
+    grant execute on function public.cameras_in_box(double precision,double precision,double precision,double precision)
+        to anon, authenticated;
+end $cameras$;
 
 
 -- Sources and their terms (checked 28 Nov 2026). Rule: a source is loaded only when it is an

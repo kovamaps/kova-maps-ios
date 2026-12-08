@@ -293,6 +293,40 @@ class ImportSession(unittest.TestCase):
         out = self.admin("set role anon; select cameras_in_box(0, 0, 1, 1)::text;")
         self.assertEqual(out.stdout.strip(), "[]")
 
+    # Tower 0027's box check and its cameras_in_box (kova-admin supabase/migrations/0027_security_hardening.sql).
+    TOWER_0027 = """
+    create schema kova_private;
+    create function kova_private.check_box(p_south double precision, p_west double precision, p_north double precision, p_east double precision)
+    returns void language plpgsql immutable set search_path = '' as $$ begin
+        if p_north - p_south > 0.6 or p_east - p_west > 0.6 then
+            raise exception 'Box is larger than 0.6 degrees a side' using errcode = '22023';
+        end if;
+    end $$;
+    """
+
+    def cameras_rpc_source(self):
+        return self.admin("select prosrc from pg_proc where oid = "
+                          "'public.cameras_in_box(double precision,double precision,double precision,double precision)'"
+                          "::regprocedure;").stdout
+
+    def test_rerunning_the_file_keeps_towers_box_check(self):
+        # In one transaction, rolled back (psql stops at the expected error): the other tests keep
+        # the standalone function. Tower installed, the function the earlier unchecked copy this
+        # file used to write: re-running restores Tower's; re-running again leaves it alone.
+        tower = self.TOWER_0027 + text("enforcement_cameras.sql")
+        out = self.admin("begin;\n" + tower + "\nselect prosrc from pg_proc where oid = "
+                         "'public.cameras_in_box(double precision,double precision,double precision,double precision)'::regprocedure;\n"
+                         + text("enforcement_cameras.sql")
+                         + "\nselect has_function_privilege('anon', 'public.cameras_in_box(double precision,double precision,double precision,double precision)', 'execute');"
+                         + "\nselect has_function_privilege('public', 'public.cameras_in_box(double precision,double precision,double precision,double precision)', 'execute');"
+                         + "\nselect cameras_in_box(0, 0, 0.5, 0.5)::text;"
+                         + "\nselect cameras_in_box(38, -78, 40, -76)::text;\nrollback;", check=False)
+        self.assertIn("kova_private.check_box", out.stdout, "Tower's definition restored")
+        self.assertEqual(out.stdout.split()[-3:], ["t", "f", "[]"], "granted to the API roles only; small boxes answer")
+        self.assertIn("larger than 0.6 degrees", out.stderr, "the box check is in force")
+        # Rolled back: the standalone function is untouched for the other tests.
+        self.assertNotIn("check_box", self.cameras_rpc_source())
+
     def test_importer_cannot_write_the_table_directly(self):
         with self.assertRaisesRegex(ci.ImportFailed, "permission denied"):
             self.importer("delete from public.enforcement_cameras; select 1;")

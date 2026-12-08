@@ -26,22 +26,22 @@ struct ParkedCarStoreTests {
     @Test func drivingTripEndParksTheCarAndPersists() {
         let backing = InMemoryStore()
         let store = ParkedCarStore(store: backing, defaults: defaults())
-        #expect(store.tripEnded(mode: .automobile, at: fix()))
+        #expect(store.tripEnded(mode: .automobile, at: fix(), startedUnder: 0, currentSession: 0))
         #expect(store.parkedCar?.latitude == 40.75)
         let reloaded = ParkedCarStore(store: backing, defaults: defaults())
         #expect(reloaded.parkedCar == store.parkedCar)
         reloaded.forget()
         #expect(reloaded.parkedCar == nil)
-        #expect(backing.storage[ParkedCarStore.storageKey] == nil)
+        #expect(backing.storage[UserDataScope.guest.key(ParkedCarStore.storageKey)] == nil)
     }
 
     @Test func walkingTransitAndBadFixesNeverPark() {
         let store = ParkedCarStore(store: InMemoryStore(), defaults: defaults())
-        #expect(!store.tripEnded(mode: .walking, at: fix()))
-        #expect(!store.tripEnded(mode: .transit, at: fix()))
-        #expect(!store.tripEnded(mode: .automobile, at: nil))
-        #expect(!store.tripEnded(mode: .automobile, at: fix(accuracy: 500)))
-        #expect(!store.tripEnded(mode: .automobile, at: fix(age: 20 * 60)))
+        #expect(!store.tripEnded(mode: .walking, at: fix(), startedUnder: 0, currentSession: 0))
+        #expect(!store.tripEnded(mode: .transit, at: fix(), startedUnder: 0, currentSession: 0))
+        #expect(!store.tripEnded(mode: .automobile, at: nil, startedUnder: 0, currentSession: 0))
+        #expect(!store.tripEnded(mode: .automobile, at: fix(accuracy: 500), startedUnder: 0, currentSession: 0))
+        #expect(!store.tripEnded(mode: .automobile, at: fix(age: 20 * 60), startedUnder: 0, currentSession: 0))
         #expect(store.parkedCar == nil)
     }
 
@@ -49,9 +49,42 @@ struct ParkedCarStoreTests {
         let suite = defaults()
         suite.set(false, forKey: ParkedCarStore.rememberParkingKey)
         let store = ParkedCarStore(store: InMemoryStore(), defaults: suite)
-        #expect(!store.tripEnded(mode: .automobile, at: fix()))
+        #expect(!store.tripEnded(mode: .automobile, at: fix(), startedUnder: 0, currentSession: 0))
         #expect(!ParkedCarStore.remembersParking(suite))
         #expect(ParkedCarStore.remembersParking(defaults()))
+    }
+
+    /// A drive ended by a sign-out or account switch (the session moved on since it started)
+    /// leaves no pin, for either account.
+    @Test func aDriveEndedByAnAccountChangeParksNothing() {
+        let store = ParkedCarStore(store: InMemoryStore(), defaults: defaults())
+        #expect(!store.tripEnded(mode: .automobile, at: fix(), startedUnder: 4, currentSession: 5))
+        #expect(store.parkedCar == nil)
+        #expect(store.tripEnded(mode: .automobile, at: fix(), startedUnder: 5, currentSession: 5))
+    }
+
+    /// Each account has its own pin; switching shows the other's (or none), never carries one.
+    @Test func pinsBelongToTheirAccount() {
+        let backing = InMemoryStore()
+        let store = ParkedCarStore(store: backing, defaults: defaults(), scope: .account("alice"), followsAccount: false)
+        store.park(at: CLLocationCoordinate2D(latitude: 40.75, longitude: -73.99))
+        store.switchScope(to: .account("bob"))
+        #expect(store.parkedCar == nil)
+        store.switchScope(to: .guest)
+        #expect(store.parkedCar == nil)
+        store.switchScope(to: .account("alice"))
+        #expect(store.parkedCar?.latitude == 40.75)
+        #expect(backing.storage[UserDataScope.account("alice").key(ParkedCarStore.storageKey)] != nil)
+    }
+
+    /// The unscoped pin older builds kept (whoever was signed in) is dropped, not adopted.
+    @Test func theOldUnscopedPinIsDropped() throws {
+        let backing = InMemoryStore()
+        let old = ParkedCar(latitude: 1, longitude: 2, parkedAt: Date())
+        backing.storage[ParkedCarStore.storageKey] = try JSONEncoder().encode(old)
+        let store = ParkedCarStore(store: backing, defaults: defaults(), scope: .account("bob"), followsAccount: false)
+        #expect(store.parkedCar == nil)
+        #expect(backing.storage[ParkedCarStore.storageKey] == nil)
     }
 
     @Test func spokenDistancesReadNaturally() {

@@ -492,8 +492,10 @@ struct MapScreen: View {
         // Signing out (or into another account) ends the trip in progress: its destination is
         // the outgoing account's, and the next location update would otherwise put it back in
         // the widget the sign-out just cleared.
+        // No parked car either: the drive was the outgoing account's, and the store has already
+        // switched to the incoming one.
         .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
-            if navigationViewModel.isActive { endRoute() }
+            if navigationViewModel.isActive { endTrip(parksCar: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             // Profile → Map Light writes the same key the map-modes card does; follow it without
@@ -1376,8 +1378,14 @@ struct MapScreen: View {
     }
 
     /// Ends the trip from the phone, whichever screen the button was on.
-    private func endRoute() {
-        ParkedCarStore.shared.tripEnded(mode: navigationViewModel.travelMode, at: viewModel.currentLocation)
+    private func endRoute() { endTrip(parksCar: true) }
+
+    /// `parksCar` false: ended by an account change, which leaves no pin.
+    private func endTrip(parksCar: Bool) {
+        if parksCar {
+            ParkedCarStore.shared.tripEnded(mode: navigationViewModel.travelMode, at: viewModel.currentLocation,
+                                            startedUnder: navigationViewModel.accountSession)
+        }
         navigationViewModel.end()
         speedLimitService.reset()
         laneGuidance.reset()

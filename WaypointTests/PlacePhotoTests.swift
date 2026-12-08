@@ -72,6 +72,45 @@ final class PlacePhotoTests: XCTestCase {
         func refund(_ r: GoogleCallGate.Reservation) { state.withLock { $0.refunded[r.kind, default: 0] += 1 } }
     }
 
+    /// Holds the first request whose URL contains `pathPart` until `release()`; later ones pass.
+    final class Hold: Sendable {
+        let pathPart: String
+        private let state = Mutex<(taken: Bool, released: Bool, waiting: CheckedContinuation<Void, Never>?)>((false, false, nil))
+        init(_ pathPart: String) { self.pathPart = pathPart }
+
+        func pass(_ request: URLRequest) async {
+            guard request.url!.absoluteString.contains(pathPart) else { return }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let goOn = state.withLock { s -> Bool in
+                    if s.taken || s.released { return true }
+                    s.taken = true
+                    s.waiting = continuation
+                    return false
+                }
+                if goOn { continuation.resume() }
+            }
+        }
+
+        var isHolding: Bool { state.withLock { $0.waiting != nil } }
+
+        func release() {
+            let waiting = state.withLock { s -> CheckedContinuation<Void, Never>? in
+                s.released = true
+                defer { s.waiting = nil }
+                return s.waiting
+            }
+            waiting?.resume()
+        }
+    }
+
+    func waitUntil(_ condition: @escaping @Sendable () -> Bool) async {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(3)
+        while !condition(), clock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        let met = condition()
+        XCTAssertTrue(met)
+    }
+
     /// The phone's photo cache, in memory.
     final class Cache: Sendable {
         private let state = Mutex<[URL: UIImage]>([:])
@@ -102,10 +141,14 @@ final class PlacePhotoTests: XCTestCase {
     func makeLoader(gate: Gate = Gate(), config: RemoteConfig.GoogleSpend = .init(photoEndpoint: true),
                     ids: PlaceIDStore = PlaceIDStore(fileName: nil),
                     cardMatch: (@Sendable (String, CLLocationCoordinate2D) async -> (id: String, photoName: String?)?)? = nil,
+                    hold: Hold? = nil,
                     now: @escaping @Sendable () -> Date = { Date() }) -> PlacePhotoLoader {
         let network = network, cache = cache
         return PlacePhotoLoader(.init(
-            send: { try network.send($0) },
+            send: { request in
+                await hold?.pass(request)
+                return try network.send(request)
+            },
             spend: { kind, _ in try gate.spend(kind) },
             refund: { gate.refund($0) },
             check: Self.check,
@@ -650,6 +693,90 @@ final class PlacePhotoTests: XCTestCase {
         // The proxy's contract takes a circle: the venue span is its radius.
         let circle = try XCTUnwrap((body["locationBias"] as? [String: Any])?["circle"] as? [String: Any])
         XCTAssertEqual(try XCTUnwrap(circle["radius"] as? Double), Double(PlacePhoto.venueMatchSpan), accuracy: 1)
+    }
+
+    // MARK: - Account changes mid-job
+
+    /// A row's lookup is out when the account changes. The next account's load of the same row
+    /// doesn't join it: it starts its own. The first one's late answer is neither shown nor
+    /// kept, and buys nothing.
+    func testALoadFromTheLastAccountIsntSharedWithTheNext() async throws {
+        let ids = PlaceIDStore(fileName: nil)
+        network.reply("/places/textsearch", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
+        network.reply(endpoint, .init(status: 200, body: Self.png))
+        let hold = Hold("/places/textsearch")
+        let gate = Gate()
+        let loader = makeLoader(gate: gate, ids: ids, hold: hold)
+        let url = try XCTUnwrap(PlacePhoto.url(matching: "Joe's Pizza", at: .init(latitude: 40.7306, longitude: -73.9894), maxWidthPx: 200))
+        let first = Task { await loader.load(url) }
+        await waitUntil { hold.isHolding }
+        AccountSession.advance()
+        let second = await loader.load(url)
+        XCTAssertNotNil(second, "the new account's own load")
+        XCTAssertEqual(network.count("/places/textsearch"), 1, "only the new account's lookup has gone out yet")
+        hold.release()
+        let late = await first.value
+        XCTAssertNil(late, "the outgoing account's load shows nothing")
+        XCTAssertEqual(network.count("/places/textsearch"), 2, "two lookups: the second never joined the first")
+        XCTAssertEqual(network.count(endpoint), 1, "one photo, for the new account only")
+        XCTAssertEqual(gate.spent(.photo), 1)
+    }
+
+    /// The lookup's answer lands after a switch: nothing is remembered, for either account,
+    /// and no photo is bought on the strength of it.
+    func testALookupThatLandsAfterASwitchIsNotRemembered() async throws {
+        let ids = PlaceIDStore(fileName: nil)
+        network.reply("/places/textsearch", .init(status: 200, body: Data(#"{"places":[{"id":"\#(placeID)"}]}"#.utf8)))
+        network.reply(endpoint, .init(status: 200, body: Self.png))
+        let hold = Hold("/places/textsearch")
+        let gate = Gate()
+        let loader = makeLoader(gate: gate, ids: ids, hold: hold)
+        let url = try XCTUnwrap(PlacePhoto.url(matching: "Joe's Pizza", at: .init(latitude: 40.7306, longitude: -73.9894), maxWidthPx: 200))
+        let job = Task { await loader.load(url) }
+        await waitUntil { hold.isHolding }
+        AccountSession.advance()
+        hold.release()
+        let image = await job.value
+        XCTAssertNil(image)
+        let remembered = await ids.lookup(name: "Joe's Pizza", latitude: 40.7306, longitude: -73.9894)
+        XCTAssertEqual(remembered, .unknown, "not kept for the next account")
+        XCTAssertEqual(network.count(endpoint), 0)
+        XCTAssertEqual(gate.spent(.photo), 0)
+        XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)))
+    }
+
+    /// The account changes between two steps of one job (here, while the card's match is read):
+    /// the job stops there. Nothing is spent, sent or stored under the new session.
+    func testAJobStopsAtTheFirstStepAfterASwitch() async throws {
+        network.reply(endpoint, .init(status: 200, body: Self.png))
+        let id = placeID
+        let gate = Gate()
+        let loader = makeLoader(gate: gate, cardMatch: { _, _ in
+            AccountSession.advance()
+            return (id, "places/\(id)/photos/p1")
+        })
+        let url = try XCTUnwrap(PlacePhoto.url(matching: "Joe's Pizza", at: .init(latitude: 40.7306, longitude: -73.9894), maxWidthPx: 200))
+        let image = await loader.load(url)
+        XCTAssertNil(image)
+        XCTAssertTrue(network.requests.isEmpty, "no request for the outgoing account's job")
+        XCTAssertEqual(gate.spent(.photo), 0)
+        XCTAssertEqual(gate.spent(.photoLookup), 0)
+    }
+
+    /// The endpoint says "no photo" after a switch: not remembered for the next account.
+    func testANoPhotoAnswerAfterASwitchIsNotKept() async {
+        let ids = PlaceIDStore(fileName: nil)
+        network.reply(endpoint, .init(status: 404, body: Data()))
+        let hold = Hold(endpoint)
+        let loader = makeLoader(ids: ids, hold: hold)
+        let url = placeURL
+        let job = Task { await loader.load(url) }
+        await waitUntil { hold.isHolding }
+        AccountSession.advance()
+        hold.release()
+        _ = await job.value
+        let noPhoto = await ids.hasNoPhoto(placeID)
+        XCTAssertFalse(noPhoto)
     }
 
     // MARK: - Apple rows: matched once, kept

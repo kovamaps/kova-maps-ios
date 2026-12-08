@@ -104,6 +104,8 @@ enum UserDataVault {
     static let recentsKey = "com.danielguzman.waypoint.recentSearches"
     static let dataKeys = [favoritesKey, recentsKey]
     static let migrationFlag = "com.danielguzman.waypoint.userData.perAccount.v1"
+    /// Where the car was left (`ParkedCarStore`), per scope like the places, on this device only.
+    static let parkedCarKey = "waypoint.parkedCar"
 
     static func syncBaseKey(for accountID: String) -> String {
         "com.danielguzman.waypoint.syncBase.\(accountID)"
@@ -283,13 +285,20 @@ enum UserDataVault {
             .flatMap { try? JSONDecoder().decode([RecentSearch].self, from: $0) } ?? []
     }
 
-    /// Removes an account's copy from this device: its favorites and recents and its sync base.
-    /// (The coordinator also clears the widget's App Group keys.) The server copy is untouched;
-    /// signing in again pulls it back.
+    /// Removes an account's copy from this device: its favorites and recents, its sync base and
+    /// where its car was parked. (The coordinator also clears the widget's App Group keys.) The
+    /// server copy is untouched; signing in again pulls the places back.
     static func clearAccount(_ accountID: String, location: UserDataLocation = .live, flags: UserDefaults = .standard) {
         let scope = UserDataScope.account(accountID)
         for base in dataKeys { location.accounts.removeObject(forKey: scope.key(base)) }
+        clearParkedCar(accountID, location: location)
         flags.removeObject(forKey: syncBaseKey(for: accountID))
         releaseHeld(accountID, flags: flags)
+    }
+
+    /// Removes the account's parked-car pin from this device. Never held over a sign-out, even
+    /// when its places are: a pin isn't something the server is waiting to receive.
+    static func clearParkedCar(_ accountID: String, location: UserDataLocation = .live) {
+        location.accounts.removeObject(forKey: UserDataScope.account(accountID).key(parkedCarKey))
     }
 }

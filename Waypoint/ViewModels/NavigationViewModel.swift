@@ -322,6 +322,9 @@ final class NavigationViewModel {
     /// so an answer that arrives late cannot land on the trip that replaced it, even one to
     /// the same place.
     private(set) var tripGeneration = 0
+    /// `AccountSession.generation` when this trip started: a trip ended after the account
+    /// changed leaves no parked car (`ParkedCarStore.tripEnded`).
+    private(set) var accountSession = AccountSession.generation
     /// Stops added and not yet routed through. Each comes off again if the request that
     /// carried it finds no route.
     private(set) var pendingStops: [PendingStop] = []
@@ -633,6 +636,7 @@ final class NavigationViewModel {
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
         travelMode = mode.startsNavigation ? mode : .automobile
         tripGeneration += 1
+        accountSession = AccountSession.generation
         // The trip's one mute state starts here, from Settings' Voice Guidance, once for both
         // screens. Each voice then reads it (`VoiceGuidanceService.adoptTripMute`) rather than
         // the setting, so a tap on one screen before the other has caught up isn't undone.

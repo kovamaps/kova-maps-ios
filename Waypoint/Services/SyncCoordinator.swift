@@ -46,6 +46,8 @@ final class SyncCoordinator {
     private let guestSnapshot: () -> SyncSnapshot
     private let removeFromGuest: (SyncSnapshot) -> Void
     private let clearAccountData: (String) -> Void
+    /// The account's parked-car pin, cleared even when its places are held over a sign-out.
+    private let clearParkedCar: (String) -> Void
     private let clearWidget: () -> Void
     /// A fresh Sign in with Apple authorization code, for the deletion to revoke Kova's Apple
     /// tokens with (`AppleSignIn.freshAuthorizationCode`; a stub in tests).
@@ -77,6 +79,7 @@ final class SyncCoordinator {
         self.guestSnapshot = { UserDataVault.guestSnapshot(location: location) }
         self.removeFromGuest = { UserDataVault.removeFromGuest($0, location: location) }
         self.clearAccountData = { UserDataVault.clearAccount($0, location: location, flags: baseDefaults) }
+        self.clearParkedCar = { UserDataVault.clearParkedCar($0, location: location) }
         self.clearWidget = clearWidget
         self.appleAuthorizationCode = appleAuthorizationCode
         self.clearPlaceData = clearPlaceData
@@ -567,7 +570,7 @@ final class SyncCoordinator {
 
     /// `keepingPlaces`: the account's favorites, recents and sync base stay on this device
     /// (under its own keys, read only by that account) for places that never reached the server;
-    /// its next sign-in merges them up. Everything else still goes.
+    /// its next sign-in merges them up. Everything else still goes, the parked car included.
     func clearDeviceCopy(of account: Account?, keepingPlaces: Bool = false) {
         pushTask?.cancel()
         // Any sync pass still awaiting the server finds the generation moved on and writes
@@ -582,6 +585,7 @@ final class SyncCoordinator {
         if let account {
             if keepingPlaces {
                 UserDataVault.markHeld(account.id, flags: baseDefaults)
+                clearParkedCar(account.id)
             } else {
                 clearAccountData(account.id)
             }
