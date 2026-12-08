@@ -647,9 +647,9 @@ final class PlacePhotoTests: XCTestCase {
                                               maxWidthPx: 200, spanMetres: PlacePhoto.venueMatchSpan))
         _ = await makeLoader().load(url)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: network.requests.first?.httpBody ?? Data()) as? [String: Any])
-        let rectangle = try XCTUnwrap((body["locationRestriction"] as? [String: Any])?["rectangle"] as? [String: [String: Double]])
-        let latSpan = try XCTUnwrap(rectangle["high"]?["latitude"]) - 40.0
-        XCTAssertEqual(latSpan * 111_000, Double(PlacePhoto.venueMatchSpan), accuracy: 1)
+        // The proxy's contract takes a circle: the venue span is its radius.
+        let circle = try XCTUnwrap((body["locationBias"] as? [String: Any])?["circle"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(circle["radius"] as? Double), Double(PlacePhoto.venueMatchSpan), accuracy: 1)
     }
 
     // MARK: - Apple rows: matched once, kept
