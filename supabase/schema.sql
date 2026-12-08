@@ -174,6 +174,8 @@ end $screenshots$;
 
 -- Clean up old screenshots on a schedule if you like; rows keep the path, so delete both:
 --   delete from public.feedback where created_at < now() - interval '1 year';
+-- Deleting an account deletes the feedback it sent and queues its screenshots for removal
+-- (kova_private.forget_account_feedback, below).
 
 
 -- ---------------------------------------------------------------------------
@@ -182,7 +184,9 @@ end $screenshots$;
 -- Runs as the function owner so it may delete from auth.users, which the anon/authenticated
 -- roles cannot touch directly. It only ever deletes the caller: auth.uid() is the session's
 -- user and nothing else is accepted. The foreign keys above remove the user's sync snapshot
--- and traffic reports (cascade) and detach their feedback (set null).
+-- and traffic reports (cascade). Their feedback is deleted first, its screenshots queued for
+-- removal from Storage (kova_private.forget_account_feedback); signed-out feedback carries no
+-- account and can't be found this way.
 --
 -- Not for Sign in with Apple accounts: Apple asks that deleting one also revokes the app's Apple
 -- tokens, which needs the server's Apple key, so those go through the `delete-account` edge
@@ -220,6 +224,51 @@ end;
 $$;
 revoke all on function kova_private.assert_account_deletion_allowed() from public, anon, authenticated;
 
+-- Screenshots of a deleted account's feedback, still to remove from Storage. SQL can't remove the
+-- file: deleting a storage.objects row leaves the object in the bucket (and current Storage
+-- refuses direct deletes), so the delete-account function removes these through the Storage API
+-- right after a deletion and on each retry run (`{"retryPending": true}`), then drops the row.
+-- Holds only object names ('<feedback id>.jpg'). Service role only, like the revocation queue.
+create table if not exists public.pending_screenshot_deletions (
+    name text primary key,
+    queued_at timestamptz not null default now(),
+    -- The Storage API's last refusal, if a removal failed; tried again on the next run.
+    last_error text
+);
+alter table public.pending_screenshot_deletions enable row level security;
+revoke all on public.pending_screenshot_deletions from public, anon, authenticated;
+grant all on public.pending_screenshot_deletions to service_role;
+
+-- Deletes the account's feedback and queues its screenshots. With Tower 0027 installed each name
+-- is tombstoned first, as admin_delete_feedback does, so it can't be uploaded or bound again and
+-- Tower's own cleanup may remove it too. Runs with the request's claims cleared, so Tower's audit
+-- trigger keeps no copy of the deleted messages (it logs only an admin caller's edits).
+create or replace function kova_private.forget_account_feedback(target uuid)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+set request.jwt.claims = ''
+set request.jwt.claim = ''
+set request.jwt.claim.sub = ''
+as $$
+declare
+    shots text[];
+    shot text;
+begin
+    with gone as (delete from public.feedback f where f.user_id = target returning f.screenshot_path)
+    select coalesce(array_agg(distinct g.screenshot_path) filter (where g.screenshot_path is not null), '{}')
+      into shots from gone g;
+    foreach shot in array shots loop
+        if to_regprocedure('kova_private.tombstone_screenshot(text)') is not null then
+            perform kova_private.tombstone_screenshot(shot);
+        end if;
+        insert into public.pending_screenshot_deletions (name) values (shot) on conflict (name) do nothing;
+    end loop;
+end;
+$$;
+revoke all on function kova_private.forget_account_feedback(uuid) from public, anon, authenticated;
+
 -- The edge function calls this with claims from the token it verified with Auth.
 -- Reuse the check inside the deletion transaction so an intervening revocation is effective.
 create or replace function public.authorize_account_deletion(
@@ -253,6 +302,7 @@ begin
         raise exception 'Sign in with Apple accounts are deleted through the delete-account function'
             using errcode = '42501';
     end if;
+    perform kova_private.forget_account_feedback(auth.uid());
     delete from auth.users where id = auth.uid();
 end;
 $$;
@@ -270,7 +320,10 @@ create table if not exists public.pending_apple_revocations (
     created_at timestamptz not null default now()
 );
 -- When the retry job next tries a row: now at first, then later after each failure
--- (exponential backoff, capped at a day; `delete-account`'s `runJob`).
+-- (exponential backoff, capped at a day; `delete-account`'s queue.ts). A job is given up and
+-- its row, refresh token included, deleted after 40 failed attempts or 30 days, whichever comes
+-- first (queue.ts MAX_ATTEMPTS, MAX_AGE_MS); the function logs it. The person can still remove
+-- Kova in Settings -> Apple ID -> Sign in with Apple.
 alter table public.pending_apple_revocations add column if not exists next_attempt_at timestamptz not null default now();
 create index if not exists pending_apple_revocations_due on public.pending_apple_revocations (next_attempt_at);
 alter table public.pending_apple_revocations enable row level security;
@@ -313,6 +366,7 @@ begin
         values (apple_client_id, apple_refresh_token, now() + interval '10 minutes')
         returning id into job;
     end if;
+    perform kova_private.forget_account_feedback(target);
     delete from auth.users where id = target;
     if not found then
         raise exception 'no such account' using errcode = 'P0002';
@@ -585,9 +639,9 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
     ('Daytona Boardwalk', 'Daytona Beach Boardwalk', 29.2272, -81.0069, 250, 'other', '{osm}'),
     ('Busch Gardens', 'Busch Gardens Tampa Bay', 28.0372, -82.4194, 650, 'other', '{osm}'),
     ('LEGOLAND', 'LEGOLAND Florida', 27.9886, -81.6906, 500, 'other', '{osm}')
-on conflict (short_name) do update set
-    name = excluded.name, latitude = excluded.latitude, longitude = excluded.longitude,
-    radius_m = excluded.radius_m, kind = excluded.kind, sources = excluded.sources, updated_at = now();
+-- Seed rows only: once a venue exists, Tower owns it (enabled, radius, name...), so re-applying
+-- this file never undoes an admin's edit. Change an existing venue in Tower, not here.
+on conflict (short_name) do nothing;
 
 -- Speed traps joined the report kinds (Nov 2026). Existing databases carry the old check; swap it.
 -- Only while public.traffic_reports is still the table (see "Traffic reports, masked" below).
@@ -620,8 +674,9 @@ insert into public.incident_feeds (state, name, url, format, enabled, terms_url)
     ('WA', 'Washington DOT', 'https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
     ('AZ', 'Arizona Maricopa County', 'https://wzdxapi.aztech.org/construction', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0'),
     ('FL', 'Florida DOT', 'https://api.depot.fdot.gov/wzdx-latest', 'wzdx', true, 'https://www.fdot.gov/agencyresources/webpoliciesandnotices.shtm')
-on conflict (url) do update set state = excluded.state, name = excluded.name,
-    format = excluded.format, enabled = excluded.enabled, terms_url = excluded.terms_url, updated_at = now();
+-- Seed rows only, as for venues: a feed an admin turned off in Tower stays off when this file
+-- is applied again.
+on conflict (url) do nothing;
 
 -- ---------------------------------------------------------------------------------------------
 -- Posted speed limits we hold ourselves, one row per stretch of road. The app asks for the rows
@@ -994,7 +1049,8 @@ begin
             raise exception 'check failed: % can reach schema kova_private', role_name;
         end if;
         if has_table_privilege(role_name, 'kova_private.traffic_reports', 'select,insert,update,delete')
-           or has_table_privilege(role_name, 'public.pending_apple_revocations', 'select,insert,update,delete') then
+           or has_table_privilege(role_name, 'public.pending_apple_revocations', 'select,insert,update,delete')
+           or has_table_privilege(role_name, 'public.pending_screenshot_deletions', 'select,insert,update,delete') then
             raise exception 'check failed: % can touch a kova_private table', role_name;
         end if;
     end loop;
@@ -1002,6 +1058,9 @@ begin
         if has_function_privilege(role_name, 'public.delete_account_queuing_revocation(uuid, uuid, text, text, text)', 'execute')
            or has_function_privilege(role_name, 'public.authorize_account_deletion(uuid, uuid, text)', 'execute') then
             raise exception 'check failed: % can run delete_account_queuing_revocation', role_name;
+        end if;
+        if has_function_privilege(role_name, 'kova_private.forget_account_feedback(uuid)', 'execute') then
+            raise exception 'check failed: % can run forget_account_feedback', role_name;
         end if;
     end loop;
     if not exists (select 1 from pg_trigger where tgrelid = 'public.sync_snapshots'::regclass and tgname = 'sync_snapshots_newest_wins')

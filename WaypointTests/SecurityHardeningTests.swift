@@ -117,6 +117,14 @@ final class StubBackend: AccountBackend, @unchecked Sendable {
         deleted.append(userID)
     }
     func releaseDelete() { heldDelete?.resume(); heldDelete = nil }
+    /// What `hasLinkedAppleIdentity` answers (nil: it throws, as offline), and the ids it was asked about.
+    var linkedApple: Bool? = false
+    var linkChecks: [String] = []
+    func hasLinkedAppleIdentity(userID: String) async throws -> Bool {
+        linkChecks.append(userID)
+        guard let linkedApple else { throw URLError(.notConnectedToInternet) }
+        return linkedApple
+    }
 }
 
 // MARK: - Sign-in nonce

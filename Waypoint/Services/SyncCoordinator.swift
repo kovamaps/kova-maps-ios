@@ -512,10 +512,23 @@ final class SyncCoordinator {
         defer { isChangingAccount = false }
         pushTask?.cancel()
         if backend.isConfigured {
-            // Apple accounts confirm with Apple once more, so the server can revoke Kova's Apple
-            // tokens too. Backing out of that prompt cancels the deletion, with no error shown.
+            // An account with Sign in with Apple linked (however it signed in here) confirms
+            // with Apple once more, so the server can revoke Kova's Apple tokens too: the same
+            // test `delete-account` makes. Backing out of that prompt cancels the deletion, with
+            // no error shown.
             var appleCode: String?
+            let linkedToApple: Bool
             if account.provider == .apple {
+                linkedToApple = true
+            } else {
+                do {
+                    linkedToApple = try await backend.hasLinkedAppleIdentity(userID: account.id)
+                } catch {
+                    if accountStore.account?.id == account.id { status = .error(error.localizedDescription) }
+                    throw error
+                }
+            }
+            if linkedToApple {
                 do {
                     appleCode = try await appleAuthorizationCode()
                 } catch {

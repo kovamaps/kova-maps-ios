@@ -18,10 +18,18 @@ run() {
         return 1
     fi
 }
+# What an admin changes in Tower on seeded rows: re-applying the schema must keep it.
+admin_edits() {
+    psql -X -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+update public.incident_feeds set enabled = false where url = 'https://api.depot.fdot.gov/wzdx-latest';
+update public.venues set radius_m = 777, enabled = false where short_name = 'LEGOLAND';
+SQL
+}
 run "$tower/supabase/tests/stubs.sql"
 # Clone the Supabase substrate before either application schema is installed.
 createdb -T postgres ios_standalone
 PGDATABASE=ios_standalone run "$ios/supabase/schema.sql"
+PGDATABASE=ios_standalone admin_edits
 PGDATABASE=ios_standalone run "$ios/supabase/schema.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/schema_compatibility.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/traffic_report_limits.sql"
@@ -44,6 +52,7 @@ if [[ -n "$web" ]]; then
     run "$web/supabase/migrations/20261205140000_sync_snapshots_version.sql"
 fi
 run "$ios/supabase/schema.sql"
+admin_edits
 run "$ios/supabase/schema.sql"
 run "$ios/supabase/tests/schema_compatibility.sql"
 # The 0027 suite expects a far-future write to be clamped. The iOS contract refuses it

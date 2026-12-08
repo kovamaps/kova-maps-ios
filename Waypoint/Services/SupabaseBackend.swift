@@ -434,10 +434,47 @@ final class SupabaseBackend: AccountBackend, Sendable {
         } catch FunctionsError.httpError(code: 404, _) {
             try bound.checkCurrent()
             try await bound.rest.rpc("delete_my_account").execute()
+        } catch FunctionsError.httpError(code: 400, let data) where Self.asksForAppleConfirmation(data) {
+            throw SyncError.appleConfirmationNeeded
         }
         // The account is gone on the server; its session goes from this device, from storage
         // (no request with its token): only that account's, key by key.
         Self.removeStoredSessions(connection) { user in user.map { Self.sameUser($0, userID) } ?? false }
+    }
+
+    /// Read from Auth with the account's own token rather than the stored session, so an Apple
+    /// identity linked since this device signed in counts too.
+    func hasLinkedAppleIdentity(userID: String) async throws -> Bool {
+        guard let connection else { throw SyncError.notConfigured }
+        let bound = try await forApp()
+        guard let id = bound.userID, Self.sameUser(id.uuidString, userID), let token = bound.token else {
+            throw SyncError.accountChanged
+        }
+        var request = URLRequest(url: connection.projectURL.appendingPathComponent("auth/v1/user"))
+        request.timeoutInterval = 15
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let apiKey = connection.client.headers.first(where: { $0.key.lowercased() == "apikey" })?.value {
+            request.setValue(apiKey, forHTTPHeaderField: "apikey")
+        }
+        let (data, response) = try await connection.transport.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        try bound.checkCurrent()
+        return try Self.linksApple(userJSON: data)
+    }
+
+    /// Whether Auth's user (`GET /auth/v1/user`) has an Apple identity, the same test
+    /// `delete-account` makes (`identities[].provider`), or lists Apple among its providers.
+    static func linksApple(userJSON: Data) throws -> Bool {
+        let user = try JSONDecoder().decode(AuthUserProviders.self, from: userJSON)
+        return (user.identities ?? []).contains { $0.provider == "apple" }
+            || (user.appMetadata?.providers ?? []).contains("apple")
+    }
+
+    /// `delete-account`'s 400 for an account with a linked Apple identity and no Apple code.
+    static func asksForAppleConfirmation(_ body: Data) -> Bool {
+        struct Refusal: Decodable { let error: String? }
+        let message = (try? JSONDecoder().decode(Refusal.self, from: body))?.error ?? ""
+        return message.localizedCaseInsensitiveContains("Confirm with Apple")
     }
 
     // MARK: - Traffic reports
@@ -920,6 +957,15 @@ private struct SyncRowStamp: Decodable {
     let updatedAt: String
     let version: Int64?
     enum CodingKeys: String, CodingKey { case updatedAt = "updated_at", version }
+}
+
+/// The part of Auth's user that says which providers are linked.
+private struct AuthUserProviders: Decodable {
+    struct Identity: Decodable { let provider: String }
+    struct AppMetadata: Decodable { let providers: [String]? }
+    let identities: [Identity]?
+    let appMetadata: AppMetadata?
+    enum CodingKeys: String, CodingKey { case identities, appMetadata = "app_metadata" }
 }
 
 /// The `delete-account` server function's body.

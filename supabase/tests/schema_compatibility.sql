@@ -7,6 +7,20 @@ insert into auth.users (id, email) values
 insert into auth.sessions (id, user_id, aal) values
     ('00000000-0000-0000-0000-000000000093', '00000000-0000-0000-0000-000000000091', 'aal1');
 insert into auth.identities (user_id, provider) values ('00000000-0000-0000-0000-000000000091', 'apple');
+-- Feedback the account sent, one with a screenshot it uploaded, and someone else's.
+insert into storage.objects (bucket_id, name, owner_id) values
+    ('feedback-screenshots', '00000000-0000-4000-8000-000000000095.jpg', '00000000-0000-0000-0000-000000000091');
+insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+    ('00000000-0000-4000-8000-000000000095', '00000000-0000-0000-0000-000000000091', 'bug', 'mine, with a screenshot',
+     '00000000-0000-4000-8000-000000000095.jpg'),
+    ('00000000-0000-4000-8000-000000000096', '00000000-0000-0000-0000-000000000091', 'idea', 'mine', null),
+    ('00000000-0000-4000-8000-000000000097', '00000000-0000-0000-0000-000000000092', 'idea', 'someone else''s', null);
+do $$ begin
+    if (select screenshot_path from public.feedback where id = '00000000-0000-4000-8000-000000000095')
+       is distinct from '00000000-0000-4000-8000-000000000095.jpg' then
+        raise exception 'fixture: the screenshot was not bound to its feedback';
+    end if;
+end $$;
 
 do $$ begin
     if has_function_privilege('authenticated', 'public.delete_account_queuing_revocation(uuid,uuid,text,text,text)', 'execute')
@@ -118,6 +132,61 @@ begin
     end if;
 end $$;
 reset role;
+
+-- The deleted account's feedback went with it, its screenshot queued for the Storage API (and,
+-- under Tower, tombstoned); other feedback stayed, and no audit row copied a message.
+do $$ begin
+    if exists (select 1 from public.feedback where user_id = '00000000-0000-0000-0000-000000000091'
+               or id in ('00000000-0000-4000-8000-000000000095', '00000000-0000-4000-8000-000000000096')) then
+        raise exception 'the deleted account''s feedback was kept';
+    end if;
+    if not exists (select 1 from public.feedback where id = '00000000-0000-4000-8000-000000000097') then
+        raise exception 'another account''s feedback was deleted';
+    end if;
+    if (select array_agg(name) from public.pending_screenshot_deletions)
+       is distinct from array['00000000-0000-4000-8000-000000000095.jpg'] then
+        raise exception 'the screenshot was not queued for removal';
+    end if;
+    if to_regclass('kova_private.screenshot_tombstones') is not null then
+        if not exists (select 1 from kova_private.screenshot_tombstones where name = '00000000-0000-4000-8000-000000000095.jpg') then
+            raise exception 'the screenshot was not tombstoned under Tower';
+        end if;
+        if exists (select 1 from public.admin_audit_log where target_type = 'feedback'
+                   and target_id in ('00000000-0000-4000-8000-000000000095', '00000000-0000-4000-8000-000000000096')) then
+            raise exception 'the audit log kept a deleted message';
+        end if;
+    end if;
+    if has_table_privilege('authenticated', 'public.pending_screenshot_deletions', 'select')
+       or has_table_privilege('anon', 'public.pending_screenshot_deletions', 'select') then
+        raise exception 'the screenshot queue is readable by the browser roles';
+    end if;
+end $$;
+
+-- The plain-RPC path (no Apple identity) deletes feedback the same way.
+insert into auth.sessions (id, user_id, aal) values
+    ('00000000-0000-0000-0000-000000000098', '00000000-0000-0000-0000-000000000092', 'aal1');
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000092","session_id":"00000000-0000-0000-0000-000000000098","aal":"aal1","role":"authenticated"}', true);
+select public.delete_my_account();
+reset role;
+do $$ begin
+    if exists (select 1 from public.feedback where id = '00000000-0000-4000-8000-000000000097')
+       or exists (select 1 from auth.users where id = '00000000-0000-0000-0000-000000000092') then
+        raise exception 'delete_my_account kept the account or its feedback';
+    end if;
+end $$;
+
+insert into auth.users (id, email) values ('00000000-0000-0000-0000-000000000092', 'ios-sync@kova.test');
+
+-- Re-applying the schema left admin edits to seeded rows alone (schema_compatibility.sh edits
+-- them between the two applies).
+do $$ begin
+    if (select enabled from public.incident_feeds where url = 'https://api.depot.fdot.gov/wzdx-latest') is distinct from false
+       or (select radius_m from public.venues where short_name = 'LEGOLAND') is distinct from 777
+       or (select enabled from public.venues where short_name = 'LEGOLAND') is distinct from false then
+        raise exception 'the schema re-seed overwrote an admin edit';
+    end if;
+end $$;
 
 do $$
 declare stamp timestamptz := now() + interval '1 minute';

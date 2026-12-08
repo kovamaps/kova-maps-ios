@@ -129,6 +129,32 @@ final class AccountIsolationTests: XCTestCase {
         let g = rig(backend: google, signedIn: bob)
         try await g.coordinator.deleteAccount()
         XCTAssertEqual(google.appleCodes, [nil], "a Google account has nothing to revoke with Apple")
+        XCTAssertEqual(google.linkChecks, [bob.id], "asked whether Apple is linked, as the server does")
+    }
+
+    /// A Google sign-in whose account also has Sign in with Apple linked: the server asks for an
+    /// Apple confirmation, so the app gets one first, like an Apple sign-in.
+    func testDeletingAnAccountWithALinkedAppleIDSendsAnAppleCode() async throws {
+        let backend = StubBackend()
+        backend.linkedApple = true
+        let r = rig(backend: backend, signedIn: bob)
+        try await r.coordinator.deleteAccount()
+        XCTAssertEqual(backend.appleCodes, ["apple-code"])
+        XCTAssertFalse(r.accountStore.isSignedIn)
+    }
+
+    /// Unknown whether Apple is linked (offline): nothing is deleted and the account stays.
+    func testDeletionStopsWhenTheLinkedIdentitiesCantBeRead() async throws {
+        let backend = StubBackend()
+        backend.linkedApple = nil
+        let r = rig(backend: backend, signedIn: bob)
+        do {
+            try await r.coordinator.deleteAccount()
+            XCTFail("the deletion must not go ahead unchecked")
+        } catch {}
+        XCTAssertEqual(backend.deleted, [])
+        XCTAssertTrue(r.accountStore.isSignedIn)
+        XCTAssertFalse(r.coordinator.isChangingAccount)
     }
 
     // MARK: - The SDK's session
@@ -1068,6 +1094,44 @@ final class SyncWritePathTests: XCTestCase {
         XCTAssertEqual(body["appleAuthorizationCode"] as? String, "apple-code")
         XCTAssertEqual(body["appleClientId"] as? String, Bundle.main.bundleIdentifier)
         XCTAssertNil(connection.client.auth.currentSession, "the deleted account's session is gone from this device")
+    }
+
+    func testTheServersAppleConfirmationRefusalReadsAsInstructions() async throws {
+        StubbedURLProtocol.handler = { _ in (400, Data(#"{"error":"Confirm with Apple to delete this account"}"#.utf8)) }
+        defer { StubbedURLProtocol.handler = nil }
+        let connection = Self.connection(sessionFor: Self.u1)
+        let backend = SupabaseBackend(connection: connection, appAccountID: { Self.u1 })
+        do {
+            try await backend.deleteAccount(userID: Self.u1, appleAuthorizationCode: nil)
+            XCTFail("a refusal must surface")
+        } catch SyncError.appleConfirmationNeeded {
+            XCTAssertTrue(SyncError.appleConfirmationNeeded.localizedDescription.contains("Continue when Apple asks"))
+        }
+        XCTAssertNotNil(connection.client.auth.currentSession, "not deleted: the session stays")
+    }
+
+    func testTheLinkedAppleIdentityIsReadFromAuthWithTheAccountsToken() async throws {
+        let seen = RequestLog()
+        StubbedURLProtocol.handler = { request in
+            seen.append(request)
+            return (200, Data(#"{"id":"x","identities":[{"provider":"google"},{"provider":"apple"}]}"#.utf8))
+        }
+        defer { StubbedURLProtocol.handler = nil }
+        let backend = SupabaseBackend(connection: Self.connection(sessionFor: Self.u1), appAccountID: { Self.u1 })
+        let linked = try await backend.hasLinkedAppleIdentity(userID: Self.u1)
+        XCTAssertTrue(linked)
+        let request = try XCTUnwrap(seen.first)
+        XCTAssertEqual(request.url?.path, "/auth/v1/user")
+        XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") ?? false)
+        XCTAssertNotEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer anon-key")
+        XCTAssertFalse(try SupabaseBackend.linksApple(userJSON: Data(#"{"identities":[{"provider":"google"}],"app_metadata":{"providers":["google"]}}"#.utf8)))
+        XCTAssertTrue(try SupabaseBackend.linksApple(userJSON: Data(#"{"identities":[],"app_metadata":{"providers":["google","apple"]}}"#.utf8)))
+
+        let other = SupabaseBackend(connection: Self.connection(sessionFor: "bbbbbbbb-1111-4222-8333-444455556666"), appAccountID: { Self.u1 })
+        do {
+            _ = try await other.hasLinkedAppleIdentity(userID: Self.u1)
+            XCTFail("someone else's session must not answer for the account")
+        } catch {}
     }
 
     /// A connection whose keychain (here, memory) holds a session for `userID`, valid for

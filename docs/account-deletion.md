@@ -8,9 +8,14 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
 
 ## What the app does
 
-1. Profile → Delete Account. For an account signed in with Apple, the app asks Apple to confirm
-   once more (`AppleSignIn.freshAuthorizationCode()`), which yields a single-use authorization
-   code that expires after five minutes. Cancelling that sheet cancels the deletion.
+1. Profile → Delete Account. For an account with a linked Apple identity, the app asks Apple to
+   confirm once more (`AppleSignIn.freshAuthorizationCode()`), which yields a single-use
+   authorization code that expires after five minutes. Cancelling that sheet cancels the
+   deletion. An account signed in with Apple always asks; any other first reads the account's
+   identities from Auth (`GET /auth/v1/user` with its own token) and asks when one is `apple`,
+   the same test the function makes. If that read fails, nothing is deleted. Should the function
+   still answer 400 "Confirm with Apple", the app says that Apple has to confirm, to tap Delete
+   Account again and choose Continue, and, if Apple doesn't ask, to sign in with Apple first.
 2. It calls `delete-account` with the person's session and
    `{ appleAuthorizationCode, appleClientId: <bundle id> }`.
 3. The function verifies the caller’s access token with Supabase Auth and takes the user ID,
@@ -25,7 +30,9 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
      own linked Apple identity. Any failure: 403, nothing deleted or revoked;
    - in **one database transaction** (`delete_account_queuing_revocation`, service role only),
      records the revocation job (the refresh token, in `public.pending_apple_revocations`, which
-     the app's roles can't reach) and deletes the account (the rows cascade). The transaction
+     the app's roles can't reach), deletes the account's feedback (`kova_private.forget_account_feedback`:
+     screenshot names are tombstoned under Tower 0027 and queued in
+     `public.pending_screenshot_deletions`) and deletes the account (the rows cascade). The transaction
      rechecks the live session and MFA before any mutation. Both or neither:
      an account is never deleted without a stored job for its Apple grant. Failure: 500,
      nothing deleted;
@@ -34,15 +41,19 @@ in the `delete-account` edge function (`supabase/functions/delete-account/index.
      Apple still can't be reached, the job stays, with its error, for the retry job below. The
      answer is `{ deleted: true, appleRevocation: "done" | "queued" }`, plus
      `queueRecord: "failed"` if the database refused recording the result (the job is still
-     stored and comes due when its claim ends).
+     stored and comes due when its claim ends);
+   - removes the queued screenshots through the Storage API (SQL can't remove a Storage file:
+     deleting the `storage.objects` row would leave the object in the bucket, and Storage refuses
+     direct deletes). Any it couldn't remove stay queued, with `last_error`, for the retry job.
 4. **Until the function is deployed** the call answers 404 and the app runs `delete_my_account`
    itself, which only works for accounts **without** an Apple identity: the schema refuses Apple
    accounts there (42501), so they can only be deleted through the function, with revocation.
 5. The app then removes the session from this device and clears the account's local copy, and
    the list from an earlier version if this account was the one it was being offered to.
 
-`delete_my_account` also applies the live-session and Tower MFA checks and deletes only
-`auth.uid()`. Tower still prevents deletion of the last owner.
+`delete_my_account` also applies the live-session and Tower MFA checks, deletes only
+`auth.uid()`, and deletes that account's feedback the same way (its screenshots wait in the queue
+for the next retry run, or Tower's daily orphan cleanup). Tower still prevents deletion of the last owner.
 
 ## Owner steps (release blocker for a build that offers Sign in with Apple)
 
@@ -84,14 +95,23 @@ Nothing here is deployed by the app's build or by any script in this repo.
    - every request to Apple times out after 10 seconds, and the run stops claiming jobs after
      35 seconds, leaving the rest for the next run. A shared 50-second timeout bounds the
      retry run’s database and Apple requests;
-   - it answers `{ revoked, deferred, skipped, notReached, bookkeepingErrors }`. HTTP **503**
+   - a job is **given up** after 40 failed attempts or 30 days after the deletion, whichever
+     comes first (`MAX_ATTEMPTS`, `MAX_AGE_MS` in queue.ts). Its row, refresh token included, is
+     deleted and the function logs `Apple revocation abandoned: job <id> after <n> attempt(s)`
+     (never the token). Jobs older than 30 days are swept at the start of each run even if no
+     run reached them (a scheduler that was off). So a refresh token is kept at most 30 days;
+     the person can still remove Kova in Settings → Sign in with Apple;
+   - it then removes up to 100 queued feedback screenshots through the Storage API;
+   - it answers `{ revoked, deferred, skipped, notReached, abandoned, bookkeepingErrors,
+     screenshotsRemoved, screenshotErrors }`. HTTP **503**
      means the final queue check found due work, including jobs that became due while
      the run was in progress. `notReached` is capped at the batch size plus one. HTTP **500** signals a
-     database read, claim, or bookkeeping error. Check the HTTP response status in your
+     database read, claim, or bookkeeping error, or a screenshot that couldn't be removed. Check the HTTP response status in your
      scheduler’s run history (for `pg_net`, inspect the stored HTTP response).
 
    `select count(*) from public.pending_apple_revocations` should be 0 most days; rows with a
-   growing `attempts` mean Apple refuses the token (check `last_error`). The queue's logic is
+   growing `attempts` mean Apple refuses the token (check `last_error`). The same goes for
+   `public.pending_screenshot_deletions`. The queue's logic is
    `supabase/functions/delete-account/queue.ts`, tested with
    `node --test supabase/functions/delete-account/queue.test.ts` (Node 22.6 or later).
 5. **Check** with a throwaway Apple account on a TestFlight build: delete the account, then

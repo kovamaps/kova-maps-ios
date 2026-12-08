@@ -1,18 +1,31 @@
 // node --test supabase/functions/delete-account/queue.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ATTEMPT_BUDGET_MS, backoffMs, BATCH_DEADLINE_MS, type Job, type JobStore, LEASE_MS, retryDue, settle } from './queue.ts'
+import {
+  ATTEMPT_BUDGET_MS, backoffMs, BATCH_DEADLINE_MS, type Job, type JobStore, LEASE_MS, MAX_AGE_MS, MAX_ATTEMPTS,
+  removeQueuedScreenshots, retryDue, type ScreenshotStore, settle,
+} from './queue.ts'
 
 /** An in-memory pending_apple_revocations, with switches to make each call fail. */
 class FakeStore implements JobStore {
   rows = new Map<string, Job & { last_error?: string }>()
-  fail = { due: false, claim: false, done: false, failed: false }
+  fail = { due: false, claim: false, done: false, failed: false, expire: false }
   calls: string[] = []
   /** Runs inside `claim`, before it compares: another run getting there first. */
   beforeClaim?: (job: Job) => void
 
-  add(id: string, dueAt: Date, attempts = 0) {
-    this.rows.set(id, { id, client_id: 'com.example', refresh_token: `rt-${id}`, attempts, next_attempt_at: dueAt.toISOString() })
+  add(id: string, dueAt: Date, attempts = 0, queuedAt = new Date(T0 - 60 * 60_000)) {
+    this.rows.set(id, {
+      id, client_id: 'com.example', refresh_token: `rt-${id}`, attempts, next_attempt_at: dueAt.toISOString(),
+      created_at: queuedAt.toISOString(),
+    })
+  }
+  async expire(cutoff: Date) {
+    this.calls.push('expire')
+    if (this.fail.expire) return { error: new Error('expire refused') }
+    const gone = [...this.rows.values()].filter((r) => new Date(r.created_at) < cutoff)
+    for (const r of gone) this.rows.delete(r.id)
+    return { data: gone.map((r) => ({ id: r.id, attempts: r.attempts })) }
   }
   async due(now: Date, limit: number) {
     this.calls.push('due')
@@ -63,8 +76,8 @@ test('due jobs are claimed before the attempt, then revoked and removed', async 
     assert.equal(token, 'rt-a')
   }, { now: c.now })
   assert.equal(report.status, 200)
-  assert.deepEqual(report.body, { revoked: 1, deferred: 0, skipped: 0, notReached: 0, bookkeepingErrors: [] })
-  assert.deepEqual(store.calls, ['due', 'claim a', 'done a', 'due'])
+  assert.deepEqual(report.body, { revoked: 1, deferred: 0, skipped: 0, notReached: 0, abandoned: 0, bookkeepingErrors: [] })
+  assert.deepEqual(store.calls, ['expire', 'due', 'claim a', 'done a', 'due'])
   assert.equal(seenDuringRevoke[0], new Date(T0 + LEASE_MS).toISOString())
   assert.ok(store.rows.has('later'), 'not due: untouched')
 })
@@ -185,4 +198,106 @@ test('settle records the inline attempt and says when the record failed', async 
   assert.equal(result.revoked, false)
   assert.match(result.bookkeepingError ?? '', /update refused/)
   assert.ok(store.rows.has('b'), 'still stored, due when its lease ends')
+})
+
+test('a job that keeps failing is given up at the attempt limit: its row and token are deleted', async () => {
+  const store = new FakeStore()
+  store.add('a', new Date(T0 - 1000), MAX_ATTEMPTS - 2)
+  store.add('b', new Date(T0 - 1000), MAX_ATTEMPTS - 1)
+  const report = await retryDue(store, async () => { throw new Error('Apple revoke failed: 400') }, { now: clock().now })
+  assert.equal(report.status, 200)
+  assert.equal(report.body.deferred, 1)
+  assert.equal(report.body.abandoned, 1)
+  assert.deepEqual(report.abandoned, [{ id: 'b', attempts: MAX_ATTEMPTS, reason: 'attempts' }])
+  assert.ok(store.rows.has('a'), 'below the limit: retried later')
+  assert.equal(store.rows.has('b'), false, 'given up: the refresh token is gone')
+  assert.equal(JSON.stringify(report).includes('rt-'), false, 'no token in the report')
+})
+
+test('a job older than the age limit is given up on its next failure, or swept unattempted', async () => {
+  const store = new FakeStore()
+  // Queued 30 days ago less a minute: due, tried, fails after the limit has passed.
+  store.add('tried', new Date(T0 - 1000), 3, new Date(T0 - MAX_AGE_MS + 60_000))
+  const c = clock()
+  const report = await retryDue(store, async () => { c.advance(2 * 60_000); throw new Error('Apple down') }, { now: c.now })
+  assert.deepEqual(report.abandoned, [{ id: 'tried', attempts: 4, reason: 'age' }])
+  assert.equal(store.rows.size, 0)
+
+  // Never reached (a scheduler that stopped): deleted by the sweep at the start of the run.
+  const swept = new FakeStore()
+  swept.add('stale', new Date(T0 + 60_000), 7, new Date(T0 - MAX_AGE_MS - 1))
+  swept.add('fresh', new Date(T0 + 60_000), 0, new Date(T0 - 1000))
+  const sweepReport = await retryDue(swept, async () => {}, { now: clock().now })
+  assert.deepEqual(sweepReport.abandoned, [{ id: 'stale', attempts: 7, reason: 'age' }])
+  assert.equal(sweepReport.body.abandoned, 1)
+  assert.deepEqual([...swept.rows.keys()], ['fresh'])
+  assert.equal(sweepReport.status, 200)
+
+  const failing = new FakeStore()
+  failing.fail.expire = true
+  const failed = await retryDue(failing, async () => {}, { now: clock().now })
+  assert.equal(failed.status, 500)
+  assert.match(failed.body.bookkeepingErrors[0], /expire refused/)
+})
+
+test('a successful revocation is never counted as abandoned, whatever its age', async () => {
+  const store = new FakeStore()
+  store.add('a', new Date(T0 - 1000), MAX_ATTEMPTS - 1, new Date(T0 - MAX_AGE_MS + 1000))
+  const job = { ...store.rows.get('a')! }
+  assert.deepEqual(await settle(store, job, undefined, new Date(T0 + 5000)), { revoked: true })
+})
+
+/** An in-memory pending_screenshot_deletions plus the bucket. */
+class FakeScreenshots implements ScreenshotStore {
+  queue: string[] = []
+  bucket = new Set<string>()
+  errors = new Map<string, string>()
+  fail = { queued: false, remove: false, forget: false }
+  async queued(limit: number) {
+    if (this.fail.queued) return { error: new Error('read refused') }
+    return { data: this.queue.slice(0, limit) }
+  }
+  async remove(names: string[]) {
+    if (this.fail.remove) return { error: { message: 'Storage unavailable' } }
+    for (const name of names) this.bucket.delete(name)
+    return {}
+  }
+  async forget(names: string[]) {
+    if (this.fail.forget) return { error: new Error('delete refused') }
+    this.queue = this.queue.filter((name) => !names.includes(name))
+    return {}
+  }
+  async failed(names: string[], lastError: string) {
+    for (const name of names) this.errors.set(name, lastError)
+    return {}
+  }
+}
+
+test('queued screenshots are removed from Storage, then forgotten', async () => {
+  const store = new FakeScreenshots()
+  store.queue = ['a.jpg', 'b.jpg', 'c.jpg']
+  store.bucket = new Set(['a.jpg', 'b.jpg', 'other.jpg'])
+  assert.deepEqual(await removeQueuedScreenshots(store, 2), { removed: 2, errors: [] })
+  assert.deepEqual(store.queue, ['c.jpg'])
+  assert.deepEqual([...store.bucket], ['other.jpg'])
+  assert.deepEqual(await removeQueuedScreenshots(store, 2), { removed: 1, errors: [] }, 'already gone is fine')
+  assert.deepEqual(await removeQueuedScreenshots(store, 2), { removed: 0, errors: [] })
+})
+
+test('a refused removal keeps the names queued with the error', async () => {
+  const store = new FakeScreenshots()
+  store.queue = ['a.jpg']
+  store.bucket = new Set(['a.jpg'])
+  store.fail.remove = true
+  const result = await removeQueuedScreenshots(store)
+  assert.equal(result.removed, 0)
+  assert.match(result.errors[0], /Storage unavailable/)
+  assert.deepEqual(store.queue, ['a.jpg'])
+  assert.equal(store.errors.get('a.jpg'), 'Storage unavailable')
+  store.fail.remove = false
+  store.fail.forget = true
+  const forgotten = await removeQueuedScreenshots(store)
+  assert.equal(forgotten.removed, 1)
+  assert.equal(store.bucket.size, 0)
+  assert.match(forgotten.errors[0], /could not forget/)
 })

@@ -27,14 +27,21 @@
 //      record of the grant still to revoke. Failure: 500, nothing deleted, never "deleted".
 //   4. The refresh token is revoked (retried) and its job removed. If Apple stays unreachable the
 //      job stays, with the error, for `{"retryPending": true}` called with the service role key
-//      (owner cron). The answer says whether the revocation is done or still queued.
+//      (owner cron). The answer says whether the revocation is done or still queued. A job is
+//      given up after 40 failed attempts or 30 days (queue.ts): its row and token are deleted
+//      and the event logged.
+//   5. The account's feedback went in step 3; its screenshots, queued there, are removed from
+//      Storage here (SQL can't remove a Storage file). Any left over are removed by the retry run.
 // The queue itself (claiming, backoff, the run's deadline) is queue.ts, tested with
 // `node --test supabase/functions/delete-account/queue.test.ts`.
 // `delete_my_account` (schema.sql) refuses Apple accounts, so they can only go this way.
 
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { createRemoteJWKSet, decodeJwt, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
-import { BATCH_DEADLINE_MS, type Job, type JobStore, retryDue, settle } from './queue.ts'
+import {
+  type Abandoned, BATCH_DEADLINE_MS, type Job, type JobStore, removeQueuedScreenshots, retryDue,
+  type ScreenshotStore, settle,
+} from './queue.ts'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
 /** Every request to Apple is bounded, so a hung connection can't hold the function (or the
@@ -120,7 +127,7 @@ function jobStore(admin: SupabaseClient, signal?: AbortSignal): JobStore {
     signal ? query.abortSignal(signal) : query
   return {
     async due(now, limit) {
-      const { data, error } = await withDeadline(admin.from(JOBS).select('id,client_id,refresh_token,attempts,next_attempt_at')
+      const { data, error } = await withDeadline(admin.from(JOBS).select('id,client_id,refresh_token,attempts,next_attempt_at,created_at')
         .lte('next_attempt_at', now.toISOString()).order('next_attempt_at').limit(limit))
       return { data: data ?? [], error }
     },
@@ -136,6 +143,45 @@ function jobStore(admin: SupabaseClient, signal?: AbortSignal): JobStore {
     async failed(id, attempts, lastError, next) {
       const { error } = await withDeadline(admin.from(JOBS)
         .update({ attempts, last_error: lastError, next_attempt_at: next.toISOString() }).eq('id', id))
+      return { error }
+    },
+    async expire(cutoff) {
+      const { data, error } = await withDeadline(admin.from(JOBS).delete().lt('created_at', cutoff.toISOString())
+        .select('id,attempts'))
+      return { data: data ?? [], error }
+    },
+  }
+}
+
+/** Logged without the token: which job was given up, and why. */
+function logAbandoned(job: Abandoned) {
+  console.warn(`Apple revocation abandoned: job ${job.id} after ${job.attempts} attempt(s) (${
+    job.reason === 'age' ? 'older than 30 days' : 'attempt limit'}); its refresh token was deleted`)
+}
+
+const SCREENSHOTS = 'pending_screenshot_deletions'
+const SCREENSHOT_BUCKET = 'feedback-screenshots'
+
+/** The screenshot queue's calls (queue.ts): the table on the service-role client, the files
+ *  through the Storage API. */
+function screenshotStore(admin: SupabaseClient, signal?: AbortSignal): ScreenshotStore {
+  const withDeadline = <T extends { abortSignal(signal: AbortSignal): T }>(query: T): T =>
+    signal ? query.abortSignal(signal) : query
+  return {
+    async queued(limit) {
+      const { data, error } = await withDeadline(admin.from(SCREENSHOTS).select('name').order('queued_at').limit(limit))
+      return { data: (data ?? []).map((row: { name: string }) => row.name), error }
+    },
+    async remove(names) {
+      const { error } = await admin.storage.from(SCREENSHOT_BUCKET).remove(names)
+      return { error }
+    },
+    async forget(names) {
+      const { error } = await withDeadline(admin.from(SCREENSHOTS).delete().in('name', names))
+      return { error }
+    },
+    async failed(names, lastError) {
+      const { error } = await withDeadline(admin.from(SCREENSHOTS).update({ last_error: lastError }).in('name', names))
       return { error }
     },
   }
@@ -158,7 +204,11 @@ Deno.serve(async (request) => {
     const deadline = AbortSignal.timeout(BATCH_DEADLINE_MS)
     const report = await retryDue(jobStore(admin, deadline), (token, clientID) => revoke(token, clientID, deadline))
     for (const problem of report.body.bookkeepingErrors) console.error(`Revocation queue: ${problem}`)
-    return json(report.status, report.body)
+    report.abandoned.forEach(logAbandoned)
+    const screenshots = await removeQueuedScreenshots(screenshotStore(admin, deadline))
+    for (const problem of screenshots.errors) console.error(`Screenshot queue: ${problem}`)
+    const status = report.status === 500 || screenshots.errors.length > 0 ? 500 : report.status
+    return json(status, { ...report.body, screenshotsRemoved: screenshots.removed, screenshotErrors: screenshots.errors.length })
   }
 
   // 1. Who is asking comes from their own session token, never from the body.
@@ -219,12 +269,17 @@ Deno.serve(async (request) => {
   }
   // A successful call means the transaction committed: the job (whose id it returns) is stored.
 
+  // 5 (first, as it needs no Apple): the deleted feedback's screenshots. Best effort: whatever
+  //    is left stays queued for the retry run, and the account is deleted either way.
+  const screenshots = await removeQueuedScreenshots(screenshotStore(admin))
+  for (const problem of screenshots.errors) console.error(`Screenshot queue: ${problem}`)
+
   // 4. Apple's grant, from the job just recorded. The job was stored claimed (leased for ten
   //    minutes), so the retry run leaves it to this request.
   if (!appleRevocation) return json(200, { deleted: true })
   const job: Job = {
     id: jobID as string, client_id: appleRevocation.clientID, refresh_token: appleRevocation.refreshToken,
-    attempts: 0, next_attempt_at: '',
+    attempts: 0, next_attempt_at: '', created_at: new Date().toISOString(),
   }
   const failure = await revokeWithRetries(job.refresh_token, job.client_id)
   if (failure !== undefined) console.error(`Apple revoke deferred: ${failure}`)

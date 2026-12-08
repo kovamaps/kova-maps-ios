@@ -31,6 +31,10 @@ protocol AccountBackend: SyncBackend {
     /// when the session the backend holds belongs to anyone else. `appleAuthorizationCode`, a
     /// fresh one for Sign in with Apple accounts, lets the server revoke Kova's Apple tokens.
     func deleteAccount(userID: String, appleAuthorizationCode: String?) async throws
+    /// Whether Sign in with Apple is linked to `userID`, whichever way it signed in on this
+    /// device: the server's `delete-account` asks for an Apple confirmation whenever it is.
+    /// Throws when that couldn't be read (offline, or the session isn't `userID`'s).
+    func hasLinkedAppleIdentity(userID: String) async throws -> Bool
     /// Whether `account` still has a session (see `AccountSessionState`).
     func sessionState(for account: Account) async -> AccountSessionState
     /// Drops, on this device only, a stored session that isn't `accountID`'s (nil: any). False
@@ -159,6 +163,9 @@ enum SyncError: LocalizedError {
     /// The server's `sync_snapshots` has no `version` column yet (supabase/schema.sql), so a
     /// write couldn't be guaranteed to replace only the version it merged with.
     case serverOutdated
+    /// `delete-account` refused: Sign in with Apple is linked to the account and no Apple
+    /// confirmation came with the request.
+    case appleConfirmationNeeded
 
     var errorDescription: String? {
         switch self {
@@ -176,6 +183,8 @@ enum SyncError: LocalizedError {
             "Kova Maps is still finishing the last sign-in or sign-out. Try again in a moment."
         case .serverOutdated:
             "Sync is waiting for a Kova server update. Your places are safe on this iPhone."
+        case .appleConfirmationNeeded:
+            "Sign in with Apple is linked to this account, so Apple has to confirm the deletion. Tap Delete Account again and choose Continue when Apple asks. If Apple doesn't ask, sign out, sign in with Apple, then delete the account."
         case .clockAhead:
             "Your places couldn't sync because this iPhone's clock is ahead. Turn on Set Automatically in Settings → General → Date & Time."
         }
