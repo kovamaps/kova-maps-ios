@@ -845,15 +845,21 @@ class RemoteGateTests {
         sync.signedInAfreshForTesting()
         assertEquals(0, sync.importGuestPlaces(first))
         assertEquals(0, sync.recoverEarlierPlaces(first))
+        assertFalse("Delete them from a stale sheet deletes nothing", sync.discardEarlierPlaces(first))
+        assertEquals(0, sync.retryUnreadablePlaces(first))
 
         val second = checkNotNull(sync.placesTarget("user-1"))
         backend.signIn("user-2")
         eventually("second sign-in") { sync.account.value?.id == "user-2" }
         assertEquals(0, sync.importGuestPlaces(second))
         assertEquals(0, sync.recoverEarlierPlaces(second))
+        assertFalse(sync.discardEarlierPlaces(second))
         assertTrue(store.favorites.value.none { it.title.endsWith("stays here") })
         assertEquals(1, sync.guestPlaces.value)
         assertEquals(1, sync.earlierPlaces.value)
+        // Offered to the account now on screen, it works.
+        assertTrue(sync.discardEarlierPlaces(checkNotNull(sync.placesTarget("user-2"))))
+        assertEquals(0, sync.earlierPlaces.value)
     }
 
     @Test fun aSessionChangeWhileTheGuestListIsReadAbortsImport() = runTest {

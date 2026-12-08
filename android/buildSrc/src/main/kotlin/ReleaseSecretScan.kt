@@ -26,7 +26,8 @@ abstract class ReleaseSecretScan : DefaultTask() {
     @TaskAction
     fun verify() {
         val archives = archiveDirectories.get().flatMap { directory ->
-            directory.asFile.listFiles { file -> file.extension == "apk" || file.extension == "aab" }.orEmpty().asList()
+            // Searched below the directory too: AGP keeps intermediate archives in a task-named folder.
+            directory.asFile.walkTopDown().filter { it.isFile && (it.extension == "apk" || it.extension == "aab") }.toList()
         }
         try {
             val script = scanner.orNull

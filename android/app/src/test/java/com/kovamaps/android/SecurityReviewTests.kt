@@ -322,6 +322,35 @@ class SecurityReviewTests {
         assertTrue(fake.gemini.none { it.contains("Secret Spot") })
     }
 
+    @Test fun aNegatedMessageOffersNoAction() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("start_navigation", """{"name":"Joe's"}""")}]",
+            """[{"text":"OK, I won't."}]""",
+            "[${call("save_favorite", """{"latitude":40.0,"longitude":-75.0}""")}]",
+            """[{"text":"OK."}]""",
+        ), joe)
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("don't start navigation to Joe's")
+        assertNull("no Start button after \"don't\"", a.confirmation.value)
+        a.send("Joe`s is fine but do not save it")
+        assertNull(a.confirmation.value)
+        assertEquals(0, fake.routes.get())
+    }
+
+    @Test fun apostropheLookAlikesStillNegate() {
+        val none = args("{}")
+        for (mark in listOf("’", "‘", "ʼ", "`", "´", "′", "＇", "‛")) {
+            val grants = ToolGrants.of("don${mark}t show my favorites")
+            assertTrue("don${mark}t", grants.negated)
+            assertFalse("don${mark}t", grants.allows("list_favorites", none))
+            assertFalse("can${mark}t", ToolGrants.of("I can${mark}t go, take me to Joe's").allows("start_navigation", none))
+        }
+        assertTrue("fullwidth letters fold too", ToolGrants.of("ＤＯＮ'Ｔ take me to Joe's").negated)
+        assertFalse(ToolGrants.of("show my favorites").negated)
+        assertTrue("a named favorite with a curly apostrophe still matches", ToolGrants.of("take me to Joe’s").mayResolveFavorite("Joe's"))
+    }
+
     @Test fun aYesAfterSeveralRefusedActionsAcceptsNone() = runTest {
         val fake = Hostile(listOf(
             "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")},${call("start_navigation", """{"latitude":40.0,"longitude":-75.0}""")}]",

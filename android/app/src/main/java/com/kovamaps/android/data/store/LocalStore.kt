@@ -429,10 +429,12 @@ class LocalStore(
         added
     }
 
-    /** Deletes the places set aside at the update, when the person asks. */
-    suspend fun discardEarlierPlaces() {
+    /** Deletes the places set aside at the update, when the person asks and [canCommit] still holds. */
+    suspend fun discardEarlierPlaces(canCommit: () -> Boolean = { true }): Boolean = ownerLock.withLock {
+        if (!canCommit()) return@withLock false
         writeInOrder { dataStore.edit { it.remove(EARLIER_FAVORITES); it.remove(EARLIER_RECENTS) } }
         _earlierCount.value = 0
+        true
     }
 
     /**
@@ -646,14 +648,18 @@ class LocalStore(
         _unreadableCount.value = prefs.asMap().keys.count { it.name.startsWith(QUARANTINE) }
     }
 
+    /**
+     * Whether [scope] holds a value that can never open: a wrong tag (another key, label or
+     * device) or bytes that are not our envelope. Anything else (the Keystore busy, locked or
+     * failing for the moment) is rethrown: the read fails and is tried again later, and nothing
+     * is set aside on account of it.
+     */
     private fun isUnreadable(prefs: Preferences, scope: PlaceScope): Boolean = scope.keys.any { key ->
         try {
             privateValue(prefs, key)
             false
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            true
+        } catch (e: Exception) {
+            if (isCorrupt(e)) true else throw e
         }
     }
 
@@ -665,6 +671,136 @@ class LocalStore(
         }
         scope.owner?.let { prefs[repairKey(it)] = true }
         return true
+    }
+
+    /**
+     * Opens the set-aside batches again (the person tapped Try again). A batch that now opens
+     * goes back where it came from: guest and earlier places join what is there; an account
+     * still waiting for the server gets its copy back as it was; an account already restored
+     * from the server gets the edits that copy had not synced ([SyncSnapshot.merged] against its
+     * own base), which the next sync pushes. A batch that still fails stays aside. Returns how
+     * many batches came back; throws if the Keystore is unavailable for now.
+     */
+    suspend fun retryUnreadablePlaces(): Int = ownerLock.withLock {
+        val prefs = readPreferences()
+        val opened = quarantinedBatches(prefs).mapNotNull { (batch, values) ->
+            try {
+                batch to (values to values.mapValues { (key, value) -> sealed.open(value.second, "kova/datastore/${key.name}") })
+            } catch (e: Exception) {
+                if (isCorrupt(e)) null else throw e
+            }
+        }.toMap()
+        if (opened.isEmpty()) {
+            updateUnreadableCount(prefs)
+            return@withLock 0
+        }
+        val before = synchronized(lock) {
+            val now = lists
+            if (!now.ready) return@withLock 0
+            lists = now.copy(ready = false) // edits wait for the write
+            now
+        }
+        val owner = before.owner
+        var restored = 0
+        var shown: Lists? = null
+        var guestCount = 0
+        var earlierCount = 0
+        try {
+            writeInOrder {
+                val after = dataStore.edit { p ->
+                    val batches = quarantinedBatches(p)
+                    for ((batch, read) in opened) {
+                        val (seen, plain) = read
+                        val stored = batches[batch] ?: continue
+                        // Discarded meanwhile, or changed: left as it is now.
+                        if (stored != seen) continue
+                        restoreBatch(p, plain)
+                        stored.values.forEach { (quarantineKey, _) -> p.remove(quarantineKey) }
+                        restored++
+                    }
+                    shown = before.copy(
+                        favorites = decode(privateValue(p, favoritesKey(owner)), FavoritePlace.serializer()),
+                        recents = decode(privateValue(p, recentsKey(owner)), RecentSearch.serializer()),
+                        recovering = owner != null && p[repairKey(owner)] == true,
+                    )
+                    guestCount = guestCountIn(p)
+                    earlierCount = earlierCountIn(p)
+                }
+                updateUnreadableCount(after)
+            }
+        } catch (e: Throwable) {
+            synchronized(lock) { if (lists.owner == before.owner) lists = before }
+            throw e
+        }
+        synchronized(lock) {
+            val committed = checkNotNull(shown).copy(ready = true, revision = ++revisions)
+            lists = committed
+            publish(committed)
+            _guestCount.value = guestCount
+            _earlierCount.value = earlierCount
+        }
+        if (restored > 0) _changes.tryEmit(Unit)
+        restored
+    }
+
+    /** Set-aside batches by id: each original key with its quarantine key and ciphertext. */
+    private fun quarantinedBatches(prefs: Preferences): Map<String, Map<Preferences.Key<String>, Pair<Preferences.Key<String>, String>>> {
+        val batches = LinkedHashMap<String, MutableMap<Preferences.Key<String>, Pair<Preferences.Key<String>, String>>>()
+        for ((key, value) in prefs.asMap()) {
+            val rest = key.name.takeIf { it.startsWith(QUARANTINE) }?.removePrefix(QUARANTINE) ?: continue
+            val original = rest.substringAfter('.', "").takeIf { it.isNotEmpty() } ?: continue
+            val sealedValue = value as? String ?: continue
+            batches.getOrPut(rest.substringBefore('.')) { LinkedHashMap() }[stringPreferencesKey(original)] =
+                Pair(stringPreferencesKey(key.name), sealedValue)
+        }
+        return batches
+    }
+
+    private fun restoreBatch(p: MutablePreferences, plain: Map<Preferences.Key<String>, String>) {
+        val account = plain.keys.firstNotNullOfOrNull { accountOf(it.name) }
+        if (account == null) {
+            // Guest or earlier places: added to whatever is there now, nothing replaced.
+            for ((key, value) in plain) {
+                val isFavorites = key == favoritesKey(null) || key == EARLIER_FAVORITES
+                val merged = if (isFavorites) {
+                    val now = decode(privateValue(p, key), FavoritePlace.serializer())
+                    val back = decode(value, FavoritePlace.serializer())
+                    json.encodeToString(ListSerializer(FavoritePlace.serializer()),
+                        now + back.filter { b -> now.none { it.title == b.title && it.subtitle == b.subtitle } })
+                } else {
+                    val now = decode(privateValue(p, key), RecentSearch.serializer())
+                    val back = decode(value, RecentSearch.serializer())
+                    json.encodeToString(ListSerializer(RecentSearch.serializer()),
+                        (now + back.filter { b -> now.none { it.title == b.title && it.subtitle == b.subtitle } })
+                            .sortedByDescending { it.date }.take(MAX_RECENTS))
+                }
+                putPrivate(p, key, merged)
+            }
+            return
+        }
+        if (p[repairKey(account)] == true) {
+            // The server has not been asked yet: the account's own copy, as it was.
+            plain.forEach { (key, value) -> putPrivate(p, key, value) }
+            p.remove(repairKey(account))
+            return
+        }
+        // Restored from the server since: only what this copy had not synced is added back.
+        val local = SyncSnapshot(
+            decode(plain[favoritesKey(account)], FavoritePlace.serializer()),
+            decode(plain[recentsKey(account)], RecentSearch.serializer()),
+            isoNow(),
+        )
+        val base = plain[syncBaseKey(account)]?.let { runCatching { json.decodeFromString(SyncSnapshot.serializer(), it) }.getOrNull() }
+            ?: SyncSnapshot.empty
+        val current = SyncSnapshot(
+            decode(privateValue(p, favoritesKey(account)), FavoritePlace.serializer()),
+            decode(privateValue(p, recentsKey(account)), RecentSearch.serializer()),
+            isoNow(),
+        )
+        val merged = SyncSnapshot.merged(local, current, base, isoNow())
+        putPrivate(p, favoritesKey(account), json.encodeToString(ListSerializer(FavoritePlace.serializer()), merged.favorites))
+        putPrivate(p, recentsKey(account), json.encodeToString(ListSerializer(RecentSearch.serializer()), merged.recents))
+        // The server's base stays: the edits added back are local changes against it.
     }
 
     private suspend fun readablePreferences(vararg scopes: PlaceScope): Preferences {
@@ -725,6 +861,14 @@ class LocalStore(
         /** The account a per-account key belongs to, or null for any other key. */
         private const val QUARANTINE = "quarantine."
         private fun repairKey(accountId: String) = booleanPreferencesKey("repair@$accountId")
+
+        /**
+         * A value that will never open: a GCM tag that does not verify (another key, label or
+         * device, or tampering) or bytes that are not our envelope (not Base64, too short, no
+         * prefix). Keystore and provider failures are not: they may pass.
+         */
+        internal fun isCorrupt(e: Throwable): Boolean =
+            e is javax.crypto.AEADBadTagException || e is IllegalArgumentException
         internal fun accountOf(key: String): String? = when {
             key.startsWith(QUARANTINE) -> accountOf(key.removePrefix(QUARANTINE).substringAfter('.'))
             key.startsWith("repair@") -> key.removePrefix("repair@")

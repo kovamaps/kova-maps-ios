@@ -50,7 +50,19 @@ object SavedTrip {
     ) {
         private val sealed = SealedValues(box)
 
-        fun snapshot(now: Long): Snapshot? = synchronized(SavedTrip) { read(now) }
+        /**
+         * The saved trip, or null. A record that cannot be read, or a plaintext one that cannot be
+         * sealed, is removed (plaintext included) and the failure rethrown, so the caller can say
+         * the trip will not resume; it is never left on disk to be tried again.
+         */
+        fun snapshot(now: Long): Snapshot? = synchronized(SavedTrip) {
+            try {
+                read(now)
+            } catch (e: Exception) {
+                discard()
+                throw e
+            }
+        }
 
         fun save(trip: Snapshot): Boolean = synchronized(SavedTrip) {
             keepOnlyOnSuccess { write(trip) }
@@ -68,8 +80,13 @@ object SavedTrip {
             true
         } catch (_: Exception) {
             // The record can no longer be trusted to resume the correct trip and stops.
-            if (!prefs.edit().clear().commit()) deleteFile()
+            discard()
             false
+        }
+
+        /** Removes every field, the sealed record and any plaintext alike; the file itself if that fails. */
+        private fun discard() {
+            if (!prefs.edit().clear().commit()) deleteFile()
         }
 
         private fun read(now: Long): Snapshot? {

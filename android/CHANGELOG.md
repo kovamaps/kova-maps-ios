@@ -14,6 +14,12 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Bind guest imports and recovery of set-aside places to the account and session shown when the person taps.
 - Redact earlier favorites and recents turns from later Gemini requests. A turn whose own words ask for the same list again can see them. The visible Ask Kova transcript is unchanged.
 - Retry a sync check violation as clock skew only when it supplies a valid server timestamp.
+- Set saved places aside only when their ciphertext is corrupt (a failed GCM tag or a malformed envelope). A Keystore error now fails the read and is retried later.
+- Add **Try again** for unreadable places. A batch that opens again is restored, and an account already restored from the server gets back only its unsynced edits.
+- Remove a saved trip that can't be read, and remove a plaintext trip even when its migration fails.
+- Scan every release archive Gradle writes (`packageRelease`, `packageReleaseBundle`, `packageReleaseUniversalApk`, signed bundles), and scan the APK before `installRelease`.
+- Show no confirmation button after a negated Ask Kova message, and treat apostrophe look-alikes (such as ʼ, ‘ and `) as apostrophes when checking for negation.
+- Ask for confirmation before deleting set-aside places, and bind the deletion to the account and sign-in shown when the person taps.
 - Ask Kova requires an explicit request for favorites or recents. Negation holds across punctuation, and place names such as History Museum do not grant access to private lists.
 - Seal favorites, recents, sync bases, and saved trips with Android Keystore-backed AES-GCM. Replace existing plaintext when first read.
 - Align the standalone database schema with the shared version and clock contract, and withhold reporter IDs through column grants. The version migration is required before this build ships.

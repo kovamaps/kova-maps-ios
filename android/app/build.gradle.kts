@@ -155,28 +155,44 @@ dependencies {
 }
 
 // Every release APK and AAB is scanned for server credentials as it is made, so a build that
-// publishes cannot skip it (scripts/check_release_secrets.py; see docs/security-hardening.md).
-// The Maps key it allows is the one this build put in the manifest. A failing scan fails the
-// build and deletes the archive; no archive to scan fails it too.
+// publishes or installs one cannot skip it (scripts/check_release_secrets.py; see
+// docs/security-hardening.md). Each output directory has one scan, run after every task that
+// writes an archive there (the package* tasks as well as assembleRelease / bundleRelease), and
+// installRelease waits for the APK's. The Maps key it allows is the one this build put in the
+// manifest. A failing scan fails the build and deletes the archive; no archive to scan fails it too.
 val secretScanner = rootProject.layout.projectDirectory.file("scripts/check_release_secrets.py")
 val scannedMapsKey = secret("MAPS_API_KEY")
-val releaseOutputs = mapOf(
-    "assembleRelease" to layout.buildDirectory.dir("outputs/apk/release"),
-    "bundleRelease" to layout.buildDirectory.dir("outputs/bundle/release"),
+/** Scan task name, the directory it scans, and the tasks that write archives into it. */
+data class ReleaseOutput(val scan: String, val directory: Provider<Directory>, val producers: List<String>)
+val releaseOutputs = listOf(
+    ReleaseOutput("scanAssembleReleaseSecrets", layout.buildDirectory.dir("outputs/apk/release"),
+        listOf("packageRelease", "assembleRelease")),
+    ReleaseOutput("scanBundleReleaseSecrets", layout.buildDirectory.dir("outputs/bundle/release"),
+        listOf("signReleaseBundle", "bundleRelease")),
+    // The unsigned bundle packageReleaseBundle writes before signing, which a universal APK is
+    // made from without signReleaseBundle running.
+    ReleaseOutput("scanPackageReleaseBundleSecrets", layout.buildDirectory.dir("intermediates/intermediary_bundle/release"),
+        listOf("packageReleaseBundle")),
+    ReleaseOutput("scanUniversalApkReleaseSecrets", layout.buildDirectory.dir("outputs/apk_from_bundle/release"),
+        listOf("packageReleaseUniversalApk")),
 )
 val checkReleaseScanner = tasks.register<ReleaseSecretScan>("checkReleaseScanner") {
     group = "verification"
     description = "Checks that python3 can start before producing a release."
-    releaseOutputs.values.forEach { archiveDirectories.add(it) }
+    releaseOutputs.forEach { archiveDirectories.add(it.directory) }
 }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseScanner) }
-releaseOutputs.forEach { (producer, outputs) ->
-    val scan = tasks.register<ReleaseSecretScan>("scan${producer.replaceFirstChar { it.uppercase() }}Secrets") {
+releaseOutputs.forEach { output ->
+    val scan = tasks.register<ReleaseSecretScan>(output.scan) {
         group = "verification"
-        description = "Fails the build if the $producer output holds a server credential."
+        description = "Fails the build if an archive written by ${output.producers.joinToString()} holds a server credential."
         scanner.set(secretScanner)
         mapsKey.set(scannedMapsKey)
-        archiveDirectories.add(outputs)
+        archiveDirectories.add(output.directory)
+        // Never between two producers of the same archive: only after the last one in the build.
+        mustRunAfter(tasks.matching { it.name in output.producers })
     }
-    tasks.matching { it.name == producer }.configureEach { finalizedBy(scan) }
+    tasks.matching { it.name in output.producers }.configureEach { finalizedBy(scan) }
 }
+// An install pushes the APK to a device: it is scanned first.
+tasks.matching { it.name == "installRelease" }.configureEach { dependsOn("scanAssembleReleaseSecrets") }

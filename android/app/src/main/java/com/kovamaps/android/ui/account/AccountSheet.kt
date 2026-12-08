@@ -48,6 +48,9 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     val placesLoaded by sync.placesLoaded.collectAsStateWithLifecycle()
     val placesTarget = if (placesLoaded) sync.placesTarget(account?.id)?.takeIf { it.epoch == epoch && it.generation == generation } else null
     var discardUnreadable by remember { mutableStateOf<SyncCoordinator.PlacesTarget?>(null) }
+    /** The owner and sign-in shown when "Delete them" was tapped; null while the dialog is closed. */
+    var discardEarlier by remember { mutableStateOf<SyncCoordinator.PlacesTarget?>(null) }
+    var placesNotice by remember { mutableStateOf<String?>(null) }
     var importing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -85,6 +88,23 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                 }) { Text("Discard") }
             },
             dismissButton = { TextButton(onClick = { discardUnreadable = null }) { Text("Cancel") } },
+        )
+    }
+
+    discardEarlier?.let { target ->
+        AlertDialog(
+            onDismissRequest = { discardEarlier = null },
+            title = { Text("Delete set-aside places?") },
+            text = { Text("This permanently removes the places from an earlier version of Kova from this phone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    discardEarlier = null
+                    changePlaces {
+                        if (!sync.discardEarlierPlaces(target)) placesNotice = "Nothing was deleted because the account changed. Try again."
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { discardEarlier = null }) { Text("Cancel") } },
         )
     }
 
@@ -165,10 +185,26 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                 "Some saved places on this device couldn't be opened. Kova kept the unreadable data apart from your places.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
             )
-            TextButton(onClick = { discardUnreadable = placesTarget }, enabled = placesTarget != null && !importing) {
-                Text("Discard unreadable data")
+            Row {
+                TextButton(onClick = {
+                    val target = placesTarget
+                    placesNotice = null
+                    changePlaces {
+                        val restored = sync.retryUnreadablePlaces(target)
+                        if (sync.unreadablePlaces.value > 0) {
+                            placesNotice = if (restored > 0) "Some data was restored. The rest still can't be opened."
+                                else "The data still can't be opened."
+                        }
+                    }
+                }, enabled = placesTarget != null && !importing) {
+                    Text("Try again")
+                }
+                TextButton(onClick = { discardUnreadable = placesTarget }, enabled = placesTarget != null && !importing) {
+                    Text("Discard unreadable data")
+                }
             }
         }
+        placesNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         // What an earlier version left on this phone that no account could be shown to own:
         // only the person holding the phone decides where it goes.
         if (earlierPlaces > 0) {
@@ -181,7 +217,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                 TextButton(onClick = { changePlaces { sync.recoverEarlierPlaces(placesTarget) } }, enabled = !importing && placesTarget != null) {
                     Text(if (current == null) "Add to this phone's places" else "Add to this account")
                 }
-                TextButton(onClick = { scope.launch { sync.discardEarlierPlaces() } }, enabled = !importing) { Text("Delete them") }
+                TextButton(onClick = { discardEarlier = placesTarget }, enabled = !importing && placesTarget != null) { Text("Delete them") }
             }
         }
         Spacer(Modifier.height(16.dp))

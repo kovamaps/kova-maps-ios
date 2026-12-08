@@ -536,14 +536,30 @@ class SyncCoordinator(
         return added
     }
 
-    /** Deletes the set-aside places, when the person asks. */
-    suspend fun discardEarlierPlaces() = store.discardEarlierPlaces()
+    /** Deletes the set-aside places, when the person confirms, only for the owner and sign-in they saw. True when deleted. */
+    suspend fun discardEarlierPlaces(target: PlacesTarget?): Boolean = accountLock.withLock {
+        if (target == null || !stillShows(target)) return false
+        store.discardEarlierPlaces { stillShows(target) }
+    }
 
     val placesLoaded: StateFlow<Boolean> get() = store.loaded
     val unreadablePlaces: StateFlow<Int> get() = store.unreadableCount
 
     suspend fun discardUnreadablePlaces(target: PlacesTarget?) = accountLock.withLock {
         if (target != null && stillShows(target)) store.discardUnreadablePlaces()
+    }
+
+    /**
+     * Opens the unreadable data again (Try again), for the owner and sign-in the person saw.
+     * Returns how many batches came back; edits brought back are synced next.
+     */
+    suspend fun retryUnreadablePlaces(target: PlacesTarget?): Int {
+        val restored = accountLock.withLock {
+            if (target == null || !stillShows(target)) return 0
+            store.retryUnreadablePlaces()
+        }
+        if (restored > 0) requestSync()
+        return restored
     }
 
     /** Places kept on this phone while signed out, which [importGuestPlaces] can add to the account. */
@@ -730,7 +746,7 @@ class SyncCoordinator(
                     if (!isCurrent(started)) return paused()
                     // A pull that was already in the air is let finish; nothing is done with it.
                     if (!allowed) return paused()
-                    val input = store.syncInput(account.id)
+                    val early = store.syncInput(account.id)
                     // Everything written from here on is written with the sign-in held still: nobody
                     // can sign out, or in, between the check below and the last write.
                     accountLock.withLock {
@@ -743,6 +759,10 @@ class SyncCoordinator(
                         // The switch may have gone off while the base was being read. Nothing has
                         // been written yet, so the pass stops whole: no merge into the lists either.
                         if (!allowed) return paused()
+                        // A recovery read before the lock is read again: Try again may have put
+                        // the account's own copy and base back meanwhile, which a restore from the
+                        // server must not overwrite.
+                        val input = if (early.recovering) store.syncInput(account.id) else early
                         // Read after the last wait, in one go, so the merge is of the lists as they are
                         // now. An edit made while it is worked out (edits do not take this lock) is not
                         // overwritten: the lists' revision has moved, and the merge is made again.

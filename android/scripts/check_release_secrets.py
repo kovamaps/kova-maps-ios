@@ -14,8 +14,9 @@ root AndroidManifest.xml, an AAB's base/manifest/AndroidManifest.xml), which is 
 else, or a manifest it cannot read, is reported. The key is the one Gradle used: passed by the
 build as KOVA_SCAN_MAPS_KEY, else MAPS_API_KEY from android/local.properties, then from the
 environment. Matches are reported masked, and by kind of entry: no key, archive or entry name is
-printed. Gradle runs this after every release APK and AAB (:app:scanAssembleReleaseSecrets,
-:app:scanBundleReleaseSecrets) and deletes an archive that fails it.
+printed. Gradle runs this after every task that writes a release APK or AAB, and before
+installRelease (:app:scan*ReleaseSecrets; see docs/security-hardening.md), and deletes an archive
+that fails it.
 """
 import base64
 import io

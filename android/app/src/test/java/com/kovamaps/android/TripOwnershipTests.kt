@@ -202,6 +202,7 @@ class TripOwnershipTests {
 
         assertTrue(vm.tripStorageWarning.value.orEmpty().contains("couldn't be opened"))
         assertNull(vm.navigation.value)
+        assertTrue("the unreadable record is gone", trip.all.isEmpty())
     }
 
     @Test fun anAccountChangeEndsTheDriveAndItsSavedTrip() {

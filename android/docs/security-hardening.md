@@ -35,10 +35,21 @@ the owner, never by an agent. In this order:
 5. **Old builds stop asking.** Tower → Android `minimum_version` = this branch's first release
    build. They would fail against dead keys anyway; this shows them the update screen instead.
 6. **Every release is scanned, by Gradle.** `:app:checkReleaseScanner` requires a working
-   `python3` before release build tasks can produce archives. `:app:assembleRelease` and `:app:bundleRelease` are
-   finalized by `:app:scanAssembleReleaseSecrets` / `:app:scanBundleReleaseSecrets`, which run
-   `scripts/check_release_secrets.py` on what they just made; a finding (or no archive to scan)
-   fails the build. Gradle deletes unverified outputs even when Python cannot start. It reports a Google
+   `python3` before release build tasks can produce archives. Every task that writes a release
+   archive is finalized by the scan of its output directory, which runs after the last such task
+   in the build:
+   - `packageRelease` and `assembleRelease` → `:app:scanAssembleReleaseSecrets`
+     (`outputs/apk/release`). `installRelease` depends on this scan, so an unscanned APK is never
+     installed.
+   - `packageReleaseBundle` → `:app:scanPackageReleaseBundleSecrets` (the unsigned
+     `intermediates/intermediary_bundle/release`).
+   - `signReleaseBundle` and `bundleRelease` → `:app:scanBundleReleaseSecrets`
+     (`outputs/bundle/release`).
+   - `packageReleaseUniversalApk` → `:app:scanUniversalApkReleaseSecrets`
+     (`outputs/apk_from_bundle/release`).
+
+   Each scan runs `scripts/check_release_secrets.py` on every APK and AAB under its directory. A
+   finding, or no archive to scan, fails the build. Gradle deletes unverified outputs even when Python cannot start. It reports a Google
    key anywhere except the value of `<meta-data android:name="com.google.android.geo.API_KEY">` in
    the app's own manifest (parsed: binary XML in an APK, aapt2 protobuf in an AAB; a manifest it
    cannot read is reported), a Supabase secret or service_role key, or a Mapbox secret token. The
@@ -124,15 +135,30 @@ with a separate label and seals the destination, stops, owner and timestamp as o
 plaintext is replaced on first read. A sealing failure leaves the prior data available for a later
 migration attempt. The files remain excluded from backup.
 
-The signed-in account, guest lists, and older set-aside lists are opened independently. If one
-cannot be decrypted, its ciphertext is kept apart and the Account sheet offers **Discard unreadable
-data**. An unreadable account is restored by the next permitted sync pull. Kova leaves its server
-copy alone during recovery and resumes local edits after the restored lists have been saved.
-Discarding the ciphertext leaves the server recovery pending. Guest imports and recovery of older
-places are bound to the sign-in shown when the action was offered.
+The signed-in account, guest lists, and older set-aside lists are opened independently. A list is
+set aside only when its ciphertext can never open: the AES-GCM tag fails (`AEADBadTagException`) or
+the value is not a valid envelope (bad prefix, Base64, or length). A Keystore or provider failure is
+treated as temporary. That read fails, nothing is moved, and the account switch is retried with
+backoff.
 
-If the saved trip cannot be opened or sealed, Kova shows a warning on the map. A failed stop update
-removes the saved trip because its previous stops are no longer reliable.
+Set-aside ciphertext is kept apart, and the Account sheet offers **Try again** and **Discard
+unreadable data**. An unreadable account is restored by the next permitted sync pull. Kova leaves its
+server copy alone during recovery and resumes local edits after the restored lists have been saved.
+**Try again** opens each set-aside batch again, and a batch that opens is put back:
+
+- Guest and older places are added to the current lists.
+- An account still waiting for the server gets its own lists and sync base back.
+- An account already restored from the server gets only the edits its copy had not synced. They are
+  merged against that copy's own base, while the server's base stays. The next sync pushes them.
+
+Discarding the ciphertext leaves the server recovery pending. Guest imports, recovery of older
+places, **Delete them** for older places (after a confirmation dialog), Try again, and Discard are
+all bound to the owner, session, and epoch shown when the action was offered. They are checked again
+under the account lock.
+
+If the saved trip cannot be opened or sealed, Kova shows a warning on the map. A record that cannot
+be read is removed when it is read, and so is a plaintext record that cannot be migrated. A failed
+stop update removes the saved trip because its previous stops are no longer reliable.
 
 ## Assistant history
 
@@ -140,6 +166,11 @@ A turn that reads favorites or recents stays in the visible transcript. Later re
 keep the person's message but replace that turn's tool calls, results, and answer with one redacted
 line. The earlier entries are sent again only to a turn whose own words grant every list that turn
 read. A tapped confirmation never counts as such a grant.
+
+A negated message ("don't", "do not", "never", ...) grants no private reads or actions. It also
+offers no confirmation button for an action the model tried anyway. Before negation is checked, the
+message is NFKC-normalised. Apostrophe look-alikes (U+2018, U+2019, U+201B, U+02BC, U+02B9, the
+backtick, U+00B4, U+2032, U+FF07) are read as `'`.
 
 Sync treats a `23514` response as a clock error only when its detail contains a valid
 `server_time=` timestamp. Other check violations are reported without a clock retry.

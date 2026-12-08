@@ -317,6 +317,32 @@ class GuidanceIntegrationTests {
         assertNull(storage.snapshot(now))
     }
 
+    @Test fun aSavedTripThatCannotBeReadIsClearedNotKept() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("unreadable-trip", 0)
+        prefs.edit().putString("sealed_trip", "aesgcm:v1:invalid").commit()
+        val storage = SavedTrip.Storage(prefs, testPlacesBox)
+        try {
+            storage.snapshot(System.currentTimeMillis())
+            org.junit.Assert.fail("the caller is told")
+        } catch (_: IllegalArgumentException) {}
+        assertTrue("cleared, not tried again on every launch", prefs.all.isEmpty())
+        assertNull(storage.snapshot(System.currentTimeMillis()))
+    }
+
+    @Test fun aPlaintextTripThatCannotBeSealedIsRemoved() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("plaintext-trip", 0)
+        prefs.edit().putString("name", "Work").putString("address", "1 Main St").putFloat("lat", 28.7f).putFloat("lng", -81.5f)
+            .putString("mode", "DRIVE").putString(SavedTrip.OWNER, "guest").putLong("at", System.currentTimeMillis() - 60_000).commit()
+        val noKeystore = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun seal(plain: ByteArray, label: String): ByteArray = throw java.security.KeyStoreException("unavailable")
+        }
+        try {
+            SavedTrip.Storage(prefs, noKeystore).snapshot(System.currentTimeMillis())
+            org.junit.Assert.fail("the caller is told")
+        } catch (_: java.security.KeyStoreException) {}
+        assertTrue("no plaintext destination is left behind", prefs.all.isEmpty())
+    }
+
     @Test fun aFailedStopWriteDropsTheOldTripRatherThanResumingStaleStops() {
         val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("failed-trip-write", 0)
         val now = System.currentTimeMillis()

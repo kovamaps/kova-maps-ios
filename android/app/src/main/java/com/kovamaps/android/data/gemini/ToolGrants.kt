@@ -30,6 +30,8 @@ data class ToolGrants(
     private val said: String = "",
     /** The one call a tapped confirmation allows ([confirmed]); null for a typed message. */
     val offer: Offer? = null,
+    /** The message said not to: it grants nothing, and nothing refused in its turn is offered either. */
+    val negated: Boolean = false,
 ) {
     /** One tool call to one destination: what a tapped confirmation allows, and nothing else. */
     data class Offer(val tool: String, val target: String)
@@ -49,7 +51,7 @@ data class ToolGrants(
 
     /** Whether the favorite called [name] may be looked up: the person named it themselves. */
     fun mayResolveFavorite(name: String): Boolean {
-        val n = name.trim().lowercase()
+        val n = normalize(name)
         if (n.length < 3) return false
         return !NEGATION.containsMatchIn(said) && DESTINATION.matchEntire(said)
             ?.groupValues?.get(1)?.trim()?.trim('"', '“', '”') == n ||
@@ -89,6 +91,20 @@ data class ToolGrants(
             return "name:" + (str("name") ?: str("query")).orEmpty().lowercase()
         }
 
+        /**
+         * Apostrophe look-alikes a keyboard or a paste may produce: left and right single quotes,
+         * the reversed quote, the modifier letter apostrophe and prime, the grave accent
+         * (backtick), the acute accent, the prime, and the fullwidth apostrophe.
+         */
+        private val APOSTROPHES = Regex("[\u2018\u2019\u201B\u02BC\u02B9\u0060\u00B4\u2032\uFF07]")
+
+        /** Lowercased, compatibility-normalised (NFKC), every apostrophe written as `'`, trimmed. */
+        internal fun normalize(text: String): String =
+            // Replaced before NFKC as well as after: NFKC turns the acute accent into a space
+            // and a combining mark, and the fullwidth apostrophe into a plain one.
+            java.text.Normalizer.normalize(text.replace(APOSTROPHES, "'"), java.text.Normalizer.Form.NFKC)
+                .replace(APOSTROPHES, "'").lowercase().trim()
+
         /** Negation applies to protected tools throughout the message. */
         private val NEGATION = Regex("""\b(don'?t|dont|do not|doesn'?t|does not|didn'?t|never|not|no|without|stop|cancel|avoid|except|nor|neither|won'?t|shouldn'?t|can'?t|cannot)\b""")
         // Capture the whole destination. A word inside a different place name is never enough.
@@ -98,8 +114,9 @@ data class ToolGrants(
 
         /** The grants for [message]. A bare "yes" (or any other message) never accepts a refused action. */
         fun of(message: String): ToolGrants {
-            val m = message.lowercase().replace('’', '\'').trim()
-            if (AFFIRM.matches(m) || NEGATION.containsMatchIn(m)) return ToolGrants()
+            val m = normalize(message)
+            if (NEGATION.containsMatchIn(m)) return ToolGrants(negated = true)
+            if (AFFIRM.matches(m)) return ToolGrants()
             return ToolGrants(
                 favoritesList = FAVORITES_LIST.matches(m),
                 recents = RECENTS_LIST.matches(m) || RECENT_SEARCHES.matches(m),

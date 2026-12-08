@@ -190,7 +190,8 @@ class KovaAssistant(
                 stillMine()
             }
             // Offered only when this turn finished: a failed or ended turn offers nothing.
-            if (listsRead.isEmpty() && isCurrent(mine)) limits.refused?.let { (tool, args) -> offer(tool, args, mine) }
+            // Nor after a message that said not to: "don't start navigation" offers no Start button.
+            if (listsRead.isEmpty() && !limits.grants.negated && isCurrent(mine)) limits.refused?.let { (tool, args) -> offer(tool, args, mine) }
             val answer = reply.text.ifBlank { if (surfaced.isNotEmpty()) "Here's what I found." else "I couldn't come up with an answer for that." }
             history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
             // The tool results, later calls and the answer can all quote the list. The person's

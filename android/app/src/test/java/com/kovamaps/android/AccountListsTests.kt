@@ -261,6 +261,116 @@ class AccountListsTests {
         assertFalse(store.syncInput("user-1").recovering)
     }
 
+    /** [testPlacesBox], except that opening fails with [failure] (all values) or a bad tag ([badValues] only). */
+    private class FlakyBox : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+        @Volatile var failure: (() -> Exception)? = null
+        @Volatile var badValues: Set<String> = emptySet()
+        override fun open(sealed: ByteArray, label: String): ByteArray {
+            failure?.let { throw it() }
+            if (java.util.Base64.getEncoder().encodeToString(sealed) in badValues) throw javax.crypto.AEADBadTagException("tag")
+            return testPlacesBox.open(sealed, label)
+        }
+    }
+
+    private fun quarantined(prefs: androidx.datastore.preferences.core.Preferences) = prefs.asMap().keys.filter { it.name.startsWith("quarantine.") }
+
+    private fun place(title: String) = com.kovamaps.android.data.model.FavoritePlace(title, title, "", 40.7, -74.0)
+
+    @Test fun aKeystoreErrorFailsTheReadAndSetsNothingAside() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val first = store(file, ds, owner = "user-1")
+        first.toggleFavorite("Work", "", here)
+        first.guestLists()
+        val box = FlakyBox().apply { failure = { java.security.ProviderException("Keystore busy") } }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        try {
+            store.switchTo("user-1")
+            org.junit.Assert.fail("a passing Keystore failure fails the read")
+        } catch (_: java.security.ProviderException) {}
+        assertFalse(store.loaded.value)
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+        box.failure = { java.security.KeyStoreException("locked") }
+        try { store.switchTo("user-1"); org.junit.Assert.fail() } catch (_: java.security.KeyStoreException) {}
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+        // Tried again once the Keystore answers: everything is still there.
+        box.failure = null
+        store.switchTo("user-1")
+        assertEquals(listOf("Work"), store.titles())
+        assertEquals(0, store.unreadableCount.value)
+        assertFalse(store.syncInput("user-1").recovering)
+    }
+
+    @Test fun tryAgainBringsBackGuestPlacesThatOpenLater() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val first = store(file, ds)
+        first.toggleFavorite("Guest A", "", here)
+        first.guestLists()
+        val box = FlakyBox().apply { badValues = ds.data.first().asMap().values.filterIsInstance<String>().map { it.removePrefix("aesgcm:v1:") }.toSet() }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        store.switchTo(null)
+        assertTrue(store.titles().isEmpty())
+        assertEquals(2, store.unreadableCount.value)
+        store.toggleFavorite("Guest B", "", here)
+        assertEquals("still unreadable: kept aside", 0, store.retryUnreadablePlaces())
+        assertEquals(2, store.unreadableCount.value)
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertEquals(setOf("Guest A", "Guest B"), store.titles().toSet())
+        assertEquals(0, store.unreadableCount.value)
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+        // On disk too, not only on screen.
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox).also { it.switchTo(null) }
+        assertEquals(setOf("Guest A", "Guest B"), again.titles().toSet())
+    }
+
+    /** An account with a synced base of Kept and Deleted, then two edits not yet synced: Unsynced added, Deleted removed. */
+    private suspend fun TestScope.accountWithUnsyncedEdits(ds: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>, file: java.io.File): Set<String> {
+        val first = store(file, ds, owner = "user-1")
+        val synced = listOf(place("Kept"), place("Deleted"))
+        first.applySynced("user-1", first.snapshot()!!.revision, synced, emptyList(), base = SyncSnapshot(synced, emptyList(), "2026-12-01T00:00:00.000Z", 3))
+        first.toggleFavorite("Unsynced", "", here)
+        first.removeFavorite("Deleted")
+        first.guestLists()
+        return ds.data.first().asMap().filterKeys { it.name.endsWith("user-1") }.values.filterIsInstance<String>()
+            .map { it.removePrefix("aesgcm:v1:") }.toSet()
+    }
+
+    @Test fun tryAgainBeforeTheServerRestoreGivesTheAccountItsOwnCopyBack() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val box = FlakyBox().apply { badValues = accountWithUnsyncedEdits(ds, file) }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        store.switchTo("user-1")
+        assertTrue(store.syncInput("user-1").recovering)
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertEquals(setOf("Kept", "Unsynced"), store.titles().toSet())
+        assertFalse(store.syncInput("user-1").recovering)
+        assertEquals("its own base came back with it", setOf("Kept", "Deleted"), store.syncBase("user-1").favorites.map { it.title }.toSet())
+        store.toggleFavorite("Editable again", "", here)
+        assertTrue(store.titles().contains("Editable again"))
+    }
+
+    @Test fun tryAgainAfterTheServerRestoreMergesOnlyTheUnsyncedEdits() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val box = FlakyBox().apply { badValues = accountWithUnsyncedEdits(ds, file) }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        store.switchTo("user-1")
+        // Restored from the server, which also has a place added on another device.
+        val server = listOf(place("Kept"), place("Deleted"), place("From another phone"))
+        val serverCopy = SyncSnapshot(server, emptyList(), "2026-12-02T00:00:00.000Z", 4)
+        assertEquals(LocalStore.Applied.DONE, store.applySynced("user-1", store.snapshot()!!.revision, server, emptyList(), base = serverCopy))
+        assertFalse(store.syncInput("user-1").recovering)
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertEquals(setOf("Kept", "From another phone", "Unsynced"), store.titles().toSet())
+        assertEquals("the server's base stays, so the edits sync as local changes", serverCopy.favorites, store.syncBase("user-1").favorites)
+        assertEquals(0, store.unreadableCount.value)
+    }
+
     @Test fun anEarlierBuildsListWithUnprovenEditsIsSetAsideWhenSignedOut() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
