@@ -64,13 +64,26 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
 
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
     func isExactly(_ other: FavoritePlace) -> Bool { identity.isExactly(other.identity) }
+
+    /// This exact place with the same details the person gave it (name, emoji, colour). What lets
+    /// an import clear a guest copy: one renamed or recoloured on either side since stays. Home and
+    /// Work aren't compared, because an import drops a role the account already has.
+    func isExactlyWithSameDetails(_ other: FavoritePlace) -> Bool {
+        isExactly(other) && customTitle == other.customTitle && emoji == other.emoji && colorHex == other.colorHex
+    }
 }
 
-/// When two saved places are the same place. A place goes by its name and subtitle. A
-/// building's address goes by its full address or by where it is, because "100 Main St" is in
-/// every town and an address card's subtitle is empty. Where it is also covers the geocoder
-/// writing the same address another way between two taps: two towns' Main Streets are never
-/// 100 m apart. An address and a place are never the same.
+/// When two saved places are the same place. One rule for every list: search results' stars,
+/// guest imports, sync merges and recents (`isSameSavedPlace`).
+///
+/// - An address (a tapped building) and a business are never the same place, even at one spot.
+/// - Both with a position: within `sameSpotWithin` (10 m) they are one place whatever they're
+///   called (the geocoder renaming a result between two saves). From there to `sameAddressWithin`
+///   (100 m) they are one place only with the same title and subtitle (an address's subtitle is
+///   empty, so for two addresses the title decides: the geocoder's jitter on one address). Farther
+///   apart, never: two branches with one name in different towns are two places.
+/// - Without a position on either: the same title and subtitle, or for two addresses with a full
+///   address each, the same title and full address.
 struct PlaceIdentity {
     let title: String
     let subtitle: String
@@ -86,15 +99,6 @@ struct PlaceIdentity {
     /// Two saves of exactly this place (coordinates round-tripped through JSON and the server).
     static let exactlyWithin: CLLocationDistance = 1
 
-    func isSame(as other: PlaceIdentity) -> Bool {
-        guard title == other.title else { return false }
-        guard isAddress || other.isAddress else { return subtitle == other.subtitle }
-        guard isAddress, other.isAddress else { return false }
-        if let address, let otherAddress = other.address, address == otherAddress { return true }
-        return CLLocation(latitude: latitude, longitude: longitude)
-            .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude)) <= Self.sameAddressWithin
-    }
-
     /// Whether it has a real position: finite, on the globe, and not the 0,0 an empty one decodes as.
     var hasCoordinate: Bool {
         latitude.isFinite && longitude.isFinite && abs(latitude) <= 90 && abs(longitude) <= 180
@@ -106,12 +110,7 @@ struct PlaceIdentity {
             .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude))
     }
 
-    /// The rule for merging two lists of saved places (a guest import, recents). Where both have a
-    /// position, it decides: the same spot (`sameSpotWithin`) is one place whatever its name (a
-    /// renamed geocoder result); within `sameAddressWithin` it is one place only under the same
-    /// name (an address may be written another way); farther apart, never, so two branches with
-    /// one name in different towns are two places. Only without a position do the name and
-    /// subtitle (or full address) decide alone. An address and a place are never the same.
+    /// The rule above (see the type's documentation).
     func isSameSavedPlace(as other: PlaceIdentity) -> Bool {
         guard isAddress == other.isAddress else { return false }
         guard hasCoordinate, other.hasCoordinate else {
@@ -122,6 +121,7 @@ struct PlaceIdentity {
         let apart = distance(to: other)
         if apart <= Self.sameSpotWithin { return true }
         guard apart <= Self.sameAddressWithin, title == other.title else { return false }
+        // Two addresses' subtitles are empty: the title decides.
         if isAddress { return true }
         return subtitle == other.subtitle
     }

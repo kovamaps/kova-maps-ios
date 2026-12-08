@@ -103,7 +103,10 @@ Nothing here is deployed by the app's build or by any script in this repo.
      the person can still remove Kova in Settings → Sign in with Apple;
    - it then removes queued feedback screenshots through the Storage API, 100 per call, batch
      after batch until the queue is empty or the run's 50 seconds are nearly up (no batch starts
-     with less than 10 seconds left); a refused batch stops the pass;
+     with less than 10 seconds left). A refused batch is retried one name at a time: the
+     others go, and a name refused on its own keeps its `last_error` and moves behind the rest
+     of the queue (`queued_at` set to now), not tried again that run. Five single refusals in a
+     row with nothing removed stop the pass as a Storage outage;
    - it answers `{ revoked, deferred, skipped, notReached, abandoned, bookkeepingErrors,
      screenshotsRemoved, screenshotsRemaining, screenshotErrors }`. HTTP **503**
      means the final queue check found due work, including jobs that became due while

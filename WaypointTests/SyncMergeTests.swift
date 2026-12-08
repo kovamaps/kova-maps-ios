@@ -2,17 +2,21 @@ import Foundation
 import Testing
 @testable import Waypoint
 
+// Each title at its own spot (`spot`, SecurityHardeningTests.swift): the merge keeps one per place
+// (`PlaceIdentity.isSameSavedPlace`), and two names at one spot are one place.
 private func favorite(_ title: String, id: UUID = UUID(), emoji: String? = nil) -> FavoritePlace {
-    FavoritePlace(id: id, title: title, subtitle: "Brooklyn", latitude: 40.68, longitude: -73.94, emoji: emoji)
+    let at = spot(title)
+    return FavoritePlace(id: id, title: title, subtitle: "Brooklyn", latitude: at.latitude, longitude: at.longitude, emoji: emoji)
 }
 
 private func recent(_ title: String, minutesAgo: Double, id: UUID = UUID()) -> RecentSearch {
-    RecentSearch(
+    let at = spot(title)
+    return RecentSearch(
         id: id,
         title: title,
         subtitle: "Brooklyn",
-        latitude: 40.68,
-        longitude: -73.94,
+        latitude: at.latitude,
+        longitude: at.longitude,
         date: Date(timeIntervalSince1970: 1_800_000_000 - minutesAgo * 60)
     )
 }

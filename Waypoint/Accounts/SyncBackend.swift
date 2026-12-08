@@ -101,16 +101,16 @@ struct SyncSnapshot: Codable, Equatable {
     /// Conflicts resolve toward keeping data: an item edited on one side and deleted on the other
     /// survives with the edit, and an item edited on both sides keeps this device's version.
     static func merged(local: SyncSnapshot, remote: SyncSnapshot, base: SyncSnapshot) -> SyncSnapshot {
-        // A saved address has no subtitle: its full address tells "100 Main St" in two towns apart,
-        // as the favourites store does.
+        // One per place by the rule every list uses (`PlaceIdentity.isSameSavedPlace`), the first
+        // kept: two "Walmart, Orlando" 5 km apart, which a guest import kept apart, stay two.
         let favorites = mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
             .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) }
-            .uniqued { "\($0.title)\u{1}\($0.subtitle)\u{1}\($0.isAddress == true ? ($0.address ?? "") : "")" }
+            .uniqued { $0.isSamePlace(as: $1) }
         // Recents are a most-recent-first list of the last ten, so after merging they're
         // re-deduplicated by place (keeping the newest visit) and re-trimmed.
         let recents = mergeItems(local: local.recents, remote: remote.recents, base: base.recents)
             .sorted { $0.date > $1.date }
-            .uniqued { "\($0.title)\u{1}\($0.subtitle)" }
+            .uniqued { $0.isSamePlace(as: $1) }
             .prefix(RecentSearchesStore.maxCount)
         return SyncSnapshot(favorites: favorites, recents: Array(recents), updatedAt: Date())
     }
@@ -166,10 +166,14 @@ struct SyncSnapshot: Codable, Equatable {
 }
 
 private extension Sequence {
-    /// Keeps the first element for each key, preserving order.
-    func uniqued<Key: Hashable>(by key: (Element) -> Key) -> [Element] {
-        var seen = Set<Key>()
-        return filter { seen.insert(key($0)).inserted }
+    /// Keeps the first element of each group `isSame` puts together, preserving order: an element
+    /// is dropped when it is the same as one already kept. (Quadratic; the lists are short.)
+    func uniqued(by isSame: (Element, Element) -> Bool) -> [Element] {
+        var kept: [Element] = []
+        for element in self where !kept.contains(where: { isSame($0, element) }) {
+            kept.append(element)
+        }
+        return kept
     }
 }
 

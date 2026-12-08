@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   ATTEMPT_BUDGET_MS, backoffMs, BATCH_DEADLINE_MS, type Job, type JobStore, LEASE_MS, MAX_AGE_MS, MAX_ATTEMPTS,
-  queueOrphanScreenshots, removeQueuedScreenshots, retryDue, SCREENSHOT_BATCH, SCREENSHOT_BATCH_BUDGET_MS,
-  type ScreenshotStore, settle,
+  queueOrphanScreenshots, removeQueuedScreenshots, retryDue, sameSecret, SCREENSHOT_BATCH, SCREENSHOT_BATCH_BUDGET_MS,
+  SCREENSHOT_OUTAGE_FAILURES, type ScreenshotStore, settle,
 } from './queue.ts'
 
 /** An in-memory pending_apple_revocations, with switches to make each call fail. */
@@ -254,6 +254,8 @@ class FakeScreenshots implements ScreenshotStore {
   bucket = new Set<string>()
   errors = new Map<string, string>()
   fail = { queued: false, remove: false, forget: false, count: false }
+  /** Names Storage refuses: a call that includes one is refused whole. */
+  refuse = new Set<string>()
   removeCalls = 0
   /** Runs after each Storage call: time passing. */
   afterRemove?: () => void
@@ -269,6 +271,8 @@ class FakeScreenshots implements ScreenshotStore {
     this.removeCalls++
     this.afterRemove?.()
     if (this.fail.remove) return { error: { message: 'Storage unavailable' } }
+    const refused = names.find((name) => this.refuse.has(name))
+    if (refused) return { error: { message: `cannot remove ${refused}` } }
     for (const name of names) this.bucket.delete(name)
     return {}
   }
@@ -279,6 +283,8 @@ class FakeScreenshots implements ScreenshotStore {
   }
   async failed(names: string[], lastError: string) {
     for (const name of names) this.errors.set(name, lastError)
+    // queued_at pushed to now: behind every other name.
+    this.queue = [...this.queue.filter((name) => !names.includes(name)), ...names.filter((name) => this.queue.includes(name))]
     return {}
   }
 }
@@ -347,7 +353,7 @@ test('a refused removal keeps the names queued with the error', async () => {
   assert.match(result.errors[0], /Storage unavailable/)
   assert.deepEqual(store.queue, ['a.jpg'])
   assert.equal(store.errors.get('a.jpg'), 'Storage unavailable')
-  assert.equal(store.removeCalls, 1, 'a refused batch stops the pass instead of retrying the same names')
+  assert.equal(store.removeCalls, 2, 'the batch, then the name on its own; not again this run')
   assert.equal(result.remaining, 1)
   store.fail.remove = false
   store.fail.forget = true
@@ -355,7 +361,63 @@ test('a refused removal keeps the names queued with the error', async () => {
   assert.equal(forgotten.removed, 1)
   assert.equal(store.bucket.size, 0)
   assert.match(forgotten.errors[0], /could not forget/)
-  assert.equal(store.removeCalls, 2, 'a failed forget stops the pass too')
+  assert.equal(store.removeCalls, 3, 'a failed forget stops the pass')
+})
+
+test('one name Storage refuses does not stall the rest of the queue', async () => {
+  const store = new FakeScreenshots()
+  store.queue = ['a.jpg', 'bad.jpg', 'b.jpg', 'c.jpg']
+  store.bucket = new Set(store.queue)
+  store.refuse.add('bad.jpg')
+  const result = await removeQueuedScreenshots(store, { limit: 4 })
+  assert.equal(result.removed, 3, 'the others in the refused batch went, one at a time')
+  assert.equal(result.remaining, 1)
+  assert.deepEqual(store.queue, ['bad.jpg'])
+  assert.deepEqual([...store.bucket], ['bad.jpg'])
+  assert.equal(store.errors.get('bad.jpg'), 'cannot remove bad.jpg', 'its last_error is recorded')
+  assert.equal(result.errors.length, 1)
+  assert.match(result.errors[0], /bad\.jpg/)
+  assert.equal(store.removeCalls, 1 + 4, 'the batch once, then each name once; the bad one not retried this run')
+})
+
+test('a name that keeps failing moves behind the others, which keep draining', async () => {
+  const store = new FakeScreenshots()
+  store.queue = ['bad.jpg', 'a.jpg', 'b.jpg']
+  store.bucket = new Set(store.queue)
+  store.refuse.add('bad.jpg')
+  const first = await removeQueuedScreenshots(store, { limit: 1 })
+  assert.equal(first.removed, 2)
+  assert.deepEqual(store.queue, ['bad.jpg'])
+  // Next run: newly queued names go ahead of the one that keeps failing.
+  store.queue.push('c.jpg')
+  store.bucket.add('c.jpg')
+  await store.failed(['bad.jpg'], 'cannot remove bad.jpg')
+  assert.deepEqual(store.queue, ['c.jpg', 'bad.jpg'], 'queued_at pushed back on each failure')
+  const second = await removeQueuedScreenshots(store, { limit: 1 })
+  assert.equal(second.removed, 1)
+  assert.deepEqual(store.queue, ['bad.jpg'])
+  assert.equal(second.remaining, 1)
+})
+
+test('a Storage outage stops after a few single failures instead of trying the whole batch', async () => {
+  const store = new FakeScreenshots()
+  store.queue = Array.from({ length: 50 }, (_, i) => `${i}.jpg`)
+  store.fail.remove = true
+  const result = await removeQueuedScreenshots(store)
+  assert.equal(result.removed, 0)
+  assert.equal(store.removeCalls, 1 + SCREENSHOT_OUTAGE_FAILURES)
+  assert.equal(result.remaining, 50)
+  assert.match(result.errors.at(-1)!, /in a row failed/)
+  assert.deepEqual(store.queue.slice(-SCREENSHOT_OUTAGE_FAILURES), ['0.jpg', '1.jpg', '2.jpg', '3.jpg', '4.jpg'],
+    'the ones tried went behind the rest')
+})
+
+test('the service-role key is compared as a whole, of any length', async () => {
+  assert.equal(await sameSecret('service-key', 'service-key'), true)
+  assert.equal(await sameSecret('service-kez', 'service-key'), false)
+  assert.equal(await sameSecret('service-key-longer', 'service-key'), false)
+  assert.equal(await sameSecret('', 'service-key'), false)
+  assert.equal(await sameSecret('', ''), false, 'an unset key never matches')
 })
 
 test('orphaned screenshots are queued, then removed in the same pass', async () => {

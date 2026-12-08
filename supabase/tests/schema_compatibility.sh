@@ -120,6 +120,29 @@ run "$work/tower_after_ios.sql"
 run "$ios/supabase/tests/sync_contract.sql"
 echo "Tower 0027 followed by iOS schema passed"
 
+# Tower's RPC is kept only with its lock ahead of the Apple check, not merely somewhere in it: a
+# version locking after that check is replaced by iOS's (which schema_compatibility.sql checks).
+psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
+do $$
+declare
+    def text := pg_get_functiondef('public.delete_my_account()'::regprocedure);
+    lock_line text := 'perform 1 from auth.users where id = auth.uid() for update;';
+    sweep_line text := 'perform kova_private.forget_account_feedback(auth.uid());';
+begin
+    if strpos(def, lock_line) = 0 or strpos(def, sweep_line) = 0 then
+        raise exception 'fixture: Tower''s delete_my_account no longer has the expected lock and sweep lines';
+    end if;
+    execute replace(replace(def, lock_line, ''), sweep_line, lock_line || E'\n    ' || sweep_line);
+end $$;
+SQL
+run "$ios/supabase/schema.sql"
+if [[ "$(delete_rpc_definition)" != *assert_account_deletion_allowed* ]]; then
+    echo "iOS kept a Tower delete_my_account that locks after its Apple check" >&2
+    exit 1
+fi
+run "$ios/supabase/tests/schema_compatibility.sql"
+echo "Tower RPC locking late is replaced"
+
 # Simulate the overlapping definitions from an older iOS overlay.
 psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
 alter function public.speed_limits_in_box(double precision,double precision,double precision,double precision,integer)

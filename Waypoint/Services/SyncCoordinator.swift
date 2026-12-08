@@ -370,14 +370,16 @@ final class SyncCoordinator {
         removeFromGuest(Self.kept(pending.imported, favorites: agreed.favorites, recents: agreed.recents))
     }
 
-    /// The part of `offered` an account's lists now hold: the entry itself (its id) or exactly
-    /// the same place under another id (`FavoritePlace.isExactly`, `RecentSearch.isExactly`).
-    /// Only these come off the guest list. One the import skipped as a nearby or renamed copy of
-    /// an account place (`isSamePlace`), or that the account dropped, stays a guest place.
+    /// The part of `offered` an account's lists now hold as it was offered: exactly the same place
+    /// with the same details, whatever its id (`FavoritePlace.isExactlyWithSameDetails`,
+    /// `RecentSearch.isExactly`). Only these come off the guest list. A matching id alone isn't
+    /// enough: an entry edited or moved on either side since keeps its guest copy. One the import
+    /// skipped as a nearby or renamed copy of an account place (`isSamePlace`), or that the
+    /// account dropped, stays a guest place too.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
         SyncSnapshot(
-            favorites: offered.favorites.filter { o in favorites.contains { $0.id == o.id || $0.isExactly(o) } },
-            recents: offered.recents.filter { o in recents.contains { $0.id == o.id || $0.isExactly(o) } },
+            favorites: offered.favorites.filter { o in favorites.contains { $0.isExactlyWithSameDetails(o) } },
+            recents: offered.recents.filter { o in recents.contains { $0.isExactly(o) } },
             updatedAt: Date()
         )
     }

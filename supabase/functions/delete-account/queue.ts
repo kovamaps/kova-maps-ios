@@ -165,6 +165,19 @@ export async function retryDue(
   return { status: body.notReached > 0 ? 503 : 200, body, abandoned }
 }
 
+/** Whether `given` is `expected`, in time that doesn't depend on where they differ or on their
+ *  lengths: both are hashed (SHA-256) and the digests compared byte by byte without stopping early.
+ *  For the service-role key, so the time a refusal takes leaks nothing about it. */
+export async function sameSecret(given: string, expected: string): Promise<boolean> {
+  if (expected.length === 0) return false
+  const encoder = new TextEncoder()
+  const [a, b] = await Promise.all([given, expected].map(async (value) =>
+    new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)))))
+  let difference = 0
+  for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i]
+  return difference === 0
+}
+
 // ---------------------------------------------------------------------------------------------
 // Screenshots of deleted accounts' feedback (public.pending_screenshot_deletions): the deletion
 // queues the names in SQL, which can't remove a Storage file; this removes them through the
@@ -179,7 +192,8 @@ export interface ScreenshotStore {
   remove(names: string[]): Promise<Outcome>
   /** Drops the names from the queue. */
   forget(names: string[]): Promise<Outcome>
-  /** Records a failed removal on each name, to be tried on the next run. */
+  /** Records a failed removal on each name and moves it behind every other queued name (its
+   *  `queued_at` set to now), to be tried again after them. */
   failed(names: string[], lastError: string): Promise<Outcome>
 }
 
@@ -210,9 +224,19 @@ export interface ScreenshotRun {
   errors: string[]
 }
 
-/** Works the queue in batches of `limit` until it is empty, a batch fails, or fewer than
+/** Single removals in a row that may fail, with none succeeding, before the run takes it for a
+ *  Storage outage and stops instead of trying every name of the batch on its own. */
+export const SCREENSHOT_OUTAGE_FAILURES = 5
+
+/** Works the queue in batches of `limit` until it is empty, a step fails, or fewer than
  *  `batchBudgetMs` are left before `deadline` (epoch ms). Anything left is counted in `remaining`,
- *  so the caller can report the run as unfinished rather than plain success. */
+ *  so the caller can report the run as unfinished rather than plain success.
+ *
+ *  A batch Storage refuses is retried one name at a time, so one bad name doesn't stall the queue:
+ *  the names that go are removed and forgotten; one refused on its own gets its error recorded and
+ *  moves behind the others (`failed`), and isn't tried again this run. The run stops when only such
+ *  names are left, or when `SCREENSHOT_OUTAGE_FAILURES` single removals in a row fail with none of
+ *  the batch going (Storage itself is down). */
 export async function removeQueuedScreenshots(
   store: ScreenshotStore,
   { limit = SCREENSHOT_BATCH, deadline = Infinity, batchBudgetMs = SCREENSHOT_BATCH_BUDGET_MS, now = () => Date.now() }:
@@ -220,23 +244,53 @@ export async function removeQueuedScreenshots(
 ): Promise<ScreenshotRun> {
   let removed = 0
   const errors: string[] = []
-  while (now() <= deadline - batchBudgetMs) {
-    const { data: names, error } = await store.queued(limit)
+  const refusedThisRun = new Set<string>()
+  const timeLeft = () => now() <= deadline - batchBudgetMs
+  run: while (timeLeft()) {
+    const { data: queued, error } = await store.queued(limit)
     if (error) {
       errors.push(`could not read queued screenshots: ${message(error)}`)
       break
     }
-    if (!names || names.length === 0) return { removed, remaining: 0, errors }
+    if (!queued || queued.length === 0) return { removed, remaining: 0, errors }
+    // Names refused earlier this run went to the back; they come round again only once nothing else is left.
+    const names = queued.filter((name) => !refusedThisRun.has(name))
+    if (names.length === 0) break
+    let gone = names
     const removal = await store.remove(names)
     if (removal.error) {
-      // Stop: the same names come first again, so another batch would only repeat the refusal.
-      errors.push(`could not remove ${names.length} screenshot(s): ${message(removal.error)}`)
-      const record = await store.failed(names, message(removal.error))
-      if (record.error) errors.push(`could not record screenshot failure: ${message(record.error)}`)
-      break
+      gone = []
+      let failedInARow = 0
+      for (const name of names) {
+        if (!timeLeft()) break
+        const single = await store.remove([name])
+        if (!single.error) {
+          gone.push(name)
+          failedInARow = 0
+          continue
+        }
+        failedInARow++
+        refusedThisRun.add(name)
+        errors.push(`could not remove ${name}: ${message(single.error)}`)
+        const record = await store.failed([name], message(single.error))
+        if (record.error) {
+          errors.push(`could not record screenshot failure: ${message(record.error)}`)
+          break run
+        }
+        if (gone.length === 0 && failedInARow >= SCREENSHOT_OUTAGE_FAILURES) break
+      }
+      if (gone.length === 0) {
+        // Not one went: Storage is refusing everything (or the time ran out). Stop; the refused
+        // names are behind the rest, which the next run tries first.
+        if (failedInARow >= SCREENSHOT_OUTAGE_FAILURES) {
+          errors.push(`stopped after ${failedInARow} screenshot removals in a row failed: ${message(removal.error)}`)
+          break
+        }
+        continue
+      }
     }
-    removed += names.length
-    const forget = await store.forget(names)
+    removed += gone.length
+    const forget = await store.forget(gone)
     if (forget.error) {
       // Removed either way; the names stay queued and are removed again next time, which Storage
       // accepts. Stop, or the next batch would be these names again.

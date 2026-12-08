@@ -86,6 +86,125 @@ end $$;
 reset role;
 delete from public.feedback where id in ('00000000-0000-4000-8000-0000000000b3', '00000000-0000-4000-8000-0000000000b4');
 \endif
+
+-- Stand-alone: a report with no account names only its own '<id>.jpg', uploaded signed out with
+-- the digest of the proof its insert carries (as Tower 0027's bind trigger requires). A signed-in
+-- sender leaving user_id empty gets no more than that. Uploads are capped per hour.
+\if :standalone
+savepoint anonymous_screenshots;
+insert into storage.objects (bucket_id, name, owner_id, user_metadata) values
+    ('feedback-screenshots', '00000000-0000-4000-8000-0000000000b5.jpg', null,
+     jsonb_build_object('kova_feedback_proof', encode(sha256(convert_to('0123456789abcdef0123456789abcdef', 'UTF8')), 'hex'))),
+    ('feedback-screenshots', '00000000-0000-4000-8000-0000000000b7.jpg', null,
+     jsonb_build_object('kova_feedback_proof', encode(sha256(convert_to('0123456789abcdef0123456789abcdef', 'UTF8')), 'hex'))),
+    ('feedback-screenshots', '00000000-0000-4000-8000-0000000000b9.jpg', '00000000-0000-0000-0000-000000000092', null);
+set local role anon;
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+select set_config('request.headers', '{"x-kova-screenshot-proof":"0123456789abcdef0123456789abcdef"}', true);
+do $$ begin
+    -- Its own screenshot, proven: filed.
+    insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+        ('00000000-0000-4000-8000-0000000000b5', null, 'bug', 'signed out, own screenshot',
+         '00000000-0000-4000-8000-0000000000b5.jpg');
+    begin
+        insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+            ('00000000-0000-4000-8000-0000000000b6', null, 'bug', 'claims an account''s screenshot',
+             '00000000-0000-4000-8000-000000000095.jpg');
+        raise exception 'an anonymous report named an account''s screenshot';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+            ('00000000-0000-4000-8000-0000000000b9', null, 'bug', 'its id, an account''s upload',
+             '00000000-0000-4000-8000-0000000000b9.jpg');
+        raise exception 'an anonymous report named a signed-in upload under its own id';
+    exception when insufficient_privilege then null;
+    end;
+end $$;
+select set_config('request.headers', '{"x-kova-screenshot-proof":"ffffffffffffffffffffffffffffffff"}', true);
+do $$ begin
+    begin
+        insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+            ('00000000-0000-4000-8000-0000000000b7', null, 'bug', 'wrong proof',
+             '00000000-0000-4000-8000-0000000000b7.jpg');
+        raise exception 'an anonymous report bound a screenshot without its proof';
+    exception when insufficient_privilege then null;
+    end;
+end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000092","role":"authenticated"}', true);
+select set_config('request.headers', '{"x-kova-screenshot-proof":"0123456789abcdef0123456789abcdef"}', true);
+do $$ begin
+    begin
+        insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+            ('00000000-0000-4000-8000-0000000000b8', null, 'bug', 'signed in, user_id left empty',
+             '00000000-0000-4000-8000-00000000009a.jpg');
+        raise exception 'a signed-in sender filed anonymously with a screenshot not its own <id>.jpg';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+        insert into public.feedback (id, user_id, kind, message, screenshot_path) values
+            ('00000000-0000-4000-8000-0000000000ba', null, 'bug', 'signed in, empty user_id, someone''s file',
+             '00000000-0000-4000-8000-000000000095.jpg');
+        raise exception 'a signed-in sender filed anonymously naming another account''s screenshot';
+    exception when insufficient_privilege then null;
+    end;
+end $$;
+reset role;
+select set_config('request.headers', '', true);
+rollback to savepoint anonymous_screenshots;
+
+-- Upload quota: an account's uploads stop at 10 an hour, signed-out ones at 30 between them.
+savepoint upload_quota;
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000092","role":"authenticated"}', true);
+do $$ declare i integer; begin
+    for i in 1..20 loop
+        begin
+            insert into storage.objects (bucket_id, name, owner_id)
+            values ('feedback-screenshots', format('quota-u-%s.jpg', i), '00000000-0000-0000-0000-000000000092');
+        exception when insufficient_privilege then exit;
+        end;
+    end loop;
+end $$;
+reset role;
+set local role anon;
+select set_config('request.jwt.claims', '{"role":"anon"}', true);
+do $$ declare i integer; begin
+    for i in 1..40 loop
+        begin
+            insert into storage.objects (bucket_id, name, owner_id) values ('feedback-screenshots', format('quota-a-%s.jpg', i), null);
+        exception when insufficient_privilege then exit;
+        end;
+    end loop;
+end $$;
+reset role;
+do $$ begin
+    if (select count(*) from storage.objects where bucket_id = 'feedback-screenshots' and created_at > now() - interval '1 hour'
+          and owner_id = '00000000-0000-0000-0000-000000000092') <> 10 then
+        raise exception 'an account uploaded past 10 screenshots an hour (or was stopped short)';
+    end if;
+    if (select count(*) from storage.objects where bucket_id = 'feedback-screenshots' and created_at > now() - interval '1 hour'
+          and owner_id is null and owner is null) <> 30 then
+        raise exception 'signed-out uploads went past 30 an hour (or were stopped short)';
+    end if;
+    -- Another bucket is not counted or capped.
+    insert into storage.buckets (id, name) values ('other', 'other') on conflict (id) do nothing;
+    insert into storage.objects (bucket_id, name, owner_id) values ('other', 'quota-other.jpg', null);
+end $$;
+rollback to savepoint upload_quota;
+\else
+do $$ begin
+    if exists (select 1 from pg_trigger where tgrelid = 'storage.objects'::regclass and tgname = 'kova_limit_screenshot_uploads') then
+        raise exception 'the stand-alone upload quota is installed beside Tower''s upload guard';
+    end if;
+    if exists (select 1 from pg_policy where polrelid = 'public.feedback'::regclass
+               and pg_get_expr(polwithcheck, polrelid) like '%proven_anonymous%') then
+        raise exception 'the stand-alone anonymous screenshot check replaced Tower''s feedback policy';
+    end if;
+end $$;
+\endif
 do $$ begin
     if (select screenshot_path from public.feedback where id = '00000000-0000-4000-8000-000000000095')
        is distinct from '00000000-0000-4000-8000-000000000095.jpg' then
@@ -284,6 +403,29 @@ do $$ begin
     if exists (select 1 from public.feedback where id = '00000000-0000-4000-8000-000000000097')
        or exists (select 1 from auth.users where id = '00000000-0000-0000-0000-000000000092') then
         raise exception 'delete_my_account kept the account or its feedback';
+    end if;
+end $$;
+
+-- An account deleted without the RPCs (the dashboard's Delete user, Auth's admin API): its
+-- feedback goes with it and its screenshot is queued, by the auth.users trigger (Tower's under
+-- Tower, the same one stand-alone).
+select set_config('request.jwt.claims', '', true);
+insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000a5', 'ios-dashboard@kova.test');
+insert into storage.objects (bucket_id, name, owner_id) values
+    ('feedback-screenshots', '00000000-0000-4000-8000-0000000000c1.jpg', '00000000-0000-0000-0000-0000000000a5');
+insert into public.feedback (id, user_id, kind, message, contact, screenshot_path) values
+    ('00000000-0000-4000-8000-0000000000c1', '00000000-0000-0000-0000-0000000000a5', 'bug', 'deleted from the dashboard',
+     'dashboard@kova.test', '00000000-0000-4000-8000-0000000000c1.jpg');
+delete from auth.users where id = '00000000-0000-0000-0000-0000000000a5';
+do $$ begin
+    if (select count(*) from pg_trigger where tgrelid = 'auth.users'::regclass and tgname = 'kova_forget_feedback') <> 1 then
+        raise exception 'auth.users has no single kova_forget_feedback trigger';
+    end if;
+    if exists (select 1 from public.feedback where id = '00000000-0000-4000-8000-0000000000c1') then
+        raise exception 'a dashboard deletion left the account''s feedback behind';
+    end if;
+    if not exists (select 1 from public.pending_screenshot_deletions where name = '00000000-0000-4000-8000-0000000000c1.jpg') then
+        raise exception 'a dashboard deletion left the account''s screenshot unqueued';
     end if;
 end $$;
 

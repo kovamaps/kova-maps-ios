@@ -87,23 +87,34 @@ final class FavoritesStore {
     }
 
     func isFavorite(_ result: SearchResult) -> Bool {
-        favorites.contains { Self.matches($0, result) }
+        favorite(matching: result) != nil
     }
 
-    /// Whether `favorite` is `result` saved. A place by its name and subtitle; a building's
-    /// address by its full address or by where it is, since "100 Main St" is in every town and
-    /// an address card's subtitle is empty. (Where it is also covers the geocoder writing the same
-    /// address another way between two taps: two towns' Main Streets are never 100 m apart.)
+    /// The saved favorite `result` is, if any: the first one that is the same place by the rule
+    /// every list uses (`PlaceIdentity.isSameSavedPlace`, measured from the result's position).
+    /// So a branch with the same name in another town isn't this result's star, and a name the
+    /// geocoder wrote another way at the same spot still is.
+    func favorite(matching result: SearchResult) -> FavoritePlace? {
+        favorites.first { Self.matches($0, result) }
+    }
+
+    /// Whether `favorite` is `result` saved (`PlaceIdentity.isSameSavedPlace`).
     static func matches(_ favorite: FavoritePlace, _ result: SearchResult) -> Bool {
-        favorite.identity.isSame(as: PlaceIdentity(
+        favorite.identity.isSameSavedPlace(as: identity(of: result))
+    }
+
+    /// A search result as a saved place: what it would be saved as.
+    static func identity(of result: SearchResult) -> PlaceIdentity {
+        PlaceIdentity(
             title: result.title, subtitle: result.subtitle, isAddress: result.isAddress,
             address: result.isAddress ? result.addressLine : nil,
-            latitude: result.coordinate.latitude, longitude: result.coordinate.longitude))
+            latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)
     }
 
+    /// Unsaves the favorite `result` matches (only that one, by its id), or saves `result`.
     func toggle(_ result: SearchResult) {
-        if let index = favorites.firstIndex(where: { Self.matches($0, result) }) {
-            favorites.remove(at: index)
+        if let match = favorite(matching: result) {
+            favorites.removeAll { $0.id == match.id }
         } else {
             favorites.append(
                 FavoritePlace(

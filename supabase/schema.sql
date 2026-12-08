@@ -139,9 +139,13 @@ alter table public.feedback enable row level security;
 -- A report attributed to an account may only point at a screenshot that account uploaded
 -- (Storage records it as the object's owner): deleting the account removes the screenshots its
 -- reports point at, so a report naming someone else's upload would have that removed too.
--- (kova_private.forget_account_feedback, below, checks the owner again at deletion.) Storage's
--- row-level security hides objects from the app, so the check is a definer function, in
--- Tower's kova_policy schema for policy helpers. Under Tower, 0027's policy applies instead.
+-- (kova_private.forget_account_feedback, below, checks the owner again at deletion.)
+-- A report with no account (signed out, or a signed-in sender leaving user_id empty) may only
+-- point at its own '<id>.jpg', uploaded signed out (no owner recorded) with the digest of the
+-- one-use proof the insert carries in its x-kova-screenshot-proof header, as Tower 0027's bind
+-- trigger requires: an anonymous report can't claim anyone else's screenshot. Storage's row-level
+-- security hides objects from the app, so the checks are definer functions, in Tower's
+-- kova_policy schema for policy helpers. Under Tower, 0027's policy and trigger apply instead.
 do $feedback$ begin
     if to_regprocedure('kova_private.api_grants()') is null then
         create schema if not exists kova_policy;
@@ -170,6 +174,43 @@ do $feedback$ begin
         revoke all on function kova_policy.feedback_screenshot_uploaded_by_caller(text) from public;
         grant execute on function kova_policy.feedback_screenshot_uploaded_by_caller(text) to anon, authenticated;
 
+        -- A signed-out report's own screenshot: '<feedback id>.jpg', stored with no uploader and the
+        -- digest of the proof this request carries (SupabaseBackend.sendFeedback).
+        create or replace function kova_policy.feedback_screenshot_proven_anonymous(object_name text, feedback_id uuid)
+        returns boolean
+        language plpgsql
+        stable
+        security definer
+        set search_path = ''
+        as $fn$
+        declare
+            proof text;
+            proven boolean := false;
+        begin
+            if object_name is null or feedback_id is null or to_regclass('storage.objects') is null
+               or object_name <> lower(feedback_id::text) || '.jpg' then
+                return false;
+            end if;
+            begin
+                proof := nullif(trim(nullif(current_setting('request.headers', true), '')::json ->> 'x-kova-screenshot-proof'), '');
+            exception when others then
+                return false;
+            end;
+            if proof is null or proof !~ '^[0-9a-f]{32}$' then
+                return false;
+            end if;
+            execute $q$select exists (select 1 from storage.objects o
+                        where o.bucket_id = 'feedback-screenshots' and o.name = $1
+                          and coalesce(nullif(to_jsonb(o) ->> 'owner_id', ''), nullif(to_jsonb(o) ->> 'owner', '')) is null
+                          and to_jsonb(o) -> 'user_metadata' ->> 'kova_feedback_proof'
+                              = encode(sha256(convert_to($2, 'UTF8')), 'hex'))$q$
+                into proven using object_name, proof;
+            return proven;
+        end;
+        $fn$;
+        revoke all on function kova_policy.feedback_screenshot_proven_anonymous(text, uuid) from public;
+        grant execute on function kova_policy.feedback_screenshot_proven_anonymous(text, uuid) to anon, authenticated;
+
         drop policy if exists "Anyone can send feedback" on public.feedback;
         create policy "Anyone can send feedback"
             on public.feedback
@@ -177,8 +218,9 @@ do $feedback$ begin
             to anon, authenticated
             with check (
                 (user_id is null or user_id = auth.uid())
-                and (user_id is null or screenshot_path is null
-                     or kova_policy.feedback_screenshot_uploaded_by_caller(screenshot_path)));
+                and (screenshot_path is null
+                     or (user_id is not null and kova_policy.feedback_screenshot_uploaded_by_caller(screenshot_path))
+                     or (user_id is null and kova_policy.feedback_screenshot_proven_anonymous(screenshot_path, id))));
 
         -- The app inserts with Prefer: return=minimal, so it never needs SELECT. Belt and braces:
         revoke select, update, delete on public.feedback from anon, authenticated;
@@ -193,6 +235,46 @@ values ('feedback-screenshots', 'feedback-screenshots', false, 5242880, array['i
 on conflict (id) do nothing;
 
 -- Upload only, no reading, overwriting (upsert needs UPDATE) or deleting back.
+--
+-- Stand-alone, uploads are also capped (kova_private.limit_feedback_screenshot_uploads): each
+-- account 10 an hour, and signed-out uploads, which can't be told apart, 30 an hour between
+-- them; past that Storage refuses the upload (42501) and the app sends the report without its
+-- screenshot. Under Tower, its own upload guard (kova_screenshot_upload, with per-caller and
+-- pooled hourly and daily ceilings) applies instead: this trigger isn't installed, and one left
+-- from before Tower stands aside.
+create schema if not exists kova_private;
+revoke all on schema kova_private from public, anon, authenticated;
+create or replace function kova_private.limit_feedback_screenshot_uploads()
+returns trigger
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+    uploader text := coalesce(nullif(to_jsonb(new) ->> 'owner_id', ''), nullif(to_jsonb(new) ->> 'owner', ''));
+    recent integer;
+begin
+    if new.bucket_id is distinct from 'feedback-screenshots'
+       or to_regprocedure('kova_private.guard_screenshot_upload()') is not null then
+        return new;
+    end if;
+    -- One count at a time, so two uploads at once can't both take the last slot.
+    perform pg_advisory_xact_lock(hashtextextended('kova-standalone-screenshot-uploads', 0));
+    execute $q$select count(*) from storage.objects o
+                where o.bucket_id = 'feedback-screenshots' and o.created_at > now() - interval '1 hour'
+                  and coalesce(nullif(to_jsonb(o) ->> 'owner_id', ''), nullif(to_jsonb(o) ->> 'owner', ''))
+                      is not distinct from $1$q$
+        into recent using uploader;
+    -- Signed out, every upload counts against one pool; an account, against its own.
+    if recent >= (case when uploader is null then 30 else 10 end) then
+        raise exception 'Screenshot upload limit reached' using errcode = '42501';
+    end if;
+    return new;
+end;
+$$;
+revoke all on function kova_private.limit_feedback_screenshot_uploads() from public, anon, authenticated;
+
 do $screenshots$ begin
     drop policy if exists "Anyone can upload feedback screenshots" on storage.objects;
     if to_regprocedure('kova_policy.feedback_screenshot_slot_open(text)') is not null then
@@ -200,10 +282,15 @@ do $screenshots$ begin
         create policy "Anyone can upload feedback screenshots"
             on storage.objects for insert to anon, authenticated
             with check (bucket_id = 'feedback-screenshots' and kova_policy.feedback_screenshot_slot_open(name));
+        drop trigger if exists kova_limit_screenshot_uploads on storage.objects;
     else
         create policy "Anyone can upload feedback screenshots"
             on storage.objects for insert to anon, authenticated
             with check (bucket_id = 'feedback-screenshots');
+        drop trigger if exists kova_limit_screenshot_uploads on storage.objects;
+        create trigger kova_limit_screenshot_uploads before insert on storage.objects
+            for each row when (new.bucket_id = 'feedback-screenshots')
+            execute function kova_private.limit_feedback_screenshot_uploads();
     end if;
 end $screenshots$;
 
@@ -391,11 +478,17 @@ grant execute on function public.authorize_account_deletion(uuid, uuid, text) to
 
 -- Keep Tower's locked RPC. The standalone definition also repairs older iOS overlays
 -- that had replaced it, using the shared superset of Tower's authorization checks.
+-- Tower's is kept only when it locks the account first: the lock comes before its Apple identity
+-- check and before its feedback sweep (the same order as below), not merely somewhere in it.
 do $$
+declare
+    tower_rpc text := coalesce(pg_get_functiondef(to_regprocedure('public.delete_my_account()')), '');
+    lock_at integer := regexp_instr(tower_rpc, 'from auth[.]users where id = auth[.]uid[(][)] for update', 1, 1, 0, 'i');
+    apple_at integer := strpos(tower_rpc, 'provider = ''apple''');
+    sweep_at integer := strpos(tower_rpc, 'forget_account_feedback');
 begin
     if to_regprocedure('kova_private.session_live()') is not null
-       and coalesce(pg_get_functiondef(to_regprocedure('public.delete_my_account()')) ~*
-           'from auth[.]users where id = auth[.]uid[(][)] for update', false) then
+       and lock_at > 0 and apple_at > lock_at and sweep_at > lock_at then
         return;
     end if;
 
@@ -494,6 +587,34 @@ $$;
 
 revoke all on function public.delete_account_queuing_revocation(uuid, uuid, text, text, text) from public, anon, authenticated;
 grant execute on function public.delete_account_queuing_revocation(uuid, uuid, text, text, text) to service_role;
+
+-- An account deleted without either RPC (the dashboard's Delete user, Auth's admin API, a
+-- service-role script) would otherwise leave its feedback behind with user_id nulled by the
+-- foreign key, message and contact included, and its screenshots in Storage. This trigger runs the
+-- same sweep (kova_private.forget_account_feedback) before the row goes; on the RPC paths the sweep
+-- has already run and finds nothing new. Same names and body as Tower 0027's, so whichever schema
+-- runs last leaves one trigger: under Tower, Tower's is kept as it is.
+do $forget$ begin
+    if to_regclass('auth.users') is null then
+        return;
+    end if;
+    if to_regprocedure('kova_private.api_grants()') is not null
+       and to_regprocedure('kova_private.forget_deleted_account_feedback()') is not null
+       and exists (select 1 from pg_trigger t where t.tgrelid = 'auth.users'::regclass
+                   and t.tgname = 'kova_forget_feedback' and not t.tgisinternal) then
+        return;
+    end if;
+    create or replace function kova_private.forget_deleted_account_feedback()
+    returns trigger language plpgsql security definer set search_path = ''
+    as $fn$ begin
+        perform kova_private.forget_account_feedback(old.id);
+        return old;
+    end $fn$;
+    revoke all on function kova_private.forget_deleted_account_feedback() from public, anon, authenticated;
+    drop trigger if exists kova_forget_feedback on auth.users;
+    create trigger kova_forget_feedback before delete on auth.users
+        for each row execute function kova_private.forget_deleted_account_feedback();
+end $forget$;
 
 -- ---------------------------------------------------------------------------------------------
 -- Venues mapped inside: airports, stations and malls with floor plans. The app ships a bundled

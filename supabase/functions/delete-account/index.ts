@@ -40,7 +40,7 @@ import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import { createRemoteJWKSet, decodeJwt, importPKCS8, jwtVerify, SignJWT } from 'npm:jose@5'
 import {
   type Abandoned, BATCH_DEADLINE_MS, type Job, type JobStore, type OrphanSweep, queueOrphanScreenshots,
-  removeQueuedScreenshots, retryDue, SCREENSHOT_BATCH_BUDGET_MS, type ScreenshotStore, settle,
+  removeQueuedScreenshots, retryDue, sameSecret, SCREENSHOT_BATCH_BUDGET_MS, type ScreenshotStore, settle,
 } from './queue.ts'
 
 const APPLE_ISSUER = 'https://appleid.apple.com'
@@ -185,7 +185,9 @@ function screenshotStore(admin: SupabaseClient, signal?: AbortSignal): Screensho
       return { error }
     },
     async failed(names, lastError) {
-      const { error } = await withDeadline(admin.from(SCREENSHOTS).update({ last_error: lastError }).in('name', names))
+      // Behind every other queued name, so the rest are tried first next time.
+      const { error } = await withDeadline(admin.from(SCREENSHOTS)
+        .update({ last_error: lastError, queued_at: new Date().toISOString() }).in('name', names))
       return { error }
     },
   }
@@ -214,7 +216,8 @@ Deno.serve(async (request) => {
 
   // The owner's retry job for revocations Apple couldn't take at the time.
   if (body?.retryPending === true) {
-    if (token !== env('SUPABASE_SERVICE_ROLE_KEY')) return json(403, { error: 'Service role only' })
+    // Compared in constant time: how long a refusal takes says nothing about the key.
+    if (!(await sameSecret(token, env('SUPABASE_SERVICE_ROLE_KEY')))) return json(403, { error: 'Service role only' })
     // One attempt per due job (the queue's backoff is the retry), within the run's deadline.
     const runEnds = Date.now() + BATCH_DEADLINE_MS
     const deadline = AbortSignal.timeout(BATCH_DEADLINE_MS)

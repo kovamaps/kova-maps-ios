@@ -23,13 +23,15 @@ private func makeResult(title: String, latitude: Double = 37.0, longitude: Doubl
     return SearchResult(mapItem: mapItem)
 }
 
+/// Each distinct place gets its own spot: two saves at one spot are one place whatever their
+/// names (`PlaceIdentity.isSameSavedPlace`).
 struct FavoritesStoreTests {
     @Test func homeAndWorkAreExclusiveAndLeadTheList() {
         let backing = InMemoryKeyValueStore()
         let store = FavoritesStore(store: backing)
-        store.toggle(makeResult(title: "Gym"))
-        store.toggle(makeResult(title: "Apartment"))
-        store.toggle(makeResult(title: "Office"))
+        store.toggle(makeResult(title: "Gym", latitude: 37.00))
+        store.toggle(makeResult(title: "Apartment", latitude: 37.01))
+        store.toggle(makeResult(title: "Office", latitude: 37.02))
         let apartment = store.favorites[1]
         let office = store.favorites[2]
 
@@ -55,8 +57,8 @@ struct FavoritesStoreTests {
 
     @Test func editSheetSaveCanAssignRole() {
         let store = FavoritesStore(store: InMemoryKeyValueStore())
-        store.toggle(makeResult(title: "Apartment"))
-        store.toggle(makeResult(title: "Parents"))
+        store.toggle(makeResult(title: "Apartment", latitude: 37.01))
+        store.toggle(makeResult(title: "Parents", latitude: 37.03))
         store.setRole(.home, for: store.favorites[0])
         store.update(store.favorites[1], title: "Mom & Dad", emoji: nil, colorHex: nil, role: .home)
         #expect(store.favorite(with: .home)?.displayTitle == "Mom & Dad")
