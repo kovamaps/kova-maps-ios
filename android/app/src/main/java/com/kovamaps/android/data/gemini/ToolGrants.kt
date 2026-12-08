@@ -11,8 +11,13 @@ import kotlinx.serialization.json.doubleOrNull
  *
  * - Searching places and reading a place's details are always allowed (that is what the
  *   assistant is for) but are billed: a turn may make at most [MAX_BILLED_CALLS] such calls.
- * - The whole favorites list, the recents, saving, directions and navigation need the message to
- *   ask for them.
+ * - The whole favorites list, the recents and saving need the message to ask for them.
+ * - Directions and navigation are never granted by words: they route from the device's exact
+ *   position, so they run only from the app's own card ("Get directions from your current
+ *   location to X?") when the person taps Start ([confirmed]). A message that merely mentions a
+ *   bus or a drive grants nothing.
+ * - Nothing here decides whether a search may know where the person is: that is the visible
+ *   "Use my location" switch in the composer ([KovaAssistant.useLocation]), never their words.
  * - A negated message grants no private reads or actions. Punctuation cannot reset negation.
  * - One favorite may be looked up by its name (for "take me home") only when the person's own
  *   message says that name. That reads the one place, not the list.
@@ -24,32 +29,13 @@ data class ToolGrants(
     val favoritesList: Boolean = false,
     val recents: Boolean = false,
     val save: Boolean = false,
-    val directions: Boolean = false,
-    val navigate: Boolean = false,
     /** The person's message, lowercased: what a named favorite must appear in. */
     private val said: String = "",
     /** The one call a tapped confirmation allows ([confirmed]); null for a typed message. */
     val offer: Offer? = null,
     /** The message said not to: it grants nothing, and nothing refused in its turn is offered either. */
     val negated: Boolean = false,
-    /**
-     * Whether a search may carry the person's area, from their own words ([Location]). The
-     * model's near_me flag is needed as well: without it a search carries none. Never the exact
-     * position: the most a search gets is the area rounded to about 11 km.
-     */
-    val location: Location = Location.NONE,
 ) {
-    /**
-     * What a message lets a search know of where the person is. There is no exact level: Ask
-     * Kova's searches never carry the device's fix.
-     * - [COARSE]: the message asks for something close by in so many words (near me, nearby,
-     *   nearest, closest, around me, close to me) and does not refuse the use of their location
-     *   ("don't use my location", "without my location", "not near me"): the position rounded to
-     *   about 11 km.
-     * - [NONE]: anything else, a bare "coffee" included.
-     */
-    enum class Location { NONE, COARSE }
-
     /** One tool call to one destination: what a tapped confirmation allows, and nothing else. */
     data class Offer(val tool: String, val target: String)
 
@@ -57,8 +43,8 @@ data class ToolGrants(
         if (tool == "search_places" || tool == "get_place_details") return true
         if (offer != null) return tool == offer.tool && target(args) == offer.target
         return when (tool) {
-            "get_directions" -> directions || navigate
-            "start_navigation" -> navigate
+            // Only ever from the tapped card ([offer], above): they send the exact position.
+            "get_directions", "start_navigation" -> false
             "save_favorite" -> save
             "list_favorites" -> favoritesList
             "list_recents" -> recents
@@ -81,6 +67,8 @@ data class ToolGrants(
         val BILLED = setOf("search_places", "get_place_details", "get_directions", "start_navigation", "save_favorite")
         /** The actions the app offers to confirm once it has refused them. */
         val OFFERABLE = setOf("get_directions", "start_navigation", "save_favorite")
+        /** The actions that route from the device's exact position: only ever run from a tapped card. */
+        val ROUTED = setOf("get_directions", "start_navigation")
 
         private const val FAVORITES = "favou?rites|saved places|places|list|bookmarks"
         private const val RECENTS = "recents?|recent (?:places|searches)|(?:search )?history|recently (?:searched|viewed) places"
@@ -94,22 +82,6 @@ data class ToolGrants(
         )
 
         private val SAVE = Regex("""\b(save|favou?rite|bookmark|remember)\b|\badd\b.*\bto (my )?(favou?rites|list|saved)\b""")
-        private val NAVIGATE = Regex("""\b(take me|navigate|navigation|let'?s go|start (the |a )?(route|drive|trip|navigation)|drive me|head(ing)? (to|there|home)|go (to|there|home)|get me (to|there|home))\b""")
-        private val DIRECTIONS = Regex("""\b(directions?|route|how (long|far)|get (to|there|home)|drive|driving|walk|walking|bike|biking|cycl(e|ing)|transit|train|subway|bus|eta|arrive|arrival|distance|far|minutes?|commute)\b""")
-        /** The person's own words asking for something close by. */
-        private val PROXIMITY = Regex("""\b(?:near me|nearby|near by|nearest|closest|around me|close to me|close by)\b""")
-        /** A word that refuses or negates. */
-        private const val NEGATOR = "(?:\\w+n't|(?:do|does|did|ca|wo|would|should|must)nt|do not|does not|did not|can not|cannot|never|not|no|without|stop|avoid)"
-        /** Words about the person's location itself. */
-        private const val WHEREABOUTS = "(?:location|position|gps|coordinates|whereabouts|where i am|where i'm at)"
-        /**
-         * The message refuses the use of the person's location, in either order ("don't use my
-         * location", "without my location", "no location", "my location, no", "location off"),
-         * or negates the closeness itself ("not near me", "nothing nearby, please").
-         */
-        private val LOCATION_REFUSED = Regex(
-            """\b$NEGATOR\b.*\b$WHEREABOUTS\b|\b$WHEREABOUTS\b.*\b(?:$NEGATOR|off|private|disabled?)\b|\b(?:$NEGATOR|nothing)\s+(?:\w+\s+){0,2}?(?:near me|nearby|near by|nearest|closest|around me|close to me|close by)\b""",
-        )
         private val AFFIRM = Regex("""^(yes|yeah|yep|yup|sure|ok|okay|please|do it|go|go ahead|start|start it|sounds good|let'?s do it|yes please|ok go|yes do it)[.!\s]*$""")
 
         /** Where an action goes, as the app compares it: a place id, a rounded point, or a name. */
@@ -153,24 +125,15 @@ data class ToolGrants(
         fun confirmed(tool: String, target: String) = ToolGrants(offer = Offer(tool, target))
 
         /** The grants for [message]. A bare "yes" (or any other message) never accepts a refused action. */
-        /** What [m] (normalized) lets a search know of where the person is ([Location]). */
-        internal fun location(m: String): Location =
-            if (PROXIMITY.containsMatchIn(m) && !LOCATION_REFUSED.containsMatchIn(m)) Location.COARSE else Location.NONE
-
         fun of(message: String): ToolGrants {
             val m = normalize(message)
-            // Searches are allowed in every turn, so the position they may carry is worked out
-            // for every message, a negated or bare one included.
-            if (NEGATION.containsMatchIn(m)) return ToolGrants(negated = true, location = location(m))
-            if (AFFIRM.matches(m)) return ToolGrants(location = location(m))
+            if (NEGATION.containsMatchIn(m)) return ToolGrants(negated = true)
+            if (AFFIRM.matches(m)) return ToolGrants()
             return ToolGrants(
                 favoritesList = FAVORITES_LIST.matches(m),
                 recents = RECENTS_LIST.matches(m) || RECENT_SEARCHES.matches(m),
                 save = SAVE.containsMatchIn(m),
-                directions = DIRECTIONS.containsMatchIn(m),
-                navigate = NAVIGATE.containsMatchIn(m),
                 said = m,
-                location = location(m),
             )
         }
     }

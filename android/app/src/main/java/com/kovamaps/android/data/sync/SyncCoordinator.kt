@@ -808,6 +808,9 @@ class SyncCoordinator(
                         // now. An edit made while it is worked out (edits do not take this lock) is not
                         // overwritten: the lists' revision has moved, and the merge is made again.
                         var merged: SyncSnapshot? = null
+                        // The restored copy the saved merge was made from, unmarked only once the
+                        // server has that merge and its base is saved.
+                        var restored: String? = null
                         for (attempt in 0 until MERGE_ATTEMPTS) {
                             // Read again after a stale attempt: Try again may have just put the
                             // account's own copy back, which a whole restore from the server
@@ -820,13 +823,15 @@ class SyncCoordinator(
                                 // A copy Try again put back before any pull: recovered into the
                                 // server's lists, matched by title and address as well as id, so a
                                 // place deleted elsewhere stays deleted whatever id it carries here.
+                                // Every pass until one pushes: a retry after a refused push (40001)
+                                // pulls again and is merged the same way.
                                 input.restoredCopy -> SyncSnapshot.restored(local, remote, input.base, LocalStore.isoNow())
                                 else -> SyncSnapshot.merged(local, remote, input.base, LocalStore.isoNow())
                             }
                             // Persist the merge and its pulled base together. A retry or a
                             // restart can then distinguish this phone's edits from places it pulled.
                             when (store.applySynced(account.id, now.revision, candidate.favorites, candidate.recents, base = remote)) {
-                                LocalStore.Applied.DONE -> { merged = candidate; break }
+                                LocalStore.Applied.DONE -> { merged = candidate; restored = input.restoredToken; break }
                                 LocalStore.Applied.STALE -> continue
                                 LocalStore.Applied.NOT_ON_SCREEN -> return paused()
                             }
@@ -851,7 +856,7 @@ class SyncCoordinator(
                         // made meanwhile clears the base after this save, never before it. Saved only
                         // once the server has the merge; an edit made during the push stays a local
                         // change against it and goes up next pass.
-                        store.saveSyncBase(account.id, agreed)
+                        store.saveSyncBase(account.id, agreed, restored = restored)
                     }
                     break
                 } catch (e: SupabaseBackend.SyncConflict) {

@@ -209,9 +209,12 @@ class SecurityReviewTests {
         val none = args("{}")
         assertFalse(ToolGrants.of("tell me about Joe's").allows("list_favorites", none))
         assertFalse(ToolGrants.of("tell me about Joe's").allows("start_navigation", none))
-        assertTrue(ToolGrants.of("take me to Joe's").allows("start_navigation", none))
-        assertTrue(ToolGrants.of("how long to drive to Joe's").allows("get_directions", none))
-        assertFalse(ToolGrants.of("how long to drive to Joe's").allows("start_navigation", none))
+        // Routes send the exact position: no wording grants them, only the app's tapped card.
+        assertFalse(ToolGrants.of("take me to Joe's").allows("start_navigation", none))
+        assertFalse(ToolGrants.of("how long to drive to Joe's").allows("get_directions", none))
+        assertFalse(ToolGrants.of("Does the museum have a bus exhibit?").allows("get_directions", none))
+        assertTrue(ToolGrants.confirmed("get_directions", "place:p1").allows("get_directions", args("""{"place_id":"p1"}""")))
+        assertFalse(ToolGrants.confirmed("get_directions", "place:p1").allows("get_directions", args("""{"place_id":"p2"}""")))
         assertTrue(ToolGrants.of("save this place").allows("save_favorite", none))
         assertTrue(ToolGrants.of("what did I search recently").allows("list_recents", none))
         // "take me home" may look up the favorite called Home, not read the list.
@@ -382,7 +385,7 @@ class SecurityReviewTests {
         assertTrue(ToolGrants.of("you can not take me to Joe's").negated)
         for (word in listOf("restaurant", "want", "event", "pint", "giant", "count", "front", "isntanbul"))
             assertFalse("$word merely contains -nt", ToolGrants.of("take me to the $word").negated)
-        assertTrue(ToolGrants.of("take me to the restaurant").allows("start_navigation", none))
+        assertTrue(ToolGrants.of("save the restaurant").allows("save_favorite", none))
     }
 
     @Test fun apostropheLookAlikesStillNegate() {
@@ -391,7 +394,7 @@ class SecurityReviewTests {
             val grants = ToolGrants.of("don${mark}t show my favorites")
             assertTrue("don${mark}t", grants.negated)
             assertFalse("don${mark}t", grants.allows("list_favorites", none))
-            assertFalse("can${mark}t", ToolGrants.of("I can${mark}t go, take me to Joe's").allows("start_navigation", none))
+            assertFalse("can${mark}t", ToolGrants.of("I can${mark}t go, save Joe's").allows("save_favorite", none))
         }
         assertTrue("fullwidth letters fold too", ToolGrants.of("ＤＯＮ'Ｔ take me to Joe's").negated)
         assertFalse(ToolGrants.of("show my favorites").negated)
@@ -431,24 +434,73 @@ class SecurityReviewTests {
         store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
         a.userLocation = { LatLng(40.7, -74.0) }
         a.send("take me home")
+        assertEquals("nothing routed before the tap", 0, fake.routes.get())
+        val card = checkNotNull(a.confirmation.value)
+        assertEquals("Start navigation from your current location to “Home”?", card.question)
+        a.accept(card)
         assertEquals("routed to Home without a place search", 1, fake.routes.get())
         assertTrue(fake.places.isEmpty())
         val back = Json.parseToJsonElement(fake.gemini[1]).jsonObject["contents"].toString()
         assertFalse("the list was not read out", back.contains("Secret Spot"))
     }
 
-    @Test fun onlyDirectionsGetTheCurrentCoordinatesAndANearbySearchOnlyTheArea() = runTest {
+    // MARK: - Directions: only from the card
+
+    @Test fun aMessageThatMentionsABusGrantsNoRouteAndTheCardDecides() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("get_directions", """{"name":"Transit Museum"}""")}]",
+            """[{"text":"Tap Start on the card."}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.712776, -74.005974) }
+        a.send("Does the museum have a bus exhibit?")
+        assertEquals("a word about a bus is not a request for a route", 0, fake.routes.get())
+        assertTrue(fake.routeBodies.isEmpty())
+        assertTrue("the model is told the card waits for Start", fake.gemini[1].contains("tap Start"))
+        val card = checkNotNull(a.confirmation.value)
+        assertEquals("Get directions from your current location to “Transit Museum”?", card.question)
+        assertEquals("Start", card.confirm)
+        // Cancel: gone, and it can no longer run.
+        a.dismiss(card)
+        assertNull(a.confirmation.value)
+        assertFalse(a.accept(card))
+        assertEquals(0, fake.routes.get())
+        assertTrue("not even the destination was looked up", fake.searchBodies.isEmpty())
+    }
+
+    @Test fun onlyStartOnTheCardSendsTheExactOrigin() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("get_directions", """{"latitude":40.73,"longitude":-74.01}""")}]",
+            """[{"text":"Tap Start."}]""",
+        ))
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.712776, -74.005974) }
+        a.send("how long to drive to 40.73,-74.01?")
+        assertEquals("not even a typed request for directions sends the fix", 0, fake.routes.get())
+        val card = checkNotNull(a.confirmation.value)
+        assertEquals("Get directions from your current location to the point 40.7300, -74.0100?", card.question)
+        a.send("yes")
+        assertEquals("typing yes is not the tap", 0, fake.routes.get())
+        assertNull("a new message withdraws the card", a.confirmation.value)
+        assertFalse(a.accept(card))
+        assertEquals(0, fake.routes.get())
+    }
+
+    @Test fun onlyTheTappedRouteGetsTheCurrentCoordinatesAndANearbySearchOnlyTheArea() = runTest {
         val fake = Hostile(listOf(
             "[${call("search_places", """{"query":"coffee","near_me":true}""")}]",
             """[{"text":"Here."}]""",
             "[${call("get_directions", """{"latitude":40.73,"longitude":-74.01}""")}]",
-            """[{"text":"No route found."}]""",
+            """[{"text":"Tap Start."}]""",
             """[{"text":"Hi."}]""",
         ))
         val (a, _) = assistantWith(fake)
         a.userLocation = { LatLng(40.712776, -74.005974) }
+        a.setUseLocation(true)
         a.send("find coffee near me")
         a.send("get directions to 40.73,-74.01")
+        assertTrue(fake.routeBodies.isEmpty())
+        a.accept(checkNotNull(a.confirmation.value))
         a.send("hello")
 
         assertEquals(5, fake.gemini.size)
@@ -464,41 +516,36 @@ class SecurityReviewTests {
         assertTrue(route.contains("-74.005974"))
     }
 
-    @Test fun aSearchWithoutProximityWordsSendsNoPositionWhateverTheModelSays() = runTest {
-        val fake = Hostile(listOf(
-            "[${call("search_places", """{"query":"pizza in Chicago"}""")}]",
-            """[{"text":"Here."}]""",
-            // The model claims near_me, but the message names another city.
-            "[${call("search_places", """{"query":"pizza in Chicago","near_me":true}""")}]",
-            """[{"text":"Here."}]""",
-            // The model claims near_me, and the message asks for nothing close by.
-            "[${call("search_places", """{"query":"deep dish pizza","near_me":true}""")}]",
-            """[{"text":"Here."}]""",
-            // The message asks for something nearby, but the model did not set near_me.
-            "[${call("search_places", """{"query":"deep dish pizza"}""")}]",
-            """[{"text":"Here."}]""",
-            // Both: the coarse area.
-            "[${call("search_places", """{"query":"deep dish pizza","near_me":true}""")}]",
-            """[{"text":"Here."}]""",
-        ))
+    // MARK: - "Use my location"
+
+    @Test fun aSearchCarriesTheAreaOnlyWithTheSwitchOnAndNearMe() = runTest {
+        val fake = Hostile(List(4) { i ->
+            listOf("[${call("search_places", if (i == 2) """{"query":"deep dish pizza"}""" else """{"query":"deep dish pizza","near_me":true}""")}]", """[{"text":"Here."}]""")
+        }.flatten())
         val (a, _) = assistantWith(fake)
         a.userLocation = { LatLng(40.712776, -74.005974) }
-        a.send("find pizza in Chicago")
-        a.send("best deep dish pizza in Chicago")
-        a.send("best deep dish pizza")
-        a.send("best deep dish pizza nearby")
-        a.send("best deep dish pizza nearby")
+        assertFalse("off by default", a.useLocation.value)
+        a.send("best deep dish pizza near me") // switch off, model says near_me: nothing
+        a.setUseLocation(true)
+        a.send("best deep dish pizza near me") // on and near_me: the area
+        a.send("best deep dish pizza nearby") // on, but the model did not set near_me: nothing
+        a.setUseLocation(false)
+        a.send("best deep dish pizza near me") // turned off again: nothing
 
-        assertEquals(5, fake.searchBodies.size)
-        for (i in 0..3) assertFalse("search $i: no bias at all", fake.searchBodies[i].contains("locationBias"))
-        val coarse = fake.searchBodies[4]
+        assertEquals(4, fake.searchBodies.size)
+        for (i in listOf(0, 2, 3)) assertFalse("search $i: no bias at all", fake.searchBodies[i].contains("locationBias"))
+        val coarse = fake.searchBodies[1]
         assertFalse(coarse.contains("40.712776"))
         assertFalse(coarse.contains("-74.005974"))
         assertTrue("rounded to about 11 km", coarse.contains("40.7") && coarse.contains("-74.0"))
         assertTrue(coarse.contains("30000"))
+        // With the switch off, the model is told to point at it.
+        assertTrue(fake.gemini[1].contains("location_shared"))
+        assertTrue(fake.gemini[0].contains("It is OFF"))
+        assertTrue(fake.gemini[2].contains("It is ON"))
     }
 
-    @Test fun askKovaNeverSendsTheExactPositionForAnyPhrasing() = runTest {
+    @Test fun noPhrasingChangesWhatASearchLearnsOfWhereThePersonIs() = runTest {
         val messages = listOf(
             "Coffee near me or by Union Station",
             "Don't use my location; show nearby pharmacies",
@@ -508,71 +555,68 @@ class SecurityReviewTests {
             "coffee where I am",
             "Coffee",
         )
-        val fake = Hostile(messages.flatMap {
+        val fake = Hostile((1..2).flatMap { messages }.flatMap {
             listOf("[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]", """[{"text":"Here."}]""")
         })
         val (a, _) = assistantWith(fake)
         a.userLocation = { LatLng(40.712776, -74.005974) }
         for (m in messages) a.send(m)
+        assertFalse("typing never turns the switch on", a.useLocation.value)
+        a.setUseLocation(true)
+        for (m in messages) a.send(m)
+        assertTrue("typing never turns it off either", a.useLocation.value)
 
-        assertEquals(messages.size, fake.searchBodies.size)
-        fake.searchBodies.forEachIndexed { i, body ->
-            assertFalse(messages[i], body.contains("40.712776") || body.contains("-74.005974") || body.contains("4000"))
-        }
-        val biased = messages.filterIndexed { i, _ -> fake.searchBodies[i].contains("locationBias") }
-        assertEquals(listOf("Coffee near me or by Union Station", "find a pharmacy near me", "what's the closest pharmacy to me?"), biased)
+        assertEquals(messages.size * 2, fake.searchBodies.size)
+        fake.searchBodies.forEach { body -> assertFalse(body.contains("40.712776") || body.contains("-74.005974") || body.contains("4000.0")) }
+        assertTrue("switch off: none, whatever the words", fake.searchBodies.take(messages.size).none { it.contains("locationBias") })
+        assertTrue("switch on: the area, whatever the words", fake.searchBodies.drop(messages.size).all { it.contains("30000") })
+    }
+
+    @Test fun theSwitchOutlivesANewChat() = runTest {
+        val (a, _) = assistantWith(Hostile(emptyList()))
+        a.setUseLocation(true)
+        a.reset()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(a.useLocation.value)
+        assertNull(KovaAssistant.searchBias(nearMe = true, useLocation = false, here = LatLng(40.7, -74.0)))
+        assertNull(KovaAssistant.searchBias(nearMe = false, useLocation = true, here = LatLng(40.7, -74.0)))
+        assertEquals(LatLng(40.7, -74.0) to KovaAssistant.COARSE_RADIUS_METERS,
+            KovaAssistant.searchBias(nearMe = true, useLocation = true, here = LatLng(40.712776, -74.005974)))
     }
 
     @Test fun aDestinationLookedUpByNameCarriesOnlyTheArea() = runTest {
         val fake = Hostile(listOf(
             "[${call("get_directions", """{"name":"Joe's Pizza"}""")}]",
-            """[{"text":"Not found."}]""",
+            """[{"text":"Tap Start."}]""",
         ))
         val (a, _) = assistantWith(fake)
         a.userLocation = { LatLng(40.712776, -74.005974) }
         a.send("directions to Joe's Pizza")
+        assertTrue("nothing looked up before the tap", fake.searchBodies.isEmpty())
+        a.accept(checkNotNull(a.confirmation.value))
         val lookup = fake.searchBodies.single()
         assertFalse(lookup.contains("40.712776") || lookup.contains("-74.005974"))
     }
 
-    @Test fun onlyProximityWordsWithoutARefusalGrantTheArea() {
-        fun at(message: String) = ToolGrants.of(message).location
-        for (m in listOf("coffee near me", "pizza around me", "anything close to me?", "find the nearest pharmacy",
-                "closest gas station", "anything nearby?", "Coffee near me or by Union Station",
-                "the nearest pharmacy to Union Station")) {
-            assertEquals(m, ToolGrants.Location.COARSE, at(m))
-        }
-        for (m in listOf("Coffee", "coffee", "pizza in Chicago", "use my location", "what's open where I am",
-                "Don't use my location; show nearby pharmacies", "do not use my location, nearest pharmacy",
-                "dont use my location, nearest pharmacy", "nearby pharmacies without my location",
-                "nearest pharmacy, no location please", "coffee, not near me", "coffee — not nearby, in Brooklyn",
-                "Coffee near me but don’t share my location", "nearest pharmacy, location off",
-                "no GPS, closest gas station")) {
-            assertEquals(m, ToolGrants.Location.NONE, at(m))
-        }
-    }
-
-    @Test fun aTurnThatResolvedANamedFavoriteIsPrivateForFavorites() = runTest {
+    @Test fun aTappedRouteToANamedFavoriteNeverReachesGemini() = runTest {
         val fake = Hostile(listOf(
             "[${call("get_directions", """{"name":"Home"}""")}]",
-            """[{"text":"Home, at 10 Elm St, is 12 minutes away."}]""",
+            """[{"text":"Tap Start on the card."}]""",
             """[{"text":"Hello."}]""",
-            """[{"text":"Your favorites."}]""",
         ))
         val (a, store) = assistantWith(fake)
         store.toggleFavorite("Home", "10 Elm St", LatLng(40.75, -73.98))
         a.userLocation = { LatLng(40.7, -74.0) }
         a.send("take me home")
+        assertEquals(0, fake.routes.get())
+        a.accept(checkNotNull(a.confirmation.value))
         assertEquals("the favorite was looked up and routed", 1, fake.routes.get())
+        assertTrue(fake.places.isEmpty())
         a.send("Hello")
         val later = fake.gemini[2]
-        assertFalse("the answer about the favorite is redacted", later.contains("10 Elm St"))
-        assertFalse(later.contains("12 minutes"))
-        assertFalse("its tool call is redacted too", later.contains("functionCall"))
-        assertFalse("and its route result", later.contains("functionResponse"))
+        assertFalse("the favorite's address is not sent", later.contains("10 Elm St"))
+        assertFalse("nor the route", later.contains("duration"))
         assertTrue(later.contains("take me home"))
-        a.send("show my favorites")
-        assertTrue("a fresh grant of favorites sees it again", fake.gemini[3].contains("10 Elm St"))
     }
 
     // MARK: - Incoming intents

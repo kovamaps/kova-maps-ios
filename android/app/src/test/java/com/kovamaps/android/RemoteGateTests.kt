@@ -1006,6 +1006,83 @@ class RemoteGateTests {
         assertFalse("cleared once a pull has landed", store.syncInput("user-1").restoredCopy)
     }
 
+    /**
+     * The account's own copy, put back by Try again before any pull: synced Kept and Gone, then on
+     * this phone Gone re-saved under a new id and Unsynced added. Returns the store and the two
+     * synced places.
+     */
+    private suspend fun TestScope.restoredCopyBeforeAnyPull(): Triple<LocalStore, com.kovamaps.android.data.model.FavoritePlace, com.kovamaps.android.data.model.FavoritePlace> {
+        val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
+        val ds = HookedStore(androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
+        disk = ds
+        val here = LatLng(40.7, -74.0)
+        val kept = fav("Kept")
+        val gone = fav("Gone")
+        val first = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
+        first.switchTo("user-1")
+        first.applySynced("user-1", first.snapshot()!!.revision, listOf(kept, gone), emptyList(),
+            base = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-01T00:00:00.000Z", 3))
+        first.removeFavorite(gone.id)
+        first.toggleFavorite(gone.title, gone.subtitle, here)
+        first.toggleFavorite("Unsynced", "2 St", here)
+        first.guestLists()
+        val bad = ds.data.first().asMap().filterKeys { it.name.endsWith("user-1") }.values.filterIsInstance<String>()
+            .map { it.removePrefix("aesgcm:v1:") }.toSet()
+        var unreadable = true
+        val box = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun open(sealed: ByteArray, label: String): ByteArray {
+                if (unreadable && java.util.Base64.getEncoder().encodeToString(sealed) in bad) throw javax.crypto.AEADBadTagException("tag")
+                return testPlacesBox.open(sealed, label)
+            }
+        }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        this@RemoteGateTests.store = store
+        store.switchTo("user-1")
+        unreadable = false
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertTrue(store.syncInput("user-1").restoredCopy)
+        return Triple(store, kept, gone)
+    }
+
+    @Test fun aRestoredCopyStaysMarkedThroughAConflictAndADeletionBetweenPullAndPushHolds() = runTest {
+        val (store, kept, gone) = restoredCopyBeforeAnyPull()
+        // The first pull still has Gone; another device deletes it before this phone's push lands.
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-02T00:00:00.000Z", 4) }
+        backend.pushRefusals += SupabaseBackend.SyncConflict()
+        val secondPull = CompletableDeferred<Unit>()
+        backend.onRefusal = {
+            backend.pullResult = SyncSnapshot(listOf(kept), emptyList(), "2026-12-02T00:01:00.000Z", 5)
+            backend.pullGate = secondPull
+            backend.pullStarted = CompletableDeferred()
+        }
+        val sync = SyncCoordinator(store, backend, backgroundScope)
+        sync.start()
+        eventually("the refused push") { backend.pullGate === secondPull }
+        backend.pullStarted.await()
+        // Between the refused push and the retry's pull: the merge was saved with its pulled base,
+        // but the server never took it, so the copy is still merged as a recovery.
+        assertTrue("still marked after the 40001", store.syncInput("user-1").restoredCopy)
+        secondPull.complete(Unit)
+        eventually("the retried push") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+
+        assertEquals(setOf("Kept", "Unsynced"), backend.pushedSnapshots.single().favorites.map { it.title }.toSet())
+        assertEquals("the deletion made between pull and push holds", setOf("Kept", "Unsynced"), store.favorites.value.map { it.title }.toSet())
+        assertFalse("unmarked once the merge is pushed and its base saved", store.syncInput("user-1").restoredCopy)
+        assertEquals(setOf("Kept", "Unsynced"), store.syncBase("user-1").favorites.map { it.title }.toSet())
+    }
+
+    @Test fun aRestoredCopyStaysMarkedWhenThePushFails() = runTest {
+        val (store, kept, gone) = restoredCopyBeforeAnyPull()
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-02T00:00:00.000Z", 4) }
+        backend.pushRefusals += java.io.IOException("offline")
+        val sync = SyncCoordinator(store, backend, backgroundScope)
+        sync.start()
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        assertEquals(0, backend.pushes)
+        assertTrue("the server never took the merge", store.syncInput("user-1").restoredCopy)
+    }
+
     @Test fun aCheckViolationWithoutServerTimeDoesNotRetryTheWrite() = runTest {
         val backend = FakeBackend()
         val sync = coordinator(backend)

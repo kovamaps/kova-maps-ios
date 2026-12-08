@@ -58,12 +58,6 @@ class LocalStore(
     private val scope: CoroutineScope,
     /** The app's one store by default; a test hands in its own so it shares no file or thread with another. */
     private val dataStore: DataStore<Preferences> = context.dataStore,
-    /**
-     * Whether an earlier build ever started a sign-in on this phone (it left the SDK's plain
-     * settings file behind). Read once, at the update, to tell a shared list that may hold a
-     * signed-out account's places from one only a guest ever used.
-     */
-    private val signedInBefore: () -> Boolean = { false },
     placesBox: SecretBox = KeystoreBox(SealedValues.PLACES_KEY),
 ) {
     private val sealed = SealedValues(placesBox)
@@ -307,7 +301,8 @@ class LocalStore(
                 if (owner != null && encodedBase != null) {
                     putPrivate(it, syncBaseKey(owner), encodedBase)
                     it.remove(repairKey(owner))
-                    it.remove(restoredKey(owner))
+                    // A restored copy stays marked until the server has the merge and its base is
+                    // saved ([saveSyncBase]): a push refused here (40001) merges as a recovery again.
                 }
             }
         }
@@ -361,8 +356,9 @@ class LocalStore(
      * account's lists and base from the phone: one that was only hidden (its session ended on its
      * own) has now been replaced. The guest's lists stay, for [importGuest].
      *
-     * The migration separates shared legacy places from current lists, including when a
-     * session comes back offline ([settle] is false).
+     * The migration separates shared legacy places from current lists. [settle] (false: a
+     * session came back offline) no longer changes it: an earlier build's shared list goes only
+     * to the account that provably owns it, and otherwise is set aside.
      * [removeOtherAccounts] false keeps the others (tests set up several accounts this way).
      */
     suspend fun switchTo(owner: String?, settle: Boolean = true, removeOtherAccounts: Boolean = true) {
@@ -375,11 +371,8 @@ class LocalStore(
                     if (prefs[LEGACY_GUEST_HELD] == true || prefs[MIGRATED] != true) {
                         // The shared list an earlier build kept is nobody's yet: one that cannot
                         // be read is set aside with its owner unknown, and decided only once it
-                        // opens ([placeUnowned]), as [migrateLegacy] decides a readable one. Only
-                        // when the migration gives it to the guest whatever it holds (nobody ever
-                        // signed in here) is it set aside as the guest's.
-                        val guests = prefs[LEGACY_GUEST_HELD] != true && legacyIsGuests(prefs, owner, settle)
-                        quarantineIfUnreadable(prefs, if (guests) scopeOf(null) else legacyScope)
+                        // opens ([placeUnowned]), as [migrateLegacy] decides a readable one.
+                        quarantineIfUnreadable(prefs, legacyScope)
                         quarantineIfUnreadable(prefs, earlierScope)
                     }
                     if (prefs[LEGACY_GUEST_HELD] == true) {
@@ -388,7 +381,7 @@ class LocalStore(
                     }
                     if (prefs[MIGRATED] != true) {
                         prefs[MIGRATED] = true
-                        migrateLegacy(prefs, owner, settle)
+                        migrateLegacy(prefs, owner)
                     }
                     if (owner != null && removeOtherAccounts) {
                         prefs.asMap().keys.filter { accountOf(it.name)?.let { id -> id != owner } == true }
@@ -404,22 +397,19 @@ class LocalStore(
     /**
      * The one shared list an earlier build kept, on the first launch after the update. It goes
      * to an account only when that account provably owns it: its sync base (what it last agreed
-     * with the server) is exactly this list, so nothing in it is anyone else's. If no sign-in was
-     * ever started on this phone, it is the guest's, as it always was. Anything else is
-     * ambiguous (one person's places left behind, another's edits, an account that never synced
-     * them) and is set aside, on no one's list: it is neither shown nor synced, and comes back
-     * only when the person holding the phone asks for it ([recoverEarlierPlaces]).
+     * with the server) is exactly this list, so nothing in it is anyone else's. Anything else is
+     * set aside, on no one's list: it is neither shown nor synced, and comes back only when the
+     * person holding the phone asks for it ([recoverEarlierPlaces]). There is no exception for a
+     * phone where "nobody signed in": every sign of a sign-in (a sync base, the SDK's settings)
+     * goes at sign-out, so their absence proves nothing.
      */
-    private fun migrateLegacy(prefs: androidx.datastore.preferences.core.MutablePreferences, owner: String?, settle: Boolean) {
+    private fun migrateLegacy(prefs: androidx.datastore.preferences.core.MutablePreferences, owner: String?) {
         if (!prefs.contains(favoritesKey(null)) && !prefs.contains(recentsKey(null))) return
         val favoritesJson = privateValue(prefs, favoritesKey(null))
         val recentsJson = privateValue(prefs, recentsKey(null))
         val proven = provenOwner(prefs, favoritesJson, recentsJson, owner)
-        when {
-            proven != null -> giveLegacyTo(prefs, proven, favoritesJson, recentsJson)
-            legacyIsGuests(prefs, owner, settle) -> return
-            else -> { setAsideLegacy(prefs); return }
-        }
+        if (proven == null) return setAsideLegacy(prefs)
+        giveLegacyTo(prefs, proven, favoritesJson, recentsJson)
         prefs.remove(favoritesKey(null))
         prefs.remove(recentsKey(null))
     }
@@ -434,13 +424,14 @@ class LocalStore(
      * lists produced (same keys, random id), so every guest batch already on the phone is
      * treated as unowned. A genuine guest batch loses nothing: unless an account proves it is
      * theirs, it joins the places set aside at the update, which whoever holds the phone can
-     * recover. Only on a phone where nobody ever signed in or synced are they left as the
-     * guest's, as the migration itself decides ([legacyIsGuests]).
+     * recover. There is no exception for a phone where "nobody signed in": the signs of a
+     * sign-in go at sign-out. The flag is the second one: a phone that ran the first, which made
+     * that exception, re-tags what it left.
      */
     private fun untagEarlierGuestBatches(prefs: MutablePreferences) {
         if (prefs[GUEST_BATCHES_UNTAGGED] == true) return
         prefs[GUEST_BATCHES_UNTAGGED] = true
-        if (syncedAccounts(prefs).isEmpty() && !signedInBefore()) return
+        prefs.remove(booleanPreferencesKey("owners.guestBatchesUntagged.v1"))
         val guestKeys = scopeOf(null).keys
         for ((batch, values) in quarantinedBatches(prefs)) {
             if (isUnownedBatch(batch) || isEarlierBatch(values.keys) || !guestKeys.containsAll(values.keys)) continue
@@ -454,13 +445,6 @@ class LocalStore(
 
     private fun syncedAccounts(prefs: Preferences): List<String> =
         prefs.asMap().keys.mapNotNull { k -> k.name.takeIf { it.startsWith("syncBase.") }?.removePrefix("syncBase.") }
-
-    /**
-     * Whether the migration gives an earlier build's shared list to the guest whatever it holds:
-     * signed out, settled, and no account ever synced or signed in on this phone.
-     */
-    private fun legacyIsGuests(prefs: Preferences, owner: String?, settle: Boolean): Boolean =
-        owner == null && settle && syncedAccounts(prefs).isEmpty() && !signedInBefore()
 
     /**
      * The account that provably owns an earlier build's shared list ([favoritesJson],
@@ -632,6 +616,7 @@ class LocalStore(
         prefs.remove(syncBaseKey(accountId))
         prefs.remove(repairKey(accountId))
         prefs.remove(restoredKey(accountId))
+        prefs.remove(restoredTokenKey(accountId))
         prefs.asMap().keys.filter { it.name.startsWith(QUARANTINE) && accountOf(it.name) == accountId }
             .forEach { prefs.remove(it) }
     }
@@ -686,11 +671,15 @@ class LocalStore(
 
     /**
      * What a sync pass merges against. [recovering]: the account's lists could not be read and
-     * are restored from the server whole. [restoredCopy]: Try again put back the account's own
-     * copy (and its base) before any pull; the first pull merges it as a recovered copy
-     * ([SyncSnapshot.restored]), matching places by title and address as well as by id.
+     * are restored from the server whole. [restoredToken]: Try again put back the account's own
+     * copy (and its base) before any pull; every pass merges it as a recovered copy
+     * ([SyncSnapshot.restored]), matching places by title and address as well as by id, until
+     * one has pushed the merge and saved its base ([saveSyncBase] with this token). A push
+     * refused for a newer server copy (40001), or one that fails, leaves it marked.
      */
-    internal data class SyncInput(val base: SyncSnapshot, val recovering: Boolean, val restoredCopy: Boolean = false)
+    internal data class SyncInput(val base: SyncSnapshot, val recovering: Boolean, val restoredToken: String? = null) {
+        val restoredCopy: Boolean get() = restoredToken != null
+    }
 
     internal suspend fun syncInput(accountId: String): SyncInput {
         val prefs = readablePreferences(scopeOf(accountId))
@@ -704,7 +693,7 @@ class LocalStore(
         }
         val raw = privateValue(prefs, syncBaseKey(accountId))
         val base = raw?.let { runCatching { json.decodeFromString(SyncSnapshot.serializer(), it) }.getOrNull() }
-        return SyncInput(base ?: SyncSnapshot.empty, recovering, restoredCopy = prefs[restoredKey(accountId)] == true)
+        return SyncInput(base ?: SyncSnapshot.empty, recovering, restoredToken = restoredToken(prefs, accountId))
     }
 
     suspend fun syncBase(accountId: String): SyncSnapshot = syncInput(accountId).base
@@ -712,15 +701,30 @@ class LocalStore(
     /**
      * Saves the base, in the same queue as the lists and after them, and returns once it is on
      * disk (throws if it failed). Nothing is saved for an account whose lists are not on screen.
+     * [restored]: the restored copy the saved merge was made from ([SyncInput.restoredToken]),
+     * unmarked in the same write, but only if it is still the one marked: a copy Try again put
+     * back meanwhile stays marked for the next pass.
      */
-    suspend fun saveSyncBase(accountId: String, snapshot: SyncSnapshot) {
+    suspend fun saveSyncBase(accountId: String, snapshot: SyncSnapshot, restored: String? = null) {
         val encoded = json.encodeToString(SyncSnapshot.serializer(), snapshot)
         val done = synchronized(lock) {
             if (lists.owner != accountId) return
-            queueAwaitable { dataStore.edit { putPrivate(it, syncBaseKey(accountId), encoded) } }
+            queueAwaitable {
+                dataStore.edit {
+                    putPrivate(it, syncBaseKey(accountId), encoded)
+                    if (restored != null && restoredToken(it, accountId) == restored) {
+                        it.remove(restoredTokenKey(accountId))
+                        it.remove(restoredKey(accountId))
+                    }
+                }
+            }
         }
         done.await()
     }
+
+    /** The restored copy marked for [accountId], or null. A mark from the build before tokens reads as [LEGACY_RESTORED]. */
+    private fun restoredToken(prefs: Preferences, accountId: String): String? =
+        prefs[restoredTokenKey(accountId)] ?: LEGACY_RESTORED.takeIf { prefs[restoredKey(accountId)] == true }
 
     /**
      * How many of [accountId]'s favorites and recents differ from what was last agreed with the
@@ -958,11 +962,12 @@ class LocalStore(
         if (p[repairKey(account)] == true) {
             // The server has not been asked yet: the account's own copy, as it was, editable
             // again. Until a pull lands ([applySynced] with a base), the next sync merges it as a
-            // recovered copy ([SyncInput.restoredCopy]), not by id alone: a place deleted on
+            // recovered copy ([SyncInput.restoredToken]), not by id alone: a place deleted on
             // another device must not come back under an id this copy re-saved it with.
             plain.forEach { (key, value) -> putPrivate(p, key, value) }
             p.remove(repairKey(account))
-            p[restoredKey(account)] = true
+            p.remove(restoredKey(account))
+            p[restoredTokenKey(account)] = java.util.UUID.randomUUID().toString()
             return
         }
         // Restored from the server since: only what this copy had not synced comes back, and
@@ -1043,7 +1048,10 @@ class LocalStore(
         /** The account a per-account key belongs to, or null for any other key. */
         private const val QUARANTINE = "quarantine."
         private fun repairKey(accountId: String) = booleanPreferencesKey("repair@$accountId")
+        /** The build before tokens marked a restored copy with a flag; still read, and removed with the token. */
         private fun restoredKey(accountId: String) = booleanPreferencesKey("restored@$accountId")
+        private fun restoredTokenKey(accountId: String) = stringPreferencesKey("restoredCopy@$accountId")
+        private const val LEGACY_RESTORED = "legacy"
         /** Batch-id prefix of an earlier build's list set aside with its owner unknown. */
         private const val UNOWNED = "unowned-"
 
@@ -1058,6 +1066,7 @@ class LocalStore(
             key.startsWith(QUARANTINE) -> accountOf(key.removePrefix(QUARANTINE).substringAfter('.'))
             key.startsWith("repair@") -> key.removePrefix("repair@")
             key.startsWith("restored@") -> key.removePrefix("restored@")
+            key.startsWith("restoredCopy@") -> key.removePrefix("restoredCopy@")
             key.startsWith("favorites@") -> key.removePrefix("favorites@")
             key.startsWith("recents@") -> key.removePrefix("recents@")
             key.startsWith("syncBase.") -> key.removePrefix("syncBase.")
@@ -1065,8 +1074,11 @@ class LocalStore(
         }
         private val MIGRATED = booleanPreferencesKey("owners.v1")
         private val LEGACY_GUEST_HELD = booleanPreferencesKey("owners.legacyGuestHeld")
-        /** Set once [untagEarlierGuestBatches] has run. */
-        private val GUEST_BATCHES_UNTAGGED = booleanPreferencesKey("owners.guestBatchesUntagged.v1")
+        /**
+         * Set once [untagEarlierGuestBatches] has run. v2: v1 skipped phones that showed no sign
+         * of a sign-in, which sign-out erases, so it runs again on them.
+         */
+        private val GUEST_BATCHES_UNTAGGED = booleanPreferencesKey("owners.guestBatchesUntagged.v2")
         private val PENDING_REMOVAL = stringSetPreferencesKey("owners.pendingRemoval")
         /** An earlier build's shared list that no account provably owned, set aside at the update. */
         private val EARLIER_FAVORITES = stringPreferencesKey("earlier.favorites")

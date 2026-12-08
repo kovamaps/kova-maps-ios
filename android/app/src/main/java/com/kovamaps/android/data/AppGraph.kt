@@ -72,12 +72,7 @@ class AppGraph(context: Context) {
         )
     }
     private val localStore by lazy {
-        LocalStore(context, appScope, signedInBefore = {
-            // supabase-kt wrote the PKCE verifier (and the session) to this file in builds
-            // before sealed storage; it exists only if a sign-in was ever started here.
-            val name = com.kovamaps.android.data.secure.SecureSessionManager.legacyFile(context.packageName)
-            java.io.File(context.applicationInfo.dataDir, "shared_prefs/$name.xml").exists()
-        }, placesBox = privatePlacesBox)
+        LocalStore(context, appScope, placesBox = privatePlacesBox)
     }
     /**
      * Favorites and recents. Reading them starts the sync coordinator if nothing has yet (a
@@ -128,8 +123,8 @@ class AppGraph(context: Context) {
         )
     }
     val gemini by lazy { GeminiClient(http, googleProxy) }
-    /** Its conversation belongs to one session: any change of session starts a new one. */
-    val assistant by lazy { KovaAssistant(gemini, places, routes, store, sync::ownsSessionLists).also { a -> sync.onSessionChange { a.reset() } } }
+    /** Its conversation belongs to one session: any change of session starts a new one, with "Use my location" off. */
+    val assistant by lazy { KovaAssistant(gemini, places, routes, store, sync::ownsSessionLists).also { a -> sync.onSessionChange { a.reset(); a.setUseLocation(false) } } }
 
     /** Kova's published lane tiles, one copy in memory for the phone's trip and the car's. */
     private val laneTiles by lazy { com.kovamaps.android.data.lanes.LaneTiles(http) }

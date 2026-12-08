@@ -571,7 +571,7 @@ class AccountListsTests {
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         // user-9 synced here once, with a list that is not this one: ownership is ambiguous.
         val box = unreadableLegacyList(ds, base = emptyList())
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box, signedInBefore = { true })
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
         store.switchTo(null)
         assertTrue(store.titles().isEmpty())
         assertEquals(0, store.guestCount.value)
@@ -615,7 +615,7 @@ class AccountListsTests {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         val box = legacyQuarantinedAsGuests(ds, syncedAccount = true)
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box, signedInBefore = { true })
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
         store.switchTo(null)
         assertTrue("re-tagged as unowned on the upgrade",
             quarantined(ds.data.first()).single().name.startsWith("quarantine.unowned-"))
@@ -636,16 +636,24 @@ class AccountListsTests {
         assertTrue(quarantined(ds.data.first()).any { it.name == "quarantine.later.favorites" })
     }
 
-    @Test fun anUpgradeLeavesTheGuestBatchOnAPhoneNobodySignedInOn() = runTest {
+    @Test fun anUpgradeUntagsTheGuestBatchEvenWithNoSignOfASignIn() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        // No sync base and no sign-in marker: sign-out removes both, so this proves nothing.
         val box = legacyQuarantinedAsGuests(ds, syncedAccount = false)
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box, signedInBefore = { false })
+        // The previous build already ran its one re-tag here and skipped the batch.
+        ds.edit { it[androidx.datastore.preferences.core.booleanPreferencesKey("owners.guestBatchesUntagged.v1")] = true }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
         store.switchTo(null)
-        assertFalse(quarantined(ds.data.first()).single().name.startsWith("quarantine.unowned-"))
+        assertTrue("re-tagged as unowned all the same",
+            quarantined(ds.data.first()).single().name.startsWith("quarantine.unowned-"))
         box.badValues = emptySet()
         assertEquals(1, store.retryUnreadablePlaces())
-        assertEquals("only ever the guest's: back in their favorites", listOf("Their home"), store.titles())
+        assertTrue("not straight into the guest's favorites", store.titles().isEmpty())
+        assertEquals(0, store.guestCount.value)
+        assertEquals("set aside, still recoverable", 1, store.earlierCount.value)
+        assertEquals(1, store.recoverEarlierPlaces())
+        assertEquals("recovered when whoever holds the phone asks", listOf("Their home"), store.titles())
     }
 
     @Test fun anUnreadableLegacyListThatOpensGoesToTheAccountThatProvablyOwnsIt() = runTest {
@@ -683,7 +691,7 @@ class AccountListsTests {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = legacyList("Maybe someone else's") }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox, signedInBefore = { true })
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
         store.switchTo(null)
         assertTrue(store.titles().isEmpty())
         assertEquals(1, store.earlierCount.value)
@@ -693,18 +701,19 @@ class AccountListsTests {
         assertTrue(store.titles().isEmpty())
     }
 
-    @Test fun anEarlierBuildsListIsTheGuestsWhenNobodyEverSignedInHere() = runTest {
+    @Test fun anEarlierBuildsListIsSetAsideEvenWithNoSignOfASignIn() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = legacyList("My cafe") }
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox, signedInBefore = { false })
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
         store.switchTo(null)
-        assertEquals(1, store.guestCount.value)
-        store.switchTo("user-1")
-        assertEquals(1, store.importGuest())
-        assertEquals(listOf("My cafe"), store.titles())
+        assertEquals("not the guest's by default", 0, store.guestCount.value)
+        assertTrue(store.titles().isEmpty())
+        assertEquals(1, store.earlierCount.value)
         val saved = ds.data.first()
         assertNull("moved in the same write", saved[stringPreferencesKey("favorites")])
+        assertEquals(1, store.recoverEarlierPlaces())
+        assertEquals(listOf("My cafe"), store.titles())
     }
 
     @Test fun unsyncedChangesCountWhatTheServerHasNotGot() = runTest {
@@ -811,13 +820,14 @@ class AccountListsTests {
         assertEquals(1, store.earlierCount.value)
     }
 
-    @Test fun anEarlierBuildsListThatWasNeverSyncedStaysTheGuests() = runTest {
+    @Test fun anEarlierBuildsListThatWasNeverSyncedIsSetAside() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         ds.edit { it[stringPreferencesKey("favorites")] = """[{"id":"A1","title":"Home","subtitle":"1 Main St","latitude":40.7,"longitude":-74.0}]""" }
         val store = store(file, ds) // launched signed out
         store.switchTo("user-1")
         assertTrue("a later sign-in does not take it either", store.favorites.value.isEmpty())
-        assertEquals(1, store.guestCount.value)
+        assertEquals(0, store.guestCount.value)
+        assertEquals(1, store.earlierCount.value)
     }
 }
