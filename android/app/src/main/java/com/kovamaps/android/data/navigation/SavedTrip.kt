@@ -68,11 +68,18 @@ object SavedTrip {
             keepOnlyOnSuccess { write(trip) }
         }
 
+        /**
+         * Rewrites the saved trip's stops. False when they could not be written, the record
+         * then being removed, and also when there is no record to update (never saved, expired
+         * or removed earlier): either way the trip will not resume, and the caller says so.
+         */
         fun saveStops(stops: List<LatLng>, now: Long): Boolean = synchronized(SavedTrip) {
+            var found = false
             keepOnlyOnSuccess {
                 val trip = read(now) ?: return@keepOnlyOnSuccess
+                found = true
                 write(trip.copy(stops = stops))
-            }
+            } && found
         }
 
         private inline fun keepOnlyOnSuccess(writeRecord: () -> Unit): Boolean = try {

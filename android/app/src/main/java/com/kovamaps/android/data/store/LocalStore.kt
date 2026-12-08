@@ -616,6 +616,14 @@ class LocalStore(
      * How many of [accountId]'s favorites and recents differ from what was last agreed with the
      * server: what signing out now would lose. 0 when its lists are not on screen.
      */
+    /**
+     * Batches of [accountId]'s places set aside as unreadable. They cannot be opened to see
+     * whether they hold edits the server never got, so each is treated as if it might be the only
+     * copy of some: removing the account's data from the phone must be confirmed first.
+     */
+    suspend fun unreadableBatches(accountId: String): Int =
+        quarantinedBatches(readPreferences()).values.count { batch -> batch.keys.any { accountOf(it.name) == accountId } }
+
     suspend fun unsyncedChanges(accountId: String): Int {
         val now = synchronized(lock) { lists.takeIf { it.owner == accountId } } ?: return 0
         val base = syncBase(accountId)
@@ -784,7 +792,8 @@ class LocalStore(
             p.remove(repairKey(account))
             return
         }
-        // Restored from the server since: only what this copy had not synced is added back.
+        // Restored from the server since: only what this copy had not synced comes back, and
+        // anything changed since that copy's base (on the server or on this phone) is kept.
         val local = SyncSnapshot(
             decode(plain[favoritesKey(account)], FavoritePlace.serializer()),
             decode(plain[recentsKey(account)], RecentSearch.serializer()),
@@ -797,7 +806,7 @@ class LocalStore(
             decode(privateValue(p, recentsKey(account)), RecentSearch.serializer()),
             isoNow(),
         )
-        val merged = SyncSnapshot.merged(local, current, base, isoNow())
+        val merged = SyncSnapshot.restored(local, current, base, isoNow())
         putPrivate(p, favoritesKey(account), json.encodeToString(ListSerializer(FavoritePlace.serializer()), merged.favorites))
         putPrivate(p, recentsKey(account), json.encodeToString(ListSerializer(RecentSearch.serializer()), merged.recents))
         // The server's base stays: the edits added back are local changes against it.

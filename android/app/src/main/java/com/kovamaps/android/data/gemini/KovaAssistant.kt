@@ -168,8 +168,11 @@ class KovaAssistant(
         fun stillMine() { if (!isCurrent(mine)) throw Superseded() }
         try {
             var surfaced: List<Place> = emptyList()
+            // The private lists this turn's requests carried: read by its own tools, or sent again
+            // unredacted from an earlier turn because this message granted them afresh. Either
+            // way the model's calls and answer in this turn may quote them.
             val listsRead = mutableSetOf<String>()
-            var reply = gemini.generate(systemInstruction(), requestHistory(limits.grants), tools)
+            var reply = gemini.generate(systemInstruction(), requestHistory(limits.grants, listsRead), tools)
             stillMine()
             var rounds = 0
             while (reply.functionCalls.isNotEmpty() && rounds < MAX_TOOL_ROUNDS) {
@@ -186,7 +189,7 @@ class KovaAssistant(
                     GeminiClient.Part.FunctionResponse(call.name, result)
                 }
                 history += GeminiClient.Content("user", responses)
-                reply = gemini.generate(systemInstruction(), requestHistory(limits.grants), tools)
+                reply = gemini.generate(systemInstruction(), requestHistory(limits.grants, listsRead), tools)
                 stillMine()
             }
             // Offered only when this turn finished: a failed or ended turn offers nothing.
@@ -194,8 +197,9 @@ class KovaAssistant(
             if (listsRead.isEmpty() && !limits.grants.negated && isCurrent(mine)) limits.refused?.let { (tool, args) -> offer(tool, args, mine) }
             val answer = reply.text.ifBlank { if (surfaced.isNotEmpty()) "Here's what I found." else "I couldn't come up with an answer for that." }
             history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
-            // The tool results, later calls and the answer can all quote the list. The person's
-            // own message stays; the rest is redacted from later requests that lack a fresh grant.
+            // The tool results, later calls and the answer can all quote the list, whether this turn
+            // read it or was sent an earlier turn's copy. The person's own message stays; the rest
+            // is redacted from later requests that lack a fresh grant of the same lists.
             if (listsRead.isNotEmpty()) privateSpans += PrivateSpan(mark + 1, history.size, listsRead.toSet())
             replace(placeholderId, Message(placeholderId, fromUser = false, text = answer, places = surfaced))
         } catch (e: Superseded) {
@@ -214,8 +218,11 @@ class KovaAssistant(
         }
     }
 
-    /** [history] as sent to Gemini this turn: earlier private-list turns redacted unless [grants] read the same lists afresh. */
-    private fun requestHistory(grants: ToolGrants): List<GeminiClient.Content> {
+    /**
+     * [history] as sent to Gemini this turn: earlier private-list turns redacted unless [grants]
+     * read the same lists afresh. The lists of every span sent unredacted are added to [exposed].
+     */
+    private fun requestHistory(grants: ToolGrants, exposed: MutableSet<String>): List<GeminiClient.Content> {
         if (privateSpans.isEmpty()) return history.toList()
         fun granted(list: String) = when (list) {
             "list_favorites" -> grants.favoritesList && grants.offer == null
@@ -230,6 +237,7 @@ class KovaAssistant(
                 out += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(REDACTED_PRIVATE_TURN)))
                 i = span.end
             } else {
+                if (span != null) exposed += span.lists
                 out += history[i]
                 i++
             }

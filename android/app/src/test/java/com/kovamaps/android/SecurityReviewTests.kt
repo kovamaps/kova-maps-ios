@@ -275,6 +275,32 @@ class SecurityReviewTests {
         assertTrue(assistant.messages.value.any { it.text.contains("Private Favorite") })
     }
 
+    @Test fun aTurnSentAnEarlierPrivateListIsItselfPrivate() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("list_favorites")}]",
+            """[{"text":"Your favorite is Private Favorite."}]""",
+            // Granted afresh: the earlier list is sent again, and this answer quotes it without a tool call.
+            """[{"text":"Again: Private Favorite at 1 Hidden St."}]""",
+            "[${call("search_places", """{"query":"Private Favorite 1 Hidden St"}""")}]",
+            """[{"text":"Searched."}]""",
+            """[{"text":"Hello."}]""",
+        ))
+        val (assistant, store) = assistantWith(fake)
+        store.toggleFavorite("Private Favorite", "1 Hidden St", LatLng(40.7, -74.0))
+        assistant.userLocation = { LatLng(40.7, -74.0) }
+        assistant.send("Show my favorites")
+        assistant.send("Show my favorites")
+        assertTrue(fake.gemini[2].contains("1 Hidden St"))
+        // The model's own call in a granted turn quotes the list too.
+        assistant.send("Show my favorites")
+        assistant.send("Hello")
+        val later = fake.gemini[5]
+        assertFalse("an answer quoting the re-sent list is redacted", later.contains("Again: Private Favorite"))
+        assertFalse("a tool call quoting it is redacted", later.contains("Private Favorite 1 Hidden St"))
+        assertFalse(later.contains("1 Hidden St"))
+        assertTrue(assistant.messages.value.any { it.text.contains("Again: Private Favorite") })
+    }
+
     @Test fun aFreshGrantOfTheSameListMaySeeTheEarlierTurnAgain() = runTest {
         val fake = Hostile(listOf(
             "[${call("list_favorites")}]",
@@ -336,6 +362,23 @@ class SecurityReviewTests {
         a.send("Joe`s is fine but do not save it")
         assertNull(a.confirmation.value)
         assertEquals(0, fake.routes.get())
+    }
+
+    @Test fun everyCommonNegativeContractionNegates() {
+        val none = args("{}")
+        val contractions = listOf("mustn't", "shouldn't", "can't", "won't", "wouldn't", "couldn't", "needn't", "shan't", "ain't",
+            "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't", "didn't", "doesn't", "don't")
+        for (word in contractions) {
+            for (form in listOf(word, word.replace("'", "’"), word.replace("'", "`"), word.replace("'", ""))) {
+                val grants = ToolGrants.of("you $form take me to Joe's")
+                assertTrue(form, grants.negated)
+                assertFalse(form, grants.allows("start_navigation", none))
+            }
+        }
+        assertTrue(ToolGrants.of("never show my favorites").negated)
+        assertTrue(ToolGrants.of("you can not take me to Joe's").negated)
+        assertFalse("a word that merely ends in -nt is not a negation", ToolGrants.of("take me to the restaurant").negated)
+        assertTrue(ToolGrants.of("take me to the restaurant").allows("start_navigation", none))
     }
 
     @Test fun apostropheLookAlikesStillNegate() {

@@ -148,8 +148,17 @@ server copy alone during recovery and resumes local edits after the restored lis
 
 - Guest and older places are added to the current lists.
 - An account still waiting for the server gets its own lists and sync base back.
-- An account already restored from the server gets only the edits its copy had not synced. They are
-  merged against that copy's own base, while the server's base stays. The next sync pushes them.
+- An account already restored from the server gets only the edits its copy had not synced, through a
+  three-way merge against that copy's own base (`SyncSnapshot.restored`). The current lists win
+  every conflict. An item changed since that base (added, edited, or deleted, on the server or on
+  this phone) keeps its current value. Only items left alone since then take the recovered copy's
+  edit, deletion, or addition. The server's base stays, and the next sync pushes the result.
+
+Set-aside data cannot be opened, so Kova cannot tell whether it holds edits the server never got.
+Signing out treats each set-aside batch of the account as possibly the only copy. Sign-out stops
+with the unsynced-changes confirmation, which says the set-aside data will be deleted, and the data
+is removed only after **Sign out anyway**. Another account signing in still removes the previous
+account's data from the phone, set-aside batches included. That privacy rule is unchanged.
 
 Discarding the ciphertext leaves the server recovery pending. Guest imports, recovery of older
 places, **Delete them** for older places (after a confirmation dialog), Try again, and Discard are
@@ -158,16 +167,22 @@ under the account lock.
 
 If the saved trip cannot be opened or sealed, Kova shows a warning on the map. A record that cannot
 be read is removed when it is read, and so is a plaintext record that cannot be migrated. A failed
-stop update removes the saved trip because its previous stops are no longer reliable.
+stop update removes the saved trip because its previous stops are no longer reliable. A stop update
+with no record left to update (never saved, expired, or removed) also counts as a failure. The map
+warns once per trip.
 
 ## Assistant history
 
 A turn that reads favorites or recents stays in the visible transcript. Later requests to Gemini
 keep the person's message but replace that turn's tool calls, results, and answer with one redacted
 line. The earlier entries are sent again only to a turn whose own words grant every list that turn
-read. A tapped confirmation never counts as such a grant.
+read. A tapped confirmation never counts as such a grant. A turn whose request carried such an
+earlier span unredacted is itself private for the same lists: its tool calls and answer may quote
+them, so they are redacted in later requests on the same terms.
 
-A negated message ("don't", "do not", "never", ...) grants no private reads or actions. It also
+A negated message grants no private reads or actions. Negation covers any word ending in "n't"
+(don't, can't, won't, mustn't, shan't, ain't, isn't, ...), the same contractions typed without the
+apostrophe, "do not", "cannot", "never", "not", and similar words. It also
 offers no confirmation button for an action the model tried anyway. Before negation is checked, the
 message is NFKC-normalised. Apostrophe look-alikes (U+2018, U+2019, U+201B, U+02BC, U+02B9, the
 backtick, U+00B4, U+2032, U+FF07) are read as `'`.

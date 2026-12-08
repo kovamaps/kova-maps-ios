@@ -710,6 +710,28 @@ class RemoteGateTests {
         assertFalse(disk.data.first().privateJsonValues().contains("Unsynced"))
     }
 
+    @Test fun signingOutWithUnreadableDataSetAsideAsksFirst() = runTest {
+        val backend = FakeBackend().apply {
+            pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00Z", version = 4)
+        }
+        val sync = coordinator(backend)
+        store.guestLists()
+        disk.edit { it[stringPreferencesKey("syncBase.user-1")] = "aesgcm:v1:invalid" }
+        sync.start()
+        eventually("server copy recovered") { store.favorites.value == listOf(theirPlace) }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        suspend fun setAside() = disk.data.first().asMap().keys.count { it.name.startsWith("quarantine.") }
+        assertTrue(setAside() > 0)
+        // Everything readable is synced, but the set-aside copy may hold edits that never were.
+        val asked = sync.signOut() as SyncCoordinator.SignOutResult.Unsynced
+        assertEquals(0, asked.count)
+        assertEquals(1, asked.unreadable)
+        assertEquals("user-1", store.owner.value)
+        assertTrue("nothing deleted without asking", setAside() > 0)
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, discardUnsynced = true))
+        assertEquals(0, setAside())
+    }
+
     @Test fun discardConfirmationFromAnEarlierSignInCannotSignOutTheNewSession() = runTest {
         val backend = FakeBackend()
         val sync = coordinator(backend)

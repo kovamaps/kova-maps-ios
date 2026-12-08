@@ -20,6 +20,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Scan every release archive Gradle writes (`packageRelease`, `packageReleaseBundle`, `packageReleaseUniversalApk`, signed bundles), and scan the APK before `installRelease`.
 - Show no confirmation button after a negated Ask Kova message, and treat apostrophe look-alikes (such as ʼ, ‘ and `) as apostrophes when checking for negation.
 - Ask for confirmation before deleting set-aside places, and bind the deletion to the account and sign-in shown when the person taps.
+- Treat an Ask Kova turn as private when its request carried an earlier private list. Its calls and answer are redacted from later requests unless the same lists are granted again.
+- Ask before signing out when data set aside as unreadable belongs to the account, and say that it will be deleted. It may hold the only copy of unsynced edits.
+- Let the current lists win every conflict when **Try again** restores an account after the server restore. An item changed since the recovered copy's base keeps its current value.
+- Recognise every common negative contraction (any word ending in n't, with or without the apostrophe) when checking Ask Kova messages for negation.
+- Report a stop update as failed when no saved trip record is left to update, and warn about each trip only once.
 - Ask Kova requires an explicit request for favorites or recents. Negation holds across punctuation, and place names such as History Museum do not grant access to private lists.
 - Seal favorites, recents, sync bases, and saved trips with Android Keystore-backed AES-GCM. Replace existing plaintext when first read.
 - Align the standalone database schema with the shared version and clock contract, and withhold reporter IDs through column grants. The version migration is required before this build ships.

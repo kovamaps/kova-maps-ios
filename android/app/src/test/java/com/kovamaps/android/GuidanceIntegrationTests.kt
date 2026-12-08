@@ -343,6 +343,20 @@ class GuidanceIntegrationTests {
         assertTrue("no plaintext destination is left behind", prefs.all.isEmpty())
     }
 
+    @Test fun updatingStopsWithNoSavedRecordReportsFailure() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("no-trip-record", 0)
+        prefs.edit().clear().commit()
+        val storage = SavedTrip.Storage(prefs, testPlacesBox)
+        val stop = LatLng(1.0, 2.0)
+        assertFalse("nothing to update: the trip will not resume", storage.saveStops(listOf(stop), System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        assertTrue(storage.save(SavedTrip.Snapshot("Work", null, stop, "DRIVE", listOf(stop), "guest", now)))
+        assertTrue(storage.saveStops(emptyList(), now))
+        assertEquals(emptyList<LatLng>(), storage.snapshot(now)?.stops)
+        // Expired since: no record left to update.
+        assertFalse(storage.saveStops(emptyList(), now + SavedTrip.RESUME_WITHIN_MS + 1))
+    }
+
     @Test fun aFailedStopWriteDropsTheOldTripRatherThanResumingStaleStops() {
         val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("failed-trip-write", 0)
         val now = System.currentTimeMillis()

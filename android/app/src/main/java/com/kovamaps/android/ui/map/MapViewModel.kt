@@ -731,14 +731,24 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             destination.name, destination.formattedAddress, coordinate, mode.name,
             engine?.remainingStops().orEmpty(), SavedTrip.ownerKey(currentOwner()), System.currentTimeMillis(),
         ))
-        if (!saved) _tripStorageWarning.value = "This trip couldn't be saved. It won't resume after you close Kova."
+        if (!saved) warnTripNotSaved("This trip couldn't be saved. It won't resume after you close Kova.")
     }
 
     /** Keeps the saved trip's stops in step with the trip: the ones still ahead, in order. */
     private fun saveStops() {
+        // False also when no saved record is left to update: the trip will not resume either way.
         if (!graph.savedTrip.saveStops(engine?.remainingStops().orEmpty(), System.currentTimeMillis())) {
-            _tripStorageWarning.value = "The updated stops couldn't be saved. This trip won't resume after you close Kova."
+            warnTripNotSaved("The updated stops couldn't be saved. This trip won't resume after you close Kova.")
         }
+    }
+
+    /** The trip [warnTripNotSaved] last warned about: each reroute after a failure is not another warning. */
+    private var tripWarned: Int? = null
+
+    private fun warnTripNotSaved(message: String) {
+        if (tripWarned == trips.trip) return
+        tripWarned = trips.trip
+        _tripStorageWarning.value = message
     }
 
     private fun clearTrip() = SavedTrip.clear(getApplication<Application>())

@@ -261,10 +261,12 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
 
     unsynced?.let { asked ->
         val n = asked.count
+        val changes = if (n > 0) "$n change${if (n == 1) " hasn't" else "s haven't"} reached your account yet. Signing out now removes ${if (n == 1) "it" else "them"} from this phone for good. Connect to the internet and try again to keep ${if (n == 1) "it" else "them"}." else null
+        val unreadable = if (asked.unreadable > 0) "Some of your places on this phone were set aside because they couldn't be opened, and they may include changes that never synced. Signing out deletes them for good. Use Try again first to recover them." else null
         AlertDialog(
             onDismissRequest = { unsynced = null },
             title = { Text("Sign out without syncing?") },
-            text = { Text("$n change${if (n == 1) " hasn't" else "s haven't"} reached your account yet. Signing out now removes ${if (n == 1) "it" else "them"} from this phone for good. Connect to the internet and try again to keep ${if (n == 1) "it" else "them"}.") },
+            text = { Text(listOfNotNull(changes, unreadable).joinToString("\n\n")) },
             confirmButton = {
                 TextButton(onClick = {
                     unsynced = null

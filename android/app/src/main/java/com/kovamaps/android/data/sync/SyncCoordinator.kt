@@ -379,7 +379,11 @@ class SyncCoordinator(
     sealed interface SignOutResult {
         data object Done : SignOutResult
         data object Stale : SignOutResult
-        data class Unsynced(val count: Int, val target: SignOutTarget) : SignOutResult
+        /**
+         * Signing out would remove [count] changes not yet on the server, and [unreadable] batches
+         * of data set aside as unreadable that may hold more (they cannot be opened to tell).
+         */
+        data class Unsynced(val count: Int, val target: SignOutTarget, val unreadable: Int = 0) : SignOutResult
     }
 
     /**
@@ -413,7 +417,9 @@ class SyncCoordinator(
             }
             if (!discardUnsynced) {
                 val unsynced = store.unsyncedChanges(target.accountId)
-                if (unsynced > 0) return@withContext SignOutResult.Unsynced(unsynced, target)
+                // Set-aside data may hold the only copy of edits: never removed without asking.
+                val unreadable = store.unreadableBatches(target.accountId)
+                if (unsynced > 0 || unreadable > 0) return@withContext SignOutResult.Unsynced(unsynced, target, unreadable)
             }
             // In this order, so no failure or crash part-way can leave the session behind: the
             // removal is noted first, then the session leaves (always, even offline), then the

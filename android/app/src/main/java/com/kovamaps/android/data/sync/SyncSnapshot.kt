@@ -62,6 +62,46 @@ data class SyncSnapshot(
             return SyncSnapshot(favorites, recents, now)
         }
 
+        /**
+         * Puts back a copy that was unreadable for a while ([recovered], with the [base] it last
+         * agreed on with the server) into the lists as they are now ([current]): a three-way merge
+         * in which [current] wins every conflict. An item [current] changed since [base] (added,
+         * edited or deleted) stays as [current] has it; an item it left alone takes [recovered]'s
+         * change (an edit, a deletion, or an addition). Newer edits are never overwritten by
+         * older ones coming back.
+         */
+        fun restored(recovered: SyncSnapshot, current: SyncSnapshot, base: SyncSnapshot, now: String): SyncSnapshot {
+            val favorites = restoreItems(recovered.favorites, current.favorites, base.favorites) { it.id }
+                .distinctBy { "${it.title}\u0001${it.subtitle}" }
+            val recents = restoreItems(recovered.recents, current.recents, base.recents) { it.id }
+                .sortedByDescending { it.date }
+                .distinctBy { "${it.title}\u0001${it.subtitle}" }
+                .take(MAX_RECENTS)
+            return SyncSnapshot(favorites, recents, now)
+        }
+
+        private fun <T> restoreItems(recovered: List<T>, current: List<T>, base: List<T>, id: (T) -> String): List<T> {
+            val baseById = base.associateBy(id)
+            val recoveredById = recovered.associateBy(id)
+            val currentIds = current.map(id).toSet()
+            val result = ArrayList<T>()
+            // In the current order: current's own value when it changed since the base, else
+            // recovered's (which may be a deletion).
+            for (item in current) {
+                val key = id(item)
+                if (item != baseById[key]) result += item
+                else recoveredById[key]?.let { result += it }
+            }
+            // Items current does not have: added in recovered (current never had them), or
+            // deleted by current since the base (current wins).
+            for (item in recovered) {
+                val key = id(item)
+                if (key in currentIds || key in baseById) continue
+                result += item
+            }
+            return result
+        }
+
         private fun <T> mergeItems(local: List<T>, remote: List<T>, base: List<T>, id: (T) -> String): List<T> {
             val baseById = base.associateBy(id)
             val remoteById = remote.associateBy(id)

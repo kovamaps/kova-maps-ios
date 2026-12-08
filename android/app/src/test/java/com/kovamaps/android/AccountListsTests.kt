@@ -371,6 +371,51 @@ class AccountListsTests {
         assertEquals(0, store.unreadableCount.value)
     }
 
+    @Test fun tryAgainNeverOverwritesAnEditMadeSinceTheRecoveredCopysBase() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val first = store(file, ds, owner = "user-1")
+        val synced = listOf(place("Kept"), place("Deleted"), place("Other"))
+        first.applySynced("user-1", first.snapshot()!!.revision, synced, emptyList(), base = SyncSnapshot(synced, emptyList(), "2026-12-01T00:00:00.000Z", 3))
+        // Edits this copy never synced: Kept renamed, Other removed, Fresh added.
+        first.updateFavorite(place("Kept").copy(customTitle = "Older name"))
+        first.removeFavorite("Other")
+        first.toggleFavorite("Fresh", "", here)
+        first.guestLists()
+        val box = FlakyBox().apply {
+            badValues = ds.data.first().asMap().filterKeys { it.name.endsWith("user-1") }.values.filterIsInstance<String>()
+                .map { it.removePrefix("aesgcm:v1:") }.toSet()
+        }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        store.switchTo("user-1")
+        store.applySynced("user-1", store.snapshot()!!.revision, synced, emptyList(), base = SyncSnapshot(synced, emptyList(), "2026-12-02T00:00:00.000Z", 4))
+        // Newer edits on this phone after the server restore.
+        store.updateFavorite(place("Kept").copy(customTitle = "Newer name"))
+        store.updateFavorite(place("Other").copy(customTitle = "Edited since"))
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        val byId = store.favorites.value.associateBy { it.id }
+        assertEquals("the newer edit wins", "Newer name", byId["Kept"]?.customTitle)
+        assertEquals("edited since: the old deletion does not remove it", "Edited since", byId["Other"]?.customTitle)
+        assertTrue("untouched since the base: still there", "Deleted" in byId)
+        assertTrue("added only in the recovered copy: comes back", store.titles().contains("Fresh"))
+    }
+
+    @Test fun restoredLetsTheCurrentListsWinEveryConflict() {
+        fun snap(vararg places: com.kovamaps.android.data.model.FavoritePlace) = SyncSnapshot(places.toList(), emptyList(), "t")
+        val a = place("A"); val b = place("B"); val c = place("C"); val d = place("D")
+        val base = snap(a, b, c)
+        // Recovered: A edited, B deleted, C edited, E added. Current: A edited too, B unchanged, C deleted, D added.
+        val recovered = snap(a.copy(emoji = "old"), c.copy(emoji = "old"), place("E"))
+        val current = snap(a.copy(emoji = "new"), b, d)
+        val out = SyncSnapshot.restored(recovered, current, base, "now").favorites.associateBy { it.id }
+        assertEquals("new", out["A"]?.emoji)
+        assertFalse("recovered deletion of an untouched item applies", "B" in out)
+        assertFalse("current's deletion wins over the recovered edit", "C" in out)
+        assertTrue("D" in out)
+        assertTrue("E" in out)
+    }
+
     @Test fun anEarlierBuildsListWithUnprovenEditsIsSetAsideWhenSignedOut() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
