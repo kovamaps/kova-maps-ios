@@ -4174,13 +4174,6 @@ struct MapScreen: View {
         return MKCoordinateRegion(center: coordinate, latitudinalMeters: 8000, longitudinalMeters: 8000)
     }
 
-    /// CLLocation reports speed in m/s (negative when invalid); converted to whichever unit
-    /// the speed limit sign is already using so the two numbers are directly comparable.
-    private func currentSpeedValue(matching unit: String) -> Int? {
-        guard let speed = viewModel.currentLocation?.speed else { return nil }
-        return Units.speedValue(metersPerSecond: speed, usesMiles: unit == "mph")
-    }
-
 
     /// Route overview, sound and report, as three separate glass circles down the right: the
     /// same three, in the same order, as Apple Maps' trip buttons. Searching along the route

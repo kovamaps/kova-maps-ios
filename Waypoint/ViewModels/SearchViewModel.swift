@@ -97,14 +97,6 @@ final class SearchViewModel {
         PlacePhoto.url(for: place, maxWidthPx: maxWidthPx)
     }
 
-    /// The next few photos after the thumbnail, for the strip under each result — Google Maps'
-    /// "see the place before you tap it". Shelf-sized, and disk-cached like every other photo.
-    func extraPhotoURLs(forCategoryResult place: DetailedPlace, limit: Int = 3, maxWidthPx: Int = 320) -> [URL] {
-        (place.photos ?? []).dropFirst().prefix(limit).compactMap {
-            placesService.photoURL(photoName: $0.name, maxWidthPx: maxWidthPx)
-        }
-    }
-
     /// Tapping the open category again closes it, matching how the rest of the card's toggles
     /// behave rather than stacking state.
     func browseCategory(
@@ -525,17 +517,6 @@ final class SearchViewModel {
     /// A route preview or a trip began: a building's card shouldn't open over it.
     func routeDidStart() {
         cancelBuildingLookup()
-    }
-
-    /// Opens the place card for a POI the user tapped directly on the map, exactly as if they
-    /// had searched for it — Google details are then loaded from the name + coordinate.
-    func selectMapFeature(_ feature: MapFeature) {
-        guard !justClosedACard else { return }
-        let title = feature.title ?? "Dropped Pin"
-        let result = Self.syntheticResult(title: title, coordinate: feature.coordinate)
-        selectedResult = result
-        if feature.title != nil { recentsStore.add(result) }
-        queryText = title
     }
 
     /// When the last card was closed. The same touch that closes a card can also land on a

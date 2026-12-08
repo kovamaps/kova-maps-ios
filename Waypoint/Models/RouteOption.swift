@@ -396,9 +396,4 @@ extension RouteOption {
         return step.tintColor
     }
 
-    /// The leg you're on at a given point along the route, by the same index navigation tracks
-    /// progress with. Used to tint the banner and the remaining-line while riding.
-    func transitSegment(at index: Int) -> TransitSegment? {
-        transitSegments.first { $0.range.contains(index) } ?? transitSegments.last
-    }
 }
