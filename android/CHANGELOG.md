@@ -9,6 +9,9 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Never send Ask Kova searches the exact location. A search gets the area rounded to about 11 km only when Gemini marks it as nearby and the message itself asks for something close by ("near me", "nearby", "nearest", "closest", "around me", "close to me") without refusing location ("don't use my location", "not near me"). Otherwise, a bare "Coffee" included, it gets no location. Looking up a destination by name for directions also sends only the area.
+- Re-tag, once on update, places an earlier build set aside under the guest's keys as unowned, so **Try again** while signed out no longer puts an earlier shared list into the guest's favorites. Unless an account's last sync matches them exactly, they join the places set aside at the update. On a phone where nobody ever signed in or synced, they stay the guest's.
+- Update an open place card's heart when its favorite is removed elsewhere, such as on another device.
 - Send an Ask Kova search the exact location only when the person's own words refer to themselves ("near me", "around me", "my location", "where I am", "close to me"). A bare "nearest", "closest" or "nearby" sends an area rounded to about 11 km, and a message that names another place ("the nearest pharmacy to Union Station") sends no location.
 - Set aside an earlier build's shared list that can't be opened at the update with its owner unknown, not as the guest's. If it opens later, **Try again** gives it to the account whose last sync matches it exactly, and otherwise keeps it set aside for whoever holds the phone to recover or discard. It never goes into the guest's favorites by default.
 - Keep a restored copy marked for recovery until the first server pull after **Try again**. That pull matches places by title and address as well as ID, so a place deleted on another device doesn't come back under the new ID this phone saved it with.

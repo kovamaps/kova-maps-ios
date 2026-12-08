@@ -371,6 +371,7 @@ class LocalStore(
             writeInOrder {
                 dataStore.edit { prefs ->
                     sealLegacy(prefs)
+                    untagEarlierGuestBatches(prefs)
                     if (prefs[LEGACY_GUEST_HELD] == true || prefs[MIGRATED] != true) {
                         // The shared list an earlier build kept is nobody's yet: one that cannot
                         // be read is set aside with its owner unknown, and decided only once it
@@ -421,6 +422,34 @@ class LocalStore(
         }
         prefs.remove(favoritesKey(null))
         prefs.remove(recentsKey(null))
+    }
+
+    /**
+     * Once, on the first launch of this build: batches an earlier build set aside under the
+     * guest's keys become unowned ([UNOWNED]), decided only once they open ([placeUnowned]).
+     *
+     * An earlier build quarantined an unreadable shared legacy list under the guest's keys with
+     * an ordinary batch id and marked the migration complete, so Try again, signed out, put it
+     * straight onto the guest's favorites. Those batches cannot be told from ones the guest's own
+     * lists produced (same keys, random id), so every guest batch already on the phone is
+     * treated as unowned. A genuine guest batch loses nothing: unless an account proves it is
+     * theirs, it joins the places set aside at the update, which whoever holds the phone can
+     * recover. Only on a phone where nobody ever signed in or synced are they left as the
+     * guest's, as the migration itself decides ([legacyIsGuests]).
+     */
+    private fun untagEarlierGuestBatches(prefs: MutablePreferences) {
+        if (prefs[GUEST_BATCHES_UNTAGGED] == true) return
+        prefs[GUEST_BATCHES_UNTAGGED] = true
+        if (syncedAccounts(prefs).isEmpty() && !signedInBefore()) return
+        val guestKeys = scopeOf(null).keys
+        for ((batch, values) in quarantinedBatches(prefs)) {
+            if (isUnownedBatch(batch) || isEarlierBatch(values.keys) || !guestKeys.containsAll(values.keys)) continue
+            for ((original, entry) in values) {
+                val (quarantineKey, sealedValue) = entry
+                prefs.remove(quarantineKey)
+                prefs[stringPreferencesKey("$QUARANTINE$UNOWNED$batch.${original.name}")] = sealedValue
+            }
+        }
     }
 
     private fun syncedAccounts(prefs: Preferences): List<String> =
@@ -1036,6 +1065,8 @@ class LocalStore(
         }
         private val MIGRATED = booleanPreferencesKey("owners.v1")
         private val LEGACY_GUEST_HELD = booleanPreferencesKey("owners.legacyGuestHeld")
+        /** Set once [untagEarlierGuestBatches] has run. */
+        private val GUEST_BATCHES_UNTAGGED = booleanPreferencesKey("owners.guestBatchesUntagged.v1")
         private val PENDING_REMOVAL = stringSetPreferencesKey("owners.pendingRemoval")
         /** An earlier build's shared list that no account provably owned, set aside at the update. */
         private val EARLIER_FAVORITES = stringPreferencesKey("earlier.favorites")

@@ -591,6 +591,63 @@ class AccountListsTests {
         assertEquals(0, store.unreadableCount.value)
     }
 
+    /**
+     * The state the build before de4fe4f8 left: the unreadable shared list quarantined under the
+     * guest's keys with an ordinary batch id, and the migration marked complete.
+     */
+    private suspend fun TestScope.legacyQuarantinedAsGuests(
+        ds: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>, syncedAccount: Boolean,
+    ): FlakyBox {
+        val box = if (syncedAccount) unreadableLegacyList(ds, base = emptyList()) else {
+            ds.edit { it[stringPreferencesKey("favorites")] = legacyList("Their home") }
+            LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox).savedOwner()
+            FlakyBox().apply { badValues = setOf(ds.data.first()[stringPreferencesKey("favorites")]!!.removePrefix("aesgcm:v1:")) }
+        }
+        ds.edit {
+            val sealed = it.remove(stringPreferencesKey("favorites"))!!
+            it[stringPreferencesKey("quarantine.${java.util.UUID.randomUUID()}.favorites")] = sealed
+            it[androidx.datastore.preferences.core.booleanPreferencesKey("owners.v1")] = true
+        }
+        return box
+    }
+
+    @Test fun anUpgradeUntagsAGuestBatchAnEarlierBuildQuarantinedFromTheLegacyList() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val box = legacyQuarantinedAsGuests(ds, syncedAccount = true)
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box, signedInBefore = { true })
+        store.switchTo(null)
+        assertTrue("re-tagged as unowned on the upgrade",
+            quarantined(ds.data.first()).single().name.startsWith("quarantine.unowned-"))
+        assertEquals(1, store.unreadableCount.value)
+
+        // Signed out, it opens: never straight into the guest's favorites.
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertTrue(store.titles().isEmpty())
+        assertEquals(0, store.guestCount.value)
+        assertEquals(emptyList<String>(), store.guestLists().first.map { it.title })
+        assertEquals("set aside, offered to recover or discard", 1, store.earlierCount.value)
+        assertTrue(quarantined(ds.data.first()).isEmpty())
+
+        // Once only: a guest batch made after the upgrade stays the guest's.
+        ds.edit { it[stringPreferencesKey("quarantine.later.favorites")] = "aesgcm:v1:x" }
+        store.switchTo(null)
+        assertTrue(quarantined(ds.data.first()).any { it.name == "quarantine.later.favorites" })
+    }
+
+    @Test fun anUpgradeLeavesTheGuestBatchOnAPhoneNobodySignedInOn() = runTest {
+        val file = newFile()
+        val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val box = legacyQuarantinedAsGuests(ds, syncedAccount = false)
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box, signedInBefore = { false })
+        store.switchTo(null)
+        assertFalse(quarantined(ds.data.first()).single().name.startsWith("quarantine.unowned-"))
+        box.badValues = emptySet()
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertEquals("only ever the guest's: back in their favorites", listOf("Their home"), store.titles())
+    }
+
     @Test fun anUnreadableLegacyListThatOpensGoesToTheAccountThatProvablyOwnsIt() = runTest {
         val file = newFile()
         val ds = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }

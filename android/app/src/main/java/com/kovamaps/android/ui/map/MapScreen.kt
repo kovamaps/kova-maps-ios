@@ -305,7 +305,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     is Sheet.PlaceDetail -> PlaceSheet(
                         place = s.place,
                         loading = s.loading,
-                        isFavorite = viewModel.isFavorite(s.place),
+                        favorites = viewModel.store.favorites,
                         photoUrl = photoUrl,
                         onClose = viewModel::closePlace,
                         onDirections = { mode -> if (mode == null) viewModel.directions(s.place) else viewModel.directions(s.place, mode) },

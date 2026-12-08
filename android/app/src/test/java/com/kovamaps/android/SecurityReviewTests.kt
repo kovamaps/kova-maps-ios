@@ -437,7 +437,7 @@ class SecurityReviewTests {
         assertFalse("the list was not read out", back.contains("Secret Spot"))
     }
 
-    @Test fun onlyNearbySearchAndDirectionsGetTheCurrentCoordinates() = runTest {
+    @Test fun onlyDirectionsGetTheCurrentCoordinatesAndANearbySearchOnlyTheArea() = runTest {
         val fake = Hostile(listOf(
             "[${call("search_places", """{"query":"coffee","near_me":true}""")}]",
             """[{"text":"Here."}]""",
@@ -456,20 +456,28 @@ class SecurityReviewTests {
             assertFalse(request.contains("40.712776"))
             assertFalse(request.contains("-74.005974"))
         }
-        for (body in listOf(fake.searchBodies.single(), fake.routeBodies.single())) {
-            assertTrue(body.contains("40.712776"))
-            assertTrue(body.contains("-74.005974"))
-        }
+        val search = fake.searchBodies.single()
+        assertFalse("Ask Kova's search never carries the fix", search.contains("40.712776") || search.contains("-74.005974"))
+        assertTrue("only the ~11 km area", search.contains("30000"))
+        val route = fake.routeBodies.single()
+        assertTrue(route.contains("40.712776"))
+        assertTrue(route.contains("-74.005974"))
     }
 
-    @Test fun aSearchAboutAnotherCitySendsNoPositionAndTheModelAloneGetsOnlyACoarseOne() = runTest {
+    @Test fun aSearchWithoutProximityWordsSendsNoPositionWhateverTheModelSays() = runTest {
         val fake = Hostile(listOf(
             "[${call("search_places", """{"query":"pizza in Chicago"}""")}]",
             """[{"text":"Here."}]""",
             // The model claims near_me, but the message names another city.
             "[${call("search_places", """{"query":"pizza in Chicago","near_me":true}""")}]",
             """[{"text":"Here."}]""",
-            // The model claims near_me, and the message names no place either way.
+            // The model claims near_me, and the message asks for nothing close by.
+            "[${call("search_places", """{"query":"deep dish pizza","near_me":true}""")}]",
+            """[{"text":"Here."}]""",
+            // The message asks for something nearby, but the model did not set near_me.
+            "[${call("search_places", """{"query":"deep dish pizza"}""")}]",
+            """[{"text":"Here."}]""",
+            // Both: the coarse area.
             "[${call("search_places", """{"query":"deep dish pizza","near_me":true}""")}]",
             """[{"text":"Here."}]""",
         ))
@@ -478,57 +486,68 @@ class SecurityReviewTests {
         a.send("find pizza in Chicago")
         a.send("best deep dish pizza in Chicago")
         a.send("best deep dish pizza")
+        a.send("best deep dish pizza nearby")
+        a.send("best deep dish pizza nearby")
 
-        assertEquals(3, fake.searchBodies.size)
-        assertFalse("no bias at all", fake.searchBodies[0].contains("locationBias"))
-        assertFalse("another city named: no position, whatever the model says", fake.searchBodies[1].contains("locationBias"))
-        val coarse = fake.searchBodies[2]
+        assertEquals(5, fake.searchBodies.size)
+        for (i in 0..3) assertFalse("search $i: no bias at all", fake.searchBodies[i].contains("locationBias"))
+        val coarse = fake.searchBodies[4]
         assertFalse(coarse.contains("40.712776"))
         assertFalse(coarse.contains("-74.005974"))
         assertTrue("rounded to about 11 km", coarse.contains("40.7") && coarse.contains("-74.0"))
         assertTrue(coarse.contains("30000"))
     }
 
-    @Test fun nearestToAnotherPlaceNeverSendsTheExactPositionButNearMeDoes() = runTest {
+    @Test fun askKovaNeverSendsTheExactPositionForAnyPhrasing() = runTest {
+        val messages = listOf(
+            "Coffee near me or by Union Station",
+            "Don't use my location; show nearby pharmacies",
+            "find a pharmacy near me",
+            "what's the closest pharmacy to me?",
+            "use my location to find coffee",
+            "coffee where I am",
+            "Coffee",
+        )
+        val fake = Hostile(messages.flatMap {
+            listOf("[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]", """[{"text":"Here."}]""")
+        })
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.712776, -74.005974) }
+        for (m in messages) a.send(m)
+
+        assertEquals(messages.size, fake.searchBodies.size)
+        fake.searchBodies.forEachIndexed { i, body ->
+            assertFalse(messages[i], body.contains("40.712776") || body.contains("-74.005974") || body.contains("4000"))
+        }
+        val biased = messages.filterIndexed { i, _ -> fake.searchBodies[i].contains("locationBias") }
+        assertEquals(listOf("Coffee near me or by Union Station", "find a pharmacy near me", "what's the closest pharmacy to me?"), biased)
+    }
+
+    @Test fun aDestinationLookedUpByNameCarriesOnlyTheArea() = runTest {
         val fake = Hostile(listOf(
-            "[${call("search_places", """{"query":"pharmacy near Union Station Chicago","near_me":true}""")}]",
-            """[{"text":"Here."}]""",
-            "[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]",
-            """[{"text":"Here."}]""",
-            "[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]",
-            """[{"text":"Here."}]""",
-            "[${call("search_places", """{"query":"pharmacy","near_me":true}""")}]",
-            """[{"text":"Here."}]""",
+            "[${call("get_directions", """{"name":"Joe's Pizza"}""")}]",
+            """[{"text":"Not found."}]""",
         ))
         val (a, _) = assistantWith(fake)
         a.userLocation = { LatLng(40.712776, -74.005974) }
-        a.send("Find the nearest pharmacy to Union Station in Chicago")
-        a.send("find the nearest pharmacy")
-        a.send("find a pharmacy near me")
-        a.send("what's the closest pharmacy to me?")
-
-        assertEquals(4, fake.searchBodies.size)
-        assertFalse("a named reference point: no position at all", fake.searchBodies[0].contains("locationBias"))
-        val bare = fake.searchBodies[1]
-        assertFalse("a bare nearest: coarse only", bare.contains("40.712776") || bare.contains("-74.005974"))
-        assertTrue(bare.contains("30000"))
-        for (own in fake.searchBodies.drop(2)) {
-            assertTrue("the person's own words: exact", own.contains("40.712776") && own.contains("-74.005974"))
-        }
+        a.send("directions to Joe's Pizza")
+        val lookup = fake.searchBodies.single()
+        assertFalse(lookup.contains("40.712776") || lookup.contains("-74.005974"))
     }
 
-    @Test fun onlyTheirOwnWordsGrantTheExactPosition() {
+    @Test fun onlyProximityWordsWithoutARefusalGrantTheArea() {
         fun at(message: String) = ToolGrants.of(message).location
-        for (m in listOf("coffee near me", "pizza around me", "use my location", "what's open where I am",
-                "anything close to me?", "bars near here", "the closest gas station to me", "food in my neighborhood")) {
-            assertEquals(m, ToolGrants.Location.EXACT, at(m))
-        }
-        for (m in listOf("find the nearest pharmacy", "closest gas station", "anything nearby?", "coffee")) {
+        for (m in listOf("coffee near me", "pizza around me", "anything close to me?", "find the nearest pharmacy",
+                "closest gas station", "anything nearby?", "Coffee near me or by Union Station",
+                "the nearest pharmacy to Union Station")) {
             assertEquals(m, ToolGrants.Location.COARSE, at(m))
         }
-        for (m in listOf("Find the nearest pharmacy to Union Station in Chicago", "the closest pharmacy to Union Station",
-                "coffee near Times Square", "coffee near me in Brooklyn", "pizza in Chicago", "hotels around the Louvre",
-                "bakeries at Grand Central", "the nearest pharmacy to Union Station near me")) {
+        for (m in listOf("Coffee", "coffee", "pizza in Chicago", "use my location", "what's open where I am",
+                "Don't use my location; show nearby pharmacies", "do not use my location, nearest pharmacy",
+                "dont use my location, nearest pharmacy", "nearby pharmacies without my location",
+                "nearest pharmacy, no location please", "coffee, not near me", "coffee — not nearby, in Brooklyn",
+                "Coffee near me but don’t share my location", "nearest pharmacy, location off",
+                "no GPS, closest gas station")) {
             assertEquals(m, ToolGrants.Location.NONE, at(m))
         }
     }

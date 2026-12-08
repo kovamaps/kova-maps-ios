@@ -33,21 +33,22 @@ data class ToolGrants(
     /** The message said not to: it grants nothing, and nothing refused in its turn is offered either. */
     val negated: Boolean = false,
     /**
-     * How precisely a search may carry the person's position, from their own words ([Location]).
-     * The model's near_me flag is needed as well: without it a search carries none.
+     * Whether a search may carry the person's area, from their own words ([Location]). The
+     * model's near_me flag is needed as well: without it a search carries none. Never the exact
+     * position: the most a search gets is the area rounded to about 11 km.
      */
-    val location: Location = Location.COARSE,
+    val location: Location = Location.NONE,
 ) {
     /**
-     * What a message lets a search know of where the person is.
-     * - [EXACT]: the person spoke of themselves ("near me", "around me", "my location",
-     *   "where I am", "close to me") and named no other place.
-     * - [COARSE]: no place named either way (a bare "nearest", "closest", "nearby", or nothing):
-     *   the position rounded to about 11 km.
-     * - [NONE]: the message names another place ("nearest to Union Station", "in Chicago"),
-     *   whatever else it says: the search is about there, not about the person.
+     * What a message lets a search know of where the person is. There is no exact level: Ask
+     * Kova's searches never carry the device's fix.
+     * - [COARSE]: the message asks for something close by in so many words (near me, nearby,
+     *   nearest, closest, around me, close to me) and does not refuse the use of their location
+     *   ("don't use my location", "without my location", "not near me"): the position rounded to
+     *   about 11 km.
+     * - [NONE]: anything else, a bare "coffee" included.
      */
-    enum class Location { NONE, COARSE, EXACT }
+    enum class Location { NONE, COARSE }
 
     /** One tool call to one destination: what a tapped confirmation allows, and nothing else. */
     data class Offer(val tool: String, val target: String)
@@ -95,15 +96,20 @@ data class ToolGrants(
         private val SAVE = Regex("""\b(save|favou?rite|bookmark|remember)\b|\badd\b.*\bto (my )?(favou?rites|list|saved)\b""")
         private val NAVIGATE = Regex("""\b(take me|navigate|navigation|let'?s go|start (the |a )?(route|drive|trip|navigation)|drive me|head(ing)? (to|there|home)|go (to|there|home)|get me (to|there|home))\b""")
         private val DIRECTIONS = Regex("""\b(directions?|route|how (long|far)|get (to|there|home)|drive|driving|walk|walking|bike|biking|cycl(e|ing)|transit|train|subway|bus|eta|arrive|arrival|distance|far|minutes?|commute)\b""")
-        /** The person speaking of themselves (or of "here", where they are). */
-        private val SELF = Regex("""\b(?:(?:near|nearby|around|close to|closest to|nearest to|next to|to|by|of|from) (?:me|here|where i am|where i'm at)|where i am|where i'm at|my (?:current )?(?:location|position|area|neighbou?rhood)|(?:this|my) (?:area|neighbou?rhood))\b""")
+        /** The person's own words asking for something close by. */
+        private val PROXIMITY = Regex("""\b(?:near me|nearby|near by|nearest|closest|around me|close to me|close by)\b""")
+        /** A word that refuses or negates. */
+        private const val NEGATOR = "(?:\\w+n't|(?:do|does|did|ca|wo|would|should|must)nt|do not|does not|did not|can not|cannot|never|not|no|without|stop|avoid)"
+        /** Words about the person's location itself. */
+        private const val WHEREABOUTS = "(?:location|position|gps|coordinates|whereabouts|where i am|where i'm at)"
         /**
-         * Another place given as the reference point, once the person's own words ([SELF]) are
-         * taken out: "near X", "in X", "at X", "around X", "from X", "the nearest pharmacy to X".
-         * Kept deliberately broad: a false match ("near me at night") only costs precision, and
-         * never sends a position.
+         * The message refuses the use of the person's location, in either order ("don't use my
+         * location", "without my location", "no location", "my location, no", "location off"),
+         * or negates the closeness itself ("not near me", "nothing nearby, please").
          */
-        private val ELSEWHERE = Regex("""\b(?:near|around|in|at|outside|from)\s+\w|\b(?:near|nearest|closest|close|next)\b[^.,;!?]*?\bto\s+\w""")
+        private val LOCATION_REFUSED = Regex(
+            """\b$NEGATOR\b.*\b$WHEREABOUTS\b|\b$WHEREABOUTS\b.*\b(?:$NEGATOR|off|private|disabled?)\b|\b(?:$NEGATOR|nothing)\s+(?:\w+\s+){0,2}?(?:near me|nearby|near by|nearest|closest|around me|close to me|close by)\b""",
+        )
         private val AFFIRM = Regex("""^(yes|yeah|yep|yup|sure|ok|okay|please|do it|go|go ahead|start|start it|sounds good|let'?s do it|yes please|ok go|yes do it)[.!\s]*$""")
 
         /** Where an action goes, as the app compares it: a place id, a rounded point, or a name. */
@@ -148,11 +154,8 @@ data class ToolGrants(
 
         /** The grants for [message]. A bare "yes" (or any other message) never accepts a refused action. */
         /** What [m] (normalized) lets a search know of where the person is ([Location]). */
-        internal fun location(m: String): Location {
-            val self = SELF.containsMatchIn(m)
-            if (ELSEWHERE.containsMatchIn(SELF.replace(m, " , "))) return Location.NONE
-            return if (self) Location.EXACT else Location.COARSE
-        }
+        internal fun location(m: String): Location =
+            if (PROXIMITY.containsMatchIn(m) && !LOCATION_REFUSED.containsMatchIn(m)) Location.COARSE else Location.NONE
 
         fun of(message: String): ToolGrants {
             val m = normalize(message)

@@ -8,8 +8,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.kovamaps.android.data.model.FavoritePlace
 import com.kovamaps.android.data.model.Place
 import com.kovamaps.android.ui.place.PlaceSheet
+import com.kovamaps.android.ui.place.rememberFavorite
+import androidx.compose.runtime.getValue
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,7 +34,7 @@ class PlaceSheetTests {
             // Far shorter than the header: a lazy list composes the first item and nothing after it.
             Box(Modifier.width(320.dp).height(40.dp)) {
                 PlaceSheet(
-                    place = place, loading = false, isFavorite = false,
+                    place = place, loading = false, favorites = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
                     // No address, so no picture is loaded here: being asked for one is the point.
                     photoUrl = { photo, _ -> asked += photo.name; null },
                     onClose = {}, onDirections = {}, onToggleFavorite = { false },
@@ -40,5 +43,24 @@ class PlaceSheetTests {
         }
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(names.take(10), asked.toList())
+    }
+
+    @Test fun anOpenCardsHeartFollowsTheFavoritesList() {
+        val place = Place(id = "p", displayName = Place.LocalizedText("Cafe"), formattedAddress = "1 Main St")
+        val saved = FavoritePlace(id = "F1", title = "Cafe", subtitle = "1 Main St", latitude = 40.0, longitude = -74.0)
+        val favorites = kotlinx.coroutines.flow.MutableStateFlow(listOf(saved))
+        var shown: Boolean? = null
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent {
+            val favorite by rememberFavorite(place, favorites)
+            shown = favorite
+        }
+        fun heart(): Boolean? { shadowOf(Looper.getMainLooper()).idle(); return shown }
+        assertEquals("saved: the filled heart", true, heart())
+        // Deleted elsewhere (a pull from another device) while the card is open.
+        favorites.value = emptyList()
+        assertEquals("the heart follows the list", false, heart())
+        favorites.value = listOf(saved)
+        assertEquals(true, heart())
     }
 }

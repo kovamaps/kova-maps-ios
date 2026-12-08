@@ -612,7 +612,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun isFavorite(place: Place): Boolean = store.isFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "")
+    fun isFavorite(place: Place): Boolean = com.kovamaps.android.ui.place.isFavoritePlace(place, store.favorites.value)
 
     // MARK: - Directions
 
