@@ -30,10 +30,14 @@ final class NetworkMonitor {
     /// falls back anyway. Written only from `pathUpdateHandler`, which NWPathMonitor serialises
     /// onto one queue.
     nonisolated(unsafe) private(set) static var isOffline = false
+    /// How many times the path has come back, readable from any isolation domain, as `isOffline`
+    /// is. Written only from `pathUpdateHandler`.
+    nonisolated(unsafe) private(set) static var reconnectCount = 0
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let connected = path.status == .satisfied
+            if connected, NetworkMonitor.isOffline { NetworkMonitor.reconnectCount += 1 }
             NetworkMonitor.isOffline = !connected
             Task { @MainActor in
                 self?.isConnected = connected

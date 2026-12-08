@@ -333,8 +333,15 @@ final class SearchViewModel {
         // a custom nickname like "Mom's House" would go straight into Google's text search and
         // fail to resolve. The nickname is a label for browsing the Favorites list, not a query.
         var result = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
-        // A saved building address opens as one again: Apple's answer, no Google lookup.
-        result.isAddress = favorite.isAddress == true
+        if favorite.isAddress == true {
+            // A saved building address opens as one again, street and city included: Apple's
+            // answer, no Google lookup.
+            let address = favorite.address.flatMap { MKAddress(fullAddress: $0, shortAddress: favorite.title) }
+            let item = MKMapItem(location: CLLocation(latitude: favorite.latitude, longitude: favorite.longitude),
+                                 address: address)
+            item.name = favorite.title
+            result = SearchResult(mapItem: item, isAddress: true)
+        }
         selectedResult = result
         queryText = favorite.title
     }
@@ -371,6 +378,9 @@ final class SearchViewModel {
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
     func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false) {
         guard !justClosedACard else { return }
+        // The pin of the card already up: that card stays as it is (an address stays one,
+        // and nothing is looked up again).
+        if let current = selectedResult, current.mapItem === item { return }
         show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
     }
 
@@ -403,8 +413,9 @@ final class SearchViewModel {
         let token = buildingToken
         let geocoder = buildingGeocoder
         let timeout = buildingLookupTimeout
+        let deadline = buildingDeadline
         buildingLookup = Task { [weak self] in
-            let found = await Self.lookUp(coordinate, with: geocoder, timeout: timeout)
+            let found = await Self.lookUp(coordinate, with: geocoder, timeout: timeout, deadline: deadline)
             // Still this tap's to answer: no newer selection, dismiss or gesture, no card just
             // closed, and not since a route preview or a trip began.
             guard let self, !Task.isCancelled, self.buildingToken == token,
@@ -426,12 +437,16 @@ final class SearchViewModel {
 
     /// How long a building's address may take before the tap is given up on.
     var buildingLookupTimeout: Duration = .seconds(3)
+    /// Waits out `buildingLookupTimeout`; a test passes its own, to say when the time is up.
+    var buildingDeadline: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     /// The geocoder's answer, or nil at the deadline. The answer comes at the deadline itself, not
     /// once the lookup has wound down: the lookup is cancelled, and whatever it says later is
     /// dropped. Cancelling the caller ends it the same way.
     nonisolated static func lookUp(_ coordinate: CLLocationCoordinate2D, with geocoder: any BuildingGeocoder,
-                                   timeout: Duration) async -> BuildingAddress? {
+                                   timeout: Duration,
+                                   deadline: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) })
+        async -> BuildingAddress? {
         let race = FirstAnswer<BuildingAddress?>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -441,7 +456,8 @@ final class SearchViewModel {
                     race.answer(found)
                 }
                 let timer = Task {
-                    try? await Task.sleep(for: timeout)
+                    await deadline(timeout)
+                    guard !Task.isCancelled else { return }
                     work.cancel()
                     race.answer(nil)
                 }

@@ -179,6 +179,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onSelectBuilding: (CLLocationCoordinate2D) -> Void = { _ in }
     /// The venue's outline was tapped: its card, with the camera left where it is.
     var onSelectVenue: (MKMapItem) -> Void = { _ in }
+    /// The venue's outline opens the venue: its plan isn't entered (`IndoorPlanLayers.isEntered`).
+    var venueOutlineOpensVenue = true
     /// A place card is up: a building tap doesn't swap it for an address.
     var hasOpenCard = false
     /// Building taps open cards; off on a trip and a route preview.
@@ -258,10 +260,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// About 10pt of slack around a place's icon.
     static var placeTapRadius: CGFloat { 10 }
 
-    /// The venue's own card, from its outline outside the plan (the target layer is only drawn
-    /// below `MapboxTapSelection.venueTapMaxZoom`), whatever card is up. Inside the plan, a tap
-    /// is the floor's (`IndoorPlanLayers`' unit taps).
+    /// The venue's own card, from its outline before its plan is entered, whatever card is up.
+    /// Inside the plan, a tap is the floor's (`IndoorPlanLayers`' unit taps).
     private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
+        guard venueOutlineOpensVenue else { return false }
         guard let item = MapboxTapSelection.venueItem(properties: feature.properties, geometry: feature.geometry)
         else { return false }
         onSelectVenue(item)
@@ -355,10 +357,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 return true
             }
             // Our venue's outline, from afar: the mall or station itself. Places, dots, gates and
-            // the "Look Inside" badge lie above it and are hit first; once the floor is drawn it
-            // takes no taps (`IndoorPlanLayers`' venue target). (The mall-places set,
+            // the "Look Inside" badge lie above it and are hit first; once the plan is entered it
+            // takes no taps (`venueOutlineOpensVenue`). (The mall-places set,
             // `IndoorViewModel.venuePrefix`, draws no outline.)
-            TapInteraction(.layer("\(IndoorViewModel.planPrefix)-venue-target"), action: selectVenue)
+            TapInteraction(.layer(VenueTargetLayer.layerID), action: selectVenue)
             // A building: Standard gives it no name, so its card is its address, as Apple's is.
             // Not over another card, nor on a trip or a route preview (`buildingOpens`).
             TapInteraction(.standardBuildings) { building, context in

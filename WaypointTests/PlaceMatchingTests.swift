@@ -74,6 +74,41 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertTrue(GooglePlacesService.resolved(found, matches: "Barclays Arena", near: tapped))
     }
 
+    func testWholeWordsOnly() {
+        XCTAssertFalse(GooglePlacesService.namesAgree("Bar", "Barclays Center"))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Art", "Martha's Vineyard"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("Dunkin'", "Dunkin' Donuts"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("McDonald's", "McDonalds"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("City College of New York", "The City College of New York"))
+    }
+
+    func testANearbyBarIsNotBarclaysCenter() throws {
+        let found = try place(named: "Barclays Center", at: north(of: tapped, metres: 120))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Bar", near: tapped))
+    }
+
+    /// No location to check: a short or partial name isn't enough.
+    func testWithoutALocationOnlyAStrongNameMatches() throws {
+        XCTAssertFalse(GooglePlacesService.resolved(try place(named: "Joe's Pizza Express", at: nil), matches: "Joe's Pizza", near: tapped))
+        XCTAssertTrue(GooglePlacesService.resolved(try place(named: "The City College of New York", at: nil),
+                                                   matches: "City College of New York", near: tapped))
+    }
+
+    /// A match cached under an older, looser rule is checked again, not served.
+    func testACachedGenericNameMatchIsNotServed() async throws {
+        let corner = CLLocationCoordinate2D(latitude: 40.7359, longitude: -73.9911)
+        let wrong = try place(named: "Union Square Barnes & Noble", at: north(of: corner, metres: 40))
+        let key = DetailsCache.lookupKey(name: "Union Square Cafe", coordinate: corner)
+        await DetailsCache.store(wrong, forKey: key)
+        let service = GooglePlacesService(apiKey: "test-key")
+        do {
+            let served = try await service.details(name: "Union Square Cafe", coordinate: corner)
+            XCTAssertNotEqual(served.displayName?.text, "Union Square Barnes & Noble")
+        } catch {
+            // Not served from the cache: it went on to Google, which a test run never reaches.
+        }
+    }
+
     func testGenericWordsAreNotJustNewYorks() {
         XCTAssertFalse(GooglePlacesService.shareAWord("Main Street Bank", "Main Street Bakery"))
         XCTAssertFalse(GooglePlacesService.shareAWord("Chase Bank", "Citi Bank"))

@@ -146,9 +146,49 @@ final class MapboxTapSelectionTests: XCTestCase {
         XCTAssertFalse(MapboxTapSelection.buildingOpens(hasOpenCard: false, allowsBuildingTaps: false))
     }
 
-    func testTheVenueOpensOnlyFromOutsideItsPlan() {
-        // The outline's target stops taking taps before the plan's floor starts to show.
-        XCTAssertLessThanOrEqual(MapboxTapSelection.venueTapMaxZoom, IndoorPlanLayers.fadeIn.start)
+    /// On every screen, from an iPhone SE to an iPad, and at every latitude the app is used at,
+    /// the outline has a full zoom level of taps after the plan loads before it is entered.
+    func testTheVenueOutlineIsReachableOnEveryScreenAndLatitude() {
+        for latitude in [40.71, 25.76, 1.35, 59.33] {          // NYC, Miami, Singapore, Stockholm
+            for height in [667.0, 812, 874, 932, 956, 1366] {   // SE ... Pro Max, iPad
+                let load = IndoorPlanLayers.loadZoom(latitude: latitude, height: height)
+                XCTAssertFalse(IndoorPlanLayers.isEntered(drawsPlan: true, zoom: load, loadZoom: load),
+                               "entered on arrival at \(latitude), \(height)pt")
+                XCTAssertFalse(IndoorPlanLayers.isEntered(drawsPlan: true, zoom: load + 0.99, loadZoom: load))
+                XCTAssertTrue(IndoorPlanLayers.isEntered(drawsPlan: true, zoom: max(load + 1, 16.0), loadZoom: load))
+            }
+        }
+    }
+
+    func testAPlanNotDrawnIsNeverEntered() {
+        XCTAssertFalse(IndoorPlanLayers.isEntered(drawsPlan: false, zoom: 20, loadZoom: 15))
+    }
+
+    func testAPlaceholderNameLosesToTheAddress() {
+        let at = CLLocationCoordinate2D(latitude: 40.68, longitude: -73.97)
+        let item = MapboxTapSelection.buildingItem(at: at, found: BuildingAddress(
+            name: "Unknown Location", address: "625 Atlantic Ave", coordinate: at))
+        XCTAssertEqual(item?.name, "625 Atlantic Ave")
+    }
+
+    func testANearZeroAreaOutlineFallsBackToTheTap() {
+        // A sliver: three corners in a line.
+        let line = [(40.0, -73.0), (40.0, -72.9999), (40.0, -72.9998), (40.0, -73.0)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let tap = CLLocationCoordinate2D(latitude: 40.00001, longitude: -72.99995)
+        let at = MapboxTapSelection.buildingAnchor(of: .polygon(Polygon([line])), tappedAt: tap)
+        XCTAssertEqual(at.latitude, tap.latitude)
+        XCTAssertEqual(at.longitude, tap.longitude)
+    }
+
+    /// A long wing whose middle is far off, and a small block whose middle is near but whose
+    /// wall is further: the tap goes to the wing it is right at.
+    func testANearMissGoesToThePartWhoseWallIsNearest() {
+        let wing = [(0, 0), (0, 10), (0.2, 10), (0.2, 0), (0, 0)].map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let block = [(0.6, 0.6), (0.6, 1.0), (1.0, 1.0), (1.0, 0.6), (0.6, 0.6)].map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let tap = CLLocationCoordinate2D(latitude: 0.25, longitude: 0.8)
+        let at = MapboxTapSelection.buildingAnchor(of: .multiPolygon(MultiPolygon([[wing], [block]])), tappedAt: tap)
+        XCTAssertTrue(MapboxTapSelection.contains([wing], at), "\(at) is not in the wing")
     }
 
     func testBuildingAnchorFallsBackToTheTap() {
@@ -167,11 +207,13 @@ private final class HeldGeocoder: BuildingGeocoder, @unchecked Sendable {
     private var _asked = 0
     /// Fires once the lookup has started and its answer can be given.
     let installed = TestSignal()
+    /// Fires once a late answer has come back out of the lookup.
+    let returned = TestSignal()
     var cancelled: Bool { lock.withLock { _cancelled } }
     var asked: Int { lock.withLock { _asked } }
 
     func address(at coordinate: CLLocationCoordinate2D) async -> BuildingAddress? {
-        await withTaskCancellationHandler {
+        let answer = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 lock.withLock { _asked += 1; self.continuation = continuation }
                 installed.fire()
@@ -179,6 +221,8 @@ private final class HeldGeocoder: BuildingGeocoder, @unchecked Sendable {
         } onCancel: {
             lock.withLock { _cancelled = true }
         }
+        returned.fire()
+        return answer
     }
 
     func answer(_ address: BuildingAddress?) {
@@ -306,13 +350,17 @@ final class BuildingSelectionTests: XCTestCase {
     func testATimeoutAnswersAtTheDeadlineWithoutWaitingForTheGeocoder() async {
         let geocoder = HeldGeocoder()
         let model = model(geocoder)
-        model.buildingLookupTimeout = .milliseconds(20)
+        let deadline = TestSignal()
+        model.buildingDeadline = { _ in await deadline.wait() }
         let lookup = await tap(model, geocoder)
-        // The geocoder never answers; the lookup still ends.
+        // The time is up; the geocoder still hasn't answered, and the lookup ends anyway.
+        deadline.fire()
         await lookup?.value
         XCTAssertTrue(geocoder.cancelled)
         XCTAssertNil(model.selectedResult)
+        // Its late answer comes out and changes nothing.
         geocoder.answer(BuildingAddress(name: "Late", address: nil, coordinate: at))
+        await geocoder.returned.wait()
         XCTAssertNil(model.selectedResult)
     }
 
@@ -345,6 +393,38 @@ final class BuildingSelectionTests: XCTestCase {
         XCTAssertEqual(roundTrip.isAddress, true)
     }
 
+    func testTappingTheSelectedPinKeepsItsCard() async {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
+        geocoder.answer(BuildingAddress(name: nil, address: "625 Atlantic Ave", coordinate: at))
+        await lookup?.value
+        let card = try? XCTUnwrap(model.selectedResult)
+        model.selectMapItem(card!.mapItem)
+        XCTAssertEqual(model.selectedResult?.id, card?.id)
+        XCTAssertEqual(model.selectedResult?.isAddress, true)
+    }
+
+    func testASavedAddressKeepsItsFullAddressAndPlace() {
+        let model = SearchViewModel()
+        let saved = FavoritePlace(id: UUID(), title: "100 Main St", subtitle: "", latitude: 40.68, longitude: -73.97,
+                                  isAddress: true, address: "100 Main St, Brooklyn, NY 11201")
+        model.selectFavorite(saved)
+        XCTAssertEqual(model.selectedResult?.mapItem.address?.fullAddress, "100 Main St, Brooklyn, NY 11201")
+        XCTAssertEqual(model.selectedResult?.isAddress, true)
+    }
+
+    func testTwoMainStreetsInTwoTownsAreTwoFavorites() {
+        func result(_ lat: Double) -> SearchResult {
+            let item = MKMapItem(location: CLLocation(latitude: lat, longitude: -73.97), address: nil)
+            item.name = "100 Main St"
+            return SearchResult(mapItem: item, isAddress: true)
+        }
+        let saved = FavoritePlace(id: UUID(), title: "100 Main St", subtitle: "", latitude: 40.68, longitude: -73.97, isAddress: true)
+        XCTAssertTrue(FavoritesStore.matches(saved, result(40.68)))
+        XCTAssertFalse(FavoritesStore.matches(saved, result(41.2)))
+    }
+
     func testANamelessMapItemOpensNoCard() {
         let model = SearchViewModel()
         model.selectMapItem(MKMapItem(location: CLLocation(latitude: 40.7, longitude: -73.9), address: nil))
@@ -361,5 +441,28 @@ final class BuildingSelectionTests: XCTestCase {
         await lookup?.value
         XCTAssertNil(model.selectedResult)
         XCTAssertTrue(geocoder.cancelled)
+    }
+}
+
+/// A unit two floors high is two shops, one above the other.
+@MainActor
+final class FloorTenantTests: XCTestCase {
+    private let ring = [(40.0, -73.0), (40.0, -72.999), (40.001, -72.999), (40.001, -73.0), (40.0, -73.0)]
+        .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+
+    private func shop(_ id: String, level: Double) -> IndoorPOI {
+        IndoorPOI(id: id, name: id, category: .shop, level: level,
+                  coordinate: CLLocationCoordinate2D(latitude: 40.0005, longitude: -72.9995))
+    }
+
+    func testEachFloorOfAUnitOpensItsOwnTenant() {
+        let unit = IndoorFeature(id: 7, kind: .room, name: nil, levels: [0, 1, 2], coordinates: ring, isArea: true)
+        let content = IndoorPlanLayers.content(features: [unit], pois: [shop("ground", level: 0), shop("upstairs", level: 1)],
+                                               isAirport: false, isDark: false, key: "k", prefix: "p")
+        let shape = content.shapes.first { $0.identifier == .string("7") }
+        XCTAssertEqual(shape?.properties?[IndoorPlanLayers.tenantKey(0)]??.string, "ground")
+        XCTAssertEqual(shape?.properties?[IndoorPlanLayers.tenantKey(1)]??.string, "upstairs")
+        // Its third floor has no shop: nothing to open there.
+        XCTAssertNil(shape?.properties?[IndoorPlanLayers.tenantKey(2)] ?? nil)
     }
 }

@@ -142,7 +142,7 @@ struct GooglePlacesService {
         // A candidate with no name can't be told from the business next door.
         guard !normalized(foundName).isEmpty else { return false }
         // Nowhere to check it against: only a name that agrees carries it.
-        guard let found = place.coordinate else { return namesAgree(foundName, name) || shareAWord(foundName, name) }
+        guard let found = place.coordinate else { return strongNameMatch(foundName, name) }
         let metres = CLLocation(latitude: found.latitude, longitude: found.longitude)
             .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
         // A campus, park or stadium can put its map pin a long way from Google's centre point —
@@ -163,23 +163,45 @@ struct GooglePlacesService {
         normalized(name).count >= 14
     }
 
-    private static func namesAgree(_ a: String, _ b: String) -> Bool {
+    /// The same name: equal once spacing and punctuation go ("McDonald's", "McDonalds"), or one
+    /// is the other's words in order inside it ("Dunkin'" in "Dunkin' Donuts", "City College of
+    /// New York" in "The City College of New York"). Whole words only: "Bar" is not in
+    /// "Barclays Center". In a script written without spaces the name is one word, and one held
+    /// inside the other counts ("東京タワー" in "東京タワー展望台").
+    static func namesAgree(_ a: String, _ b: String) -> Bool {
         let left = normalized(a), right = normalized(b)
-        // An empty name agrees with nothing, and a short Latin one ("Bar") is inside too much;
-        // two characters of Chinese or Japanese can already be a name.
-        func longEnough(_ name: String) -> Bool {
-            name.count >= 3 || (name.count == 2 && name.unicodeScalars.contains { !$0.isASCII })
+        guard !left.isEmpty, !right.isEmpty else { return false }
+        if left == right { return true }
+        let l = tokens(a), r = tokens(b)
+        let (short, long) = l.count <= r.count ? (l, r) : (r, l)
+        guard !short.isEmpty else { return false }
+        if long.count >= short.count, (0...(long.count - short.count)).contains(where: { Array(long[$0..<($0 + short.count)]) == short }) {
+            return true
         }
-        guard longEnough(left), longEnough(right) else { return left == right && !left.isEmpty }
-        return left.contains(right) || right.contains(left)
+        // Unspaced scripts: the whole of one inside the other, two characters at least.
+        if short.count == 1, let only = short.first, only.unicodeScalars.contains(where: { !$0.isASCII }), only.count >= 2 {
+            return long.contains { $0.contains(only) }
+        }
+        return false
+    }
+
+    private static func tokens(_ value: String) -> [String] {
+        value.lowercased().folding(options: [.diacriticInsensitive], locale: nil)
+            .replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: "")
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    /// Strong enough to stand without a location: the same name, or a long specific one agreeing.
+    static func strongNameMatch(_ found: String, _ asked: String) -> Bool {
+        normalized(found) == normalized(asked) || (namesAgree(found, asked) && isDistinctive(asked))
     }
 
     /// Whether two names share a word that says something: not a word every city's place names
     /// are full of. Acronyms count ("BAM", "MoMA"), and so do names in scripts written without
     /// spaces, where the whole name is one word and two characters can already be one.
     static func shareAWord(_ a: String, _ b: String) -> Bool {
-        let common = words(a)
-        return !common.isEmpty && !common.isDisjoint(with: words(b))
+        !words(a).isDisjoint(with: words(b))
     }
 
     /// Words too common in place names, anywhere, to say two are the same place: "Union Square

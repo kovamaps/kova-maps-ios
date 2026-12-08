@@ -354,6 +354,22 @@ final class IndoorViewModel {
 
     /// The venue's plan, every floor of it, as the map's layers draw it: built once per change of
     /// shapes or places, then only filtered by floor (`IndoorPlanLayers`).
+    /// The venue's outline as a tap target (`VenueTargetLayer`), from whatever cells are loaded,
+    /// drawn plan or not: the venue's card opens from it before its plan is entered.
+    func venueOutline() -> [Feature] {
+        let name = knownVenue?.name ?? venueName
+        let key = "\(planRevision)-\(name ?? "")"
+        if let venueOutlineCache, venueOutlineCache.key == key { return venueOutlineCache.outline }
+        let outlines = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
+        // Unnamed, it would open nothing: no target.
+        let outline = name == nil ? [] : IndoorPlanLayers.venueFeatures(outlines, name: name)
+            .filter { $0.properties?["role"]??.string == "slab" }
+        venueOutlineCache = (key, outline)
+        return outline
+    }
+
+    @ObservationIgnored private var venueOutlineCache: (key: String, outline: [Feature])?
+
     func planContent(isDark: Bool) -> IndoorPlanLayers.Content {
         // An airport tints and names rooms differently, and can be recognised after the plan is set.
         let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)

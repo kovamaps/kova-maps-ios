@@ -65,6 +65,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     var hiddenID: String? = nil
     /// The map is tilted: the floor's units rise as short walls and the venue's slab as a block.
     var is3D = false
+    /// The plan is entered (`IndoorPlanLayers.isEntered(drawsPlan:zoom:)`): taps on its floor
+    /// are the floor's, and the venue's outline takes none.
+    var isEntered = false
     var onSelect: @MainActor @Sendable (String) -> Void = { _ in }
 
     var body: some MapboxMaps.MapContent {
@@ -104,11 +107,17 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         // with no place (a corridor, the floor itself) takes the tap so nothing under the plan
         // (the venue's outline, a building) opens instead. Only the floor shown, not the one
         // fading out.
+        let level = phase.current
+        let entered = isEntered
         TapInteraction(.layer("\(prefix)-fill-\(phase.front ? "a" : "b")")) { feature, _ in
-            if let id = feature.properties["place"]??.string {
-                Task { @MainActor in select(id) }
+            let tenant = level.flatMap { feature.properties[Self.tenantKey($0)]??.string }
+            if let tenant {
+                Task { @MainActor in select(tenant) }
+                return true
             }
-            return true
+            // Nothing on this floor here. Inside the plan the tap is the floor's, and opens
+            // nothing; still coming in, it goes on to the venue's outline beneath.
+            return entered
         }
         // A tenant's dot, where its name didn't fit: above the venue's outline, so it wins.
         TapInteraction(.layer("\(prefix)-dots")) { feature, _ in
@@ -130,6 +139,24 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// The plan comes in while you zoom, as Apple's does, rather than switching on: it's mounted
     /// from about zoom 15.6 (`IndoorViewModel.maxCameraDistance`) and fully drawn by 16.4.
     static let fadeIn: (start: Double, end: Double) = (15.6, 16.4)
+
+    /// Entered: the plan is drawn and has come in at least halfway, so what a tap lands on is
+    /// what the floor shows; and a full zoom level past where it loaded (`loadZoom`), so the
+    /// venue's outline (on screen as soon as the plan's cells are in) has its stretch of taps on
+    /// every screen. Without that, on an iPad, or a Pro Max in Singapore, the plan loads already
+    /// halfway in and the venue's card could never be reached from its outline.
+    nonisolated static func isEntered(drawsPlan: Bool, zoom: Double, loadZoom: Double) -> Bool {
+        drawsPlan && zoom >= max((fadeIn.start + fadeIn.end) / 2, loadZoom + venueTapZoomSpan)
+    }
+
+    /// The zoom levels after loading in which the outline opens the venue.
+    nonisolated static let venueTapZoomSpan = 1.0
+
+    /// The zoom at which the plan's cells load (`IndoorViewModel.maxCameraDistance`), for this
+    /// screen and latitude.
+    nonisolated static func loadZoom(latitude: Double, height: Double) -> Double {
+        MapboxCameraBridge.zoom(distance: IndoorViewModel.maxCameraDistance, latitude: latitude, height: height)
+    }
 
     /// `value` once zoomed in, fading from nothing across `fadeIn`.
     static func zoomFade(_ value: Double) -> Exp {
@@ -167,16 +194,6 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .fillColor(Exp(.toColor) { dark ? IndoorPlanPalette.dark.footprint : IndoorPlanPalette.light.footprint })
             .fillOpacity(Self.zoomFade(1))
             .fillEmissiveStrength(1)
-            .slot(.top)
-        // The venue's own tap target (`MapboxMapSurface.selectVenue`): its outline, only before
-        // the plan comes in (`MapboxTapSelection.venueTapMaxZoom`). Inside the plan a tap that
-        // misses a store opens nothing; the venue's card is the outline's, from outside. All but invisible: transparent layers can
-        // drop out of hit-testing.
-        FillLayer(id: "\(prefix)-venue-target", source: "\(prefix)-venue")
-            .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
-            .fillColor(UIColor.black)
-            .fillOpacity(0.004)
-            .maxZoom(MapboxTapSelection.venueTapMaxZoom)
             .slot(.top)
         // Tilted, the venue stands as a block from afar and settles to a slab's edge as you step
         // in. Under the plan: flat layers after it paint over its top, so the floor shows on it.
@@ -514,21 +531,47 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
         var primary: [Int: IndoorPOI] = [:]
         for (index, inside) in members {
-            let unit = units[index].feature
-            if let name = unit.name, let named = inside.first(where: { IndoorViewModel.sameName($0.name, name) }) {
-                primary[index] = named
-                continue
-            }
-            // A store before the restroom or cash machine whose pin landed in it.
-            let middle = unit.centroid
-            let candidates = inside.filter(\.isProminent).isEmpty
-                ? inside.filter { ![.service, .other].contains($0.category) } : inside.filter(\.isProminent)
-            primary[index] = candidates.min { a, b in
-                IndoorViewModel.metres(from: a.coordinate, to: middle) < IndoorViewModel.metres(from: b.coordinate, to: middle)
-            } ?? inside.first
+            primary[index] = mainTenant(of: units[index].feature, among: inside)
         }
         return (unitOf, primary)
     }
+
+    /// The place a unit is: the one named like it, else a store before the restroom or cash
+    /// machine whose pin landed in it, nearest its middle.
+    static func mainTenant(of unit: IndoorFeature, among inside: [IndoorPOI]) -> IndoorPOI? {
+        if let name = unit.name, let named = inside.first(where: { IndoorViewModel.sameName($0.name, name) }) {
+            return named
+        }
+        let middle = unit.centroid
+        let candidates = inside.filter(\.isProminent).isEmpty
+            ? inside.filter { ![.service, .other].contains($0.category) } : inside.filter(\.isProminent)
+        return candidates.min { a, b in
+            IndoorViewModel.metres(from: a.coordinate, to: middle) < IndoorViewModel.metres(from: b.coordinate, to: middle)
+        } ?? inside.first
+    }
+
+    /// Each unit's main tenant on each of its floors, by the unit's feature id. A unit two floors
+    /// high is often two shops, one above the other; a tap opens the one on the floor shown.
+    static func tenantsByFloor(_ units: [Unit], pois: [IndoorPOI], unitOf: [String: Int]) -> [Int64: [Double: String]] {
+        var members: [Int: [Double: [IndoorPOI]]] = [:]
+        for poi in pois {
+            guard let index = unitOf[poi.id] else { continue }
+            for level in poi.floors where units[index].feature.levels.contains(level) {
+                members[index, default: [:]][level, default: []].append(poi)
+            }
+        }
+        var tenants: [Int64: [Double: String]] = [:]
+        for (index, floors) in members {
+            let unit = units[index].feature
+            for (level, inside) in floors {
+                if let tenant = mainTenant(of: unit, among: inside) { tenants[unit.id, default: [:]][level] = tenant.id }
+            }
+        }
+        return tenants
+    }
+
+    /// The shape property naming a unit's tenant on `level`.
+    static func tenantKey(_ level: Double) -> String { "place@\(level)" }
 
     /// The plan and places of one venue, every floor, built once (`IndoorViewModel.planContent`).
     /// `everyFloor` puts every place on every floor: a mall with no plan, the places around an
@@ -548,9 +591,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             guard unit.name.map({ IndoorViewModel.sameName($0, poi.name) }) ?? true else { continue }
             placeCategory[unit.id] = poi.category
         }
-        // The place each unit is, so a tap on a unit opens that place (`unitTap`).
-        var placeOfUnit: [Int64: String] = [:]
-        for (index, poi) in primary { placeOfUnit[units[index].feature.id] = poi.id }
+        // The place each unit is on each floor, so a tap on a unit opens that floor's place.
+        let tenants = tenantsByFloor(units, pois: pois, unitOf: unitOf)
         var shapes: [Feature] = []
         for feature in features {
             // A room or corridor mapped with no floor could be on any of them: left off, as a shop
@@ -576,7 +618,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 "width": .number(style.width),
                 "order": .number(style.order),
             ]
-            if let place = placeOfUnit[feature.id] { shape.properties?["place"] = .string(place) }
+            for (level, place) in tenants[feature.id] ?? [:] { shape.properties?[tenantKey(level)] = .string(place) }
             shapes.append(shape)
         }
         var images: [String: PlanImage] = [:]
@@ -868,4 +910,24 @@ struct IndoorPlanPalette {
             .checkIn: "#B5C8E8", .baggage: "#DCC6AA",
         ],
         plainText: "#EEF0F5")
+}
+
+/// The venue's own tap target: its outline, from loaded cells, drawn whether or not its plan is
+/// (`IndoorViewModel.venueOutline`), and nearly invisible: transparent layers can drop out of
+/// hit-testing. Under the plan, so its units are hit first once it is entered.
+struct VenueTargetLayer: MapboxMaps.MapContent {
+    static let sourceID = "kova-venue-target"
+    static let layerID = "kova-venue-target"
+    /// Nearly nothing, but not nothing: a fully transparent fill can drop out of hit-testing.
+    static let hitTestableOpacity = 0.004
+    let outline: [Feature]
+
+    var body: some MapboxMaps.MapContent {
+        GeoJSONSource(id: Self.sourceID)
+            .data(.featureCollection(FeatureCollection(features: outline)))
+        FillLayer(id: Self.layerID, source: Self.sourceID)
+            .fillColor(UIColor.black)
+            .fillOpacity(Self.hitTestableOpacity)
+            .slot(.top)
+    }
 }

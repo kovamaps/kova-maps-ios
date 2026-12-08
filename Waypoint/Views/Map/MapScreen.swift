@@ -1324,6 +1324,7 @@ struct MapScreen: View {
             onSelectPlace: { searchViewModel.selectMapItem($0) },
             onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
             onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
+            venueOutlineOpensVenue: !isPlanEntered,
             hasOpenCard: searchViewModel.selectedResult != nil,
             allowsBuildingTaps: !navigationViewModel.isActive && !directionsViewModel.isActive,
             onTeardown: { searchViewModel.cancelBuildingLookup() },
@@ -1417,6 +1418,16 @@ struct MapScreen: View {
     }
 
     /// A place tapped on the indoor layers opens like any map place.
+    /// Our floor plan is drawn and has come in far enough that taps are the floor's.
+    private var isPlanEntered: Bool {
+        guard let camera = currentCamera else { return false }
+        let latitude = camera.centerCoordinate.latitude, height = Double(screenHeight)
+        return IndoorPlanLayers.isEntered(
+            drawsPlan: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive,
+            zoom: MapboxCameraBridge.zoom(distance: camera.distance, latitude: latitude, height: height),
+            loadZoom: IndoorPlanLayers.loadZoom(latitude: latitude, height: height))
+    }
+
     private func selectIndoorPlace(_ id: String) {
         guard let poi = indoor.place(withID: id) else { return }
         let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
@@ -1438,10 +1449,13 @@ struct MapScreen: View {
         // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
         // marker, not a second time by its own tag.
         // Not on a trip: the drive's camera never reaches the model, so a plan left up would stay.
+        // The venue's outline, under the plan: its card from outside, before the plan is entered.
+        VenueTargetLayer(outline: navigationViewModel.isActive ? [] : indoor.venueOutline())
         IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
                                       ? indoor.planContent(isDark: dark)
                                       : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D) { id in selectIndoorPlace(id) }
+                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
+                         isEntered: isPlanEntered) { id in selectIndoorPlace(id) }
         // A mall, a district, a park: no floor plan, so its places are named on the map.
         IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
                                                    : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),

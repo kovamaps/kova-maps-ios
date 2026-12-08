@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Observation
 
@@ -42,11 +43,22 @@ final class FavoritesStore {
     }
 
     func isFavorite(_ result: SearchResult) -> Bool {
-        favorites.contains { $0.title == result.title && $0.subtitle == result.subtitle }
+        favorites.contains { Self.matches($0, result) }
+    }
+
+    /// The same favourite. A saved building address is the same spot, not the same words: "100
+    /// Main St" in two towns are two favourites.
+    static func matches(_ favorite: FavoritePlace, _ result: SearchResult) -> Bool {
+        if favorite.isAddress == true || result.isAddress {
+            guard favorite.isAddress == true, result.isAddress else { return false }
+            return CLLocation(latitude: favorite.latitude, longitude: favorite.longitude)
+                .distance(from: CLLocation(latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)) < 25
+        }
+        return favorite.title == result.title && favorite.subtitle == result.subtitle
     }
 
     func toggle(_ result: SearchResult) {
-        if let index = favorites.firstIndex(where: { $0.title == result.title && $0.subtitle == result.subtitle }) {
+        if let index = favorites.firstIndex(where: { Self.matches($0, result) }) {
             favorites.remove(at: index)
         } else {
             favorites.append(
@@ -56,7 +68,8 @@ final class FavoritesStore {
                     subtitle: result.subtitle,
                     latitude: result.coordinate.latitude,
                     longitude: result.coordinate.longitude,
-                    isAddress: result.isAddress ? true : nil
+                    isAddress: result.isAddress ? true : nil,
+                    address: result.isAddress ? result.mapItem.address?.fullAddress : nil
                 )
             )
         }

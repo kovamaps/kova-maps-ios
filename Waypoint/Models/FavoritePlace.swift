@@ -19,6 +19,8 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     /// Saved from a tapped building's address card: reopens as one, with no Google lookup.
     /// Optional, so favorites saved before it (and other devices' older builds) still decode.
     var isAddress: Bool? = nil
+    /// That address in full (street, city), for the card it reopens as.
+    var address: String? = nil
 
     enum Role: String, Codable, CaseIterable, Identifiable {
         case home, work
