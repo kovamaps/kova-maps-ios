@@ -101,18 +101,44 @@ struct SyncSnapshot: Codable, Equatable {
     /// Conflicts resolve toward keeping data: an item edited on one side and deleted on the other
     /// survives with the edit, and an item edited on both sides keeps this device's version.
     static func merged(local: SyncSnapshot, remote: SyncSnapshot, base: SyncSnapshot) -> SyncSnapshot {
-        // One per place by the rule every list uses (`PlaceIdentity.isSameSavedPlace`), the first
-        // kept: two "Walmart, Orlando" 5 km apart, which a guest import kept apart, stay two.
-        let favorites = mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
-            .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) }
-            .uniqued { $0.isSamePlace(as: $1) }
+        // One per id, or per place under the same name (`PlaceIdentity.isSameNamedPlace`), the
+        // first kept: a drop here spreads to every device, so two names are never one place (a
+        // dentist and a bank in one building), and two "Walmart, Orlando" 5 km apart stay two.
+        let favorites = collapsingFavorites(
+            mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
+                .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) })
         // Recents are a most-recent-first list of the last ten, so after merging they're
         // re-deduplicated by place (keeping the newest visit) and re-trimmed.
         let recents = mergeItems(local: local.recents, remote: remote.recents, base: base.recents)
             .sorted { $0.date > $1.date }
-            .uniqued { $0.isSamePlace(as: $1) }
+            .uniqued { $0.id == $1.id || $0.isSameNamedPlace(as: $1) }
             .prefix(RecentSearchesStore.maxCount)
         return SyncSnapshot(favorites: favorites, recents: Array(recents), updatedAt: Date())
+    }
+
+    /// One favorite per id or per same-named place (`FavoritePlace.isSameNamedPlace`), the first
+    /// kept. A Home or Work on a collapsed copy moves to the kept one when it has none and no kept
+    /// favorite holds that role; two copies holding different roles both stay, so no role is lost.
+    static func collapsingFavorites(_ items: [FavoritePlace]) -> [FavoritePlace] {
+        var kept: [FavoritePlace] = []
+        // A role a dropped copy held, waiting for its kept copy: given once every item is placed,
+        // so a role another kept favorite holds isn't doubled.
+        var pending: [Int: FavoritePlace.Role] = [:]
+        for item in items {
+            guard let index = kept.indices.first(where: { i in
+                let role = kept[i].role ?? pending[i]
+                return (kept[i].id == item.id || kept[i].isSameNamedPlace(as: item))
+                    && (role == nil || item.role == nil || role == item.role)
+            }) else {
+                kept.append(item)
+                continue
+            }
+            if kept[index].role == nil, let role = item.role { pending[index] = role }
+        }
+        for (index, role) in pending.sorted(by: { $0.key < $1.key }) where !kept.contains(where: { $0.role == role }) {
+            kept[index].role = role
+        }
+        return kept
     }
 
     /// An older build's copy of a saved address comes back without the address fields it can't

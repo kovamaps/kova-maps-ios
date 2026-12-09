@@ -90,17 +90,20 @@ final class FavoritesStore {
         favorite(matching: result) != nil
     }
 
-    /// The saved favorite `result` is, if any: the first one that is the same place by the rule
-    /// every list uses (`PlaceIdentity.isSameSavedPlace`, measured from the result's position).
-    /// So a branch with the same name in another town isn't this result's star, and a name the
-    /// geocoder wrote another way at the same spot still is.
+    /// The saved favorite `result` is, if any: the best candidate by `PlaceIdentity.starMatch`
+    /// (measured from the result's position). The same title and subtitle within 100 m first, the
+    /// nearest of those; another name only at essentially the same spot or for a renamed address.
+    /// So "Chase" next door to a saved "Starbucks" shows unsaved, and saving it keeps Starbucks.
     func favorite(matching result: SearchResult) -> FavoritePlace? {
-        favorites.first { Self.matches($0, result) }
+        let target = Self.identity(of: result)
+        return favorites
+            .compactMap { favorite in favorite.identity.starMatch(for: target).map { (favorite, $0) } }
+            .min { $0.1 < $1.1 }?.0
     }
 
-    /// Whether `favorite` is `result` saved (`PlaceIdentity.isSameSavedPlace`).
+    /// Whether `favorite` could be `result` saved (`PlaceIdentity.starMatch`).
     static func matches(_ favorite: FavoritePlace, _ result: SearchResult) -> Bool {
-        favorite.identity.isSameSavedPlace(as: identity(of: result))
+        favorite.identity.starMatch(for: identity(of: result)) != nil
     }
 
     /// A search result as a saved place: what it would be saved as.
@@ -188,20 +191,27 @@ final class FavoritesStore {
 
     /// Adds guest favorites to this (account) list, when the person chose to import them.
     /// A place already saved here keeps this list's version, and a Home or Work this list
-    /// already has wins over the imported one's.
-    func importFavorites(_ incoming: [FavoritePlace]) {
-        let merged = Self.merging(favorites, with: incoming)
+    /// already has wins over the imported one's. `skippingNearby` as in `merging`.
+    func importFavorites(_ incoming: [FavoritePlace], skippingNearby: Bool = true) {
+        let merged = Self.merging(favorites, with: incoming, skippingNearby: skippingNearby)
         guard merged != favorites else { return }
         favorites = merged
         save()
     }
 
     /// An incoming favorite is skipped only when this list already holds it (its id) or the same
-    /// place (`FavoritePlace.isSamePlace`): two "100 Main St" in different towns are both kept.
-    static func merging(_ existing: [FavoritePlace], with incoming: [FavoritePlace]) -> [FavoritePlace] {
+    /// place: two "100 Main St" in different towns are both kept. `skippingNearby` (a guest
+    /// import, whose skipped copy stays on the guest list) also skips a renamed result at one spot
+    /// (`FavoritePlace.isSamePlace`); without it (the quarantined list from an earlier version,
+    /// deleted after the import) only the same name is skipped (`isSameNamedPlace`), so nothing
+    /// under another name is lost.
+    static func merging(_ existing: [FavoritePlace], with incoming: [FavoritePlace],
+                        skippingNearby: Bool = true) -> [FavoritePlace] {
         var result = existing
         let roles = Set(existing.compactMap(\.role))
-        for var item in incoming where !result.contains(where: { $0.id == item.id || $0.isSamePlace(as: item) }) {
+        for var item in incoming where !result.contains(where: {
+            $0.id == item.id || (skippingNearby ? $0.isSamePlace(as: item) : $0.isSameNamedPlace(as: item))
+        }) {
             if let role = item.role, roles.contains(role) { item.role = nil }
             result.append(item)
         }

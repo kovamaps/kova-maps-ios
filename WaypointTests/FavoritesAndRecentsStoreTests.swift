@@ -23,8 +23,8 @@ private func makeResult(title: String, latitude: Double = 37.0, longitude: Doubl
     return SearchResult(mapItem: mapItem)
 }
 
-/// Each distinct place gets its own spot: two saves at one spot are one place whatever their
-/// names (`PlaceIdentity.isSameSavedPlace`).
+/// Each distinct place gets its own spot: the star takes another name at essentially one spot
+/// (under 1 m) for the saved place (`PlaceIdentity.starMatch`).
 struct FavoritesStoreTests {
     @Test func homeAndWorkAreExclusiveAndLeadTheList() {
         let backing = InMemoryKeyValueStore()

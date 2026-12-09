@@ -224,8 +224,8 @@ export interface ScreenshotRun {
   errors: string[]
 }
 
-/** Single removals in a row that may fail, with none succeeding, before the run takes it for a
- *  Storage outage and stops instead of trying every name of the batch on its own. */
+/** Single removals in a row that may fail before the run takes it for a Storage outage and stops
+ *  instead of trying every name of the batch on its own, whether or not earlier names went. */
 export const SCREENSHOT_OUTAGE_FAILURES = 5
 
 /** Works the queue in batches of `limit` until it is empty, a step fails, or fewer than
@@ -235,8 +235,8 @@ export const SCREENSHOT_OUTAGE_FAILURES = 5
  *  A batch Storage refuses is retried one name at a time, so one bad name doesn't stall the queue:
  *  the names that go are removed and forgotten; one refused on its own gets its error recorded and
  *  moves behind the others (`failed`), and isn't tried again this run. The run stops when only such
- *  names are left, or when `SCREENSHOT_OUTAGE_FAILURES` single removals in a row fail with none of
- *  the batch going (Storage itself is down). */
+ *  names are left, or when `SCREENSHOT_OUTAGE_FAILURES` single removals in a row fail (Storage
+ *  went down, even partway through a batch whose first names went; those are still forgotten). */
 export async function removeQueuedScreenshots(
   store: ScreenshotStore,
   { limit = SCREENSHOT_BATCH, deadline = Infinity, batchBudgetMs = SCREENSHOT_BATCH_BUDGET_MS, now = () => Date.now() }:
@@ -257,6 +257,7 @@ export async function removeQueuedScreenshots(
     const names = queued.filter((name) => !refusedThisRun.has(name))
     if (names.length === 0) break
     let gone = names
+    let outage: string | undefined
     const removal = await store.remove(names)
     if (removal.error) {
       gone = []
@@ -277,13 +278,16 @@ export async function removeQueuedScreenshots(
           errors.push(`could not record screenshot failure: ${message(record.error)}`)
           break run
         }
-        if (gone.length === 0 && failedInARow >= SCREENSHOT_OUTAGE_FAILURES) break
+        if (failedInARow >= SCREENSHOT_OUTAGE_FAILURES) {
+          outage = `stopped after ${failedInARow} screenshot removals in a row failed: ${message(removal.error)}`
+          break
+        }
       }
       if (gone.length === 0) {
-        // Not one went: Storage is refusing everything (or the time ran out). Stop; the refused
-        // names are behind the rest, which the next run tries first.
-        if (failedInARow >= SCREENSHOT_OUTAGE_FAILURES) {
-          errors.push(`stopped after ${failedInARow} screenshot removals in a row failed: ${message(removal.error)}`)
+        // Not one went: Storage is refusing everything (or the time ran out). Stop on an outage;
+        // the refused names are behind the rest, which the next run tries first.
+        if (outage) {
+          errors.push(outage)
           break
         }
         continue
@@ -295,6 +299,12 @@ export async function removeQueuedScreenshots(
       // Removed either way; the names stay queued and are removed again next time, which Storage
       // accepts. Stop, or the next batch would be these names again.
       errors.push(`could not forget removed screenshots: ${message(forget.error)}`)
+      break
+    }
+    if (outage) {
+      // Storage went down partway through the batch: what went is forgotten above; stop here
+      // rather than work through the rest one refused name at a time.
+      errors.push(outage)
       break
     }
   }

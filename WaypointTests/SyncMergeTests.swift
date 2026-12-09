@@ -2,21 +2,21 @@ import Foundation
 import Testing
 @testable import Waypoint
 
-// Each title at its own spot (`spot`, SecurityHardeningTests.swift): the merge keeps one per place
-// (`PlaceIdentity.isSameSavedPlace`), and two names at one spot are one place.
-private func favorite(_ title: String, id: UUID = UUID(), emoji: String? = nil) -> FavoritePlace {
-    let at = spot(title)
-    return FavoritePlace(id: id, title: title, subtitle: "Brooklyn", latitude: at.latitude, longitude: at.longitude, emoji: emoji)
+// Every fixture at one coordinate, under its own name: a sync merge never takes two names for one
+// place (`PlaceIdentity.isSameNamedPlace`), so a dentist and a bank in one building are two.
+private let oneSpot = (latitude: 40.68, longitude: -73.94)
+
+private func atSpot(_ title: String, id: UUID = UUID(), emoji: String? = nil) -> FavoritePlace {
+    FavoritePlace(id: id, title: title, subtitle: "Brooklyn", latitude: oneSpot.latitude, longitude: oneSpot.longitude, emoji: emoji)
 }
 
-private func recent(_ title: String, minutesAgo: Double, id: UUID = UUID()) -> RecentSearch {
-    let at = spot(title)
-    return RecentSearch(
+private func visitAtSpot(_ title: String, minutesAgo: Double, id: UUID = UUID()) -> RecentSearch {
+    RecentSearch(
         id: id,
         title: title,
         subtitle: "Brooklyn",
-        latitude: at.latitude,
-        longitude: at.longitude,
+        latitude: oneSpot.latitude,
+        longitude: oneSpot.longitude,
         date: Date(timeIntervalSince1970: 1_800_000_000 - minutesAgo * 60)
     )
 }
@@ -79,10 +79,10 @@ struct SyncMergeTests {
     /// The bug this exists for: phone B adds a favorite and pushes; phone A then edits its own list
     /// and pushes. Whole-snapshot last-writer-wins dropped B's favorite.
     @Test func addOnAnotherDeviceSurvivesLocalPush() {
-        let shared = favorite("Prospect Park")
+        let shared = atSpot("Prospect Park")
         let base = snapshot([shared])
-        let remote = snapshot([shared, favorite("Added on phone B")])
-        let local = snapshot([shared, favorite("Added on phone A")])
+        let remote = snapshot([shared, atSpot("Added on phone B")])
+        let local = snapshot([shared, atSpot("Added on phone A")])
 
         let merged = SyncSnapshot.merged(local: local, remote: remote, base: base)
 
@@ -90,8 +90,8 @@ struct SyncMergeTests {
     }
 
     @Test func deleteOnAnotherDeviceIsNotResurrected() {
-        let kept = favorite("Kept")
-        let deleted = favorite("Deleted on phone B")
+        let kept = atSpot("Kept")
+        let deleted = atSpot("Deleted on phone B")
         let base = snapshot([kept, deleted])
         let remote = snapshot([kept])
 
@@ -101,8 +101,8 @@ struct SyncMergeTests {
     }
 
     @Test func localDeleteIsNotUndoneByServerCopy() {
-        let kept = favorite("Kept")
-        let deleted = favorite("Deleted here")
+        let kept = atSpot("Kept")
+        let deleted = atSpot("Deleted here")
         let base = snapshot([kept, deleted])
         let local = snapshot([kept])
 
@@ -113,8 +113,8 @@ struct SyncMergeTests {
 
     @Test func remoteEditIsTakenWhenLocalIsUnchanged() {
         let id = UUID()
-        let base = snapshot([favorite("Cafe", id: id)])
-        let remote = snapshot([favorite("Cafe", id: id, emoji: "☕️")])
+        let base = snapshot([atSpot("Cafe", id: id)])
+        let remote = snapshot([atSpot("Cafe", id: id, emoji: "☕️")])
 
         let merged = SyncSnapshot.merged(local: base, remote: remote, base: base)
 
@@ -123,8 +123,8 @@ struct SyncMergeTests {
 
     @Test func editWinsOverDeleteOnTheOtherSide() {
         let id = UUID()
-        let base = snapshot([favorite("Cafe", id: id)])
-        let local = snapshot([favorite("Cafe", id: id, emoji: "☕️")])
+        let base = snapshot([atSpot("Cafe", id: id)])
+        let local = snapshot([atSpot("Cafe", id: id, emoji: "☕️")])
         let remote = snapshot([])
 
         let merged = SyncSnapshot.merged(local: local, remote: remote, base: base)
@@ -135,8 +135,8 @@ struct SyncMergeTests {
     /// A device's first sync has no base; nothing should be read as a deletion, and the same place
     /// saved on both devices (different ids) shouldn't appear twice.
     @Test func firstSyncIsAUnionWithoutDuplicates() {
-        let local = snapshot([favorite("Prospect Park"), favorite("Only here")])
-        let remote = snapshot([favorite("Prospect Park"), favorite("Only there")])
+        let local = snapshot([atSpot("Prospect Park"), atSpot("Only here")])
+        let remote = snapshot([atSpot("Prospect Park"), atSpot("Only there")])
 
         let merged = SyncSnapshot.merged(local: local, remote: remote, base: .empty)
 
@@ -144,9 +144,9 @@ struct SyncMergeTests {
     }
 
     @Test func recentsStayNewestFirstDeduplicatedAndCapped() {
-        let local = snapshot([], (0..<8).map { recent("Local \($0)", minutesAgo: Double($0) * 2) })
-        let remote = snapshot([], (0..<8).map { recent("Remote \($0)", minutesAgo: Double($0) * 2 + 1) }
-            + [recent("Local 0", minutesAgo: 30)])
+        let local = snapshot([], (0..<8).map { visitAtSpot("Local \($0)", minutesAgo: Double($0) * 2) })
+        let remote = snapshot([], (0..<8).map { visitAtSpot("Remote \($0)", minutesAgo: Double($0) * 2 + 1) }
+            + [visitAtSpot("Local 0", minutesAgo: 30)])
 
         let merged = SyncSnapshot.merged(local: local, remote: remote, base: .empty)
 
@@ -157,10 +157,85 @@ struct SyncMergeTests {
     }
 
     @Test func unchangedSidesReportSameContent() {
-        let base = snapshot([favorite("A")], [recent("B", minutesAgo: 1)])
+        let base = snapshot([atSpot("A")], [visitAtSpot("B", minutesAgo: 1)])
 
         let merged = SyncSnapshot.merged(local: base, remote: base, base: base)
 
         #expect(merged.hasSameContent(as: base))
+    }
+
+    // MARK: - Several names at one spot
+
+    /// The first sync after an upgrade (no base yet): a dentist, a bank and a café sharing one
+    /// building's coordinate all survive, whichever side has them.
+    @Test func severalNamesAtOneSpotAllSurviveTheFirstSync() {
+        let dentist = atSpot("Dentist"), bank = atSpot("Bank"), cafe = atSpot("Café")
+        let merged = SyncSnapshot.merged(local: snapshot([dentist, bank]), remote: snapshot([dentist, bank, cafe]), base: .empty)
+        #expect(merged.favorites.map(\.id) == [dentist.id, bank.id, cafe.id])
+        // Each side holding a different one, under its own id.
+        let other = SyncSnapshot.merged(local: snapshot([dentist]), remote: snapshot([bank, cafe]), base: .empty)
+        #expect(other.favorites.map(\.id) == [dentist.id, bank.id, cafe.id])
+    }
+
+    /// Deleted elsewhere: the second device, which still has all three, drops only the bank the
+    /// first device deleted. Its neighbours at the same coordinate stay.
+    @Test func aDeleteElsewhereTakesOnlyThatPlace() {
+        let dentist = atSpot("Dentist"), bank = atSpot("Bank"), cafe = atSpot("Café")
+        let synced = snapshot([dentist, bank, cafe])
+        let afterDelete = snapshot([dentist, cafe])
+        let merged = SyncSnapshot.merged(local: synced, remote: afterDelete, base: synced)
+        #expect(merged.favorites.map(\.id) == [dentist.id, cafe.id])
+        // And the device that deleted it keeps the other two when it next syncs.
+        #expect(SyncSnapshot.merged(local: afterDelete, remote: merged, base: afterDelete).favorites.map(\.id)
+            == [dentist.id, cafe.id])
+    }
+
+    /// The same place under the same name, saved twice (two ids), is one; a Work on the copy
+    /// that's dropped moves to the one kept.
+    @Test func aCollapsedCopyKeepsItsRole() {
+        let mine = atSpot("Office")
+        var theirs = atSpot("Office")
+        theirs.role = .work
+        let merged = SyncSnapshot.merged(local: snapshot([mine]), remote: snapshot([theirs]), base: .empty)
+        #expect(merged.favorites.map(\.id) == [mine.id])
+        #expect(merged.favorites.first?.role == .work)
+        // Another favorite already holds Work: the kept copy doesn't take a second one.
+        var elsewhere = FavoritePlace(id: UUID(), title: "Studio", subtitle: "Queens", latitude: 40.74, longitude: -73.92)
+        elsewhere.role = .work
+        theirs.role = .work
+        let withWork = SyncSnapshot.merged(local: snapshot([mine, elsewhere]), remote: snapshot([theirs]), base: .empty)
+        #expect(withWork.favorites.filter { $0.role == .work }.map(\.id) == [elsewhere.id])
+        // Two copies holding different roles both stay: neither role is lost.
+        var home = atSpot("Office")
+        home.role = .home
+        let both = SyncSnapshot.merged(local: snapshot([home]), remote: snapshot([theirs]), base: .empty)
+        #expect(Set(both.favorites.compactMap(\.role)) == [.home, .work])
+        // Two dropped copies each holding Work (the devices disagreed on it) don't block each
+        // other: one kept copy takes Work, so the role isn't lost.
+        let gym = FavoritePlace(id: UUID(), title: "Gym", subtitle: "Queens", latitude: 40.74, longitude: -73.92)
+        var gymThere = FavoritePlace(id: UUID(), title: "Gym", subtitle: "Queens", latitude: 40.74, longitude: -73.92)
+        gymThere.role = .work
+        let disputed = SyncSnapshot.merged(local: snapshot([mine, gym]), remote: snapshot([theirs, gymThere]), base: .empty)
+        #expect(disputed.favorites.map(\.id) == [mine.id, gym.id])
+        #expect(disputed.favorites.filter { $0.role == .work }.map(\.id) == [mine.id])
+    }
+
+    /// The same name 50 m apart (a geocoder's jitter) is one place; another subtitle there is two.
+    @Test func theSameNameNearbyIsOneButAnotherSubtitleIsTwo() {
+        let mine = atSpot("Bookshop")
+        let jitter = FavoritePlace(id: UUID(), title: "Bookshop", subtitle: "Brooklyn", latitude: oneSpot.latitude + 0.00045,
+                                   longitude: oneSpot.longitude)
+        let rare = FavoritePlace(id: UUID(), title: "Bookshop", subtitle: "Rare books", latitude: oneSpot.latitude,
+                                 longitude: oneSpot.longitude)
+        let merged = SyncSnapshot.merged(local: snapshot([mine]), remote: snapshot([jitter, rare]), base: .empty)
+        #expect(merged.favorites.map(\.id) == [mine.id, rare.id])
+    }
+
+    /// Recents under several names at one spot are several recents.
+    @Test func recentsUnderSeveralNamesAtOneSpotAllSurvive() {
+        let local = snapshot([], [visitAtSpot("Dentist", minutesAgo: 1), visitAtSpot("Bank", minutesAgo: 3)])
+        let remote = snapshot([], [visitAtSpot("Café", minutesAgo: 2)])
+        let merged = SyncSnapshot.merged(local: local, remote: remote, base: .empty)
+        #expect(merged.recents.map(\.title) == ["Dentist", "Café", "Bank"])
     }
 }

@@ -412,6 +412,22 @@ test('a Storage outage stops after a few single failures instead of trying the w
     'the ones tried went behind the rest')
 })
 
+test('an outage partway through a batch stops after a few failures in a row, keeping what went', async () => {
+  const store = new FakeScreenshots()
+  store.queue = Array.from({ length: 50 }, (_, i) => `${i}.jpg`)
+  store.bucket = new Set(store.queue)
+  store.refuse.add('0.jpg') // refuses the batch, so each name is tried on its own
+  // Storage goes down after the batch and three single removals (0.jpg refused, 1.jpg and 2.jpg gone).
+  store.afterRemove = () => { if (store.removeCalls > 4) store.fail.remove = true }
+  const result = await removeQueuedScreenshots(store)
+  assert.equal(result.removed, 2, 'the names that went before the outage')
+  assert.equal(store.removeCalls, 1 + 3 + SCREENSHOT_OUTAGE_FAILURES,
+    'the batch, three singles, then five failures in a row and a stop, not the other 42 names')
+  assert.ok(!store.queue.includes('1.jpg') && !store.queue.includes('2.jpg'), 'what went is forgotten')
+  assert.equal(result.remaining, 48)
+  assert.match(result.errors.at(-1)!, /stopped after 5 screenshot removals in a row failed/)
+})
+
 test('the service-role key is compared as a whole, of any length', async () => {
   assert.equal(await sameSecret('service-key', 'service-key'), true)
   assert.equal(await sameSecret('service-kez', 'service-key'), false)

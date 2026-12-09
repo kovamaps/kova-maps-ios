@@ -18,10 +18,13 @@ struct RecentSearch: Identifiable, Codable, Hashable {
         PlaceIdentity(title: title, subtitle: subtitle, isAddress: false, address: nil, latitude: latitude, longitude: longitude)
     }
 
-    /// The same place, for merging lists (`PlaceIdentity.isSameSavedPlace`): where it is decides,
-    /// so a result the geocoder renamed at the same spot is one recent, and "100 Main St" in two
-    /// towns (an address's subtitle is empty) is two.
+    /// The same place, for a guest import's skip only (`PlaceIdentity.isSameSavedPlace`): a result
+    /// the geocoder renamed at the same spot is one recent there, and the skipped guest copy stays.
     func isSamePlace(as other: RecentSearch) -> Bool { identity.isSameSavedPlace(as: other.identity) }
+
+    /// The same place under the same name: what a sync merge collapses
+    /// (`PlaceIdentity.isSameNamedPlace`). Two names at one spot are two recents.
+    func isSameNamedPlace(as other: RecentSearch) -> Bool { identity.isSameNamedPlace(as: other.identity) }
 
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
     func isExactly(_ other: RecentSearch) -> Bool { identity.isExactly(other.identity) }

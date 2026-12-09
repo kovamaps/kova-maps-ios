@@ -423,8 +423,10 @@ final class SyncCoordinator {
         let scope = UserDataScope.scope(for: accountStore.account)
         guard !isChangingAccount, favoritesStore.scope == scope, recentsStore.scope == scope,
               let legacy = UserDataVault.legacySnapshot(for: scope, flags: baseDefaults) else { return }
-        favoritesStore.importFavorites(legacy.favorites)
-        recentsStore.importRecents(legacy.recents)
+        // The quarantine is deleted below, so nothing may be skipped as a nearby renamed copy:
+        // only the same place under the same name.
+        favoritesStore.importFavorites(legacy.favorites, skippingNearby: false)
+        recentsStore.importRecents(legacy.recents, skippingNearby: false)
         UserDataVault.discardLegacy(flags: baseDefaults)
         refreshLegacyPlaces()
     }

@@ -59,8 +59,13 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
                       latitude: latitude, longitude: longitude)
     }
 
-    /// The same saved place, for merging lists (`PlaceIdentity.isSameSavedPlace`).
+    /// The same saved place for a guest import's skip only (`PlaceIdentity.isSameSavedPlace`):
+    /// the skipped guest copy stays on the guest list (`SyncCoordinator.kept`), so nothing is lost.
     func isSamePlace(as other: FavoritePlace) -> Bool { identity.isSameSavedPlace(as: other.identity) }
+
+    /// The same place under the same name: what a sync merge collapses
+    /// (`PlaceIdentity.isSameNamedPlace`). Two names are never one place here.
+    func isSameNamedPlace(as other: FavoritePlace) -> Bool { identity.isSameNamedPlace(as: other.identity) }
 
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
     func isExactly(_ other: FavoritePlace) -> Bool { identity.isExactly(other.identity) }
@@ -73,9 +78,16 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     }
 }
 
-/// When two saved places are the same place. One rule for every list: search results' stars,
-/// guest imports, sync merges and recents (`isSameSavedPlace`).
+/// When two saved places are the same place. Three rules, from loosest to strictest:
 ///
+/// - `isSameSavedPlace` (below): a guest import's skip only. It may take a renamed result at one
+///   spot for the account's place, because the skipped guest copy stays on the guest list.
+/// - `starMatch(for:)`: a search result's star. The same name first, nearest wins; another name
+///   only at essentially one spot (`exactlyWithin`) or for an address the geocoder renamed.
+/// - `isSameNamedPlace`: a sync merge, whose drop spreads to every device. Only the same title and
+///   subtitle within `sameAddressWithin`: a dentist and a bank in one building are two places.
+///
+/// `isSameSavedPlace`:
 /// - An address (a tapped building) and a business are never the same place, even at one spot.
 /// - Both with a position: within `sameSpotWithin` (10 m) they are one place whatever they're
 ///   called (the geocoder renaming a result between two saves). From there to `sameAddressWithin`
@@ -124,6 +136,45 @@ struct PlaceIdentity {
         // Two addresses' subtitles are empty: the title decides.
         if isAddress { return true }
         return subtitle == other.subtitle
+    }
+
+    /// The same place under the same name: what a sync merge collapses. The same kind, title and
+    /// subtitle within `sameAddressWithin` (two addresses' subtitles are empty, so the title, and
+    /// their full addresses when both have one). Without a position on either, the same names (and
+    /// full address for two addresses). Never two names, however close.
+    func isSameNamedPlace(as other: PlaceIdentity) -> Bool {
+        guard isAddress == other.isAddress, title == other.title else { return false }
+        if isAddress, let address, let otherAddress = other.address, address != otherAddress { return false }
+        guard isAddress || subtitle == other.subtitle else { return false }
+        guard hasCoordinate, other.hasCoordinate else { return true }
+        return distance(to: other) <= Self.sameAddressWithin
+    }
+
+    /// How a saved place matches `other`, the place a star is shown for; nil when it isn't that
+    /// place. The same name (`isSameNamedPlace`) always ranks first. Another name counts only at
+    /// essentially one spot (`exactlyWithin`), or for two addresses within `sameSpotWithin` whose
+    /// full addresses don't disagree (the geocoder writing one building's street line another
+    /// way). A next-door business under another name never lights the star.
+    func starMatch(for other: PlaceIdentity) -> StarMatch? {
+        guard isAddress == other.isAddress else { return nil }
+        let apart = hasCoordinate && other.hasCoordinate ? distance(to: other) : 0
+        if isSameNamedPlace(as: other) { return StarMatch(sameName: true, distance: apart) }
+        guard hasCoordinate, other.hasCoordinate else { return nil }
+        if apart <= Self.exactlyWithin { return StarMatch(sameName: false, distance: apart) }
+        if isAddress, apart <= Self.sameSpotWithin, address == nil || other.address == nil || address == other.address {
+            return StarMatch(sameName: false, distance: apart)
+        }
+        return nil
+    }
+
+    /// A star candidate's rank: the same name before another name, then the nearest.
+    struct StarMatch: Comparable {
+        let sameName: Bool
+        let distance: CLLocationDistance
+
+        static func < (a: StarMatch, b: StarMatch) -> Bool {
+            a.sameName != b.sameName ? a.sameName : a.distance < b.distance
+        }
     }
 
     /// This exact place: the same name, subtitle, kind, full address and position. A nearby or

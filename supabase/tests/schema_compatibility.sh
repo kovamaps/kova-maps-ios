@@ -143,6 +143,44 @@ fi
 run "$ios/supabase/tests/schema_compatibility.sql"
 echo "Tower RPC locking late is replaced"
 
+# A comment naming the lock ahead of a late real lock doesn't pass for it: the check reads the
+# definition with `--` and `/* */` comments stripped. Tower's own definition comes back first (and
+# is kept), then each commented variant must be replaced.
+psql -X -q -v ON_ERROR_STOP=1 -c "$tower_delete_rpc" >/dev/null
+run "$ios/supabase/schema.sql"
+if [[ "$(delete_rpc_definition)" != "$tower_delete_rpc" ]]; then
+    echo "iOS replaced Tower's restored, locked delete_my_account" >&2
+    exit 1
+fi
+for early_comment in \
+    '-- lock first: perform 1 from auth.users where id = auth.uid() for update;' \
+    '/* lock first: perform 1 from auth.users where id = auth.uid() for update; */'; do
+    psql -X -q -v ON_ERROR_STOP=1 -c "$tower_delete_rpc" >/dev/null
+    psql -X -q -v ON_ERROR_STOP=1 -v early="$early_comment" <<'SQL'
+set kova_test.early = :'early';
+do $$
+declare
+    def text := pg_get_functiondef('public.delete_my_account()'::regprocedure);
+    lock_line text := 'perform 1 from auth.users where id = auth.uid() for update;';
+    sweep_line text := 'perform kova_private.forget_account_feedback(auth.uid());';
+    early text := current_setting('kova_test.early');
+begin
+    if strpos(def, lock_line) = 0 or strpos(def, sweep_line) = 0 then
+        raise exception 'fixture: Tower''s delete_my_account no longer has the expected lock and sweep lines';
+    end if;
+    -- The comment where the lock was; the real lock moved after the sweep (and the Apple check).
+    execute replace(replace(def, lock_line, early), sweep_line, sweep_line || E'\n    ' || lock_line);
+end $$;
+SQL
+    run "$ios/supabase/schema.sql"
+    if [[ "$(delete_rpc_definition)" != *assert_account_deletion_allowed* ]]; then
+        echo "iOS kept a Tower delete_my_account whose only early lock is a comment: $early_comment" >&2
+        exit 1
+    fi
+    run "$ios/supabase/tests/schema_compatibility.sql"
+done
+echo "A commented-out early lock doesn't pass for one"
+
 # Simulate the overlapping definitions from an older iOS overlay.
 psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
 alter function public.speed_limits_in_box(double precision,double precision,double precision,double precision,integer)

@@ -242,6 +242,10 @@ on conflict (id) do nothing;
 -- screenshot. Under Tower, its own upload guard (kova_screenshot_upload, with per-caller and
 -- pooled hourly and daily ceilings) applies instead: this trigger isn't installed, and one left
 -- from before Tower stands aside.
+-- Known limits of the stand-alone cap (no behaviour change; Tower caps this differently): there is
+-- no ceiling across accounts, so many accounts can each upload their 10 an hour; and the count is
+-- read from storage.objects, so a screenshot removed within the hour (a feedback report deleted,
+-- or the orphan sweep) no longer counts against it. It is a brake on one caller, not a total.
 create schema if not exists kova_private;
 revoke all on schema kova_private from public, anon, authenticated;
 create or replace function kova_private.limit_feedback_screenshot_uploads()
@@ -480,9 +484,14 @@ grant execute on function public.authorize_account_deletion(uuid, uuid, text) to
 -- that had replaced it, using the shared superset of Tower's authorization checks.
 -- Tower's is kept only when it locks the account first: the lock comes before its Apple identity
 -- check and before its feedback sweep (the same order as below), not merely somewhere in it.
+-- Positions are read with comments stripped (`/* */` first, then `--` to the end of the line), so a
+-- comment naming the lock ahead of a late real one doesn't pass for it. Stripping can only remove
+-- code text (a `--` inside a string literal), which at worst replaces Tower's with this superset.
 do $$
 declare
-    tower_rpc text := coalesce(pg_get_functiondef(to_regprocedure('public.delete_my_account()')), '');
+    tower_rpc text := regexp_replace(regexp_replace(
+        coalesce(pg_get_functiondef(to_regprocedure('public.delete_my_account()')), ''),
+        '/[*].*?[*]/', ' ', 'g'), '--[^\n]*', '', 'g');
     lock_at integer := regexp_instr(tower_rpc, 'from auth[.]users where id = auth[.]uid[(][)] for update', 1, 1, 0, 'i');
     apple_at integer := strpos(tower_rpc, 'provider = ''apple''');
     sweep_at integer := strpos(tower_rpc, 'forget_account_feedback');
