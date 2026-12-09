@@ -370,17 +370,23 @@ final class SyncCoordinator {
         removeFromGuest(Self.kept(pending.imported, favorites: agreed.favorites, recents: agreed.recents))
     }
 
-    /// The part of `offered` an account's lists now hold as it was offered: exactly the same place
-    /// with the same details, whatever its id (`FavoritePlace.isExactlyWithSameDetails`,
-    /// `RecentSearch.isExactly`). Only these come off the guest list. A matching id alone isn't
-    /// enough: an entry edited or moved on either side since keeps its guest copy. One the import
-    /// skipped as a nearby copy of an account place (the strict rule) or an address renamed at one
-    /// spot (`isSameAddressSpot`), or that the account dropped, stays a guest place too. A business
-    /// under another name is never skipped, so it never stays behind to be offered again.
+    /// The part of `offered` an account's lists now hold: only these come off the guest list. A
+    /// guest place counts when the account holds it exactly, with the same details, whatever its
+    /// id (`FavoritePlace.isExactlyWithSameDetails`, `RecentSearch.isExactly`), or holds the same
+    /// place by the strict rule (`isSameNamedPlace`): a copy 40 m away, renamed or with an emoji
+    /// the account's lacks, that the import skipped and whose missing details it gave the
+    /// account's copy (`FavoritesStore.merging`), or an older visit of a recent the account has.
+    /// Left on the guest list, such a copy would be offered again at every sign-in. A matching id
+    /// alone isn't enough. An address the import skipped as renamed at one spot
+    /// (`isSameAddressSpot`, whose details aren't given to another name), or a place the account
+    /// dropped (deleted on another device meanwhile, or a recent pushed past the newest ten),
+    /// stays a guest place.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
         SyncSnapshot(
-            favorites: offered.favorites.filter { o in favorites.contains { $0.isExactlyWithSameDetails(o) } },
-            recents: offered.recents.filter { o in recents.contains { $0.isExactly(o) } },
+            favorites: offered.favorites.filter { o in
+                favorites.contains { $0.isExactlyWithSameDetails(o) || $0.isSameNamedPlace(as: o) }
+            },
+            recents: offered.recents.filter { o in recents.contains { $0.isExactly(o) || $0.isSameNamedPlace(as: o) } },
             updatedAt: Date()
         )
     }

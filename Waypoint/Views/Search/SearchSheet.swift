@@ -120,6 +120,8 @@ struct SearchSheet: View {
     @State private var activeSheet: ActiveSheet?
 
     @State private var isAddingFavorite = false
+    /// A favorite holding Home or Work or a custom name, whose unsave waits on a confirmation.
+    @State private var pendingUnsave: FavoritePlace?
     private let parkedCar = ParkedCarStore.shared
     /// Which "see all" list the user opened from a section header chevron.
     /// The favorite currently open in the rename/emoji/color editor, from either the home row
@@ -270,6 +272,7 @@ struct SearchSheet: View {
         .frame(maxHeight: .infinity, alignment: .top)
         // The sheet is its own presentation, so it asks for the horizontal status bar itself.
         .horizontalStatusBarOnDuo(true)
+        .confirmingUnsave($pendingUnsave, in: viewModel.favoritesStore)
         .task {
             guard isSearching else { return }
             viewModel.loadDiscover()
@@ -846,9 +849,9 @@ struct SearchSheet: View {
 
     private func handleSelectionForFavorites() {
         if isAddingFavorite, let result = viewModel.selectedResult {
-            viewModel.favoritesStore.toggle(result)
+            pendingUnsave = viewModel.favoritesStore.toggleUnlessConfirming(result)
             isAddingFavorite = false
-            Haptics.commit()
+            if pendingUnsave == nil { Haptics.commit() }
         }
     }
 

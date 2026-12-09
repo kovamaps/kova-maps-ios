@@ -669,6 +669,54 @@ final class AccountIsolationTests: XCTestCase {
         r.accountStore.signOut()
     }
 
+    /// A guest copy the import skipped as the same place by the strict rule (40 m away, renamed,
+    /// with an emoji the account's lacks) gives the account's copy its missing details and comes
+    /// off the guest list once the server holds it, so the import isn't offered again at the
+    /// next sign-in. A guest recent of a place the account visited later goes the same way.
+    func testASkippedGuestCopyIsNotOfferedAgain() async throws {
+        let backend = StubBackend()
+        let accountCafe = FavoritePlace(id: UUID(), title: "Cafe", subtitle: "Gate St", latitude: 40.75000, longitude: -73.98000)
+        var guestCafe = FavoritePlace(id: UUID(), title: "Cafe", subtitle: "Gate St", latitude: 40.75036, longitude: -73.98000)
+        guestCafe.customTitle = "Gate 40"
+        guestCafe.emoji = "☕️"
+        var accountGym = FavoritePlace(id: UUID(), title: "Gym", subtitle: "Oak St", latitude: 40.76000, longitude: -73.98000)
+        accountGym.emoji = "🏋️"
+        var guestGym = FavoritePlace(id: UUID(), title: "Gym", subtitle: "Oak St", latitude: 40.76000, longitude: -73.98000)
+        guestGym.emoji = "💪"
+        let accountVisit = RecentSearch(id: UUID(), title: "Cafe", subtitle: "Gate St", latitude: 40.75000, longitude: -73.98000,
+                                        date: Date())
+        let guestVisit = RecentSearch(id: UUID(), title: "Cafe", subtitle: "Gate St", latitude: 40.75036, longitude: -73.98000,
+                                      date: Date().addingTimeInterval(-3600))
+        backend.server.favorites = [accountCafe, accountGym]
+        backend.server.recents = [accountVisit]
+        backend.revision = 1
+        let r = rig(backend: backend, signedIn: nil)
+        r.guest.set(encode([guestCafe, guestGym]), forKey: guestKey(UserDataVault.favoritesKey))
+        r.guest.set(encode([guestVisit]), forKey: guestKey(UserDataVault.recentsKey))
+        r.favorites.onChange = nil
+        r.recents.onChange = nil
+        r.accountStore.signIn(alice)
+        await settle(r.coordinator)
+        r.coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: r.location))
+        XCTAssertEqual(r.coordinator.pendingGuestImport, .init(favorites: 2, recents: 1))
+        r.coordinator.importGuestData()
+        await waitUntil { backend.pushes > 0 }
+        await settle(r.coordinator)
+
+        XCTAssertEqual(backend.server.favorites.map(\.id), [accountCafe.id, accountGym.id], "skipped, not added twice")
+        XCTAssertEqual(backend.server.favorites.first?.customTitle, "Gate 40", "a detail the account's copy lacked")
+        XCTAssertEqual(backend.server.favorites.first?.emoji, "☕️")
+        XCTAssertEqual(backend.server.favorites.last?.emoji, "🏋️", "the account's own value wins")
+        XCTAssertEqual(backend.server.recents.map(\.id), [accountVisit.id], "the newer visit stays")
+        let left = UserDataVault.guestSnapshot(location: r.location)
+        XCTAssertTrue(left.favorites.isEmpty, "held by the account: off the guest list")
+        XCTAssertTrue(left.recents.isEmpty)
+        // The next sign-in offers what is left on the guest list: nothing.
+        r.coordinator.offerGuestImport(left)
+        XCTAssertNil(r.coordinator.pendingGuestImport, "not offered again")
+        r.accountStore.signOut()
+    }
+
     func testAGuestImportNeverCompletesIntoTheNextAccount() async throws {
         let backend = StubBackend()
         let r = rig(backend: backend, signedIn: nil)

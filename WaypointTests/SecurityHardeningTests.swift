@@ -340,7 +340,8 @@ final class UserDataScopeTests: XCTestCase {
         let merged = FavoritesStore.merging(mine, with: incoming)
         XCTAssertEqual(merged.map(\.title), ["Apartment", "Gym", "Parents", "Library"])
         XCTAssertEqual(merged.filter { $0.role == .home }.map(\.title), ["Apartment"])
-        XCTAssertNil(merged.first { $0.title == "Gym" }?.customTitle, "a guest import keeps the account's version")
+        XCTAssertEqual(merged.first { $0.title == "Gym" }?.customTitle, "Guest edit",
+                       "a guest import fills a detail the account's copy lacks")
 
         let r = RecentSearchesStore.merging([recent("A", minutesAgo: 10), recent("B", minutesAgo: 30)],
                                             with: [recent("C", minutesAgo: 20), recent("A", minutesAgo: 1)] + (0..<12).map { recent("X\($0)", minutesAgo: 100 + Double($0)) })
@@ -756,16 +757,19 @@ extension UserDataScopeTests {
         XCTAssertFalse(building.isSamePlace(as: shop))
     }
 
-    /// Only the exact place clears a guest copy: same name, subtitle, kind, address and spot.
-    func testKeptNeedsTheExactPlace() {
+    /// The exact place, or the same place by the strict rule (the import skipped it), clears a
+    /// guest copy: same name, subtitle, kind and address within 100 m.
+    func testKeptTakesTheSamePlaceByTheStrictRule() {
         let guestCopy = place("Gym", "Gym St", 40.70, -73.90)
         let sameUnderAnotherID = place("Gym", "Gym St", 40.70, -73.90)
         let moved = place("Gym", "Gym St", 40.7002, -73.90)
         let offered = SyncSnapshot(favorites: [guestCopy], recents: [], updatedAt: Date())
         XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [sameUnderAnotherID], recents: []).favorites, [guestCopy])
         XCTAssertTrue(moved.isSamePlace(as: guestCopy))
-        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [moved], recents: []).favorites.isEmpty,
-                      "22 m off is the same place for the import, but not exactly the guest's: it stays")
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [moved], recents: []).favorites, [guestCopy],
+                       "22 m off is the same place by the strict rule: the import skipped it, so it comes off")
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [place("Gym", "Oak St", 40.70, -73.90)], recents: [])
+            .favorites.isEmpty, "another subtitle is another place: it stays")
     }
 
     func testKeptIsWhatTheAccountHolds() {
@@ -1057,27 +1061,31 @@ extension UserDataScopeTests {
                        "6 m, but the full addresses disagree")
     }
 
-    /// A guest copy comes off only when the account holds the same place with the same details:
-    /// the same id alone (renamed, moved or recoloured since) isn't enough.
-    func testKeptNeedsTheSameContentNotJustTheID() {
+    /// A guest copy comes off when the account holds the same place by the strict rule, whatever
+    /// its details (the import gave the account's copy any it lacked); the same id alone isn't
+    /// enough, when the place under it isn't the same.
+    func testKeptNeedsTheSamePlaceNotJustTheID() {
         var guestCopy = place("Gym", "Gym St", 40.70, -73.90)
         guestCopy.role = .work
         let offered = SyncSnapshot(favorites: [guestCopy], recents: [], updatedAt: Date())
         var renamed = guestCopy
         renamed.customTitle = "Workouts"
-        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [renamed], recents: []).favorites.isEmpty, "renamed: stays")
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [renamed], recents: []).favorites, [guestCopy],
+                       "renamed on the account: still this place")
         var recoloured = guestCopy
         recoloured.colorHex = "#FF0000"
-        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [recoloured], recents: []).favorites.isEmpty, "recoloured: stays")
-        let moved = FavoritePlace(id: guestCopy.id, title: "Gym", subtitle: "Gym St", latitude: 40.7002, longitude: -73.90)
-        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [moved], recents: []).favorites.isEmpty, "same id, moved: stays")
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [recoloured], recents: []).favorites, [guestCopy],
+                       "recoloured on the account: still this place")
+        let moved = FavoritePlace(id: guestCopy.id, title: "Gym", subtitle: "Gym St", latitude: 40.7020, longitude: -73.90)
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [moved], recents: []).favorites.isEmpty,
+                      "same id, but 220 m off: not this place, it stays")
         var roleDropped = guestCopy
         roleDropped.role = nil
         XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [roleDropped], recents: []).favorites, [guestCopy],
                        "the import drops a role the account has: still this favourite")
 
         let r = RecentSearch(id: UUID(), title: "Gym", subtitle: "Gym St", latitude: 40.70, longitude: -73.90, date: Date())
-        let rMoved = RecentSearch(id: r.id, title: "Gym", subtitle: "Gym St", latitude: 40.7002, longitude: -73.90, date: Date())
+        let rMoved = RecentSearch(id: r.id, title: "Gym", subtitle: "Gym St", latitude: 40.7020, longitude: -73.90, date: Date())
         XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [], recents: [r], updatedAt: Date()), favorites: [], recents: [rMoved])
             .recents.isEmpty)
     }
@@ -1288,8 +1296,8 @@ extension UserDataScopeTests {
         XCTAssertEqual(filled.first?.customTitle, "Morning coffee")
         XCTAssertEqual(filled.first?.emoji, "☕️")
         XCTAssertEqual(filled.first?.colorHex, "#00704A")
-        XCTAssertNil(FavoritesStore.merging([accountBranch], with: [sameBranch]).first?.customTitle,
-                     "a guest import, whose copy stays on the guest list, keeps the account's version")
+        XCTAssertEqual(FavoritesStore.merging([accountBranch], with: [sameBranch]).first?.customTitle, "Morning coffee",
+                       "a guest import, whose skipped copy comes off the guest list, fills the same way")
         var named = accountBranch
         named.customTitle = "Mine"
         let kept = FavoritesStore.merging([named], with: [sameBranch], skippingNearby: false)

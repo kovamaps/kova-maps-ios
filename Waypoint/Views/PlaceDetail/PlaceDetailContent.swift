@@ -34,17 +34,23 @@ struct PlaceDetailContent: View {
     /// The hero photo is a button too, and it leaves these patches out of its tap area.
     @State private var leadingControlsFrame: CGRect = .null
     @State private var trailingControlsFrame: CGRect = .null
+    /// A favorite holding Home or Work or a custom name, whose unsave from the star waits on a
+    /// confirmation (`FavoritesStore.toggleUnlessConfirming`).
+    @State private var pendingUnsave: FavoritePlace?
 
     /// The card's own coordinate space, shared by the floating controls (outside the scroll view)
     /// and the hero (inside it), so one can be measured against the other.
     private static let cardSurface = "placeCardSurface"
 
     var body: some View {
-        if isCollapsed {
-            collapsedPeek
-        } else {
-            fullCard
+        Group {
+            if isCollapsed {
+                collapsedPeek
+            } else {
+                fullCard
+            }
         }
+        .confirmingUnsave($pendingUnsave, in: favoritesStore)
     }
 
     private var collapsedPeek: some View {
@@ -243,7 +249,7 @@ struct PlaceDetailContent: View {
             // 2pt sliver, which the X (drawn later) wins. Wider spacing would move the star.
             HStack {
                 Button {
-                    favoritesStore.toggle(result)
+                    pendingUnsave = favoritesStore.toggleUnlessConfirming(result)
                 } label: {
                     floatingCircle(isFavorite ? "star.fill" : "star", tint: isFavorite ? .yellow : .primary)
                 }
@@ -402,8 +408,8 @@ struct PlaceDetailContent: View {
             }
             .accessibilityIdentifier("getDirectionsButton")
             Button {
-                favoritesStore.toggle(result)
-                Haptics.commit()
+                pendingUnsave = favoritesStore.toggleUnlessConfirming(result)
+                if pendingUnsave == nil { Haptics.commit() }
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: favoritesStore.isFavorite(result) ? "star.fill" : "star")
@@ -1033,5 +1039,44 @@ struct RatingStarsView: View {
         } else {
             return "star"
         }
+    }
+}
+
+/// Asks before a star unsaves a favorite holding Home or Work or a name the person gave it
+/// (`FavoritesStore.unsavingNeedsConfirmation`); a plain favorite unsaves at once, without this.
+/// Confirming removes exactly the favorite asked about, by its id.
+private struct UnsaveFavoriteConfirmation: ViewModifier {
+    @Binding var pending: FavoritePlace?
+    let favoritesStore: FavoritesStore
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            pending.map { "Remove \($0.displayTitle) from Favorites?" } ?? "",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            titleVisibility: .visible,
+            presenting: pending
+        ) { favorite in
+            Button("Remove", role: .destructive) {
+                favoritesStore.remove(favorite)
+                Haptics.commit()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { favorite in
+            Text(Self.message(for: favorite))
+        }
+    }
+
+    static func message(for favorite: FavoritePlace) -> String {
+        if let role = favorite.role {
+            return "It's your \(role.title). Removing it also clears your \(role.title)."
+        }
+        return "The name you gave it is removed with it."
+    }
+}
+
+extension View {
+    /// See `UnsaveFavoriteConfirmation`.
+    func confirmingUnsave(_ pending: Binding<FavoritePlace?>, in favoritesStore: FavoritesStore) -> some View {
+        modifier(UnsaveFavoriteConfirmation(pending: pending, favoritesStore: favoritesStore))
     }
 }

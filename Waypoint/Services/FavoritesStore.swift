@@ -91,10 +91,14 @@ final class FavoritesStore {
     }
 
     /// The saved favorite `result` is, if any: the best candidate by `PlaceIdentity.starMatch`
-    /// (measured from the result's position). The same title and subtitle within 100 m, or the
-    /// same title with either subtitle empty (a map tap's) within 30 m, the nearest of those;
-    /// another name only for a renamed address, never for a business. So "Chase Bank" at the
-    /// very spot of a saved "Smile Dental" shows unsaved, and saving it keeps the dentist.
+    /// (the loose rule, measured from the result's position). Under the same title, a business
+    /// matches with equal subtitles within 100 m, with either subtitle empty (a map tap's) within
+    /// 30 m, or with subtitles written differently (the web's and iOS's) within 10 m; an address
+    /// matches within 100 m when the full addresses don't disagree. Another name matches only for
+    /// two addresses within 10 m (the geocoder renaming one building), never for a business. The
+    /// same name ranks before another name, then a candidate with a position before one without,
+    /// then the nearest. So "Chase Bank" at the very spot of a saved "Smile Dental" shows
+    /// unsaved, and saving it keeps the dentist.
     func favorite(matching result: SearchResult) -> FavoritePlace? {
         let target = Self.identity(of: result)
         return favorites
@@ -115,7 +119,25 @@ final class FavoritesStore {
             latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)
     }
 
-    /// Unsaves the favorite `result` matches (only that one, by its id), or saves `result`.
+    /// Whether unsaving `favorite` from a star must be confirmed first: it holds Home or Work, or a
+    /// name the person gave it, which the unsave would lose. A plain favorite unsaves at once.
+    static func unsavingNeedsConfirmation(_ favorite: FavoritePlace) -> Bool {
+        favorite.role != nil || !(favorite.customTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    /// A tap on `result`'s star: saves it, or unsaves a plain favorite at once. When the favorite
+    /// it matches holds Home or Work or a custom name (`unsavingNeedsConfirmation`), nothing
+    /// changes and that favorite is returned for the caller to confirm; `remove(_:)` then unsaves
+    /// exactly that one, by its id.
+    @discardableResult
+    func toggleUnlessConfirming(_ result: SearchResult) -> FavoritePlace? {
+        if let match = favorite(matching: result), Self.unsavingNeedsConfirmation(match) { return match }
+        toggle(result)
+        return nil
+    }
+
+    /// Unsaves the favorite `result` matches (only that one, by its id), or saves `result`. With
+    /// no confirmation: a star uses `toggleUnlessConfirming`.
     func toggle(_ result: SearchResult) {
         if let match = favorite(matching: result) {
             favorites.removeAll { $0.id == match.id }
@@ -207,13 +229,15 @@ final class FavoritesStore {
     /// (`PlaceIdentity.places`), so a copy is skipped for another only when every copy of that
     /// place, here or incoming, matches every other: the order of either list never changes what
     /// is kept, and a chain of copies reaching past 100 m is added whole, not cut at one end.
-    /// `skippingNearby` (a guest import, whose skipped copy stays on the guest list, so this list's
-    /// version wins) also skips an address this list holds renamed at one spot
+    /// A copy skipped by id or by the strict rule gives the copy here any custom name, emoji or
+    /// colour it lacks (`FavoritePlace.fillingDetails`, as the sync collapse does; this list's own
+    /// values win), so a guest import can take that guest copy off the guest list
+    /// (`SyncCoordinator.kept`) without losing its details, and the legacy list can be deleted.
+    /// `skippingNearby` (a guest import) also skips an address this list holds renamed at one spot
     /// (`FavoritePlace.isSameAddressSpot`), never a business under another name: the bank under a
-    /// saved dentist is added. Without it (the quarantined list from an earlier version, deleted
-    /// after the import) nothing under another name or subtitle is skipped, and a copy that is
-    /// skipped gives the copy here any custom name, emoji or colour it lacks
-    /// (`FavoritePlace.fillingDetails`, as the sync collapse does), so nothing is lost. Roles as in
+    /// saved dentist is added. That copy's details are never given to another name: it stays on
+    /// the guest list. Without it (the quarantined list from an earlier version, deleted after the
+    /// import) nothing under another name or subtitle is skipped. Roles as in
     /// `SyncSnapshot.collapsingFavorites`, and never lost or handed to another place: a Home or
     /// Work nothing here holds moves from a skipped copy to the copy here only when that one is
     /// the same id or the same place by the strict rule and has no role. A copy holding a role
@@ -237,8 +261,9 @@ final class FavoritesStore {
             // From here a role `item` still holds is one nothing in `result` holds.
             let role = item.role
             let takesRole = { (kept: FavoritePlace) in kept.role == nil || role == nil }
-            // The legacy list is deleted after its import: a skipped copy's details go to the kept one.
-            let fill = { (kept: FavoritePlace) in skippingNearby ? kept : kept.fillingDetails(from: item) }
+            // A skipped copy's details go to the kept one: the legacy list is deleted after its
+            // import, and a guest copy the strict rule skipped comes off the guest list.
+            let fill = { (kept: FavoritePlace) in kept.fillingDetails(from: item) }
             if let byID = result.firstIndex(where: { $0.id == item.id }) {
                 if takesRole(result[byID]) {
                     if let role { result[byID].role = role }

@@ -128,6 +128,43 @@ struct FavoritesStoreTests {
     }
 }
 
+extension FavoritesStoreTests {
+    /// A lit star unsaves a plain favorite at once, but one holding Home or Work or a custom name
+    /// waits on a confirmation: nothing changes until the favorite asked about is removed.
+    @Test func unsavingHomeOrACustomNameNeedsAConfirmation() throws {
+        let store = FavoritesStore(store: InMemoryKeyValueStore())
+        let gym = makeResult(title: "Gym", latitude: 37.00)
+        let apartment = makeResult(title: "Apartment", latitude: 37.01)
+        let cafe = makeResult(title: "Cafe", latitude: 37.02)
+        for result in [gym, apartment, cafe] { #expect(store.toggleUnlessConfirming(result) == nil, "saving never asks") }
+        store.setRole(.home, for: store.favorites[1])
+        store.update(store.favorites[2], title: "Gate 40", emoji: nil, colorHex: nil)
+
+        #expect(store.toggleUnlessConfirming(gym) == nil)
+        #expect(!store.isFavorite(gym), "a plain favorite unsaves at once")
+
+        let home = try #require(store.toggleUnlessConfirming(apartment))
+        #expect(home.role == .home)
+        #expect(store.isFavorite(apartment), "not unsaved before the confirmation")
+        let named = try #require(store.toggleUnlessConfirming(cafe))
+        #expect(named.customTitle == "Gate 40")
+        #expect(store.favorites.count == 2)
+
+        // Confirmed: exactly that one goes.
+        store.remove(home)
+        #expect(!store.isFavorite(apartment))
+        #expect(store.favorite(with: .home) == nil)
+        #expect(store.isFavorite(cafe))
+
+        var plain = try #require(store.favorites.first)
+        #expect(FavoritesStore.unsavingNeedsConfirmation(plain))
+        plain.customTitle = "  "
+        #expect(!FavoritesStore.unsavingNeedsConfirmation(plain), "a blank name is no name")
+        plain.role = .work
+        #expect(FavoritesStore.unsavingNeedsConfirmation(plain))
+    }
+}
+
 struct RecentSearchesStoreTests {
     @Test func addPersistsAcrossInstances() {
         let backing = InMemoryKeyValueStore()

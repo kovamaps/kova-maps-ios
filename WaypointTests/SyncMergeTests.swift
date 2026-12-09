@@ -220,6 +220,31 @@ struct SyncMergeTests {
         #expect(disputed.favorites.filter { $0.role == .work }.map(\.id) == [mine.id])
     }
 
+    /// Each device made a different place Home (one offline): the merge keeps both edits, but only
+    /// the earliest in list order stays Home. Both favorites survive; Work is untouched.
+    @Test func twoHomesFromTwoDevicesLeaveOne() {
+        let apartment = FavoritePlace(id: UUID(), title: "Apartment", subtitle: "Brooklyn", latitude: 40.68, longitude: -73.94)
+        let parents = FavoritePlace(id: UUID(), title: "Parents", subtitle: "Queens", latitude: 40.74, longitude: -73.92)
+        var office = FavoritePlace(id: UUID(), title: "Office", subtitle: "Manhattan", latitude: 40.75, longitude: -73.98)
+        office.role = .work
+        let base = snapshot([apartment, parents, office])
+        var homeHere = apartment
+        homeHere.role = .home
+        var homeThere = parents
+        homeThere.role = .home
+        let merged = SyncSnapshot.merged(local: snapshot([homeHere, parents, office]),
+                                         remote: snapshot([apartment, homeThere, office]), base: base)
+        #expect(merged.favorites.map(\.id) == [apartment.id, parents.id, office.id], "every favorite stays")
+        #expect(merged.favorites.filter { $0.role == .home }.map(\.id) == [apartment.id], "the earliest keeps Home")
+        #expect(merged.favorites.filter { $0.role == .work }.map(\.id) == [office.id])
+        // The other device's merge, its list first, keeps the role on its own earliest Home: the
+        // same rule either way, and the next sync settles both on one list.
+        let theirs = SyncSnapshot.merged(local: snapshot([apartment, homeThere, office]),
+                                         remote: snapshot([homeHere, parents, office]), base: base)
+        #expect(theirs.favorites.filter { $0.role == .home }.count == 1)
+        #expect(SyncSnapshot.oneFavoritePerRole([homeThere, homeHere, office]).map(\.role) == [.home, nil, .work])
+    }
+
     /// Favorites carry no edit time: the kept copy's name, emoji and colour win, but one it lacks
     /// comes from the collapsed copy rather than being lost.
     @Test func aCollapsedCopyKeepsItsDetails() {

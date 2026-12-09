@@ -106,9 +106,10 @@ struct SyncSnapshot: Codable, Equatable {
         // names are never one place (a dentist and a bank in one building), two "Walmart,
         // Orlando" 5 km apart stay two, a copy with no subtitle never joins two branches that
         // each have one, and a chain of copies reaching past 100 m stays apart in any order.
-        let favorites = collapsingFavorites(
+        // One Home and one Work: each device can set the role on a different favorite.
+        let favorites = oneFavoritePerRole(collapsingFavorites(
             mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
-                .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) })
+                .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) }))
         // Recents are a most-recent-first list of the last ten, so after merging they're
         // re-deduplicated by place (keeping the newest visit) and re-trimmed.
         let recents = RecentSearchesStore.newestPerPlace(
@@ -152,6 +153,20 @@ struct SyncSnapshot: Codable, Equatable {
         for (k, copy) in kept.enumerated() {
             guard let role = copy.pending, !result.contains(where: { $0.role == role }) else { continue }
             result[k].role = role
+        }
+        return result
+    }
+
+    /// At most one favorite per role. Two devices can each make a different favorite Home (one
+    /// sets it here while the other, offline, sets it on another place), and the merge keeps both
+    /// edits: the earliest in list order keeps the role and the others lose it. Every favorite
+    /// stays; only the extra roles are cleared.
+    static func oneFavoritePerRole(_ items: [FavoritePlace]) -> [FavoritePlace] {
+        var held = Set<FavoritePlace.Role>()
+        var result = items
+        for index in result.indices {
+            guard let role = result[index].role else { continue }
+            if !held.insert(role).inserted { result[index].role = nil }
         }
         return result
     }
