@@ -358,7 +358,7 @@ final class SyncCoordinator {
             pendingGuestRemoval = (account.id, guest)
             Task { await sync() }
         } else {
-            removeFromGuest(Self.kept(guest, favorites: favoritesStore.favorites, recents: recentsStore.recents))
+            finishGuestRemoval(of: guest, favorites: favoritesStore.favorites, recents: recentsStore.recents)
         }
     }
 
@@ -367,7 +367,79 @@ final class SyncCoordinator {
     private func finishGuestRemoval(for account: Account, agreed: SyncSnapshot) {
         guard let pending = pendingGuestRemoval, pending.accountID == account.id else { return }
         pendingGuestRemoval = nil
-        removeFromGuest(Self.kept(pending.imported, favorites: agreed.favorites, recents: agreed.recents))
+        finishGuestRemoval(of: pending.imported, favorites: agreed.favorites, recents: agreed.recents)
+    }
+
+    /// Takes the imported places the account now holds off the guest list, then offers a choice
+    /// for any guest favorite left because the account holds that place under another name, emoji
+    /// or colour (`conflicting`). Without one, that copy would be offered again at every sign-in
+    /// and importing it would change nothing.
+    private func finishGuestRemoval(of imported: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) {
+        removeFromGuest(Self.kept(imported, favorites: favorites, recents: recents))
+        let conflicts = Self.conflicting(imported.favorites, favorites: favorites)
+        pendingGuestConflict = conflicts.isEmpty ? nil : GuestConflict(
+            favorites: conflicts,
+            renamed: conflicts.contains { Self.isRenamed($0, in: favorites) }
+        )
+    }
+
+    // MARK: Guest favorites the account holds another way
+
+    /// Guest favorites the account already holds as the same place (the strict rule) under
+    /// another name, emoji or colour: "Mom's coffee" where the account says "Work coffee".
+    /// `renamed` when at least one of them differs by name, for the prompt's wording.
+    struct GuestConflict: Equatable {
+        let favorites: [FavoritePlace]
+        let renamed: Bool
+    }
+
+    private(set) var pendingGuestConflict: GuestConflict?
+
+    /// The guest favorites `kept` leaves on the guest list only because the account's copy of
+    /// that place (`isSameNamedPlace`) has another name, emoji or colour of its own
+    /// (`FavoritePlace.holdsDetails`). A place the account doesn't hold at all isn't one.
+    nonisolated static func conflicting(_ offered: [FavoritePlace], favorites: [FavoritePlace]) -> [FavoritePlace] {
+        let held = Set(kept(SyncSnapshot(favorites: offered, recents: [], updatedAt: Date()),
+                            favorites: favorites, recents: []).favorites)
+        return offered.filter { o in !held.contains(o) && favorites.contains { $0.isSameNamedPlace(as: o) } }
+    }
+
+    /// Whether the account's copy of `guest` has another custom name than the guest copy's.
+    nonisolated private static func isRenamed(_ guest: FavoritePlace, in favorites: [FavoritePlace]) -> Bool {
+        guard let name = guest.customTitle, !name.isEmpty else { return false }
+        return favorites.contains { $0.isSameNamedPlace(as: guest) && $0.customTitle != name }
+    }
+
+    /// "Keep Account Version": the conflicting guest copies come off the guest list, so they
+    /// aren't offered again. The account's copies don't change. A guest copy edited since (on
+    /// another device) stays.
+    func keepAccountVersion() {
+        guard let conflict = pendingGuestConflict else { return }
+        pendingGuestConflict = nil
+        removeFromGuest(SyncSnapshot(favorites: conflict.favorites, recents: [], updatedAt: Date()))
+    }
+
+    /// "Use This Phone's Version": the account's copy of each place takes the guest copy's name,
+    /// emoji and colour (`FavoritesStore.takeDetails`), and the guest copies come off the guest
+    /// list as an import's do: once the server holds the change, or at once with no server.
+    func useGuestVersion() {
+        guard let conflict = pendingGuestConflict else { return }
+        pendingGuestConflict = nil
+        guard let account = accountStore.account else { return }
+        favoritesStore.takeDetails(from: conflict.favorites)
+        let imported = SyncSnapshot(favorites: conflict.favorites, recents: [], updatedAt: Date())
+        if backend.isConfigured {
+            pendingGuestRemoval = (account.id, imported)
+            Task { await sync() }
+        } else {
+            finishGuestRemoval(of: imported, favorites: favoritesStore.favorites, recents: recentsStore.recents)
+        }
+    }
+
+    /// "Not Now": both copies stay as they are, and the guest copy is offered again at the next
+    /// sign-in.
+    func declineGuestConflict() {
+        pendingGuestConflict = nil
     }
 
     /// The part of `offered` an account's lists now hold: only these come off the guest list. A
@@ -620,6 +692,7 @@ final class SyncCoordinator {
         pendingGuestImport = nil
         guestToImport = nil
         pendingGuestRemoval = nil
+        pendingGuestConflict = nil
         // The widget first: switching to the guest list below republishes the guest's own Home.
         clearWidget()
         accountStore.signOut()

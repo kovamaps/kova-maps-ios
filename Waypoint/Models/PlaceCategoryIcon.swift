@@ -48,4 +48,20 @@ enum PlaceCategoryIcon {
         // actually rendered as — a row of identical placeholders.
         return ("mappin", Color(red: 0.91, green: 0.28, blue: 0.41))
     }
+
+    /// The default tint for `text` as `#RRGGBB`, in light and in dark mode: a system colour
+    /// (`.blue`, `.brown`) resolves to a different hex in each, so a favorite whose colour was
+    /// saved without the person picking one holds either.
+    static func defaultColorHexes(for text: String) -> Set<String> {
+        let color = UIColor(icon(for: text).color)
+        return Set([UIUserInterfaceStyle.light, .dark].map {
+            color.resolvedColor(with: UITraitCollection(userInterfaceStyle: $0)).hexString
+        })
+    }
+
+    /// Whether `hex` is only `text`'s default tint (`defaultColorHexes`), in either appearance.
+    static func isDefaultColor(_ hex: String, for text: String) -> Bool {
+        let normalized = "#" + hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")).uppercased()
+        return defaultColorHexes(for: text).contains(normalized)
+    }
 }

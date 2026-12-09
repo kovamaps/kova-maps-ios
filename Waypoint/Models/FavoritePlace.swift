@@ -80,16 +80,39 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
         var filled = self
         if missing(filled.customTitle), !missing(dropped.customTitle) { filled.customTitle = dropped.customTitle }
         if missing(filled.emoji), !missing(dropped.emoji) { filled.emoji = dropped.emoji }
-        if missing(filled.colorHex), !missing(dropped.colorHex) { filled.colorHex = dropped.colorHex }
+        if missing(filled.colorHex), let color = dropped.customColorHex { filled.colorHex = color }
         return filled
     }
 
+    /// This favorite with each custom name, emoji or colour `other` has (not empty) in place of
+    /// its own: what "Use This Phone's Version" does to the account's copy of a guest favorite
+    /// whose details conflict (`SyncCoordinator.useGuestDetails`). Afterwards it holds them all
+    /// (`holdsDetails`).
+    func takingDetails(from other: FavoritePlace) -> FavoritePlace {
+        var taken = self
+        if let title = other.customTitle, !title.isEmpty { taken.customTitle = title }
+        if let emoji = other.emoji, !emoji.isEmpty { taken.emoji = emoji }
+        if let color = other.customColorHex { taken.colorHex = color }
+        return taken
+    }
+
+    /// The colour the person chose: nil when there is none, or when it is only the default tint
+    /// its title gets anyway (`PlaceCategoryIcon.isDefaultColor`) in light or dark mode. The edit
+    /// sheet used to save that default whenever it was saved, so two copies of one untouched
+    /// favorite can hold the light and the dark hex: neither is a colour anyone picked.
+    var customColorHex: String? {
+        guard let colorHex, !colorHex.isEmpty, !PlaceCategoryIcon.isDefaultColor(colorHex, for: title) else { return nil }
+        return colorHex
+    }
+
     /// Whether this favorite carries every custom name, emoji and colour `other` has: each of
-    /// `other`'s is empty or equal to this one's. What lets a guest import clear a guest copy the
-    /// strict rule skipped (`SyncCoordinator.kept`): one whose own detail conflicts stays.
+    /// `other`'s is empty or equal to this one's. A colour that is only the title's default
+    /// (`customColorHex`) counts as none. What lets a guest import clear a guest copy the strict
+    /// rule skipped (`SyncCoordinator.kept`): one whose own detail conflicts stays.
     func holdsDetails(of other: FavoritePlace) -> Bool {
         func holds(_ mine: String?, _ theirs: String?) -> Bool { (theirs?.isEmpty ?? true) || mine == theirs }
-        return holds(customTitle, other.customTitle) && holds(emoji, other.emoji) && holds(colorHex, other.colorHex)
+        return holds(customTitle, other.customTitle) && holds(emoji, other.emoji)
+            && holds(customColorHex, other.customColorHex)
     }
 
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).

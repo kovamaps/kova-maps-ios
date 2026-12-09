@@ -9,6 +9,9 @@ struct EditFavoriteSheet: View {
     @State private var title: String
     @State private var emoji: String
     @State private var color: Color
+    /// Set once the person moves the colour picker. Until then the sheet saves the colour the
+    /// favorite already had (nil for the default tint), never the picker's resolved default.
+    @State private var pickedColor = false
     @State private var role: FavoritePlace.Role?
     @Environment(\.dismiss) private var dismiss
 
@@ -67,7 +70,8 @@ struct EditFavoriteSheet: View {
                                 if let last = newValue.last { emoji = String(last) } else { emoji = "" }
                             }
                         Spacer()
-                        ColorPicker("", selection: $color, supportsOpacity: false)
+                        ColorPicker("", selection: Binding(get: { color }, set: { color = $0; pickedColor = true }),
+                                    supportsOpacity: false)
                             .labelsHidden()
                     }
                     LazyVGrid(columns: Self.columns, spacing: 10) {
@@ -100,12 +104,23 @@ struct EditFavoriteSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(title, emoji.isEmpty ? nil : emoji, color.hexString, role)
+                        let colorHex = Self.savedColorHex(picked: pickedColor ? color.hexString : nil, favorite: favorite)
+                        onSave(title, emoji.isEmpty ? nil : emoji, colorHex, role)
                         dismiss()
                     }
                 }
             }
         }
         .presentationDetents([.medium])
+    }
+
+    /// The colour to save: the one picked (`picked`), else the one the favorite already had. Nil
+    /// when that is only the title's default tint (`FavoritePlace.customColorHex`): a system
+    /// default resolves to another hex in dark mode, so saving it would read as a custom colour
+    /// that conflicts with the same favorite saved in the other appearance.
+    static func savedColorHex(picked: String?, favorite: FavoritePlace) -> String? {
+        var saved = favorite
+        if let picked { saved.colorHex = picked }
+        return saved.customColorHex
     }
 }

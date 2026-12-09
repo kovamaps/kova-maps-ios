@@ -120,6 +120,9 @@ struct SearchSheet: View {
     @State private var activeSheet: ActiveSheet?
 
     @State private var isAddingFavorite = false
+    /// Briefly shows "Already Saved" over the place card when "Search to Add Favorite" picks a
+    /// place that is already a favorite; the id restarts the timer for a second pick.
+    @State private var alreadySavedNotice: UUID?
     private let parkedCar = ParkedCarStore.shared
     /// Which "see all" list the user opened from a section header chevron.
     /// The favorite currently open in the rename/emoji/color editor, from either the home row
@@ -268,6 +271,25 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .top) {
+            if alreadySavedNotice != nil {
+                Label("Already Saved", systemImage: "star.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.top, 8)
+                    .transition(.opacity)
+                    .accessibilityIdentifier("alreadySavedNotice")
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: alreadySavedNotice)
+        .task(id: alreadySavedNotice) {
+            guard alreadySavedNotice != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            alreadySavedNotice = nil
+        }
         // The sheet is its own presentation, so it asks for the horizontal status bar itself.
         .horizontalStatusBarOnDuo(true)
         .task {
@@ -847,8 +869,14 @@ struct SearchSheet: View {
     private func handleSelectionForFavorites() {
         if isAddingFavorite, let result = viewModel.selectedResult {
             isAddingFavorite = false
-            // Adding a place that is already saved keeps it saved: nothing to do, nothing to ask.
-            guard !viewModel.favoritesStore.isFavorite(result) else { return }
+            // Adding a place that is already saved keeps it saved: nothing to do, nothing to ask,
+            // only a word that it's there already.
+            guard !viewModel.favoritesStore.isFavorite(result) else {
+                Haptics.tap()
+                alreadySavedNotice = UUID()
+                AccessibilityNotification.Announcement("Already saved").post()
+                return
+            }
             viewModel.favoritesStore.toggle(result)
             Haptics.commit()
         }

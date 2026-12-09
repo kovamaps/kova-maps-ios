@@ -222,6 +222,29 @@ final class FavoritesStore {
         save()
     }
 
+    /// Gives this list's copy of each of `guest` (the same place by the strict rule) that guest
+    /// copy's custom name, emoji and colour (`takingDetails(_:from:)`), when the person chose the
+    /// version saved while signed out over the account's.
+    func takeDetails(from guest: [FavoritePlace]) {
+        let updated = Self.takingDetails(favorites, from: guest)
+        guard updated != favorites else { return }
+        favorites = updated
+        save()
+    }
+
+    /// `existing` with the first copy of each `guest` favorite's place (`isSameNamedPlace`)
+    /// taking that guest copy's custom details (`FavoritePlace.takingDetails`), unless a copy
+    /// here already holds them all (`holdsDetails`). Nothing is added or removed, and roles stay.
+    static func takingDetails(_ existing: [FavoritePlace], from guest: [FavoritePlace]) -> [FavoritePlace] {
+        var result = existing
+        for item in guest {
+            guard !result.contains(where: { $0.isSameNamedPlace(as: item) && $0.holdsDetails(of: item) }),
+                  let index = result.firstIndex(where: { $0.isSameNamedPlace(as: item) }) else { continue }
+            result[index] = result[index].takingDetails(from: item)
+        }
+        return result
+    }
+
     /// An incoming favorite is skipped only when this list already holds it (its id) or the same
     /// place by the strict rule (`isSameNamedPlace`: the same title and subtitle, so a legacy
     /// "Starbucks" with no subtitle is never taken for a branch with one): two "100 Main St" in

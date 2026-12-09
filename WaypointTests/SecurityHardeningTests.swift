@@ -1140,6 +1140,101 @@ extension UserDataScopeTests {
                        "an empty name is no detail")
     }
 
+    /// A colour that is only the title's default tint is no colour of its own. A system default
+    /// (`.brown` for a coffee shop) resolves to another hex in dark mode, so the edit sheet used
+    /// to save one hex in light mode and another in dark: the guest and account copies conflicted
+    /// over a colour nobody picked, and the import offer came back at every sign-in.
+    func testADefaultTintIsNoColourOfItsOwn() {
+        let defaults = PlaceCategoryIcon.defaultColorHexes(for: "Joe's Coffee")
+        XCTAssertEqual(defaults.count, 2, "brown is one hex in light mode and another in dark")
+        let (light, dark) = (defaults.sorted()[0], defaults.sorted()[1])
+        var guestCopy = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
+        guestCopy.colorHex = light
+        var account = place("Joe's Coffee", "Coffee shop", 40.7002, -73.90)
+        account.colorHex = dark
+        XCTAssertNil(guestCopy.customColorHex)
+        XCTAssertNil(account.customColorHex)
+        XCTAssertTrue(account.holdsDetails(of: guestCopy), "light and dark default: no conflict")
+        let offered = SyncSnapshot(favorites: [guestCopy], recents: [], updatedAt: Date())
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [account], recents: []).favorites, [guestCopy],
+                       "existing data stops looping: the guest copy comes off")
+        XCTAssertTrue(SyncCoordinator.conflicting([guestCopy], favorites: [account]).isEmpty)
+        var lowercase = guestCopy
+        lowercase.colorHex = dark.lowercased()
+        XCTAssertNil(lowercase.customColorHex, "a hex written in lowercase is the same default")
+        var noColour = account
+        noColour.colorHex = nil
+        XCTAssertTrue(noColour.holdsDetails(of: guestCopy), "a default against none: no conflict")
+        XCTAssertNil(noColour.fillingDetails(from: guestCopy).colorHex, "a default isn't given to the kept copy")
+
+        // A colour someone picked still counts, against a default or another colour.
+        var picked = guestCopy
+        picked.colorHex = "#00FF00"
+        XCTAssertEqual(picked.customColorHex, "#00FF00")
+        XCTAssertFalse(account.holdsDetails(of: picked))
+        XCTAssertEqual(noColour.fillingDetails(from: picked).colorHex, "#00FF00")
+        // Another title's default is a real colour here: brown is no default for a gym.
+        var gym = place("Gym", "Oak St", 40.70, -73.90)
+        gym.colorHex = light
+        XCTAssertEqual(gym.customColorHex, light)
+    }
+
+    /// The edit sheet saves nil for a colour nobody picked: the default it shows resolves to a
+    /// different hex in dark mode. A colour picked, or one the favorite already had, is kept.
+    func testTheEditSheetSavesNoColourForTheDefault() {
+        let plain = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
+        XCTAssertNil(EditFavoriteSheet.savedColorHex(picked: nil, favorite: plain), "untouched: nil")
+        for hex in PlaceCategoryIcon.defaultColorHexes(for: "Joe's Coffee") {
+            XCTAssertNil(EditFavoriteSheet.savedColorHex(picked: hex, favorite: plain), "the default picked back: nil")
+        }
+        XCTAssertEqual(EditFavoriteSheet.savedColorHex(picked: "#00FF00", favorite: plain), "#00FF00")
+        var coloured = plain
+        coloured.colorHex = "#123456"
+        XCTAssertEqual(EditFavoriteSheet.savedColorHex(picked: nil, favorite: coloured), "#123456",
+                       "untouched keeps the colour it had, not the picker's round trip")
+        var stale = plain
+        stale.colorHex = PlaceCategoryIcon.defaultColorHexes(for: "Joe's Coffee").first
+        XCTAssertNil(EditFavoriteSheet.savedColorHex(picked: nil, favorite: stale), "a saved default is cleared")
+    }
+
+    /// A guest copy whose own name conflicts with the account's is offered as a choice
+    /// (`SyncCoordinator.conflicting`), and either choice ends it: keeping the account's version
+    /// takes the guest copy off, and using the guest's gives the account's copy its details
+    /// (`FavoritesStore.takingDetails`), after which `kept` takes it off.
+    func testAConflictingGuestCopyCanTakeEitherVersion() {
+        var guestCopy = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
+        guestCopy.customTitle = "Mom's coffee"
+        guestCopy.emoji = "☕️"
+        var account = place("Joe's Coffee", "Coffee shop", 40.7002, -73.90)
+        account.customTitle = "Work coffee"
+        account.emoji = "🍩"
+        account.colorHex = "#FF0000"
+        account.role = .work
+        let other = place("Gym", "Oak St", 40.75, -73.90)
+        XCTAssertEqual(SyncCoordinator.conflicting([guestCopy], favorites: [other, account]), [guestCopy])
+        XCTAssertTrue(SyncCoordinator.conflicting([guestCopy], favorites: [other]).isEmpty, "a place the account lacks: none")
+        let plain = place("Joe's Coffee", "Coffee shop", 40.7002, -73.90)
+        XCTAssertTrue(SyncCoordinator.conflicting([guestCopy], favorites: FavoritesStore.merging([plain], with: [guestCopy])).isEmpty,
+                      "details the import gave: none")
+
+        let taken = FavoritesStore.takingDetails([other, account], from: [guestCopy])
+        XCTAssertEqual(taken.map(\.id), [other.id, account.id], "nothing added or removed")
+        XCTAssertEqual(taken[1].customTitle, "Mom's coffee")
+        XCTAssertEqual(taken[1].emoji, "☕️")
+        XCTAssertEqual(taken[1].colorHex, "#FF0000", "a detail the guest copy lacks stays")
+        XCTAssertEqual(taken[1].role, .work)
+        XCTAssertEqual(taken[0], other)
+        let offered = SyncSnapshot(favorites: [guestCopy], recents: [], updatedAt: Date())
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: taken, recents: []).favorites, [guestCopy])
+        XCTAssertTrue(SyncCoordinator.conflicting([guestCopy], favorites: taken).isEmpty)
+        XCTAssertEqual(FavoritesStore.takingDetails(taken, from: [guestCopy]), taken, "a second time changes nothing")
+
+        let store = FavoritesStore(store: MemoryKV())
+        store.applySynced([other, account])
+        store.takeDetails(from: [guestCopy])
+        XCTAssertEqual(store.favorites, taken)
+    }
+
     /// A guest recent comes off only when the account's recents hold its group by the recents
     /// merge's own grouping: R10 at one end of a chain (R10, R20, R30 each 90 m apart) is no group
     /// with R20, so once the merge pushed it past the newest ten it stays, though R20 is 90 m away.

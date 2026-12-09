@@ -58,6 +58,23 @@ struct ProfileSheet: View {
         } message: {
             Text(Self.guestImportMessage(coordinator.pendingGuestImport))
         }
+        .alert("Already in Your Account",
+               isPresented: Binding(get: { coordinator.pendingGuestImport == nil && coordinator.pendingGuestConflict != nil },
+                                    set: { if !$0 && coordinator.pendingGuestConflict != nil { coordinator.declineGuestConflict() } })) {
+            Button("Keep Account Version") { coordinator.keepAccountVersion() }
+            Button("Use This Phone's Version") { coordinator.useGuestVersion() }
+            Button("Not Now", role: .cancel) { coordinator.declineGuestConflict() }
+        } message: {
+            Text(Self.guestConflictMessage(coordinator.pendingGuestConflict))
+        }
+    }
+
+    static func guestConflictMessage(_ conflict: SyncCoordinator.GuestConflict?) -> String {
+        guard let conflict else { return "" }
+        let count = conflict.favorites.count
+        let subject = count == 1 ? "1 favorite is" : "\(count) favorites are"
+        let how = conflict.renamed ? "under another name" : "with another pin"
+        return "\(subject) already in your account \(how)."
     }
 
     static func guestImportMessage(_ offer: SyncCoordinator.GuestImport?) -> String {
