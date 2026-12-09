@@ -1090,6 +1090,84 @@ extension UserDataScopeTests {
             .recents.isEmpty)
     }
 
+    /// A guest copy the strict rule matched comes off only when the account's copy carries every
+    /// detail the guest copy has: its own name, emoji or colour, conflicting with the account's,
+    /// keeps it on the guest list ("Mom's coffee" isn't lost to the account's "Work coffee").
+    func testKeptLeavesAGuestCopyWhoseOwnDetailsConflict() {
+        var guestCopy = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
+        guestCopy.customTitle = "Mom's coffee"
+        var account = place("Joe's Coffee", "Coffee shop", 40.7002, -73.90)
+        account.customTitle = "Work coffee"
+        let offered = SyncSnapshot(favorites: [guestCopy], recents: [], updatedAt: Date())
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [account], recents: []).favorites.isEmpty,
+                      "another name on the account's copy: the guest's stays")
+        // Through the import: the account's name wins, so the guest copy must stay.
+        let store = FavoritesStore(store: MemoryKV())
+        store.applySynced([account])
+        store.importFavorites([guestCopy])
+        XCTAssertEqual(store.favorites.map(\.customTitle), ["Work coffee"])
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: store.favorites, recents: []).favorites.isEmpty)
+
+        var emojiGuest = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
+        emojiGuest.emoji = "☕️"
+        var emojiAccount = account
+        emojiAccount.customTitle = nil
+        emojiAccount.emoji = "🍩"
+        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [emojiGuest], recents: [], updatedAt: Date()),
+                                           favorites: [emojiAccount], recents: []).favorites.isEmpty, "another emoji: stays")
+        var colourGuest = emojiGuest
+        colourGuest.emoji = nil
+        colourGuest.colorHex = "#00FF00"
+        var colourAccount = emojiAccount
+        colourAccount.colorHex = "#FF0000"
+        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [colourGuest], recents: [], updatedAt: Date()),
+                                           favorites: [colourAccount], recents: []).favorites.isEmpty, "another colour: stays")
+
+        // Details the import gave the account's copy, or the same ones: the guest copy comes off.
+        let plain = place("Joe's Coffee", "Coffee shop", 40.7002, -73.90)
+        let filled = FavoritesStore.merging([plain], with: [guestCopy])
+        XCTAssertEqual(filled.map(\.customTitle), ["Mom's coffee"])
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: filled, recents: []).favorites, [guestCopy])
+        var sameName = account
+        sameName.customTitle = "Mom's coffee"
+        sameName.emoji = "🍩"
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [sameName], recents: []).favorites, [guestCopy],
+                       "the same name, and an emoji only the account has")
+        var emptyName = guestCopy
+        emptyName.customTitle = ""
+        XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: [emptyName], recents: [], updatedAt: Date()),
+                                            favorites: [account], recents: []).favorites, [emptyName],
+                       "an empty name is no detail")
+    }
+
+    /// A guest recent comes off only when the account's recents hold its group by the recents
+    /// merge's own grouping: R10 at one end of a chain (R10, R20, R30 each 90 m apart) is no group
+    /// with R20, so once the merge pushed it past the newest ten it stays, though R20 is 90 m away.
+    func testKeptRecentsFollowTheMergesGroups() {
+        func visit(_ metresNorth: Double, minutesAgo: Double) -> RecentSearch {
+            RecentSearch(id: UUID(), title: "Joe's Coffee", subtitle: "Coffee shop",
+                         latitude: 40.70 + metresNorth / 111_000, longitude: -73.90,
+                         date: Date().addingTimeInterval(-minutesAgo * 60))
+        }
+        let r10 = visit(0, minutesAgo: 100), r20 = visit(90, minutesAgo: 20), r30 = visit(180, minutesAgo: 30)
+        XCTAssertTrue(r20.isSameNamedPlace(as: r10))
+        XCTAssertFalse(r30.isSameNamedPlace(as: r10))
+        let newer = (1...8).map { recent("Newer \($0)", minutesAgo: Double($0)) }
+        let merged = RecentSearchesStore.merging(newer + [r20, r30], with: [r10])
+        XCTAssertFalse(merged.contains { $0.id == r10.id }, "the chain is three places: R10, the oldest, is past the ten")
+        XCTAssertTrue(merged.contains { $0.id == r20.id } && merged.contains { $0.id == r30.id })
+        let offered = SyncSnapshot(favorites: [], recents: [r10], updatedAt: Date())
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [], recents: merged).recents.isEmpty,
+                      "the account doesn't hold R10's place: it stays a guest recent")
+
+        // Without R30 the two visits are one place, the account keeps the newer: R10 comes off.
+        let held = RecentSearchesStore.merging(newer + [r20], with: [r10])
+        XCTAssertFalse(held.contains { $0.id == r10.id })
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [], recents: held).recents, [r10])
+        // Held exactly: always off, whatever else is near.
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: [], recents: [r20, r30, r10]).recents, [r10])
+    }
+
     /// A search result with a street line under its name, as a search answer has.
     private func searched(_ title: String, _ latitude: Double, _ longitude: Double) -> SearchResult {
         let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),

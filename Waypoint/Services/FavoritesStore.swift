@@ -232,7 +232,8 @@ final class FavoritesStore {
     /// A copy skipped by id or by the strict rule gives the copy here any custom name, emoji or
     /// colour it lacks (`FavoritePlace.fillingDetails`, as the sync collapse does; this list's own
     /// values win), so a guest import can take that guest copy off the guest list
-    /// (`SyncCoordinator.kept`) without losing its details, and the legacy list can be deleted.
+    /// (`SyncCoordinator.kept`) without losing its details, and the legacy list can be deleted. A
+    /// guest copy whose own name, emoji or colour differs from this list's stays on the guest list.
     /// `skippingNearby` (a guest import) also skips an address this list holds renamed at one spot
     /// (`FavoritePlace.isSameAddressSpot`), never a business under another name: the bank under a
     /// saved dentist is added. That copy's details are never given to another name: it stays on

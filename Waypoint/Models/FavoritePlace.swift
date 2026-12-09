@@ -84,6 +84,14 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
         return filled
     }
 
+    /// Whether this favorite carries every custom name, emoji and colour `other` has: each of
+    /// `other`'s is empty or equal to this one's. What lets a guest import clear a guest copy the
+    /// strict rule skipped (`SyncCoordinator.kept`): one whose own detail conflicts stays.
+    func holdsDetails(of other: FavoritePlace) -> Bool {
+        func holds(_ mine: String?, _ theirs: String?) -> Bool { (theirs?.isEmpty ?? true) || mine == theirs }
+        return holds(customTitle, other.customTitle) && holds(emoji, other.emoji) && holds(colorHex, other.colorHex)
+    }
+
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
     func isExactly(_ other: FavoritePlace) -> Bool { identity.isExactly(other.identity) }
 

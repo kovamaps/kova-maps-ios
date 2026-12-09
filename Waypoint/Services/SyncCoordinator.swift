@@ -371,24 +371,46 @@ final class SyncCoordinator {
     }
 
     /// The part of `offered` an account's lists now hold: only these come off the guest list. A
-    /// guest place counts when the account holds it exactly, with the same details, whatever its
-    /// id (`FavoritePlace.isExactlyWithSameDetails`, `RecentSearch.isExactly`), or holds the same
-    /// place by the strict rule (`isSameNamedPlace`): a copy 40 m away, renamed or with an emoji
-    /// the account's lacks, that the import skipped and whose missing details it gave the
-    /// account's copy (`FavoritesStore.merging`), or an older visit of a recent the account has.
-    /// Left on the guest list, such a copy would be offered again at every sign-in. A matching id
-    /// alone isn't enough. An address the import skipped as renamed at one spot
-    /// (`isSameAddressSpot`, whose details aren't given to another name), or a place the account
-    /// dropped (deleted on another device meanwhile, or a recent pushed past the newest ten),
-    /// stays a guest place.
+    /// guest favorite counts when the account holds it exactly, with the same details, whatever its
+    /// id (`FavoritePlace.isExactlyWithSameDetails`), or holds the same place by the strict rule
+    /// (`isSameNamedPlace`) with every detail the guest copy has (`FavoritePlace.holdsDetails`): a
+    /// copy 40 m away, or with an emoji the account's lacks, that the import skipped and whose
+    /// missing details it gave the account's copy (`FavoritesStore.merging`). A guest copy whose
+    /// own name, emoji or colour differs from the account's ("Mom's coffee" where the account says
+    /// "Work coffee") stays, or that detail would be lost. A guest recent counts when the account
+    /// holds it exactly (`RecentSearch.isExactly`), or holds its place: grouped with the account's
+    /// recents by the recents merge's own rule (`PlaceIdentity.places`, as
+    /// `RecentSearchesStore.newestPerPlace`), its group also holds one of the account's. A chain
+    /// of visits reaching past 100 m is no group, so a guest visit at one end that was pushed past
+    /// the newest ten stays though the account holds the visit 90 m away. Left on the guest list,
+    /// a held copy would be offered again at every sign-in. A matching id alone isn't enough. An
+    /// address the import skipped as renamed at one spot (`isSameAddressSpot`, whose details
+    /// aren't given to another name), or a place the account dropped (deleted on another device
+    /// meanwhile, or a recent pushed past the newest ten), stays a guest place.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
         SyncSnapshot(
             favorites: offered.favorites.filter { o in
-                favorites.contains { $0.isExactlyWithSameDetails(o) || $0.isSameNamedPlace(as: o) }
+                favorites.contains { $0.isExactlyWithSameDetails(o) || ($0.isSameNamedPlace(as: o) && $0.holdsDetails(of: o)) }
             },
-            recents: offered.recents.filter { o in recents.contains { $0.isExactly(o) || $0.isSameNamedPlace(as: o) } },
+            recents: keptRecents(offered.recents, in: recents),
             updatedAt: Date()
         )
+    }
+
+    /// The guest recents `recents` holds (see `kept`): exactly, or in one strict group with one of
+    /// them, grouped over both lists as the recents merge groups them.
+    nonisolated private static func keptRecents(_ offered: [RecentSearch], in recents: [RecentSearch]) -> [RecentSearch] {
+        let all = recents + offered
+        var groupOf = [Int](repeating: 0, count: all.count)
+        for (group, members) in PlaceIdentity.places(in: all, id: \.id, isSame: { $0.isSameNamedPlace(as: $1) }).enumerated() {
+            for index in members { groupOf[index] = group }
+        }
+        return offered.enumerated().filter { offset, o in
+            let group = groupOf[recents.count + offset]
+            return recents.indices.contains { r in
+                recents[r].isExactly(o) || (groupOf[r] == group && recents[r].isSameNamedPlace(as: o))
+            }
+        }.map(\.element)
     }
 
     /// Leaves the guest places where they are: on this device, signed out.

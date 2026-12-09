@@ -672,7 +672,8 @@ final class AccountIsolationTests: XCTestCase {
     /// A guest copy the import skipped as the same place by the strict rule (40 m away, renamed,
     /// with an emoji the account's lacks) gives the account's copy its missing details and comes
     /// off the guest list once the server holds it, so the import isn't offered again at the
-    /// next sign-in. A guest recent of a place the account visited later goes the same way.
+    /// next sign-in. A guest recent of a place the account visited later goes the same way. A
+    /// skipped copy whose own emoji conflicts with the account's stays, so its emoji isn't lost.
     func testASkippedGuestCopyIsNotOfferedAgain() async throws {
         let backend = StubBackend()
         let accountCafe = FavoritePlace(id: UUID(), title: "Cafe", subtitle: "Gate St", latitude: 40.75000, longitude: -73.98000)
@@ -709,11 +710,11 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertEqual(backend.server.favorites.last?.emoji, "🏋️", "the account's own value wins")
         XCTAssertEqual(backend.server.recents.map(\.id), [accountVisit.id], "the newer visit stays")
         let left = UserDataVault.guestSnapshot(location: r.location)
-        XCTAssertTrue(left.favorites.isEmpty, "held by the account: off the guest list")
+        XCTAssertEqual(left.favorites, [guestGym], "the cafe is held by the account; the gym's own emoji isn't")
         XCTAssertTrue(left.recents.isEmpty)
-        // The next sign-in offers what is left on the guest list: nothing.
+        // The next sign-in offers what is left on the guest list: only the gym.
         r.coordinator.offerGuestImport(left)
-        XCTAssertNil(r.coordinator.pendingGuestImport, "not offered again")
+        XCTAssertEqual(r.coordinator.pendingGuestImport, .init(favorites: 1, recents: 0), "the cafe isn't offered again")
         r.accountStore.signOut()
     }
 
