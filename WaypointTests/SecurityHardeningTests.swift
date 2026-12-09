@@ -1061,6 +1061,167 @@ extension UserDataScopeTests {
             .recents.isEmpty)
     }
 
+    /// A search result with a street line under its name, as a search answer has.
+    private func searched(_ title: String, _ latitude: Double, _ longitude: Double) -> SearchResult {
+        let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+                                    addressDictionary: ["SubThoroughfare": "123", "Thoroughfare": "Main St", "City": "Orlando"])
+        let item = MKMapItem(placemark: placemark)
+        item.name = title
+        return SearchResult(mapItem: item)
+    }
+
+    /// A business saved from a search answer (with its street line), reopened from Favorites or
+    /// Recents, is that favorite: its star is lit and unsaves it, rather than saving a second copy.
+    func testASavedBusinessReopenedFromItsListShowsItsStar() throws {
+        let answer = searched("Smile Dental", 40.75360, -73.98380)
+        XCTAssertTrue(answer.subtitle.contains("Main St"), "the fixture carries a street line")
+        let store = FavoritesStore(store: MemoryKV())
+        store.toggle(answer)
+        let saved = try XCTUnwrap(store.favorites.first)
+
+        let reopened = SearchViewModel.reopened(saved)
+        XCTAssertEqual(reopened.subtitle, saved.subtitle, "the saved subtitle comes back with it")
+        XCTAssertTrue(store.isFavorite(reopened))
+        XCTAssertEqual(store.favorite(matching: reopened)?.id, saved.id)
+        store.toggle(reopened)
+        XCTAssertTrue(store.favorites.isEmpty, "unsaving the reopened place removed that favorite")
+
+        store.toggle(answer)
+        let again = try XCTUnwrap(store.favorites.first)
+        let recent = RecentSearch(id: UUID(), title: answer.title, subtitle: answer.subtitle,
+                                  latitude: answer.coordinate.latitude, longitude: answer.coordinate.longitude, date: Date())
+        let fromRecents = SearchViewModel.reopened(recent)
+        XCTAssertEqual(fromRecents.subtitle, answer.subtitle)
+        XCTAssertEqual(store.favorite(matching: fromRecents)?.id, again.id)
+        store.toggle(fromRecents)
+        XCTAssertTrue(store.favorites.isEmpty)
+
+        // A favorite that carries a full address reopens with it too.
+        let withAddress = FavoritePlace(id: saved.id, title: saved.title, subtitle: saved.subtitle, latitude: saved.latitude,
+                                    longitude: saved.longitude, address: "123 Main St, Orlando, FL 32801")
+        let reopenedWithAddress = SearchViewModel.reopened(withAddress)
+        XCTAssertEqual(reopenedWithAddress.addressLine, "123 Main St, Orlando, FL 32801")
+        XCTAssertEqual(reopenedWithAddress.subtitle, saved.subtitle)
+        XCTAssertFalse(reopenedWithAddress.isAddress, "a business stays a business")
+    }
+
+    /// A map tap carries no subtitle: the business saved with its street line at that spot is
+    /// still its favorite, and a sync collapses the two copies such a tap once saved.
+    func testAMapTapWithoutASubtitleIsTheSavedBusiness() throws {
+        let store = FavoritesStore(store: MemoryKV())
+        store.toggle(searched("Smile Dental", 40.75360, -73.98380))
+        let saved = try XCTUnwrap(store.favorites.first)
+        let tap = result("Smile Dental", 40.75362, -73.98380)  // ~2 m, the POI's own position
+        XCTAssertEqual(tap.subtitle, "")
+        XCTAssertTrue(store.isFavorite(tap))
+        XCTAssertEqual(store.favorite(matching: tap)?.id, saved.id)
+        store.toggle(tap)
+        XCTAssertTrue(store.favorites.isEmpty, "unsaving from the tap removed the favorite")
+
+        // The duplicate an older build saved from the tap: one place once synced, the first kept.
+        let tapCopy = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.75362, longitude: -73.98380)
+        XCTAssertTrue(saved.isSameNamedPlace(as: tapCopy))
+        XCTAssertTrue(tapCopy.isSameNamedPlace(as: saved))
+        let merged = SyncSnapshot.merged(local: SyncSnapshot(favorites: [saved], recents: [], updatedAt: Date()),
+                                         remote: SyncSnapshot(favorites: [tapCopy], recents: [], updatedAt: Date()),
+                                         base: .empty)
+        XCTAssertEqual(merged.favorites.map(\.id), [saved.id])
+        let r1 = RecentSearch(id: UUID(), title: "Smile Dental", subtitle: "123 Main St, Orlando", latitude: 40.75360,
+                              longitude: -73.98380, date: Date())
+        let r2 = RecentSearch(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.75362, longitude: -73.98380,
+                              date: Date().addingTimeInterval(-60))
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2], skippingNearby: false).map(\.id), [r1.id])
+
+        // Still bounded: two non-empty subtitles must agree, the distance still counts, and
+        // without a position on either side the subtitles must be equal.
+        let elsewhere = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "9 Elm St, Orlando",
+                                      latitude: 40.75400, longitude: -73.98380)  // ~45 m
+        XCTAssertFalse(saved.isSameNamedPlace(as: elsewhere))
+        let farTap = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.76360, longitude: -73.98380)
+        XCTAssertFalse(saved.isSameNamedPlace(as: farTap), "1 km off is another branch")
+        let unplaced = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 0, longitude: 0)
+        let unplacedSaved = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "123 Main St, Orlando", latitude: 0, longitude: 0)
+        XCTAssertFalse(unplaced.isSameNamedPlace(as: unplacedSaved))
+    }
+
+    /// An empty subtitle never stands in for the title: a dentist and a bank at one spot (0 m),
+    /// both from map taps, are two places to the star, a sync and an import.
+    func testADentistAndABankWithEmptySubtitlesStayTwoPlaces() throws {
+        let dentist = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.75360, longitude: -73.98380)
+        let bank = FavoritePlace(id: UUID(), title: "Chase Bank", subtitle: "", latitude: 40.75360, longitude: -73.98380)
+        XCTAssertFalse(dentist.isSameNamedPlace(as: bank))
+        XCTAssertNil(dentist.identity.starMatch(for: bank.identity))
+        let store = FavoritesStore(store: MemoryKV())
+        store.applySynced([dentist])
+        let bankTap = result("Chase Bank", 40.75360, -73.98380)
+        XCTAssertFalse(store.isFavorite(bankTap))
+        store.toggle(bankTap)
+        XCTAssertEqual(store.favorites.map(\.title), ["Smile Dental", "Chase Bank"], "saving the bank kept the dentist")
+        let merged = SyncSnapshot.merged(local: SyncSnapshot(favorites: [dentist], recents: [], updatedAt: Date()),
+                                         remote: SyncSnapshot(favorites: [bank], recents: [], updatedAt: Date()),
+                                         base: .empty)
+        XCTAssertEqual(merged.favorites.map(\.id), [dentist.id, bank.id])
+        XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank], skippingNearby: false).map(\.id), [dentist.id, bank.id])
+    }
+
+    /// A guest import may skip a renamed copy at one spot, but never hands its Home or Work to
+    /// another business there: the bank's Home stays the bank's, added rather than given to the
+    /// dentist. The same name still carries it.
+    func testAGuestImportNeverGivesARoleToAnotherBusiness() throws {
+        let dentist = place("Smile Dental", "Suite 200", 40.75360, -73.98380)
+        var bank = place("First Bank", "Ground floor", 40.75360, -73.98380)
+        bank.role = .home
+        let merged = FavoritesStore.merging([dentist], with: [bank])
+        XCTAssertEqual(merged.map(\.id), [dentist.id, bank.id], "added, not skipped")
+        XCTAssertNil(merged[0].role, "the dentist didn't take the bank's Home")
+        XCTAssertEqual(merged[1].role, .home)
+        // Without a role the guest import still skips it, as before.
+        bank.role = nil
+        XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank]).map(\.id), [dentist.id])
+        // The same name nearby still carries its role to the account's copy.
+        var sameName = place("Smile Dental", "Suite 200", 40.75361, -73.98380)
+        sameName.role = .home
+        let carried = FavoritesStore.merging([dentist], with: [sameName])
+        XCTAssertEqual(carried.map(\.id), [dentist.id])
+        XCTAssertEqual(carried.first?.role, .home)
+        // The account already holds Home: nothing to keep, so the renamed copy is skipped.
+        var office = place("Office", "HQ", 40.70000, -74.00000)
+        office.role = .home
+        bank.role = .home
+        let held = FavoritesStore.merging([dentist, office], with: [bank])
+        XCTAssertEqual(held.map(\.id), [dentist.id, office.id])
+        XCTAssertEqual(held.filter { $0.role == .home }.map(\.id), [office.id])
+    }
+
+    /// The same id holding another role than the account's copy: the incoming role is kept on a
+    /// copy (under a new id), never dropped; one the account already holds elsewhere isn't doubled.
+    func testAnIDMatchWithAnotherRoleKeepsBothRoles() throws {
+        var mine = place("Smile Dental", "Suite 200", 40.75360, -73.98380)
+        mine.role = .home
+        var theirs = mine
+        theirs.role = .work
+        let merged = FavoritesStore.merging([mine], with: [theirs], skippingNearby: false)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].id, mine.id)
+        XCTAssertEqual(merged[0].role, .home, "the account's role stays")
+        XCTAssertNotEqual(merged[1].id, mine.id, "one id never names two entries")
+        XCTAssertEqual(merged[1].role, .work, "the incoming role isn't lost")
+        XCTAssertEqual(merged[1].title, mine.title)
+        XCTAssertEqual(FavoritesStore.merging([mine], with: [theirs]).map(\.role), [.home, .work], "a guest import too")
+        // The account holds Work elsewhere: the incoming copy has nothing to keep and is skipped.
+        var office = place("Office", "HQ", 40.70000, -74.00000)
+        office.role = .work
+        XCTAssertEqual(FavoritesStore.merging([mine, office], with: [theirs]).map(\.id), [mine.id, office.id])
+        // Through the store, and the guest copy then comes off the guest list (it's held exactly).
+        let store = FavoritesStore(store: MemoryKV())
+        store.applySynced([mine])
+        store.importFavorites([theirs])
+        XCTAssertEqual(store.favorite(with: .home)?.id, mine.id)
+        XCTAssertEqual(store.favorite(with: .work)?.title, "Smile Dental")
+        let offered = SyncSnapshot(favorites: [theirs], recents: [], updatedAt: Date())
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: store.favorites, recents: []).favorites.map(\.id), [theirs.id])
+    }
+
     func testAnotherStoreOnTheSameListSeesASyncedChange() {
         let location = UserDataLocation(guest: MemoryKV(), accounts: MemoryKV())
         let phone = FavoritesStore(location: location, scope: .account("a"), followsAccount: false)

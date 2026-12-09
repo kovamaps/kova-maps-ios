@@ -205,25 +205,38 @@ final class FavoritesStore {
     /// import, whose skipped copy stays on the guest list) also skips a renamed result at one spot
     /// (`FavoritePlace.isSamePlace`); without it (the quarantined list from an earlier version,
     /// deleted after the import) only the same name is skipped (`isSameNamedPlace`), so nothing
-    /// under another name is lost. Roles as in `SyncSnapshot.collapsingFavorites`: a Home or Work
-    /// nothing here holds moves from a skipped copy to the copy here when that one has no role,
-    /// and a copy of the same place holding another role than the one here is added rather than
-    /// skipped, so no role is lost. A role this list already holds stays where it is.
+    /// under another name is lost. Roles as in `SyncSnapshot.collapsingFavorites`, and never lost
+    /// or handed to another place: a Home or Work nothing here holds moves from a skipped copy to
+    /// the copy here only when that one is the same id or the same name (`isSameNamedPlace`) and
+    /// has no role. A copy holding a role that would otherwise be lost is added instead: one under
+    /// another name at the spot (a dentist's Home never goes to the bank downstairs), one of the
+    /// same place holding another role than the one here, and one with this list's id holding
+    /// another role (added under a new id, so one id never names two entries). A role this list
+    /// already holds stays where it is.
     static func merging(_ existing: [FavoritePlace], with incoming: [FavoritePlace],
                         skippingNearby: Bool = true) -> [FavoritePlace] {
         var result = existing
         for var item in incoming {
             if let role = item.role, result.contains(where: { $0.role == role }) { item.role = nil }
-            let match = result.firstIndex(where: { $0.id == item.id })
-                ?? result.firstIndex(where: {
-                    (skippingNearby ? $0.isSamePlace(as: item) : $0.isSameNamedPlace(as: item))
-                        && ($0.role == nil || item.role == nil)
-                })
-            guard let match else {
+            // From here a role `item` still holds is one nothing in `result` holds.
+            let role = item.role
+            let takesRole = { (kept: FavoritePlace) in kept.role == nil || role == nil }
+            if let byID = result.firstIndex(where: { $0.id == item.id }) {
+                if takesRole(result[byID]) {
+                    if let role { result[byID].role = role }
+                } else {
+                    result.append(item.withNewID())
+                }
+                continue
+            }
+            let sameName = result.firstIndex(where: { $0.isSameNamedPlace(as: item) && takesRole($0) })
+            // A nearby copy under another name is skipped only with no role to carry.
+            let nearby = skippingNearby && role == nil ? result.firstIndex(where: { $0.isSamePlace(as: item) }) : nil
+            guard let match = sameName ?? nearby else {
                 result.append(item)
                 continue
             }
-            if result[match].role == nil, let role = item.role { result[match].role = role }
+            if let role { result[match].role = role }
         }
         return result
     }

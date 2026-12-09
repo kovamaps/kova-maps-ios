@@ -70,6 +70,14 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
     func isExactly(_ other: FavoritePlace) -> Bool { identity.isExactly(other.identity) }
 
+    /// This favorite under a new id, the rest unchanged: a copy kept beside the original when the
+    /// two hold different roles (`FavoritesStore.merging`), so one id never names two entries.
+    func withNewID() -> FavoritePlace {
+        FavoritePlace(id: UUID(), title: title, subtitle: subtitle, latitude: latitude, longitude: longitude,
+                      customTitle: customTitle, emoji: emoji, colorHex: colorHex, role: role,
+                      isAddress: isAddress, address: address)
+    }
+
     /// This exact place with the same details the person gave it (name, emoji, colour). What lets
     /// an import clear a guest copy: one renamed or recoloured on either side since stays. Home and
     /// Work aren't compared, because an import drops a role the account already has.
@@ -83,16 +91,17 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
 /// - `isSameSavedPlace` (below): a guest import's skip only. It may take a renamed result at one
 ///   spot for the account's place, because the skipped guest copy stays on the guest list.
 /// - `starMatch(for:)`: a search result's star. The same name first, nearest wins. A business
-///   matches only under the same title and subtitle (a dentist and a bank at one spot are two);
+///   matches only under the same title, its subtitle agreeing (equal, or one empty, as a map tap's
+///   is), so a dentist and a bank at one spot are two;
 ///   another name only for an address the geocoder renamed.
-/// - `isSameNamedPlace`: a sync merge, whose drop spreads to every device. Only the same title and
-///   subtitle within `sameAddressWithin`: a dentist and a bank in one building are two places.
+/// - `isSameNamedPlace`: a sync merge, whose drop spreads to every device. Only the same title (and
+///   agreeing subtitles) within `sameAddressWithin`: a dentist and a bank in one building are two.
 ///
 /// `isSameSavedPlace`:
 /// - An address (a tapped building) and a business are never the same place, even at one spot.
 /// - Both with a position: within `sameSpotWithin` (10 m) they are one place whatever they're
 ///   called (the geocoder renaming a result between two saves). From there to `sameAddressWithin`
-///   (100 m) they are one place only with the same title and subtitle (an address's subtitle is
+///   (100 m) they are one place only with the same title and agreeing subtitles (an address's is
 ///   empty, so for two addresses the title decides: the geocoder's jitter on one address). Farther
 ///   apart, never: two branches with one name in different towns are two places.
 /// - Without a position on either: the same title and subtitle, or for two addresses with a full
@@ -136,24 +145,35 @@ struct PlaceIdentity {
         guard apart <= Self.sameAddressWithin, title == other.title else { return false }
         // Two addresses' subtitles are empty: the title decides.
         if isAddress { return true }
-        return subtitle == other.subtitle
+        return subtitlesAgree(with: other)
     }
 
-    /// The same place under the same name: what a sync merge collapses. The same kind, title and
-    /// subtitle within `sameAddressWithin` (two addresses' subtitles are empty, so the title, and
-    /// their full addresses when both have one). Without a position on either, the same names (and
-    /// full address for two addresses). Never two names, however close.
+    /// Two positioned businesses' subtitles agree when they're the same or either is empty, as two
+    /// addresses' full addresses do: a map tap carries no subtitle, so the place it opens is the
+    /// saved one with its street line. The title must still match and the distance still bounds
+    /// it, so a dentist and a bank at one spot stay two places. Only with a position on both: with
+    /// none, nothing but the names tells two places apart, so the subtitles must be equal.
+    private func subtitlesAgree(with other: PlaceIdentity) -> Bool {
+        subtitle == other.subtitle || subtitle.isEmpty || other.subtitle.isEmpty
+    }
+
+    /// The same place under the same name: what a sync merge collapses and what a star matches
+    /// first. The same kind and title within `sameAddressWithin`, with subtitles that agree
+    /// (`subtitlesAgree`: equal, or one empty, as a map tap's is) for two businesses, and full
+    /// addresses that don't disagree for two addresses (whose subtitles are empty, so the title
+    /// decides). Without a position on either, the same names (and full address for two
+    /// addresses), the subtitles equal. Never two titles, however close.
     func isSameNamedPlace(as other: PlaceIdentity) -> Bool {
         guard isAddress == other.isAddress, title == other.title else { return false }
         if isAddress, let address, let otherAddress = other.address, address != otherAddress { return false }
-        guard isAddress || subtitle == other.subtitle else { return false }
-        guard hasCoordinate, other.hasCoordinate else { return true }
+        guard hasCoordinate, other.hasCoordinate else { return isAddress || subtitle == other.subtitle }
+        guard isAddress || subtitlesAgree(with: other) else { return false }
         return distance(to: other) <= Self.sameAddressWithin
     }
 
     /// How a saved place matches `other`, the place a star is shown for; nil when it isn't that
     /// place. The same name (`isSameNamedPlace`) always ranks first. A business matches only under
-    /// the same title and subtitle: a bank at the very spot of a saved dentist is another place,
+    /// the same title, its subtitle agreeing (one may be empty: a map tap's, a reopened one's): a bank at the very spot of a saved dentist is another place,
     /// and its star must never unsave the dentist. Another name counts only for two addresses (no
     /// provider place ID is stored to tell two businesses apart): at essentially one spot
     /// (`exactlyWithin`), or within `sameSpotWithin` when their full addresses don't disagree

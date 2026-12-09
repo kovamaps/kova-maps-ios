@@ -9,6 +9,10 @@ struct SearchResult: Identifiable, Equatable {
     var isAddress = false
     /// Tapped where the map already shows it (a building, the venue): the camera stays put.
     var keepsCamera = false
+    /// The subtitle a favorite or recent was saved with, for one reopened from its list: its map
+    /// item is built from the saved position alone, so without this the subtitle would be empty
+    /// and the star couldn't tell it is the saved place (`PlaceIdentity`).
+    var savedSubtitle: String? = nil
 
     static func == (lhs: SearchResult, rhs: SearchResult) -> Bool {
         lhs.id == rhs.id
@@ -19,6 +23,7 @@ struct SearchResult: Identifiable, Equatable {
     }
 
     var subtitle: String {
+        if let savedSubtitle, !savedSubtitle.isEmpty { return savedSubtitle }
         let placemark = mapItem.placemark
         var components: [String] = []
         if let subThoroughfare = placemark.subThoroughfare, let thoroughfare = placemark.thoroughfare {

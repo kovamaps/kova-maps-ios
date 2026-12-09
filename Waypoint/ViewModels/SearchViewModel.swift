@@ -337,24 +337,43 @@ final class SearchViewModel {
     }
 
     func selectRecent(_ recent: RecentSearch) {
-        selectedResult = syntheticResult(title: recent.title, coordinate: recent.coordinate)
+        selectedResult = Self.reopened(recent)
         queryText = recent.title
     }
 
     func selectFavorite(_ favorite: FavoritePlace) {
-        // Deliberately searches by `favorite.title` (the real place name), not `displayTitle` —
-        // a custom nickname like "Mom's House" would go straight into Google's text search and
-        // fail to resolve. The nickname is a label for browsing the Favorites list, not a query.
-        var result = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
+        selectedResult = Self.reopened(favorite)
+        queryText = favorite.title
+    }
+
+    /// A recent as a result again, under the subtitle it was saved with, so a saved place
+    /// reopened from Recents shows its star lit (`SearchResult.savedSubtitle`).
+    nonisolated static func reopened(_ recent: RecentSearch) -> SearchResult {
+        var result = syntheticResult(title: recent.title, coordinate: recent.coordinate)
+        result.savedSubtitle = recent.subtitle
+        return result
+    }
+
+    /// A favorite as a result again: the subtitle and full address it was saved with, so its star
+    /// shows lit and unsaves it rather than saving a second copy.
+    ///
+    /// Deliberately by `favorite.title` (the real place name), not `displayTitle`: a custom
+    /// nickname like "Mom's House" would go straight into Google's text search and fail to
+    /// resolve. The nickname is a label for browsing the Favorites list, not a query.
+    nonisolated static func reopened(_ favorite: FavoritePlace) -> SearchResult {
         if favorite.isAddress == true {
             // A saved building address opens as one again, street line and all: Apple's answer,
             // no Google lookup.
-            result = SearchResult(mapItem: Self.addressItem(title: favorite.title, address: favorite.address,
-                                                            coordinate: favorite.coordinate),
-                                  isAddress: true)
+            return SearchResult(mapItem: addressItem(title: favorite.title, address: favorite.address,
+                                                     coordinate: favorite.coordinate),
+                                isAddress: true)
         }
-        selectedResult = result
-        queryText = favorite.title
+        var result = favorite.address == nil
+            ? syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
+            : SearchResult(mapItem: addressItem(title: favorite.title, address: favorite.address,
+                                                coordinate: favorite.coordinate))
+        result.savedSubtitle = favorite.subtitle
+        return result
     }
 
     /// A saved address's map item: its short address as the name, its full address under it.
@@ -369,7 +388,7 @@ final class SearchViewModel {
 
     /// The parked-car pin is a place like any other once selected: a card, directions, walking.
     func selectParkedCar(_ car: ParkedCar) {
-        selectedResult = syntheticResult(title: "Parked Car", coordinate: car.coordinate)
+        selectedResult = Self.syntheticResult(title: "Parked Car", coordinate: car.coordinate)
         queryText = "Parked Car"
     }
 
@@ -386,7 +405,7 @@ final class SearchViewModel {
 
     func selectDiscover(_ place: DetailedPlace) {
         guard let coordinate = place.coordinate, let name = place.displayName?.text else { return }
-        let result = syntheticResult(title: name, coordinate: coordinate)
+        let result = Self.syntheticResult(title: name, coordinate: coordinate)
         selectedResult = result
         recentsStore.add(result)
         queryText = name
@@ -513,7 +532,7 @@ final class SearchViewModel {
     func selectMapFeature(_ feature: MapFeature) {
         guard !justClosedACard else { return }
         let title = feature.title ?? "Dropped Pin"
-        let result = syntheticResult(title: title, coordinate: feature.coordinate)
+        let result = Self.syntheticResult(title: title, coordinate: feature.coordinate)
         selectedResult = result
         if feature.title != nil { recentsStore.add(result) }
         queryText = title
@@ -542,7 +561,7 @@ final class SearchViewModel {
         clearCategory()
     }
 
-    private func syntheticResult(title: String, coordinate: CLLocationCoordinate2D) -> SearchResult {
+    nonisolated private static func syntheticResult(title: String, coordinate: CLLocationCoordinate2D) -> SearchResult {
         let placemark = MKPlacemark(coordinate: coordinate)
         let mapItem = MKMapItem(placemark: placemark)
         mapItem.name = title
