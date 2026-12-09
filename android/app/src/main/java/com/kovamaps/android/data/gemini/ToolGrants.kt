@@ -33,7 +33,11 @@ data class ToolGrants(
     private val said: String = "",
     /** The one call a tapped confirmation allows ([confirmed]); null for a typed message. */
     val offer: Offer? = null,
-    /** The message said not to: it grants nothing, and nothing refused in its turn is offered either. */
+    /**
+     * The message said not to: it grants nothing. A refused route in its turn still gets its card
+     * (only a tap on Start runs it, and "avoid tolls" reads as a negation too), but a refused save
+     * is not offered.
+     */
     val negated: Boolean = false,
 ) {
     /** One tool call to one destination: what a tapped confirmation allows, and nothing else. */

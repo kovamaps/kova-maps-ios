@@ -9,6 +9,10 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Tapping a second Ask Kova card while the first is still running no longer makes it disappear: it stays on screen for another tap. Starting a new chat as Kova finishes answering no longer leaves the old chat's cards behind.
+- Asking for directions and navigation to the same place, or naming it in different ways, now shows one card (navigation, when both were asked for) instead of two.
+- When Kova offers to save a place you didn't ask it to save, it now decides whether to show the **Save** card before it answers. It says a card is waiting only when one is shown. When it can't tell which place was meant, it asks which place to save. When your message said not to do something, Kova says you can ignore the card or tap **Cancel**.
+
 - Ask Kova now shows the card it says is waiting. A directions or navigation request always gets its **Start** card, including messages like "Take me to the airport, avoid tolls" and turns that read your favorites. Asking for several places shows one card per destination, up to three. When Kova can't tell which place is meant, it shows no card and asks you to name the destination again instead of pointing at a card that isn't there.
 - The prompt for places from an earlier version of Kova now says where they go. Signed in, they're added to the account you're signed in to (named by its email) and synced to your other devices. Signed out, they stay in this phone's places only.
 - Ask Kova no longer guesses from the wording of a message what it may do with your location. Directions and navigation always show a card in the chat first, "Get directions from your current location to X?", with **Start** and **Cancel**. Your exact position goes to the route only when you tap **Start**. A message that just mentions a bus or a drive grants nothing.

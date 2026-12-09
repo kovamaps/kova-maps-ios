@@ -29,6 +29,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -91,13 +93,13 @@ class SecurityReviewTests {
         }
     }
 
-    private suspend fun assistantWith(fetcher: HttpFetcher): Pair<KovaAssistant, LocalStore> {
+    private suspend fun assistantWith(fetcher: HttpFetcher, ownsSessionLists: () -> Boolean = { true }): Pair<KovaAssistant, LocalStore> {
         val http = Http(context)
         val proxy = GoogleProxy(fetcher, "project.supabase.co", "anon")
         val store = LocalStore(context, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
             androidx.datastore.preferences.core.PreferenceDataStoreFactory.create { File.createTempFile("kova-r3", ".preferences_pb").also { it.delete() } }, placesBox = testPlacesBox)
         store.switchTo(null)
-        return KovaAssistant(GeminiClient(http, proxy, models = listOf("m")), PlacesService(http, proxy, File(context.cacheDir, "p3")), RoutesService(http, proxy), store) to store
+        return KovaAssistant(GeminiClient(http, proxy, models = listOf("m")), PlacesService(http, proxy, File(context.cacheDir, "p3")), RoutesService(http, proxy), store, ownsSessionLists) to store
     }
 
     @Test fun saveFavoriteOnlyProposesAndSavesOnTheTap() = runTest {
@@ -366,8 +368,13 @@ class SecurityReviewTests {
         // The model was told a card waits, so one does; only its Start runs anything.
         assertEquals("Start navigation from your current location to “Joe's”?", a.confirmations.value.single().question)
         assertTrue(fake.gemini[1].contains("\"card_shown\":true"))
+        assertTrue("softer on a negated turn", fake.gemini[1].contains("ignore it or tap Cancel"))
         a.send("Joe`s is fine but do not save it")
         assertNull("no Save button after \"do not\"", a.confirmations.value.firstOrNull())
+        // And the model is told so, rather than that a button may be there.
+        val told = Json.parseToJsonElement(fake.gemini[3]).jsonObject["contents"].toString().substringAfterLast("functionCall")
+        assertTrue(told, told.contains("\"card_shown\":false"))
+        assertTrue(told, told.contains("no card is shown"))
         assertEquals(0, fake.routes.get())
     }
 
@@ -456,6 +463,135 @@ class SecurityReviewTests {
         assertTrue(told, told.contains("Ask the user to name the destination again"))
         assertFalse(told, told.contains("card is waiting"))
         assertEquals(0, fake.routes.get())
+    }
+
+    // MARK: - Cards: one per destination, decided first, tapped one at a time
+
+    /** [inner], with every route request held until [gate] opens. */
+    private inner class Gated(private val inner: Hostile) : HttpFetcher {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = inner.get(url, headers, timeoutMs)
+        override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+            if (!url.endsWith("/gemini") && !url.contains("/places/")) gate.await()
+            return inner.post(url, body, contentType, headers, timeoutMs)
+        }
+    }
+
+    @Test fun aSecondTapWhileTheFirstRunsKeepsItsCard() = runTest {
+        val routes = Hostile(listOf(
+            "[${call("get_directions", """{"latitude":40.73,"longitude":-74.0}""")},${call("get_directions", """{"latitude":40.78,"longitude":-73.96}""")}]",
+            """[{"text":"Two cards are waiting."}]""",
+        ))
+        val fake = Gated(routes)
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("directions to Joe's and to the museum")
+        val (first, second) = a.confirmations.value
+        val running = async { a.accept(first) }
+        a.busy.first { it }
+        // Tapped while the first still runs: refused, and its card is still there for a later tap.
+        assertFalse(a.accept(second))
+        assertEquals(listOf(second), a.confirmations.value)
+        fake.gate.complete(Unit)
+        running.await()
+        assertEquals(1, routes.routes.get())
+        a.accept(second)
+        assertEquals("the kept card still runs on its own tap", 2, routes.routes.get())
+        assertTrue(a.confirmations.value.isEmpty())
+    }
+
+    @Test fun aResetFromAnotherThreadAsATurnWritesItsCardsLeavesNone() = runTest {
+        val armed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val checks = java.util.concurrent.atomic.AtomicInteger()
+        lateinit var a: KovaAssistant
+        // The second ownership check after Gemini's last answer is the one just before the cards
+        // are written: the session changes on another thread right then, after it passed.
+        val fake = object : HttpFetcher {
+            val inner = Hostile(listOf(
+                "[${call("get_directions", """{"latitude":40.73,"longitude":-74.0}""")}]",
+                """[{"text":"Tap Start."}]""",
+            ))
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = inner.get(url, headers, timeoutMs)
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                val answer = inner.post(url, body, contentType, headers, timeoutMs)
+                if (inner.gemini.size == 2) armed.set(true)
+                return answer
+            }
+        }
+        a = assistantWith(fake, ownsSessionLists = {
+            if (armed.get() && checks.incrementAndGet() == 2) Thread { a.reset() }.apply { start(); join() }
+            true
+        }).first
+        a.userLocation = { LatLng(40.7, -74.0) }
+        launch { a.send("directions to Joe's") }.join()
+        assertEquals("the reset fired at the write", 2, checks.get())
+        assertTrue("taken back as soon as the turn saw the reset", a.confirmations.value.isEmpty())
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(a.confirmations.value.isEmpty())
+        assertTrue(a.messages.value.isEmpty())
+    }
+
+    @Test fun directionsAndNavigationToOnePlaceShowOneNavigationCard() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("get_directions", """{"name":"Joe's"}""")},${call("start_navigation", """{"name":"joe’s"}""")}]",
+            """[{"text":"Tap Start."}]""",
+            "[${call("get_place_details", """{"place_id":"ChIJjoe12345"}""")}]",
+            "[${call("start_navigation", """{"place_id":"ChIJjoe12345"}""")},${call("get_directions", """{"name":"Joe's"}""")},${call("get_directions", """{"latitude":40.73,"longitude":-74.0}""")}]",
+            """[{"text":"Tap Start."}]""",
+        ), joe)
+        val (a, _) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        a.send("how do I get to Joe's? take me there")
+        val card = a.confirmations.value.single()
+        assertEquals("navigation is kept over directions", "start_navigation", card.tool)
+        assertEquals("Start navigation from your current location to “joe’s”?", card.question)
+        val told = fake.gemini[1].substringAfterLast("functionCall")
+        assertEquals(2, Regex("\"card_shown\":true").findAll(told).count())
+        assertTrue(told, told.contains("takes the place of the directions card"))
+        // By place_id, by name and by its point: still one place, one card.
+        a.send("tell me about Joe's and take me there")
+        val one = a.confirmations.value.single()
+        assertEquals("Start navigation from your current location to Joe's?", one.question)
+        val again = fake.gemini[4].substringAfterLast("functionCall")
+        assertEquals(3, Regex("\"card_shown\":true").findAll(again).count())
+        assertTrue(again, again.contains("the card already shown for this destination"))
+        assertTrue(again, again.contains("asking to start navigation"))
+        assertEquals(0, fake.routes.get())
+    }
+
+    @Test fun aRefusedSaveIsDecidedBeforeKovaSpeaks() = runTest {
+        val fake = Hostile(listOf(
+            "[${call("save_favorite", """{"name":"Joe's"}""")}]",
+            """[{"text":"Tap Save on the card."}]""",
+            "[${call("get_directions", """{"name":"Museum"}""")},${call("save_favorite", """{"name":"Joe's"}""")}]",
+            """[{"text":"Tap Start."}]""",
+            "[${call("save_favorite", """{"place_id":"ChIJnever-fetched"}""")}]",
+            """[{"text":"Which place?"}]""",
+        ))
+        val (a, store) = assistantWith(fake)
+        a.userLocation = { LatLng(40.7, -74.0) }
+        // The turn's one card: shown, and the model is told so.
+        a.send("tell me about Joe's")
+        val card = a.confirmations.value.single()
+        assertEquals("Save “Joe's” to favorites?", card.question)
+        assertEquals("Save", card.confirm)
+        val first = fake.gemini[1].substringAfterLast("functionCall")
+        assertTrue(first, first.contains("\"card_shown\":true"))
+        assertTrue(first, first.contains("tap Save"))
+        assertTrue("nothing saved before the tap", store.favorites.value.none { it.title.contains("Joe") })
+        // After a route card: no Save card, and the model is told none is shown.
+        a.send("tell me about the museum")
+        assertEquals(listOf("get_directions"), a.confirmations.value.map { it.tool })
+        val second = fake.gemini[3].substringAfterLast("functionCall")
+        assertEquals(1, Regex("\"card_shown\":false").findAll(second).count())
+        assertTrue(second, second.contains("nothing was saved and no card is shown"))
+        // A place the app never fetched: no card, and the model asks which place to save.
+        a.send("what's good around here")
+        assertTrue(a.confirmations.value.isEmpty())
+        val third = Json.parseToJsonElement(fake.gemini[5]).jsonObject["contents"].toString().substringAfterLast("functionCall")
+        assertTrue(third, third.contains("\"card_shown\":false"))
+        assertTrue(third, third.contains("which place they want saved"))
+        assertFalse(third, third.contains("destination"))
     }
 
     @Test fun everyCommonNegativeContractionNegates() {
