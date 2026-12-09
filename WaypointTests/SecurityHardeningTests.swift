@@ -856,6 +856,40 @@ extension UserDataScopeTests {
         XCTAssertTrue(RecentSearchesStore.merging([r1], with: [guestNewer]).contains { $0.id == r1.id })
     }
 
+    /// A skipped same-name copy's Home or Work isn't lost: it moves to the account's copy when
+    /// that one has none and the account lacks the role; a role the account holds stays put.
+    func testTheLegacyImportCarriesASkippedCopysRole() throws {
+        let dentist = place("Smile Dental", "Suite 200", 40.75360, -73.98380)
+        var legacyDentist = place("Smile Dental", "Suite 200", 40.75361, -73.98380)
+        legacyDentist.role = .work
+        let carried = FavoritesStore.merging([dentist], with: [legacyDentist], skippingNearby: false)
+        XCTAssertEqual(carried.map(\.id), [dentist.id], "still skipped")
+        XCTAssertEqual(carried.first?.role, .work, "its Work moved to the account's copy")
+        XCTAssertEqual(FavoritesStore.merging([dentist], with: [legacyDentist]).first?.role, .work, "a guest import too")
+        // The account already has a Work elsewhere: it stays there, nothing doubles.
+        var office = place("Office", "HQ", 40.70000, -74.00000)
+        office.role = .work
+        let held = FavoritesStore.merging([dentist, office], with: [legacyDentist], skippingNearby: false)
+        XCTAssertEqual(held.map(\.id), [dentist.id, office.id])
+        XCTAssertEqual(held.filter { $0.role == .work }.map(\.id), [office.id])
+        // The account's copy holds Home: the legacy copy's Work is kept on it, added rather than lost.
+        var homeDentist = dentist
+        homeDentist.role = .home
+        let both = FavoritesStore.merging([homeDentist], with: [legacyDentist], skippingNearby: false)
+        XCTAssertEqual(both.map(\.id), [dentist.id, legacyDentist.id])
+        XCTAssertEqual(both.map(\.role), [.home, .work])
+        // The same id carries its role the same way.
+        var sameID = dentist
+        sameID.role = .home
+        let byID = FavoritesStore.merging([dentist], with: [sameID], skippingNearby: false)
+        XCTAssertEqual(byID.map(\.id), [dentist.id])
+        XCTAssertEqual(byID.first?.role, .home)
+        let store = FavoritesStore(store: MemoryKV())
+        store.applySynced([dentist])
+        store.importFavorites([legacyDentist], skippingNearby: false)
+        XCTAssertEqual(store.favorite(with: .work)?.id, dentist.id, "the store saves the carried role")
+    }
+
     /// A search result's star, from where the result is.
     private func result(_ title: String, _ latitude: Double, _ longitude: Double) -> SearchResult {
         let item = MKMapItem(location: CLLocation(latitude: latitude, longitude: longitude), address: nil)
@@ -926,9 +960,53 @@ extension UserDataScopeTests {
         store.toggle(target)
         XCTAssertFalse(store.favorites.contains { $0.id == nearerSameName.id })
         XCTAssertEqual(store.favorites.count, 3, "the toggle removed only the matched id")
-        // Only another name left within reach: essentially the same spot (under 1 m) still counts.
+        // Only another name left within reach: a business under another name never matches,
+        // even at the very spot.
         store.applySynced([exactSpotOtherName])
-        XCTAssertEqual(store.favorite(matching: target)?.id, exactSpotOtherName.id)
+        XCTAssertNil(store.favorite(matching: target))
+    }
+
+    /// A dentist and a bank at one spot (0 m) are two places: the bank shows unsaved, saving it
+    /// keeps the dentist and its Work, and unsaving the dentist leaves the bank.
+    func testABankAtTheDentistsSpotIsAnotherPlace() throws {
+        let store = FavoritesStore(store: MemoryKV())
+        let dentist = result("Smile Dental", 40.75360, -73.98380)
+        let bank = result("Chase Bank", 40.75360, -73.98380)
+        store.toggle(dentist)
+        let dentistID = try XCTUnwrap(store.favorite(matching: dentist)?.id)
+        store.setRole(.work, for: store.favorites[0])
+        XCTAssertFalse(store.isFavorite(bank), "the bank shows unsaved")
+        XCTAssertNil(store.favorite(matching: bank))
+        store.toggle(bank)
+        XCTAssertEqual(store.favorites.map(\.title), ["Smile Dental", "Chase Bank"], "saving the bank kept the dentist")
+        XCTAssertEqual(store.favorite(with: .work)?.id, dentistID, "the dentist kept Work")
+        XCTAssertEqual(store.favorite(matching: dentist)?.id, dentistID)
+        let bankID = try XCTUnwrap(store.favorite(matching: bank)?.id)
+        XCTAssertNotEqual(bankID, dentistID)
+        store.toggle(dentist)
+        XCTAssertEqual(store.favorites.map(\.id), [bankID], "unsaving the dentist left the bank")
+        XCTAssertNil(store.favorite(with: .work))
+    }
+
+    /// A same-named favorite without a position doesn't outrank a positioned one: its distance is
+    /// unknown, not zero.
+    func testASameNamedFavoriteWithoutAPositionRanksLast() {
+        let store = FavoritesStore(store: MemoryKV())
+        let target = result("Blue Bottle", 28.53830, -81.43000)
+        let template = saved("Blue Bottle", 28.53830, -81.43000)
+        let unplaced = FavoritePlace(id: UUID(), title: template.title, subtitle: template.subtitle, latitude: 0, longitude: 0)
+        let nearby = saved("Blue Bottle", 28.53866, -81.43000)  // ~40 m
+        store.applySynced([unplaced, nearby])
+        XCTAssertEqual(store.favorite(matching: target)?.id, nearby.id, "the positioned one wins")
+        store.applySynced([nearby, unplaced])
+        XCTAssertEqual(store.favorite(matching: target)?.id, nearby.id, "whatever the order")
+        store.applySynced([unplaced])
+        XCTAssertEqual(store.favorite(matching: target)?.id, unplaced.id, "alone, it still matches")
+        let known = PlaceIdentity.StarMatch(sameName: true, distance: 90)
+        let unknown = PlaceIdentity.StarMatch(sameName: true, distance: nil)
+        XCTAssertLessThan(known, unknown)
+        XCTAssertFalse(unknown < known)
+        XCTAssertLessThan(unknown, PlaceIdentity.StarMatch(sameName: false, distance: 0), "the same name still ranks first")
     }
 
     /// An address the geocoder wrote another way at the same building is the saved address; a

@@ -220,6 +220,34 @@ struct SyncMergeTests {
         #expect(disputed.favorites.filter { $0.role == .work }.map(\.id) == [mine.id])
     }
 
+    /// Favorites carry no edit time: the kept copy's name, emoji and colour win, but one it lacks
+    /// comes from the collapsed copy rather than being lost.
+    @Test func aCollapsedCopyKeepsItsDetails() {
+        let mine = atSpot("Office")
+        var theirs = atSpot("Office", emoji: "🏢")
+        theirs.customTitle = "HQ"
+        theirs.colorHex = "#FF8800"
+        let merged = SyncSnapshot.merged(local: snapshot([mine]), remote: snapshot([theirs]), base: .empty)
+        #expect(merged.favorites.map(\.id) == [mine.id])
+        #expect(merged.favorites.first?.customTitle == "HQ")
+        #expect(merged.favorites.first?.emoji == "🏢")
+        #expect(merged.favorites.first?.colorHex == "#FF8800")
+        // The kept copy's own values win; only the empty ones are filled.
+        var named = atSpot("Office", emoji: "💼")
+        named.customTitle = "Work"
+        named.colorHex = ""
+        let filled = SyncSnapshot.merged(local: snapshot([named]), remote: snapshot([theirs]), base: .empty)
+        #expect(filled.favorites.map(\.id) == [named.id])
+        #expect(filled.favorites.first?.customTitle == "Work")
+        #expect(filled.favorites.first?.emoji == "💼")
+        #expect(filled.favorites.first?.colorHex == "#FF8800")
+        // Two names are still two places: nothing is copied between them.
+        let bank = atSpot("Bank")
+        let apart = SyncSnapshot.merged(local: snapshot([bank]), remote: snapshot([theirs]), base: .empty)
+        #expect(apart.favorites.map(\.id) == [bank.id, theirs.id])
+        #expect(apart.favorites.first?.emoji == nil)
+    }
+
     /// The same name 50 m apart (a geocoder's jitter) is one place; another subtitle there is two.
     @Test func theSameNameNearbyIsOneButAnotherSubtitleIsTwo() {
         let mine = atSpot("Bookshop")

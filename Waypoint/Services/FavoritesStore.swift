@@ -91,9 +91,10 @@ final class FavoritesStore {
     }
 
     /// The saved favorite `result` is, if any: the best candidate by `PlaceIdentity.starMatch`
-    /// (measured from the result's position). The same title and subtitle within 100 m first, the
-    /// nearest of those; another name only at essentially the same spot or for a renamed address.
-    /// So "Chase" next door to a saved "Starbucks" shows unsaved, and saving it keeps Starbucks.
+    /// (measured from the result's position). The same title and subtitle within 100 m, the
+    /// nearest of those; another name only for a renamed address, never for a business. So
+    /// "Chase Bank" at the very spot of a saved "Smile Dental" shows unsaved, and saving it keeps
+    /// the dentist.
     func favorite(matching result: SearchResult) -> FavoritePlace? {
         let target = Self.identity(of: result)
         return favorites
@@ -204,16 +205,25 @@ final class FavoritesStore {
     /// import, whose skipped copy stays on the guest list) also skips a renamed result at one spot
     /// (`FavoritePlace.isSamePlace`); without it (the quarantined list from an earlier version,
     /// deleted after the import) only the same name is skipped (`isSameNamedPlace`), so nothing
-    /// under another name is lost.
+    /// under another name is lost. Roles as in `SyncSnapshot.collapsingFavorites`: a Home or Work
+    /// nothing here holds moves from a skipped copy to the copy here when that one has no role,
+    /// and a copy of the same place holding another role than the one here is added rather than
+    /// skipped, so no role is lost. A role this list already holds stays where it is.
     static func merging(_ existing: [FavoritePlace], with incoming: [FavoritePlace],
                         skippingNearby: Bool = true) -> [FavoritePlace] {
         var result = existing
-        let roles = Set(existing.compactMap(\.role))
-        for var item in incoming where !result.contains(where: {
-            $0.id == item.id || (skippingNearby ? $0.isSamePlace(as: item) : $0.isSameNamedPlace(as: item))
-        }) {
-            if let role = item.role, roles.contains(role) { item.role = nil }
-            result.append(item)
+        for var item in incoming {
+            if let role = item.role, result.contains(where: { $0.role == role }) { item.role = nil }
+            let match = result.firstIndex(where: { $0.id == item.id })
+                ?? result.firstIndex(where: {
+                    (skippingNearby ? $0.isSamePlace(as: item) : $0.isSameNamedPlace(as: item))
+                        && ($0.role == nil || item.role == nil)
+                })
+            guard let match else {
+                result.append(item)
+                continue
+            }
+            if result[match].role == nil, let role = item.role { result[match].role = role }
         }
         return result
     }

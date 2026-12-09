@@ -23,8 +23,8 @@ private func makeResult(title: String, latitude: Double = 37.0, longitude: Doubl
     return SearchResult(mapItem: mapItem)
 }
 
-/// Each distinct place gets its own spot: the star takes another name at essentially one spot
-/// (under 1 m) for the saved place (`PlaceIdentity.starMatch`).
+/// Each distinct place gets its own spot, so the fixtures don't lean on how the star tells
+/// places apart (`PlaceIdentity.starMatch`, tested in `UserDataScopeTests`).
 struct FavoritesStoreTests {
     @Test func homeAndWorkAreExclusiveAndLeadTheList() {
         let backing = InMemoryKeyValueStore()

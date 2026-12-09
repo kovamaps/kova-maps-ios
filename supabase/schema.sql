@@ -485,17 +485,27 @@ grant execute on function public.authorize_account_deletion(uuid, uuid, text) to
 -- Tower's is kept only when it locks the account first: the lock comes before its Apple identity
 -- check and before its feedback sweep (the same order as below), not merely somewhere in it.
 -- Positions are read with comments stripped (`/* */` first, then `--` to the end of the line), so a
--- comment naming the lock ahead of a late real one doesn't pass for it. Stripping can only remove
--- code text (a `--` inside a string literal), which at worst replaces Tower's with this superset.
+-- comment naming the lock ahead of a late real one doesn't pass for it. Block comments nest in
+-- PostgreSQL (`/* a /* b */ c */` is one comment), so the innermost ones (no `/*` or `*/` inside)
+-- are stripped again and again until none is left. Stripping can only remove code text (a `--` or
+-- `/*` inside a string literal), which at worst replaces Tower's with this superset.
 do $$
 declare
-    tower_rpc text := regexp_replace(regexp_replace(
-        coalesce(pg_get_functiondef(to_regprocedure('public.delete_my_account()')), ''),
-        '/[*].*?[*]/', ' ', 'g'), '--[^\n]*', '', 'g');
-    lock_at integer := regexp_instr(tower_rpc, 'from auth[.]users where id = auth[.]uid[(][)] for update', 1, 1, 0, 'i');
-    apple_at integer := strpos(tower_rpc, 'provider = ''apple''');
-    sweep_at integer := strpos(tower_rpc, 'forget_account_feedback');
+    tower_rpc text := coalesce(pg_get_functiondef(to_regprocedure('public.delete_my_account()')), '');
+    stripped text;
+    lock_at integer;
+    apple_at integer;
+    sweep_at integer;
 begin
+    loop
+        stripped := regexp_replace(tower_rpc, '/[*]([^*/]|[*](?!/)|/(?![*]))*[*]/', ' ', 'g');
+        exit when stripped = tower_rpc;
+        tower_rpc := stripped;
+    end loop;
+    tower_rpc := regexp_replace(tower_rpc, '--[^\n]*', '', 'g');
+    lock_at := regexp_instr(tower_rpc, 'from auth[.]users where id = auth[.]uid[(][)] for update', 1, 1, 0, 'i');
+    apple_at := strpos(tower_rpc, 'provider = ''apple''');
+    sweep_at := strpos(tower_rpc, 'forget_account_feedback');
     if to_regprocedure('kova_private.session_live()') is not null
        and lock_at > 0 and apple_at > lock_at and sweep_at > lock_at then
         return;

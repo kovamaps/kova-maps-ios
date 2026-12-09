@@ -144,8 +144,8 @@ run "$ios/supabase/tests/schema_compatibility.sql"
 echo "Tower RPC locking late is replaced"
 
 # A comment naming the lock ahead of a late real lock doesn't pass for it: the check reads the
-# definition with `--` and `/* */` comments stripped. Tower's own definition comes back first (and
-# is kept), then each commented variant must be replaced.
+# definition with `--` and `/* */` comments stripped, nested block comments included. Tower's own
+# definition comes back first (and is kept), then each commented variant must be replaced.
 psql -X -q -v ON_ERROR_STOP=1 -c "$tower_delete_rpc" >/dev/null
 run "$ios/supabase/schema.sql"
 if [[ "$(delete_rpc_definition)" != "$tower_delete_rpc" ]]; then
@@ -154,7 +154,8 @@ if [[ "$(delete_rpc_definition)" != "$tower_delete_rpc" ]]; then
 fi
 for early_comment in \
     '-- lock first: perform 1 from auth.users where id = auth.uid() for update;' \
-    '/* lock first: perform 1 from auth.users where id = auth.uid() for update; */'; do
+    '/* lock first: perform 1 from auth.users where id = auth.uid() for update; */' \
+    '/* outer /* inner */ lock first: perform 1 from auth.users where id = auth.uid() for update; */'; do
     psql -X -q -v ON_ERROR_STOP=1 -c "$tower_delete_rpc" >/dev/null
     psql -X -q -v ON_ERROR_STOP=1 -v early="$early_comment" <<'SQL'
 set kova_test.early = :'early';
