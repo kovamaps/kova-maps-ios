@@ -59,13 +59,27 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
                       latitude: latitude, longitude: longitude)
     }
 
-    /// The same saved place for a guest import's skip only (`PlaceIdentity.isSameSavedPlace`):
-    /// the skipped guest copy stays on the guest list (`SyncCoordinator.kept`), so nothing is lost.
+    /// The same saved place for a guest import's skip only (`PlaceIdentity.isSameSavedPlace`): the
+    /// strict rule, or a renamed copy at one spot, whose guest copy stays on the guest list
+    /// (`SyncCoordinator.kept`), so nothing is lost.
     func isSamePlace(as other: FavoritePlace) -> Bool { identity.isSameSavedPlace(as: other.identity) }
 
-    /// The same place under the same name: what a sync merge collapses
-    /// (`PlaceIdentity.isSameNamedPlace`). Two names are never one place here.
+    /// The same place by the strict rule (`PlaceIdentity.isSameNamedPlace`): what a sync merge
+    /// collapses and an import skips. Two names, or an empty subtitle and a filled one, are never
+    /// one place here.
     func isSameNamedPlace(as other: FavoritePlace) -> Bool { identity.isSameNamedPlace(as: other.identity) }
+
+    /// This favorite with any custom title, emoji or colour it lacks (nil or empty) taken from
+    /// `dropped`, a copy of the same place collapsed into it or skipped by an import. Its own
+    /// values always win.
+    func fillingDetails(from dropped: FavoritePlace) -> FavoritePlace {
+        func missing(_ value: String?) -> Bool { value?.isEmpty ?? true }
+        var filled = self
+        if missing(filled.customTitle), !missing(dropped.customTitle) { filled.customTitle = dropped.customTitle }
+        if missing(filled.emoji), !missing(dropped.emoji) { filled.emoji = dropped.emoji }
+        if missing(filled.colorHex), !missing(dropped.colorHex) { filled.colorHex = dropped.colorHex }
+        return filled
+    }
 
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
     func isExactly(_ other: FavoritePlace) -> Bool { identity.isExactly(other.identity) }
@@ -86,26 +100,23 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     }
 }
 
-/// When two saved places are the same place. Three rules, from loosest to strictest:
+/// When two saved places are the same place. Two rules, by what a mistake would cost:
 ///
-/// - `isSameSavedPlace` (below): a guest import's skip only. It may take a renamed result at one
-///   spot for the account's place, because the skipped guest copy stays on the guest list.
-/// - `starMatch(for:)`: a search result's star. The same name first, nearest wins. A business
-///   matches only under the same title, its subtitle agreeing (equal, or one empty, as a map tap's
-///   is), so a dentist and a bank at one spot are two;
-///   another name only for an address the geocoder renamed.
-/// - `isSameNamedPlace`: a sync merge, whose drop spreads to every device. Only the same title (and
-///   agreeing subtitles) within `sameAddressWithin`: a dentist and a bank in one building are two.
+/// - **Strict** (`isSameNamedPlace`), for everything that drops or merges data: the sync collapse
+///   (`SyncSnapshot.collapsingFavorites`), the recents merge (sync and import), and the legacy and
+///   guest imports' skip (`FavoritesStore.merging`). The same kind and title, equal subtitles (an
+///   empty one never equals a filled one), equal full addresses, and within `sameAddressWithin`
+///   (or no position on either). The names, subtitles and full addresses must be equal, not
+///   merely compatible, so no order of entries can fold two branches into a copy between them.
+/// - **Loose** (`starMatch(for:)`), for a search result's star only, whose mistake is a lit star
+///   rather than a lost entry: the same title, and subtitles equal or either one empty (a map
+///   tap carries none). An empty subtitle tightens the reach to `emptySubtitleWithin`, and the
+///   nearest candidate wins, so a tap on another branch down the street isn't the saved one.
+///   Another name only for an address the geocoder renamed.
 ///
-/// `isSameSavedPlace`:
-/// - An address (a tapped building) and a business are never the same place, even at one spot.
-/// - Both with a position: within `sameSpotWithin` (10 m) they are one place whatever they're
-///   called (the geocoder renaming a result between two saves). From there to `sameAddressWithin`
-///   (100 m) they are one place only with the same title and agreeing subtitles (an address's is
-///   empty, so for two addresses the title decides: the geocoder's jitter on one address). Farther
-///   apart, never: two branches with one name in different towns are two places.
-/// - Without a position on either: the same title and subtitle, or for two addresses with a full
-///   address each, the same title and full address.
+/// `isSameSavedPlace` is the strict rule plus one thing a guest import's skip alone may do: take a
+/// result renamed at one spot (`sameSpotWithin`) for the account's place. The skipped guest copy
+/// stays on the guest list (`SyncCoordinator.kept`), so nothing is lost.
 struct PlaceIdentity {
     let title: String
     let subtitle: String
@@ -115,6 +126,9 @@ struct PlaceIdentity {
     let longitude: Double
 
     static let sameAddressWithin: CLLocationDistance = 100
+    /// A star's reach when either subtitle is empty (a map tap's): only the POI's own position
+    /// and its jitter, short of the next branch down the street.
+    static let emptySubtitleWithin: CLLocationDistance = 30
     /// Closer than this, two saved places are one spot whatever they're called: the geocoder
     /// renaming a result between two saves. Kept small, because next-door shops are other places.
     static let sameSpotWithin: CLLocationDistance = 10
@@ -132,64 +146,54 @@ struct PlaceIdentity {
             .distance(from: CLLocation(latitude: other.latitude, longitude: other.longitude))
     }
 
-    /// The rule above (see the type's documentation).
+    /// A guest import's skip: the strict rule (`isSameNamedPlace`), or two of the same kind at one
+    /// spot (`sameSpotWithin`) whatever they're called. An address and a business never match.
     func isSameSavedPlace(as other: PlaceIdentity) -> Bool {
-        guard isAddress == other.isAddress else { return false }
-        guard hasCoordinate, other.hasCoordinate else {
-            guard title == other.title else { return false }
-            if isAddress, let address, let otherAddress = other.address { return address == otherAddress }
-            return subtitle == other.subtitle
-        }
-        let apart = distance(to: other)
-        if apart <= Self.sameSpotWithin { return true }
-        guard apart <= Self.sameAddressWithin, title == other.title else { return false }
-        // Two addresses' subtitles are empty: the title decides.
-        if isAddress { return true }
-        return subtitlesAgree(with: other)
+        if isSameNamedPlace(as: other) { return true }
+        guard isAddress == other.isAddress, hasCoordinate, other.hasCoordinate else { return false }
+        return distance(to: other) <= Self.sameSpotWithin
     }
 
-    /// Two positioned businesses' subtitles agree when they're the same or either is empty, as two
-    /// addresses' full addresses do: a map tap carries no subtitle, so the place it opens is the
-    /// saved one with its street line. The title must still match and the distance still bounds
-    /// it, so a dentist and a bank at one spot stay two places. Only with a position on both: with
-    /// none, nothing but the names tells two places apart, so the subtitles must be equal.
-    private func subtitlesAgree(with other: PlaceIdentity) -> Bool {
-        subtitle == other.subtitle || subtitle.isEmpty || other.subtitle.isEmpty
-    }
-
-    /// The same place under the same name: what a sync merge collapses and what a star matches
-    /// first. The same kind and title within `sameAddressWithin`, with subtitles that agree
-    /// (`subtitlesAgree`: equal, or one empty, as a map tap's is) for two businesses, and full
-    /// addresses that don't disagree for two addresses (whose subtitles are empty, so the title
-    /// decides). Without a position on either, the same names (and full address for two
-    /// addresses), the subtitles equal. Never two titles, however close.
+    /// The strict rule (see the type's documentation): the same kind, title, subtitle and full
+    /// address, within `sameAddressWithin` with a position on both, or with a position on
+    /// neither. Never two titles however close, and never an empty subtitle for a filled one.
     func isSameNamedPlace(as other: PlaceIdentity) -> Bool {
-        guard isAddress == other.isAddress, title == other.title else { return false }
-        if isAddress, let address, let otherAddress = other.address, address != otherAddress { return false }
-        guard hasCoordinate, other.hasCoordinate else { return isAddress || subtitle == other.subtitle }
-        guard isAddress || subtitlesAgree(with: other) else { return false }
-        return distance(to: other) <= Self.sameAddressWithin
+        guard isAddress == other.isAddress, title == other.title, subtitle == other.subtitle,
+              address == other.address, hasCoordinate == other.hasCoordinate
+        else { return false }
+        return !hasCoordinate || distance(to: other) <= Self.sameAddressWithin
     }
 
-    /// How a saved place matches `other`, the place a star is shown for; nil when it isn't that
-    /// place. The same name (`isSameNamedPlace`) always ranks first. A business matches only under
-    /// the same title, its subtitle agreeing (one may be empty: a map tap's, a reopened one's): a bank at the very spot of a saved dentist is another place,
-    /// and its star must never unsave the dentist. Another name counts only for two addresses (no
-    /// provider place ID is stored to tell two businesses apart): at essentially one spot
-    /// (`exactlyWithin`), or within `sameSpotWithin` when their full addresses don't disagree
-    /// (the geocoder writing one building's street line another way).
+    /// How a saved place matches `other`, the place a star is shown for (the loose rule, see the
+    /// type's documentation); nil when it isn't that place. Under the same title, a business's
+    /// subtitles must be equal or one empty (a map tap's), the reach `emptySubtitleWithin` when
+    /// one is empty and `sameAddressWithin` otherwise; an address's full addresses must not
+    /// disagree. Without a position on either side, a business's subtitles must be equal. Another
+    /// name counts only for two addresses (no provider place ID is stored to tell two businesses
+    /// apart): at essentially one spot (`exactlyWithin`), or within `sameSpotWithin` when their
+    /// full addresses don't disagree (the geocoder writing one building's street line another way).
     func starMatch(for other: PlaceIdentity) -> StarMatch? {
         guard isAddress == other.isAddress else { return nil }
         let positioned = hasCoordinate && other.hasCoordinate
         // Without a position on either side the distance is unknown, not zero: such a candidate
         // ranks after every one with a position (`StarMatch`).
         let apart = positioned ? distance(to: other) : nil
-        if isSameNamedPlace(as: other) { return StarMatch(sameName: true, distance: apart) }
+        let addressesAgree = address == nil || other.address == nil || address == other.address
+        if title == other.title, addressesAgree {
+            let emptySubtitle = subtitle.isEmpty || other.subtitle.isEmpty
+            if let apart {
+                // An address's subtitle is empty: the title and full address decide, as before.
+                let reach = !isAddress && emptySubtitle ? Self.emptySubtitleWithin : Self.sameAddressWithin
+                if isAddress || subtitle == other.subtitle || emptySubtitle, apart <= reach {
+                    return StarMatch(sameName: true, distance: apart)
+                }
+            } else if isAddress || subtitle == other.subtitle {
+                return StarMatch(sameName: true, distance: nil)
+            }
+        }
         guard isAddress, let apart else { return nil }
         if apart <= Self.exactlyWithin { return StarMatch(sameName: false, distance: apart) }
-        if apart <= Self.sameSpotWithin, address == nil || other.address == nil || address == other.address {
-            return StarMatch(sameName: false, distance: apart)
-        }
+        if apart <= Self.sameSpotWithin, addressesAgree { return StarMatch(sameName: false, distance: apart) }
         return nil
     }
 

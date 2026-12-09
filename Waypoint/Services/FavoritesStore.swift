@@ -91,10 +91,10 @@ final class FavoritesStore {
     }
 
     /// The saved favorite `result` is, if any: the best candidate by `PlaceIdentity.starMatch`
-    /// (measured from the result's position). The same title and subtitle within 100 m, the
-    /// nearest of those; another name only for a renamed address, never for a business. So
-    /// "Chase Bank" at the very spot of a saved "Smile Dental" shows unsaved, and saving it keeps
-    /// the dentist.
+    /// (measured from the result's position). The same title and subtitle within 100 m, or the
+    /// same title with either subtitle empty (a map tap's) within 30 m, the nearest of those;
+    /// another name only for a renamed address, never for a business. So "Chase Bank" at the
+    /// very spot of a saved "Smile Dental" shows unsaved, and saving it keeps the dentist.
     func favorite(matching result: SearchResult) -> FavoritePlace? {
         let target = Self.identity(of: result)
         return favorites
@@ -201,12 +201,16 @@ final class FavoritesStore {
     }
 
     /// An incoming favorite is skipped only when this list already holds it (its id) or the same
-    /// place: two "100 Main St" in different towns are both kept. `skippingNearby` (a guest
-    /// import, whose skipped copy stays on the guest list) also skips a renamed result at one spot
-    /// (`FavoritePlace.isSamePlace`); without it (the quarantined list from an earlier version,
-    /// deleted after the import) only the same name is skipped (`isSameNamedPlace`), so nothing
-    /// under another name is lost. Roles as in `SyncSnapshot.collapsingFavorites`, and never lost
-    /// or handed to another place: a Home or Work nothing here holds moves from a skipped copy to
+    /// place by the strict rule (`isSameNamedPlace`: the same title and subtitle, so a legacy
+    /// "Starbucks" with no subtitle is never taken for a branch with one): two "100 Main St" in
+    /// different towns are both kept. `skippingNearby` (a guest import, whose skipped copy stays on
+    /// the guest list, so this list's version wins) also skips a renamed result at one spot
+    /// (`FavoritePlace.isSamePlace`). Without it (the quarantined list from an earlier version,
+    /// deleted after the import) nothing under another name or subtitle is skipped, and a copy
+    /// that is skipped gives the copy here any custom name, emoji or colour it lacks
+    /// (`FavoritePlace.fillingDetails`, as the sync collapse does), so nothing is lost. Roles as in
+    /// `SyncSnapshot.collapsingFavorites`, and never lost or handed to another place: a Home or
+    /// Work nothing here holds moves from a skipped copy to
     /// the copy here only when that one is the same id or the same name (`isSameNamedPlace`) and
     /// has no role. A copy holding a role that would otherwise be lost is added instead: one under
     /// another name at the spot (a dentist's Home never goes to the bank downstairs), one of the
@@ -221,22 +225,26 @@ final class FavoritesStore {
             // From here a role `item` still holds is one nothing in `result` holds.
             let role = item.role
             let takesRole = { (kept: FavoritePlace) in kept.role == nil || role == nil }
+            // The legacy list is deleted after its import: a skipped copy's details go to the kept one.
+            let fill = { (kept: FavoritePlace) in skippingNearby ? kept : kept.fillingDetails(from: item) }
             if let byID = result.firstIndex(where: { $0.id == item.id }) {
                 if takesRole(result[byID]) {
                     if let role { result[byID].role = role }
+                    result[byID] = fill(result[byID])
                 } else {
                     result.append(item.withNewID())
                 }
                 continue
             }
-            let sameName = result.firstIndex(where: { $0.isSameNamedPlace(as: item) && takesRole($0) })
-            // A nearby copy under another name is skipped only with no role to carry.
-            let nearby = skippingNearby && role == nil ? result.firstIndex(where: { $0.isSamePlace(as: item) }) : nil
-            guard let match = sameName ?? nearby else {
-                result.append(item)
+            if let sameName = result.firstIndex(where: { $0.isSameNamedPlace(as: item) && takesRole($0) }) {
+                if let role { result[sameName].role = role }
+                result[sameName] = fill(result[sameName])
                 continue
             }
-            if let role { result[match].role = role }
+            // A renamed copy at one spot is skipped only by a guest import and with no role to
+            // carry; its details stay on its guest copy, never given to another name.
+            if skippingNearby, role == nil, result.contains(where: { $0.isSamePlace(as: item) }) { continue }
+            result.append(item)
         }
         return result
     }

@@ -340,7 +340,7 @@ final class UserDataScopeTests: XCTestCase {
         let merged = FavoritesStore.merging(mine, with: incoming)
         XCTAssertEqual(merged.map(\.title), ["Apartment", "Gym", "Parents", "Library"])
         XCTAssertEqual(merged.filter { $0.role == .home }.map(\.title), ["Apartment"])
-        XCTAssertNil(merged.first { $0.title == "Gym" }?.customTitle)
+        XCTAssertNil(merged.first { $0.title == "Gym" }?.customTitle, "a guest import keeps the account's version")
 
         let r = RecentSearchesStore.merging([recent("A", minutesAgo: 10), recent("B", minutesAgo: 30)],
                                             with: [recent("C", minutesAgo: 20), recent("A", minutesAgo: 1)] + (0..<12).map { recent("X\($0)", minutesAgo: 100 + Double($0)) })
@@ -729,11 +729,13 @@ extension UserDataScopeTests {
         XCTAssertFalse(place("Bookshop", "Books", 40.75200, -73.98000).isSamePlace(as: shop), "200 m away is another place")
     }
 
-    /// Without a position, the name and subtitle decide; an address and a place never match.
+    /// Without a position on either, the name and subtitle decide; an address and a place never match.
     func testWithoutAPositionTheNameDecides() {
         let a = place("Library", "Main St", 0, 0)
         XCTAssertTrue(a.isSamePlace(as: place("Library", "Main St", 0, 0)))
-        XCTAssertTrue(a.isSamePlace(as: place("Library", "Main St", 40.7, -73.9)))
+        // One with a position and one without: the strict rule needs a position on both or neither,
+        // or an unplaced copy could join two branches far apart.
+        XCTAssertFalse(a.isSamePlace(as: place("Library", "Main St", 40.7, -73.9)))
         XCTAssertFalse(a.isSamePlace(as: place("Library", "Oak St", 0, 0)))
         XCTAssertFalse(place("Library", "Main St", .nan, -73.9).identity.hasCoordinate)
         let building = address("1 Main St", "1 Main St, Town", 40.75, -73.98)
@@ -943,14 +945,14 @@ extension UserDataScopeTests {
         XCTAssertFalse(store.isFavorite(result("Starbucks Reserve", 28.53875, -81.43000)))
     }
 
-    /// The best candidate, not the first: the same name 40 m off beats another name 5 m off (or
+    /// The best candidate, not the first: the same name 28 m off beats another name 5 m off (or
     /// even at the very spot), and of two with the same name the nearer wins.
     func testTheStarPicksTheBestCandidate() throws {
         let store = FavoritesStore(store: MemoryKV())
         let target = result("Blue Bottle", 28.53830, -81.43000)
         store.applySynced([
             saved("Pharmacy", 28.53834, -81.43000),      // ~5 m, another name
-            saved("Blue Bottle", 28.53866, -81.43000),   // ~40 m, the same name
+            saved("Blue Bottle", 28.53855, -81.43000),   // ~28 m, the same name (a tap's 30 m reach)
         ])
         XCTAssertEqual(store.favorite(matching: target)?.title, "Blue Bottle")
         let exactSpotOtherName = saved("Blue Bottle Coffee", 28.53830, -81.43000)  // 0 m, another name
@@ -995,7 +997,7 @@ extension UserDataScopeTests {
         let target = result("Blue Bottle", 28.53830, -81.43000)
         let template = saved("Blue Bottle", 28.53830, -81.43000)
         let unplaced = FavoritePlace(id: UUID(), title: template.title, subtitle: template.subtitle, latitude: 0, longitude: 0)
-        let nearby = saved("Blue Bottle", 28.53866, -81.43000)  // ~40 m
+        let nearby = saved("Blue Bottle", 28.53855, -81.43000)  // ~28 m, within a tap's 30 m reach
         store.applySynced([unplaced, nearby])
         XCTAssertEqual(store.favorite(matching: target)?.id, nearby.id, "the positioned one wins")
         store.applySynced([nearby, unplaced])
@@ -1106,7 +1108,8 @@ extension UserDataScopeTests {
     }
 
     /// A map tap carries no subtitle: the business saved with its street line at that spot is
-    /// still its favorite, and a sync collapses the two copies such a tap once saved.
+    /// still its favorite (the star's loose rule). A copy an older build saved from such a tap is
+    /// its own entry to a sync and an import (the strict rule): kept, never folded in.
     func testAMapTapWithoutASubtitleIsTheSavedBusiness() throws {
         let store = FavoritesStore(store: MemoryKV())
         store.toggle(searched("Smile Dental", 40.75360, -73.98380))
@@ -1118,30 +1121,169 @@ extension UserDataScopeTests {
         store.toggle(tap)
         XCTAssertTrue(store.favorites.isEmpty, "unsaving from the tap removed the favorite")
 
-        // The duplicate an older build saved from the tap: one place once synced, the first kept.
+        // The duplicate an older build saved from the tap: kept by a sync, as its own entry.
         let tapCopy = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.75362, longitude: -73.98380)
-        XCTAssertTrue(saved.isSameNamedPlace(as: tapCopy))
-        XCTAssertTrue(tapCopy.isSameNamedPlace(as: saved))
+        XCTAssertFalse(saved.isSameNamedPlace(as: tapCopy))
+        XCTAssertFalse(tapCopy.isSameNamedPlace(as: saved))
+        XCTAssertNotNil(saved.identity.starMatch(for: tapCopy.identity), "but the star still lights for it")
         let merged = SyncSnapshot.merged(local: SyncSnapshot(favorites: [saved], recents: [], updatedAt: Date()),
                                          remote: SyncSnapshot(favorites: [tapCopy], recents: [], updatedAt: Date()),
                                          base: .empty)
-        XCTAssertEqual(merged.favorites.map(\.id), [saved.id])
+        XCTAssertEqual(merged.favorites.map(\.id), [saved.id, tapCopy.id])
         let r1 = RecentSearch(id: UUID(), title: "Smile Dental", subtitle: "123 Main St, Orlando", latitude: 40.75360,
                               longitude: -73.98380, date: Date())
         let r2 = RecentSearch(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.75362, longitude: -73.98380,
                               date: Date().addingTimeInterval(-60))
-        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2], skippingNearby: false).map(\.id), [r1.id])
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2], skippingNearby: false).map(\.id), [r1.id, r2.id])
 
-        // Still bounded: two non-empty subtitles must agree, the distance still counts, and
-        // without a position on either side the subtitles must be equal.
-        let elsewhere = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "9 Elm St, Orlando",
+        // The star is still bounded: two non-empty subtitles must be equal, an empty one reaches
+        // only 30 m, and without a position on either side the subtitles must be equal.
+        let elsewhere = PlaceIdentity(title: "Smile Dental", subtitle: "9 Elm St, Orlando", isAddress: false, address: nil,
                                       latitude: 40.75400, longitude: -73.98380)  // ~45 m
-        XCTAssertFalse(saved.isSameNamedPlace(as: elsewhere))
+        XCTAssertNil(saved.identity.starMatch(for: elsewhere))
         let farTap = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.76360, longitude: -73.98380)
-        XCTAssertFalse(saved.isSameNamedPlace(as: farTap), "1 km off is another branch")
+        XCTAssertNil(saved.identity.starMatch(for: farTap.identity), "1 km off is another branch")
         let unplaced = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 0, longitude: 0)
         let unplacedSaved = FavoritePlace(id: UUID(), title: "Smile Dental", subtitle: "123 Main St, Orlando", latitude: 0, longitude: 0)
+        XCTAssertNil(unplacedSaved.identity.starMatch(for: unplaced.identity))
         XCTAssertFalse(unplaced.isSameNamedPlace(as: unplacedSaved))
+    }
+
+    // MARK: Strict and loose place identity
+
+    /// Two branches with one name 67 m apart, each with its street line and a custom name, and a
+    /// copy saved from a map tap between them with no subtitle.
+    private func branches() -> (a: FavoritePlace, b: FavoritePlace, c: FavoritePlace) {
+        var a = FavoritePlace(id: UUID(), title: "Starbucks", subtitle: "123 Main St", latitude: 40.75000, longitude: -73.98000)
+        a.customTitle = "Morning coffee"
+        let b = FavoritePlace(id: UUID(), title: "Starbucks", subtitle: "", latitude: 40.75030, longitude: -73.98000)  // ~33 m from each
+        var c = FavoritePlace(id: UUID(), title: "Starbucks", subtitle: "456 Broadway", latitude: 40.75060, longitude: -73.98000)
+        c.customTitle = "Office coffee"
+        return (a, b, c)
+    }
+
+    private func permutations<T>(_ items: [T]) -> [[T]] {
+        guard items.count > 1 else { return [items] }
+        return items.indices.flatMap { i -> [[T]] in
+            var rest = items
+            let first = rest.remove(at: i)
+            return permutations(rest).map { [first] + $0 }
+        }
+    }
+
+    /// A copy with no subtitle never joins two branches: in every order, through the collapse
+    /// and a sync merge (split between this device and the server too), both branches survive
+    /// with their custom names, and the copy without a subtitle stays its own entry.
+    func testACopyWithoutASubtitleNeverFoldsTwoBranchesTogether() {
+        let (a, b, c) = branches()
+        XCTAssertFalse(a.isSameNamedPlace(as: b))
+        XCTAssertFalse(b.isSameNamedPlace(as: c))
+        XCTAssertFalse(a.isSameNamedPlace(as: c))
+        for order in permutations([a, b, c]) {
+            let names = order.map(\.title).joined(separator: ",")
+            let collapsed = SyncSnapshot.collapsingFavorites(order)
+            XCTAssertEqual(Set(collapsed.map(\.id)), [a.id, b.id, c.id], "collapse, order \(order.map(\.subtitle)) \(names)")
+            XCTAssertEqual(collapsed.first { $0.id == a.id }?.customTitle, "Morning coffee")
+            XCTAssertEqual(collapsed.first { $0.id == c.id }?.customTitle, "Office coffee")
+            let local = SyncSnapshot(favorites: Array(order.prefix(1)), recents: [], updatedAt: Date())
+            let remote = SyncSnapshot(favorites: Array(order.dropFirst()), recents: [], updatedAt: Date())
+            let merged = SyncSnapshot.merged(local: local, remote: remote, base: .empty).favorites
+            XCTAssertEqual(Set(merged.map(\.id)), [a.id, b.id, c.id], "sync, order \(order.map(\.subtitle))")
+            XCTAssertEqual(merged.first { $0.id == c.id }?.customTitle, "Office coffee")
+            let imported = FavoritesStore.merging(Array(order.prefix(1)), with: Array(order.dropFirst()), skippingNearby: false)
+            XCTAssertEqual(Set(imported.map(\.id)), [a.id, b.id, c.id], "legacy import, order \(order.map(\.subtitle))")
+            let guest = FavoritesStore.merging(Array(order.prefix(1)), with: Array(order.dropFirst()))
+            XCTAssertEqual(Set(guest.map(\.id)), [a.id, b.id, c.id], "guest import, order \(order.map(\.subtitle))")
+        }
+        // Recents the same way, through a sync and an import, in every order of visits.
+        let now = Date()
+        for (n, order) in permutations([a, b, c]).enumerated() {
+            let recents = order.enumerated().map { i, f in
+                RecentSearch(id: UUID(), title: f.title, subtitle: f.subtitle, latitude: f.latitude, longitude: f.longitude,
+                             date: now.addingTimeInterval(-Double(i * 60)))
+            }
+            let synced = SyncSnapshot.merged(local: SyncSnapshot(favorites: [], recents: Array(recents.prefix(1)), updatedAt: now),
+                                             remote: SyncSnapshot(favorites: [], recents: Array(recents.dropFirst()), updatedAt: now),
+                                             base: .empty).recents
+            XCTAssertEqual(Set(synced.map(\.subtitle)), ["123 Main St", "", "456 Broadway"], "recents sync, order \(n)")
+            let merged = RecentSearchesStore.merging(Array(recents.prefix(1)), with: Array(recents.dropFirst()), skippingNearby: false)
+            XCTAssertEqual(merged.count, 3, "recents import, order \(n)")
+        }
+    }
+
+    /// The star's loose rule: a map tap (no subtitle) on the branch 67 m from a saved one isn't
+    /// that favorite, and its star saves the other branch rather than unsaving this one. Within
+    /// 30 m the tap is the saved place, and of two candidates the nearest wins. Equal subtitles
+    /// still reach 100 m.
+    func testAMapTapOnAnotherBranchDoesNotLightTheStar() throws {
+        let (a, b, _) = branches()
+        let store = FavoritesStore(store: MemoryKV())
+        store.applySynced([a])
+        let otherBranch = result("Starbucks", 40.75060, -73.98000)  // ~67 m
+        XCTAssertFalse(store.isFavorite(otherBranch))
+        store.toggle(otherBranch)
+        XCTAssertEqual(store.favorites.count, 2, "saving the other branch kept A")
+        XCTAssertTrue(store.favorites.contains { $0.id == a.id })
+        XCTAssertEqual(store.favorite(matching: otherBranch)?.subtitle, "", "the tap now matches its own save")
+
+        store.applySynced([a])
+        let nearTap = result("Starbucks", 40.75020, -73.98000)  // ~22 m
+        XCTAssertEqual(store.favorite(matching: nearTap)?.id, a.id, "a tap within 30 m lights the saved place")
+        XCTAssertFalse(store.isFavorite(result("Starbucks", 40.75030, -73.98000)), "~33 m: out of an empty subtitle's reach")
+
+        store.applySynced([a, b])
+        let between = result("Starbucks", 40.75025, -73.98000)  // ~28 m from A, ~6 m from B
+        XCTAssertEqual(store.favorite(matching: between)?.id, b.id, "the nearest wins")
+        store.toggle(between)
+        XCTAssertEqual(store.favorites.map(\.id), [a.id], "unsaving removed only the nearest")
+
+        let sameSubtitle = PlaceIdentity(title: "Starbucks", subtitle: "123 Main St", isAddress: false, address: nil,
+                                         latitude: 40.75060, longitude: -73.98000)
+        XCTAssertNotNil(a.identity.starMatch(for: sameSubtitle), "equal subtitles reach 100 m")
+    }
+
+    /// The legacy import takes a "Starbucks" with no subtitle 33 m from the account's branch for
+    /// another place: added, with its custom name, never skipped and lost. A copy it does skip
+    /// (the same place; the legacy list is then deleted) gives the account's copy the custom
+    /// details it lacks, and never overwrites one the account set.
+    func testTheLegacyImportKeepsACopyWithoutASubtitleAndFillsASkippedOnesDetails() throws {
+        let (a, _, _) = branches()
+        var accountBranch = a
+        accountBranch.customTitle = nil
+        var legacy = FavoritePlace(id: UUID(), title: "Starbucks", subtitle: "", latitude: 40.75030, longitude: -73.98000)
+        legacy.customTitle = "Gym coffee"
+        let added = FavoritesStore.merging([accountBranch], with: [legacy], skippingNearby: false)
+        XCTAssertEqual(added.map(\.id), [accountBranch.id, legacy.id])
+        XCTAssertEqual(added.last?.customTitle, "Gym coffee", "its custom name survives")
+        XCTAssertNil(added.first?.customTitle, "nothing given to the other branch")
+        XCTAssertEqual(FavoritesStore.merging([accountBranch], with: [legacy]).map(\.id), [accountBranch.id, legacy.id],
+                       "a guest import doesn't skip it either")
+        XCTAssertNil(FavoritesStore.merging([accountBranch], with: [legacy]).first?.customTitle)
+
+        var sameBranch = FavoritePlace(id: UUID(), title: "Starbucks", subtitle: "123 Main St", latitude: 40.75001, longitude: -73.98000)
+        sameBranch.customTitle = "Morning coffee"
+        sameBranch.emoji = "☕️"
+        sameBranch.colorHex = "#00704A"
+        let filled = FavoritesStore.merging([accountBranch], with: [sameBranch], skippingNearby: false)
+        XCTAssertEqual(filled.map(\.id), [accountBranch.id], "the same place is skipped")
+        XCTAssertEqual(filled.first?.customTitle, "Morning coffee")
+        XCTAssertEqual(filled.first?.emoji, "☕️")
+        XCTAssertEqual(filled.first?.colorHex, "#00704A")
+        XCTAssertNil(FavoritesStore.merging([accountBranch], with: [sameBranch]).first?.customTitle,
+                     "a guest import, whose copy stays on the guest list, keeps the account's version")
+        var named = accountBranch
+        named.customTitle = "Mine"
+        let kept = FavoritesStore.merging([named], with: [sameBranch], skippingNearby: false)
+        XCTAssertEqual(kept.first?.customTitle, "Mine", "the account's own name wins")
+        XCTAssertEqual(kept.first?.emoji, "☕️", "a field it lacked is still filled")
+        // The same id fills the same way, and through the store.
+        var sameID = accountBranch
+        sameID.emoji = "🏃"
+        XCTAssertEqual(FavoritesStore.merging([accountBranch], with: [sameID], skippingNearby: false).first?.emoji, "🏃")
+        let store = FavoritesStore(store: MemoryKV())
+        store.applySynced([accountBranch])
+        store.importFavorites([sameBranch], skippingNearby: false)
+        XCTAssertEqual(store.favorites.first?.customTitle, "Morning coffee", "the store saves the filled details")
     }
 
     /// An empty subtitle never stands in for the title: a dentist and a bank at one spot (0 m),

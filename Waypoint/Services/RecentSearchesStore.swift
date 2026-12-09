@@ -124,8 +124,9 @@ final class RecentSearchesStore {
         save()
     }
 
-    /// Newest first, one per id or same-named place (`RecentSearch.isSameNamedPlace`: two
-    /// "100 Main St" in different towns are two places), at most `maxCount`. `skippingNearby` (a
+    /// Newest first, one per id or place by the strict rule (`RecentSearch.isSameNamedPlace`: two
+    /// "100 Main St" in different towns are two places, and a recent with no subtitle never joins
+    /// two branches that each have one), at most `maxCount`. `skippingNearby` (a
     /// guest import, whose skipped copy stays on the guest list) also skips an incoming result
     /// this list holds renamed at one spot (`isSamePlace`). This list's own recents are never
     /// dropped for another name.

@@ -101,9 +101,10 @@ struct SyncSnapshot: Codable, Equatable {
     /// Conflicts resolve toward keeping data: an item edited on one side and deleted on the other
     /// survives with the edit, and an item edited on both sides keeps this device's version.
     static func merged(local: SyncSnapshot, remote: SyncSnapshot, base: SyncSnapshot) -> SyncSnapshot {
-        // One per id, or per place under the same name (`PlaceIdentity.isSameNamedPlace`), the
+        // One per id, or per place by the strict rule (`PlaceIdentity.isSameNamedPlace`), the
         // first kept: a drop here spreads to every device, so two names are never one place (a
-        // dentist and a bank in one building), and two "Walmart, Orlando" 5 km apart stay two.
+        // dentist and a bank in one building), two "Walmart, Orlando" 5 km apart stay two, and a
+        // copy with no subtitle never joins two branches that each have one.
         let favorites = collapsingFavorites(
             mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
                 .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) })
@@ -116,12 +117,14 @@ struct SyncSnapshot: Codable, Equatable {
         return SyncSnapshot(favorites: favorites, recents: Array(recents), updatedAt: Date())
     }
 
-    /// One favorite per id or per same-named place (`FavoritePlace.isSameNamedPlace`), the first
-    /// kept. A Home or Work on a collapsed copy moves to the kept one when it has none and no kept
-    /// favorite holds that role; two copies holding different roles both stay, so no role is lost.
-    /// Favorites carry no edit time, so the kept copy's name, emoji and colour win, but one it
-    /// lacks is taken from a collapsed copy (`fillingDetails`): a rename or emoji made on one
-    /// device isn't lost to the other device's plain copy.
+    /// One favorite per id or per place by the strict rule (`FavoritePlace.isSameNamedPlace`: its
+    /// names, subtitles and full addresses must be equal, so the order of `items` never folds two
+    /// branches into a copy between them), the first kept. A Home or Work on a collapsed copy
+    /// moves to the kept one when it has none and no kept favorite holds that role; two copies
+    /// holding different roles both stay, so no role is lost. Favorites carry no edit time, so the
+    /// kept copy's name, emoji and colour win, but one it lacks is taken from a collapsed copy
+    /// (`FavoritePlace.fillingDetails`): a rename or emoji made on one device isn't lost to the
+    /// other device's plain copy.
     static func collapsingFavorites(_ items: [FavoritePlace]) -> [FavoritePlace] {
         var kept: [FavoritePlace] = []
         // A role a dropped copy held, waiting for its kept copy: given once every item is placed,
@@ -137,23 +140,12 @@ struct SyncSnapshot: Codable, Equatable {
                 continue
             }
             if kept[index].role == nil, let role = item.role { pending[index] = role }
-            kept[index] = fillingDetails(of: kept[index], from: item)
+            kept[index] = kept[index].fillingDetails(from: item)
         }
         for (index, role) in pending.sorted(by: { $0.key < $1.key }) where !kept.contains(where: { $0.role == role }) {
             kept[index].role = role
         }
         return kept
-    }
-
-    /// `kept` with any custom title, emoji or colour it lacks (nil or empty) taken from `dropped`,
-    /// a copy of the same place collapsed into it. Its own values always win.
-    static func fillingDetails(of kept: FavoritePlace, from dropped: FavoritePlace) -> FavoritePlace {
-        func missing(_ value: String?) -> Bool { value?.isEmpty ?? true }
-        var filled = kept
-        if missing(filled.customTitle), !missing(dropped.customTitle) { filled.customTitle = dropped.customTitle }
-        if missing(filled.emoji), !missing(dropped.emoji) { filled.emoji = dropped.emoji }
-        if missing(filled.colorHex), !missing(dropped.colorHex) { filled.colorHex = dropped.colorHex }
-        return filled
     }
 
     /// An older build's copy of a saved address comes back without the address fields it can't
