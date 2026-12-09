@@ -366,9 +366,13 @@ final class UserDataScopeTests: XCTestCase {
         let merged = FavoritesStore.merging([illinois], with: [massachusetts])
         XCTAssertEqual(merged.map(\.address), [illinois.address, massachusetts.address])
 
-        // The same address written another way, a few metres off: still the same place, not a duplicate.
-        let again = address("100 Main St", "100 Main Street, Springfield, IL", 39.80005, -89.65)
+        // The same building renamed a few metres off (its full address agrees): still the same
+        // place, not a duplicate. A full address that disagrees is another door, so it's added:
+        // a guest copy skipped for it would stay on the guest list and be offered again.
+        let again = address("100 Main Street", "100 Main St, Springfield, IL 62701", 39.80005, -89.65)
         XCTAssertEqual(FavoritesStore.merging([illinois], with: [again]).count, 1)
+        let otherDoor = address("102 Main St", "102 Main St, Springfield, IL 62701", 39.80005, -89.65)
+        XCTAssertEqual(FavoritesStore.merging([illinois], with: [otherDoor]).count, 2)
 
         // Recents too: an address's subtitle is empty, so where it is tells them apart.
         let r1 = RecentSearch(id: UUID(), title: "100 Main St", subtitle: "", latitude: 39.80, longitude: -89.65, date: Date())
@@ -699,22 +703,31 @@ extension UserDataScopeTests {
             .recents.isEmpty)
     }
 
-    /// A result the geocoder renamed at the same spot is one place: imported once, not twice.
-    /// The guest's copy, not exactly the account's, still stays on the guest list.
-    func testARenamedResultAtTheSameSpotIsImportedOnce() {
-        let r1 = RecentSearch(id: UUID(), title: "Bryant Park", subtitle: "New York, NY", latitude: 40.75360, longitude: -73.98380, date: Date())
-        let r2 = RecentSearch(id: UUID(), title: "Bryant Park Grill", subtitle: "25 W 40th St", latitude: 40.75362, longitude: -73.98381,
-                              date: Date().addingTimeInterval(-60))
-        XCTAssertTrue(r1.isSamePlace(as: r2))
-        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).map(\.id), [r1.id])
-        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [], recents: [r2], updatedAt: Date()), favorites: [], recents: [r1])
-            .recents.isEmpty, "a renamed copy is not this exact place")
+    /// An address the geocoder renamed at the same spot is one place: imported once, not twice,
+    /// and the guest's copy, not exactly the account's, stays on the guest list. Two businesses
+    /// under different names at one spot are two: both imported, and the guest's comes off.
+    func testARenamedAddressAtTheSameSpotIsImportedOnce() {
+        let a1 = address("100 Main St", "100 Main St, Springfield, IL 62701", 40.75360, -73.98380)
+        let a2 = address("100 Main Street", "100 Main St, Springfield, IL 62701", 40.75362, -73.98381)
+        XCTAssertTrue(a1.isSamePlace(as: a2))
+        XCTAssertEqual(FavoritesStore.merging([a1], with: [a2]).map(\.id), [a1.id])
+        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [a2], recents: [], updatedAt: Date()), favorites: [a1], recents: [])
+            .favorites.isEmpty, "a renamed copy is not this exact place")
+        // Full addresses that disagree are two buildings, even at one spot.
+        let corner = address("100 Main Street", "2 Oak Ave, Springfield, IL 62701", 40.75362, -73.98381)
+        XCTAssertFalse(a1.isSamePlace(as: corner))
+        XCTAssertEqual(FavoritesStore.merging([a1], with: [corner]).map(\.id), [a1.id, corner.id])
 
         let f1 = place("Bryant Park", "New York, NY", 40.75360, -73.98380)
         let f2 = place("Bryant Park Grill", "25 W 40th St", 40.75362, -73.98381)
-        XCTAssertEqual(FavoritesStore.merging([f1], with: [f2]).count, 1)
-        XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [f2], recents: [], updatedAt: Date()), favorites: [f1], recents: [])
-            .favorites.isEmpty)
+        XCTAssertFalse(f1.isSamePlace(as: f2))
+        XCTAssertEqual(FavoritesStore.merging([f1], with: [f2]).map(\.id), [f1.id, f2.id])
+        XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: [f2], recents: [], updatedAt: Date()),
+                                            favorites: [f1, f2], recents: []).favorites, [f2])
+        let r1 = RecentSearch(id: UUID(), title: "Bryant Park", subtitle: "New York, NY", latitude: 40.75360, longitude: -73.98380, date: Date())
+        let r2 = RecentSearch(id: UUID(), title: "Bryant Park Grill", subtitle: "25 W 40th St", latitude: 40.75362, longitude: -73.98381,
+                              date: Date().addingTimeInterval(-60))
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).map(\.id), [r1.id, r2.id])
     }
 
     /// Next-door places with different names (50 m apart) are two places; within 100 m only the
@@ -794,7 +807,7 @@ extension UserDataScopeTests {
     func testSyncKeepsTwoNamesAtOneSpotAndMergesTheSameName() {
         let dentist = place("Smile Dental", "Suite 200", 40.75360, -73.98380)
         let bank = place("First Bank", "Ground floor", 40.75360, -73.98380)
-        XCTAssertTrue(dentist.isSamePlace(as: bank), "the guest-import skip may still take them for one")
+        XCTAssertFalse(dentist.isSamePlace(as: bank), "not even the guest-import skip takes two businesses for one")
         XCTAssertFalse(dentist.isSameNamedPlace(as: bank))
         let merged = SyncSnapshot.merged(local: SyncSnapshot(favorites: [dentist], recents: [], updatedAt: Date()),
                                          remote: SyncSnapshot(favorites: [bank], recents: [], updatedAt: Date()),
@@ -838,20 +851,21 @@ extension UserDataScopeTests {
         XCTAssertTrue(backend.pushed.allSatisfy { Set($0.favorites.map(\.id)) == Set(ids) }, "no push dropped one")
     }
 
-    /// The list quarantined from an earlier version is deleted after its import, so the import
-    /// skips only the same name: another name at one spot is added, not lost.
-    func testTheLegacyImportSkipsOnlyTheSameName() {
+    /// Both imports skip only the same name for a business: another name at one spot is added, not
+    /// lost (the legacy list is deleted after its import) and not left behind (a guest copy the
+    /// import skipped would stay on the guest list and be offered at every sign-in).
+    func testTheImportsSkipOnlyTheSameName() {
         let dentist = place("Smile Dental", "Suite 200", 40.75360, -73.98380)
         let bank = place("First Bank", "Ground floor", 40.75360, -73.98380)
-        XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank]).map(\.id), [dentist.id], "a guest import may skip it")
+        XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank]).map(\.id), [dentist.id, bank.id], "a guest import adds it")
         XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank], skippingNearby: false).map(\.id), [dentist.id, bank.id])
         let again = place("Smile Dental", "Suite 200", 40.75361, -73.98380)
         XCTAssertEqual(FavoritesStore.merging([dentist], with: [again], skippingNearby: false).map(\.id), [dentist.id])
         let r1 = RecentSearch(id: UUID(), title: "Smile Dental", subtitle: "Suite 200", latitude: 40.75360, longitude: -73.98380, date: Date())
         let r2 = RecentSearch(id: UUID(), title: "First Bank", subtitle: "Ground floor", latitude: 40.75360, longitude: -73.98380,
                               date: Date().addingTimeInterval(-60))
-        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2], skippingNearby: false).map(\.id), [r1.id, r2.id])
-        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).map(\.id), [r1.id])
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).map(\.id), [r1.id, r2.id])
+        // Recents skip nothing beyond the same place by the strict rule, for either import.
         // The account's own recents are never dropped for another name, even by a newer guest one.
         let guestNewer = RecentSearch(id: UUID(), title: "First Bank", subtitle: "Ground floor", latitude: 40.75360,
                                       longitude: -73.98380, date: Date().addingTimeInterval(60))
@@ -1035,7 +1049,12 @@ extension UserDataScopeTests {
         XCTAssertTrue(shop.isSamePlace(as: place("Bookshop", "Books", 40.75045, -73.98000)), "50 m, same title and subtitle")
         XCTAssertFalse(shop.isSamePlace(as: place("Bookshop", "Rare books", 40.75045, -73.98000)), "50 m, another subtitle")
         XCTAssertFalse(shop.isSamePlace(as: place("Book Shop", "Books", 40.75045, -73.98000)), "50 m, another title")
-        XCTAssertTrue(shop.isSamePlace(as: place("Book Shop", "Rare books", 40.75005, -73.98000)), "6 m: one spot")
+        XCTAssertFalse(shop.isSamePlace(as: place("Book Shop", "Rare books", 40.75005, -73.98000)),
+                       "6 m under another name: two businesses, even for the guest import")
+        let renamed = address("1 Main Street", "1 Main St, Town", 40.75005, -73.98)
+        XCTAssertTrue(building.isSamePlace(as: renamed), "6 m: one building the geocoder renamed")
+        XCTAssertFalse(building.isSamePlace(as: address("1 Main Street", "3 Oak Ave, Town", 40.75005, -73.98)),
+                       "6 m, but the full addresses disagree")
     }
 
     /// A guest copy comes off only when the account holds the same place with the same details:
@@ -1134,7 +1153,7 @@ extension UserDataScopeTests {
                               longitude: -73.98380, date: Date())
         let r2 = RecentSearch(id: UUID(), title: "Smile Dental", subtitle: "", latitude: 40.75362, longitude: -73.98380,
                               date: Date().addingTimeInterval(-60))
-        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2], skippingNearby: false).map(\.id), [r1.id, r2.id])
+        XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).map(\.id), [r1.id, r2.id])
 
         // The star is still bounded: two non-empty subtitles must be equal, an empty one reaches
         // only 30 m, and without a position on either side the subtitles must be equal.
@@ -1206,7 +1225,7 @@ extension UserDataScopeTests {
                                              remote: SyncSnapshot(favorites: [], recents: Array(recents.dropFirst()), updatedAt: now),
                                              base: .empty).recents
             XCTAssertEqual(Set(synced.map(\.subtitle)), ["123 Main St", "", "456 Broadway"], "recents sync, order \(n)")
-            let merged = RecentSearchesStore.merging(Array(recents.prefix(1)), with: Array(recents.dropFirst()), skippingNearby: false)
+            let merged = RecentSearchesStore.merging(Array(recents.prefix(1)), with: Array(recents.dropFirst()))
             XCTAssertEqual(merged.count, 3, "recents import, order \(n)")
         }
     }
@@ -1306,9 +1325,9 @@ extension UserDataScopeTests {
         XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank], skippingNearby: false).map(\.id), [dentist.id, bank.id])
     }
 
-    /// A guest import may skip a renamed copy at one spot, but never hands its Home or Work to
-    /// another business there: the bank's Home stays the bank's, added rather than given to the
-    /// dentist. The same name still carries it.
+    /// A guest import never skips another business at one spot, nor hands its Home or Work to one:
+    /// the bank's Home stays the bank's, added rather than given to the dentist. The same name
+    /// still carries it.
     func testAGuestImportNeverGivesARoleToAnotherBusiness() throws {
         let dentist = place("Smile Dental", "Suite 200", 40.75360, -73.98380)
         var bank = place("First Bank", "Ground floor", 40.75360, -73.98380)
@@ -1317,21 +1336,21 @@ extension UserDataScopeTests {
         XCTAssertEqual(merged.map(\.id), [dentist.id, bank.id], "added, not skipped")
         XCTAssertNil(merged[0].role, "the dentist didn't take the bank's Home")
         XCTAssertEqual(merged[1].role, .home)
-        // Without a role the guest import still skips it, as before.
+        // Without a role it's added too: only an address renamed at one spot is skipped.
         bank.role = nil
-        XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank]).map(\.id), [dentist.id])
+        XCTAssertEqual(FavoritesStore.merging([dentist], with: [bank]).map(\.id), [dentist.id, bank.id])
         // The same name nearby still carries its role to the account's copy.
         var sameName = place("Smile Dental", "Suite 200", 40.75361, -73.98380)
         sameName.role = .home
         let carried = FavoritesStore.merging([dentist], with: [sameName])
         XCTAssertEqual(carried.map(\.id), [dentist.id])
         XCTAssertEqual(carried.first?.role, .home)
-        // The account already holds Home: nothing to keep, so the renamed copy is skipped.
+        // The account already holds Home: it stays there, and the bank is added without it.
         var office = place("Office", "HQ", 40.70000, -74.00000)
         office.role = .home
         bank.role = .home
         let held = FavoritesStore.merging([dentist, office], with: [bank])
-        XCTAssertEqual(held.map(\.id), [dentist.id, office.id])
+        XCTAssertEqual(held.map(\.id), [dentist.id, office.id, bank.id])
         XCTAssertEqual(held.filter { $0.role == .home }.map(\.id), [office.id])
     }
 
@@ -1372,6 +1391,176 @@ extension UserDataScopeTests {
         phone.applySynced([favorite("From the server")])
         XCTAssertEqual(car.favorites.map(\.title), ["From the server"], "the car's list follows a sync applied on the phone")
         XCTAssertTrue(otherAccount.favorites.isEmpty)
+    }
+
+    // MARK: Order-independent collapse
+
+    /// Three copies of one name and street line, 90 m apart in a row: A and B match, B and C
+    /// match, A and C (180 m) don't. Each has its own custom name.
+    private func airportChain() -> [FavoritePlace] {
+        ["Gate 10 coffee", "Gate 20 coffee", "Gate 30 coffee"].enumerated().map { i, name in
+            var copy = FavoritePlace(id: UUID(), title: "Starbucks", subtitle: "1 Airport Blvd",
+                                     latitude: 28.43000 + Double(i) * 0.00081, longitude: -81.30000)
+            copy.customTitle = name
+            return copy
+        }
+    }
+
+    /// The strict rule's 100 m isn't transitive, so nothing collapses the chain pair by pair: in
+    /// every order, through the collapse, a sync (split between this device and the server), the
+    /// legacy and guest imports and the recents merges, all three stay with their custom names.
+    func testAChainPastOneHundredMetresStaysWholeInEveryOrder() {
+        let chain = airportChain()
+        let (a, b, c) = (chain[0], chain[1], chain[2])
+        XCTAssertTrue(a.isSameNamedPlace(as: b))
+        XCTAssertTrue(b.isSameNamedPlace(as: c))
+        XCTAssertFalse(a.isSameNamedPlace(as: c))
+        let ids: Set = [a.id, b.id, c.id]
+        let names: Set = ["Gate 10 coffee", "Gate 20 coffee", "Gate 30 coffee"]
+        let orders = permutations(chain)
+        XCTAssertEqual(orders.count, 6)
+        for order in orders {
+            let label = order.compactMap(\.customTitle).joined(separator: ", ")
+            let collapsed = SyncSnapshot.collapsingFavorites(order)
+            XCTAssertEqual(Set(collapsed.map(\.id)), ids, "collapse: \(label)")
+            XCTAssertEqual(Set(collapsed.compactMap(\.customTitle)), names, "collapse: \(label)")
+            XCTAssertEqual(collapsed.map(\.id), order.map(\.id), "nothing moves: \(label)")
+            for split in 1..<3 {
+                let local = SyncSnapshot(favorites: Array(order.prefix(split)), recents: [], updatedAt: Date())
+                let remote = SyncSnapshot(favorites: Array(order.dropFirst(split)), recents: [], updatedAt: Date())
+                let merged = SyncSnapshot.merged(local: local, remote: remote, base: .empty).favorites
+                XCTAssertEqual(Set(merged.compactMap(\.customTitle)), names, "sync \(split): \(label)")
+                let legacy = FavoritesStore.merging(Array(order.prefix(split)), with: Array(order.dropFirst(split)),
+                                                    skippingNearby: false)
+                XCTAssertEqual(Set(legacy.map(\.id)), ids, "legacy import \(split): \(label)")
+                let guest = FavoritesStore.merging(Array(order.prefix(split)), with: Array(order.dropFirst(split)))
+                XCTAssertEqual(Set(guest.map(\.id)), ids, "guest import \(split): \(label)")
+            }
+        }
+        let now = Date()
+        for (n, order) in orders.enumerated() {
+            let visits = order.enumerated().map { i, f in
+                RecentSearch(id: f.id, title: f.title, subtitle: f.subtitle, latitude: f.latitude, longitude: f.longitude,
+                             date: now.addingTimeInterval(-Double(i * 60)))
+            }
+            let synced = SyncSnapshot.merged(local: SyncSnapshot(favorites: [], recents: Array(visits.prefix(1)), updatedAt: now),
+                                             remote: SyncSnapshot(favorites: [], recents: Array(visits.dropFirst()), updatedAt: now),
+                                             base: .empty).recents
+            XCTAssertEqual(Set(synced.map(\.id)), ids, "recents sync, order \(n)")
+            XCTAssertEqual(Set(RecentSearchesStore.merging(Array(visits.prefix(1)), with: Array(visits.dropFirst())).map(\.id)), ids,
+                           "recents import, order \(n)")
+        }
+    }
+
+    /// Copies that all match one another (40 m end to end) are one place in every order: the
+    /// earliest kept, with the details and role it lacks taken from the others.
+    func testCopiesThatAllMatchCollapseToTheEarliestInEveryOrder() {
+        let tight = airportChain().enumerated().map { i, copy -> FavoritePlace in
+            var near = FavoritePlace(id: copy.id, title: copy.title, subtitle: copy.subtitle,
+                                     latitude: 28.43000 + Double(i) * 0.00018, longitude: copy.longitude)
+            if i == 1 { near.emoji = "☕️" }
+            if i == 2 { near.customTitle = "Gate 30 coffee"; near.role = .work }
+            return near
+        }
+        for order in permutations(tight) {
+            let collapsed = SyncSnapshot.collapsingFavorites(order)
+            XCTAssertEqual(collapsed.map(\.id), [order[0].id], "the earliest copy is kept")
+            XCTAssertEqual(collapsed.first?.role, .work, "the role isn't lost")
+            XCTAssertEqual(collapsed.first?.emoji, "☕️", "nor the emoji")
+            XCTAssertNotNil(collapsed.first?.customTitle)
+            let legacy = FavoritesStore.merging([order[0]], with: Array(order.dropFirst()), skippingNearby: false)
+            XCTAssertEqual(legacy.map(\.id), [order[0].id])
+            XCTAssertEqual(legacy.first?.emoji, "☕️")
+            XCTAssertEqual(legacy.first?.role, .work)
+            XCTAssertEqual(RecentSearchesStore.merging([], with: order.enumerated().map { i, f in
+                RecentSearch(id: f.id, title: f.title, subtitle: f.subtitle, latitude: f.latitude, longitude: f.longitude,
+                             date: Date(timeIntervalSince1970: 1_800_000_000 - Double(i)))
+            }).map(\.id), [order[0].id], "the newest visit is kept")
+        }
+    }
+
+    /// The grouping itself: a chain splits into its entries, copies that all match are one group,
+    /// one id is one entry even inside a chain, and the groups come in list order.
+    func testPlacesGroupsWholeCliquesOnly() {
+        let chain = airportChain()
+        let same = { (x: FavoritePlace, y: FavoritePlace) in x.isSameNamedPlace(as: y) }
+        XCTAssertEqual(PlaceIdentity.places(in: chain, id: \.id, isSame: same), [[0], [1], [2]])
+        XCTAssertEqual(PlaceIdentity.places(in: [chain[0], chain[1]], id: \.id, isSame: same), [[0, 1]])
+        var again = chain[2]
+        again.colorHex = "#00FF00"
+        XCTAssertEqual(PlaceIdentity.places(in: chain + [again], id: \.id, isSame: same), [[0], [1], [2, 3]])
+        XCTAssertEqual(PlaceIdentity.places(in: [FavoritePlace](), id: \.id, isSame: same), [])
+    }
+
+    // MARK: Guest import of another business
+
+    /// A bank under a saved dentist is imported, so its guest copy comes off the guest list and
+    /// the import isn't offered again at the next sign-in. Its recent the same way.
+    @MainActor
+    func testAnotherBusinessAtOneSpotIsImportedAndNotOfferedAgain() {
+        let guest = MemoryKV(), accounts = MemoryKV()
+        let location = UserDataLocation(guest: guest, accounts: accounts)
+        let favorites = FavoritesStore(location: location, scope: .guest, followsAccount: true)
+        let recents = RecentSearchesStore(location: location, scope: .guest, followsAccount: true)
+        let bank = place("First Bank", "Ground floor", 40.75360, -73.98380)
+        let bankVisit = RecentSearch(id: UUID(), title: "First Bank", subtitle: "Ground floor", latitude: 40.75360,
+                                     longitude: -73.98380, date: Date())
+        favorites.applySynced([bank])
+        recents.applySynced([bankVisit])
+        let accountStore = AccountStore(store: MemoryKV())
+        let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
+                                          backend: StubBackend(configured: false), baseDefaults: flags, location: location,
+                                          clearWidget: {}, clearFeedback: { _ in })
+        favorites.onChange = nil
+        recents.onChange = nil
+        let account = Account(id: "11111111-aaaa-4bbb-8ccc-444444444444", provider: .apple)
+        let offered = UserDataVault.guestSnapshot(location: location)
+        accountStore.signIn(account)
+        defer { accountStore.signOut() }
+        let dentist = place("Smile Dental", "Suite 200", 40.75360, -73.98380)
+        favorites.applySynced([dentist])
+        recents.applySynced([RecentSearch(id: UUID(), title: "Smile Dental", subtitle: "Suite 200", latitude: 40.75360,
+                                          longitude: -73.98380, date: Date().addingTimeInterval(-60))])
+        coordinator.offerGuestImport(offered)
+        XCTAssertEqual(coordinator.pendingGuestImport, .init(favorites: 1, recents: 1))
+        coordinator.importGuestData()
+        XCTAssertEqual(favorites.favorites.map(\.title), ["Smile Dental", "First Bank"])
+        XCTAssertEqual(Set(recents.recents.map(\.title)), ["Smile Dental", "First Bank"])
+        // The next sign-in offers what is left on the guest list: nothing.
+        coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: location))
+        XCTAssertNil(coordinator.pendingGuestImport, "not offered again")
+    }
+
+    // MARK: The star across subtitles and addresses
+
+    /// The web (Mapbox's `place_formatted`) and iOS (a placemark's street line) write one place's
+    /// subtitle differently: the same title within 10 m is the saved place whatever the subtitles
+    /// say. Farther, or under another title, it isn't. The strict merge rule doesn't change.
+    func testTheStarMatchesTheSameTitleAtOneSpotWhateverTheSubtitles() {
+        let saved = place("Smile Dental", "Suite 200, 123 Main St", 40.75360, -73.98380)
+        func shown(_ title: String, _ subtitle: String, _ latitude: Double) -> PlaceIdentity {
+            PlaceIdentity(title: title, subtitle: subtitle, isAddress: false, address: nil, latitude: latitude, longitude: -73.98380)
+        }
+        XCTAssertNotNil(saved.identity.starMatch(for: shown("Smile Dental", "123 Main St, New York, NY 10018", 40.75366)),
+                        "~7 m, the web's subtitle")
+        XCTAssertNil(saved.identity.starMatch(for: shown("Smile Dental", "123 Main St, New York, NY 10018", 40.75380)),
+                     "~22 m: another subtitle is another branch")
+        XCTAssertNil(saved.identity.starMatch(for: shown("Chase Bank", "123 Main St, New York, NY 10018", 40.75360)),
+                     "another title at the very spot")
+        let webCopy = place("Smile Dental", "123 Main St, New York, NY 10018", 40.75366, -73.98380)
+        XCTAssertFalse(saved.isSameNamedPlace(as: webCopy), "a merge still needs equal subtitles")
+    }
+
+    /// Another name for a saved address needs the full addresses not to disagree, even at one
+    /// spot: "102 Main St" 0 m from a saved "100 Main St" is another door.
+    func testTheAddressStarNeedsTheFullAddressesToAgreeAtOneSpot() {
+        let saved = address("100 Main St", "100 Main St, Springfield, NJ", 40.75000, -73.98000)
+        let otherDoor = PlaceIdentity(title: "102 Main St", subtitle: "", isAddress: true, address: "102 Main St, Springfield, NJ",
+                                      latitude: 40.75000, longitude: -73.98000)
+        XCTAssertNil(saved.identity.starMatch(for: otherDoor))
+        let unknown = PlaceIdentity(title: "100 Main Street", subtitle: "", isAddress: true, address: nil,
+                                    latitude: 40.75000, longitude: -73.98000)
+        XCTAssertNotNil(saved.identity.starMatch(for: unknown), "an unknown full address doesn't disagree")
     }
 }
 

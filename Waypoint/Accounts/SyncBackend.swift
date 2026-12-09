@@ -101,51 +101,59 @@ struct SyncSnapshot: Codable, Equatable {
     /// Conflicts resolve toward keeping data: an item edited on one side and deleted on the other
     /// survives with the edit, and an item edited on both sides keeps this device's version.
     static func merged(local: SyncSnapshot, remote: SyncSnapshot, base: SyncSnapshot) -> SyncSnapshot {
-        // One per id, or per place by the strict rule (`PlaceIdentity.isSameNamedPlace`), the
-        // first kept: a drop here spreads to every device, so two names are never one place (a
-        // dentist and a bank in one building), two "Walmart, Orlando" 5 km apart stay two, and a
-        // copy with no subtitle never joins two branches that each have one.
+        // One per id, or per place by the strict rule (`PlaceIdentity.isSameNamedPlace`) over
+        // the whole list (`PlaceIdentity.places`): a drop here spreads to every device, so two
+        // names are never one place (a dentist and a bank in one building), two "Walmart,
+        // Orlando" 5 km apart stay two, a copy with no subtitle never joins two branches that
+        // each have one, and a chain of copies reaching past 100 m stays apart in any order.
         let favorites = collapsingFavorites(
             mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
                 .map { keepingAddress(of: $0, from: local.favorites, base: base.favorites) })
         // Recents are a most-recent-first list of the last ten, so after merging they're
         // re-deduplicated by place (keeping the newest visit) and re-trimmed.
-        let recents = mergeItems(local: local.recents, remote: remote.recents, base: base.recents)
-            .sorted { $0.date > $1.date }
-            .uniqued { $0.id == $1.id || $0.isSameNamedPlace(as: $1) }
-            .prefix(RecentSearchesStore.maxCount)
-        return SyncSnapshot(favorites: favorites, recents: Array(recents), updatedAt: Date())
+        let recents = RecentSearchesStore.newestPerPlace(
+            mergeItems(local: local.recents, remote: remote.recents, base: base.recents))
+        return SyncSnapshot(favorites: favorites, recents: recents, updatedAt: Date())
     }
 
-    /// One favorite per id or per place by the strict rule (`FavoritePlace.isSameNamedPlace`: its
-    /// names, subtitles and full addresses must be equal, so the order of `items` never folds two
-    /// branches into a copy between them), the first kept. A Home or Work on a collapsed copy
-    /// moves to the kept one when it has none and no kept favorite holds that role; two copies
-    /// holding different roles both stay, so no role is lost. Favorites carry no edit time, so the
-    /// kept copy's name, emoji and colour win, but one it lacks is taken from a collapsed copy
-    /// (`FavoritePlace.fillingDetails`): a rename or emoji made on one device isn't lost to the
-    /// other device's plain copy.
+    /// One favorite per id or per place by the strict rule (`FavoritePlace.isSameNamedPlace`),
+    /// grouped over the whole list (`PlaceIdentity.places`): copies collapse only when every one
+    /// of them matches every other, so no order of `items` folds two branches into a copy between
+    /// them, or drops one end of a chain of copies reaching past 100 m (three "Starbucks, 1 Airport
+    /// Blvd" 90 m apart in a row all stay). Of each place the earliest copy is kept. A Home or
+    /// Work on a collapsed copy moves to the kept one when it has none and no kept favorite holds
+    /// that role; two copies holding different roles both stay, so no role is lost. Favorites
+    /// carry no edit time, so the kept copy's name, emoji and colour win, but one it lacks is taken
+    /// from a collapsed copy (`FavoritePlace.fillingDetails`): a rename or emoji made on one
+    /// device isn't lost to the other device's plain copy.
     static func collapsingFavorites(_ items: [FavoritePlace]) -> [FavoritePlace] {
-        var kept: [FavoritePlace] = []
-        // A role a dropped copy held, waiting for its kept copy: given once every item is placed,
-        // so a role another kept favorite holds isn't doubled.
-        var pending: [Int: FavoritePlace.Role] = [:]
-        for item in items {
-            guard let index = kept.indices.first(where: { i in
-                let role = kept[i].role ?? pending[i]
-                return (kept[i].id == item.id || kept[i].isSameNamedPlace(as: item))
-                    && (role == nil || item.role == nil || role == item.role)
-            }) else {
-                kept.append(item)
-                continue
+        // Each kept copy with its position in `items` and a role a collapsed copy held, waiting
+        // for it: given once every copy is placed, so a role another favorite holds isn't doubled.
+        var kept: [(index: Int, place: FavoritePlace, pending: FavoritePlace.Role?)] = []
+        for group in PlaceIdentity.places(in: items, id: \.id, isSame: { $0.isSameNamedPlace(as: $1) }) {
+            // Every copy in the group is the one place: only two different roles keep two.
+            var copies: [(index: Int, place: FavoritePlace, pending: FavoritePlace.Role?)] = []
+            for index in group {
+                let item = items[index]
+                guard let k = copies.indices.first(where: { k in
+                    let role = copies[k].place.role ?? copies[k].pending
+                    return role == nil || item.role == nil || role == item.role
+                }) else {
+                    copies.append((index, item, nil))
+                    continue
+                }
+                if copies[k].place.role == nil, let role = item.role { copies[k].pending = role }
+                copies[k].place = copies[k].place.fillingDetails(from: item)
             }
-            if kept[index].role == nil, let role = item.role { pending[index] = role }
-            kept[index] = kept[index].fillingDetails(from: item)
+            kept += copies
         }
-        for (index, role) in pending.sorted(by: { $0.key < $1.key }) where !kept.contains(where: { $0.role == role }) {
-            kept[index].role = role
+        kept.sort { $0.index < $1.index }
+        var result = kept.map(\.place)
+        for (k, copy) in kept.enumerated() {
+            guard let role = copy.pending, !result.contains(where: { $0.role == role }) else { continue }
+            result[k].role = role
         }
-        return kept
+        return result
     }
 
     /// An older build's copy of a saved address comes back without the address fields it can't
@@ -195,18 +203,6 @@ struct SyncSnapshot: Codable, Equatable {
             merged.append(item)
         }
         return merged
-    }
-}
-
-private extension Sequence {
-    /// Keeps the first element of each group `isSame` puts together, preserving order: an element
-    /// is dropped when it is the same as one already kept. (Quadratic; the lists are short.)
-    func uniqued(by isSame: (Element, Element) -> Bool) -> [Element] {
-        var kept: [Element] = []
-        for element in self where !kept.contains(where: { isSame($0, element) }) {
-            kept.append(element)
-        }
-        return kept
     }
 }
 

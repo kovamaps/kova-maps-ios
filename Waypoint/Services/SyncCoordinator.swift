@@ -374,8 +374,9 @@ final class SyncCoordinator {
     /// with the same details, whatever its id (`FavoritePlace.isExactlyWithSameDetails`,
     /// `RecentSearch.isExactly`). Only these come off the guest list. A matching id alone isn't
     /// enough: an entry edited or moved on either side since keeps its guest copy. One the import
-    /// skipped as a nearby or renamed copy of an account place (`isSamePlace`), or that the
-    /// account dropped, stays a guest place too.
+    /// skipped as a nearby copy of an account place (the strict rule) or an address renamed at one
+    /// spot (`isSameAddressSpot`), or that the account dropped, stays a guest place too. A business
+    /// under another name is never skipped, so it never stays behind to be offered again.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
         SyncSnapshot(
             favorites: offered.favorites.filter { o in favorites.contains { $0.isExactlyWithSameDetails(o) } },
@@ -426,7 +427,7 @@ final class SyncCoordinator {
         // The quarantine is deleted below, so nothing may be skipped as a nearby renamed copy:
         // only the same place under the same name.
         favoritesStore.importFavorites(legacy.favorites, skippingNearby: false)
-        recentsStore.importRecents(legacy.recents, skippingNearby: false)
+        recentsStore.importRecents(legacy.recents)
         UserDataVault.discardLegacy(flags: baseDefaults)
         refreshLegacyPlaces()
     }

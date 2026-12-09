@@ -115,32 +115,31 @@ final class RecentSearchesStore {
         writeToStore()
     }
 
-    /// Adds guest recents to this (account) list, when the person chose to import them: newest
-    /// first, one per place, the usual ten. `skippingNearby` as in `merging`.
-    func importRecents(_ incoming: [RecentSearch], skippingNearby: Bool = true) {
-        let merged = Self.merging(recents, with: incoming, skippingNearby: skippingNearby)
+    /// Adds guest recents (or the list quarantined from an earlier version) to this list, when
+    /// the person chose to import them: newest first, one per place, the usual ten.
+    func importRecents(_ incoming: [RecentSearch]) {
+        let merged = Self.merging(recents, with: incoming)
         guard merged != recents else { return }
         recents = merged
         save()
     }
 
+    /// Both lists as one (`newestPerPlace`). Nothing else is skipped: a recent under another name
+    /// at one spot (a bank under the dentist) is another place, and this list's own recents are
+    /// never dropped for another name.
+    static func merging(_ existing: [RecentSearch], with incoming: [RecentSearch]) -> [RecentSearch] {
+        newestPerPlace(existing + incoming)
+    }
+
     /// Newest first, one per id or place by the strict rule (`RecentSearch.isSameNamedPlace`: two
     /// "100 Main St" in different towns are two places, and a recent with no subtitle never joins
-    /// two branches that each have one), at most `maxCount`. `skippingNearby` (a
-    /// guest import, whose skipped copy stays on the guest list) also skips an incoming result
-    /// this list holds renamed at one spot (`isSamePlace`). This list's own recents are never
-    /// dropped for another name.
-    static func merging(_ existing: [RecentSearch], with incoming: [RecentSearch],
-                        skippingNearby: Bool = true) -> [RecentSearch] {
-        let fresh = !skippingNearby ? incoming : incoming.filter { item in
-            !existing.contains { $0.id != item.id && !$0.isSameNamedPlace(as: item) && $0.isSamePlace(as: item) }
-        }
-        var result: [RecentSearch] = []
-        for item in (existing + fresh).sorted(by: { $0.date > $1.date }) where result.count < maxCount {
-            if result.contains(where: { $0.id == item.id || $0.isSameNamedPlace(as: item) }) { continue }
-            result.append(item)
-        }
-        return result
+    /// two branches that each have one), grouped over the whole list (`PlaceIdentity.places`), so
+    /// the order the lists come in never changes which recents stay. Each place keeps its newest
+    /// visit. At most `maxCount`.
+    static func newestPerPlace(_ items: [RecentSearch]) -> [RecentSearch] {
+        let newestFirst = items.sorted { $0.date > $1.date }
+        let places = PlaceIdentity.places(in: newestFirst, id: \.id, isSame: { $0.isSameNamedPlace(as: $1) })
+        return Array(places.map { newestFirst[$0[0]] }.prefix(maxCount))
     }
 
     private func load() {
