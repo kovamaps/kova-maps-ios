@@ -120,6 +120,7 @@ class AppGraph(context: Context) {
             osVersion = "Android ${android.os.Build.VERSION.RELEASE}",
             channel = ClientCheckIn.channel(BuildConfig.DEBUG),
             elapsedMillis = android.os.SystemClock::elapsedRealtime,
+            shareInstallCount = { settings.loaded().shareInstallCount },
         )
     }
     val gemini by lazy { GeminiClient(http, googleProxy) }

@@ -250,6 +250,12 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         SettingSwitch("Avoid highways", null, prefs.avoidHighways) { v -> settings.update { it.copy(avoidHighways = v) } }
         SettingSwitch("Avoid ferries", null, prefs.avoidFerries) { v -> settings.update { it.copy(avoidFerries = v) } }
         SettingSwitch("Show traffic on the map", null, prefs.showTraffic) { v -> settings.update { it.copy(showTraffic = v) } }
+        Text("Privacy & Data", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+        SettingSwitch(
+            "Share install count",
+            "Sends a random ID with the app and Android version when the app opens (at most once an hour), and your account ID if you're signed in, so Kova can count installs and the hours they're used.",
+            prefs.shareInstallCount,
+        ) { v -> settings.update { it.copy(shareInstallCount = v) } }
         Spacer(Modifier.height(8.dp))
         HorizontalDivider()
         Text("About", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))

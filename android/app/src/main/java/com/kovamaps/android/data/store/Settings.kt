@@ -5,7 +5,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -25,6 +27,11 @@ data class AppSettings(
     val defaultMode: String = "DRIVE",
     /** Speed, red-light and toll camera warnings, and the cameras on the driving map. */
     val cameraAlerts: Boolean = true,
+    /**
+     * Privacy & Data → Share install count: the anonymous check-in that lets Kova count installs
+     * and the hours they are used. On unless turned off, as on the iPhone.
+     */
+    val shareInstallCount: Boolean = true,
 )
 
 /** User preferences, persisted per device. Read synchronously through [current]. */
@@ -33,6 +40,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings
     val current: AppSettings get() = _settings.value
+    private val read = CompletableDeferred<Unit>()
 
     init {
         scope.launch {
@@ -46,14 +54,26 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
                 showTraffic = p[TRAFFIC] ?: false,
                 defaultMode = p[MODE] ?: "DRIVE",
                 cameraAlerts = p[CAMERAS] ?: true,
+                shareInstallCount = p[SHARE_INSTALL_COUNT] ?: true,
             )
+            read.complete(Unit)
         }
     }
 
-    fun update(transform: (AppSettings) -> AppSettings) {
+    /**
+     * The settings once the saved copy has been read. [current] holds the defaults until then,
+     * which must not stand in for a choice the person made (a switched-off check-in, say).
+     */
+    suspend fun loaded(): AppSettings {
+        read.await()
+        return _settings.value
+    }
+
+    /** Applies [transform] now; the returned job finishes when it is on disk. */
+    fun update(transform: (AppSettings) -> AppSettings): Job {
         val next = transform(_settings.value)
         _settings.value = next
-        scope.launch {
+        return scope.launch {
             store.edit {
                 it[UNITS] = next.units.name
                 it[VOICE] = next.voiceGuidance
@@ -63,6 +83,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
                 it[TRAFFIC] = next.showTraffic
                 it[MODE] = next.defaultMode
                 it[CAMERAS] = next.cameraAlerts
+                it[SHARE_INSTALL_COUNT] = next.shareInstallCount
             }
         }
     }
@@ -76,6 +97,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         private val TRAFFIC = booleanPreferencesKey("traffic")
         private val MODE = stringPreferencesKey("default_mode")
         private val CAMERAS = booleanPreferencesKey("camera_alerts")
+        private val SHARE_INSTALL_COUNT = booleanPreferencesKey("share_install_count")
 
         /** Set at startup so formatting code without a context can honour the units choice. */
         @Volatile var units: Units = Units.AUTO

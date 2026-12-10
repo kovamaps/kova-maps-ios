@@ -11,11 +11,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.io.IOException
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /** What this install tells Tower about itself. */
 data class ClientReport(
@@ -25,6 +23,8 @@ data class ClientReport(
     val osVersion: String?,
     val channel: String,
     val configKeys: List<String>,
+    /** Minutes east of UTC on this phone right now (New York in winter: -300), for Tower's hours. */
+    val utcOffsetMinutes: Int,
 )
 
 /**
@@ -142,6 +142,15 @@ class RemoteConfigService(
     private val channel: String,
     /** A clock that only moves forward (elapsed realtime), for the 30-second throttle. */
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Wall-clock time, for the UTC hour of each check-in. */
+    private val wallMillis: () -> Long = System::currentTimeMillis,
+    /** The phone's offset from UTC, in minutes east, at that moment. */
+    private val utcOffsetMinutes: (Long) -> Int = { ClientCheckIn.utcOffsetMinutes(java.util.TimeZone.getDefault(), it) },
+    /**
+     * Settings → Share install count. Asked before every check-in; off, nothing is sent at all.
+     * Config and messages load either way.
+     */
+    private val shareInstallCount: suspend () -> Boolean = { true },
 ) {
     private val _state = MutableStateFlow(
         RemoteState(
@@ -160,7 +169,8 @@ class RemoteConfigService(
     private val fetching = Mutex()
     private val throttleLock = Any()
     private var lastFetch: Long? = null
-    private val reportState = AtomicInteger(REPORT_PENDING)
+    /** A check-in is in the air: a second trigger meanwhile sends nothing. */
+    private val checkingIn = AtomicBoolean(false)
 
     /** Guards the shown ids and every change to the pending messages, so neither can be written from a stale read. */
     private val messageLock = Any()
@@ -201,17 +211,29 @@ class RemoteConfigService(
 
     /**
      * Refreshes unless it did so in the last 30 seconds; [force] skips that throttle. Config and
-     * messages are fetched side by side and fail on their own.
+     * messages are fetched side by side and fail on their own. The hourly check-in is not
+     * throttled with them: a return to the app just after the hour turns still counts that hour.
      */
     suspend fun refresh(force: Boolean = false) {
         if (!transport.isConfigured) return
-        if (!fetching.tryLock()) return
+        if (!fetching.tryLock()) {
+            checkIn()
+            return
+        }
         try {
-            synchronized(throttleLock) {
+            val throttled = synchronized(throttleLock) {
                 val now = elapsedMillis()
                 val last = lastFetch
-                if (!force && last != null && now - last < THROTTLE_MILLIS) return
-                lastFetch = now
+                if (!force && last != null && now - last < THROTTLE_MILLIS) {
+                    true
+                } else {
+                    lastFetch = now
+                    false
+                }
+            }
+            if (throttled) {
+                checkIn()
+                return
             }
             watchAccount()
             _refreshing.value = true
@@ -220,7 +242,7 @@ class RemoteConfigService(
                     quietly { transport.config() }?.let { text ->
                         RemoteConfig.parseReply(text, previous = _state.value.config)?.let(::apply)
                     }
-                    reportOnce()
+                    checkIn()
                 }
                 launch { fetchMessages() }
             }
@@ -364,29 +386,36 @@ class RemoteConfigService(
         scope.launch { fetchMessages(unlessFetchedAs = FetchedAs(accountId)) }
     }
 
-    /** Once per launch, after the first config fetch has finished either way. Fire-and-forget. */
-    private fun reportOnce() {
-        if (!reportState.compareAndSet(REPORT_PENDING, REPORT_SENDING)) return
-        val report = ClientReport(
-            installId = installId(),
-            appVersion = appVersion.take(32),
-            build = build?.take(32),
-            osVersion = osVersion?.take(64),
-            channel = channel,
-            configKeys = ClientCheckIn.configKeys,
-        )
+    /**
+     * Tells Tower this install is in use, at most once per UTC clock hour, so it can count installs
+     * and the hours they are used. Called after each foreground's config fetch has finished either
+     * way, or at once when that fetch is throttled or already running. Fire-and-forget: only a 2xx marks the hour, so a failure is tried again at the next
+     * return to the foreground, and a trigger while one is in the air sends nothing.
+     */
+    private fun checkIn() {
+        val now = wallMillis()
+        val hour = ClientCheckIn.utcHour(now).toString()
+        if (storage.get(KEY_CHECK_IN_HOUR) == hour) return
+        if (!checkingIn.compareAndSet(false, true)) return
         scope.launch {
-            val settled = try {
-                transport.report(report)
-                true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Tower answered and said no: asking again won't help. No answer at all (offline
-                // at launch): the next refresh may try once more.
-                e !is IOException || e is com.kovamaps.android.data.net.HttpException
+            try {
+                // Off in Settings: nothing at all, and no install id made for it either.
+                if (quietly { shareInstallCount() } != true) return@launch
+                // Another check-in may have finished between the look above and taking the turn.
+                if (storage.get(KEY_CHECK_IN_HOUR) == hour) return@launch
+                val report = ClientReport(
+                    installId = installId(),
+                    appVersion = appVersion.take(32),
+                    build = build?.take(32),
+                    osVersion = osVersion?.take(64),
+                    channel = channel,
+                    configKeys = ClientCheckIn.configKeys,
+                    utcOffsetMinutes = utcOffsetMinutes(now),
+                )
+                if (quietly { transport.report(report) } != null) storage.put(KEY_CHECK_IN_HOUR, hour)
+            } finally {
+                checkingIn.set(false)
             }
-            reportState.set(if (settled) REPORT_DONE else REPORT_PENDING)
         }
     }
 
@@ -453,9 +482,7 @@ class RemoteConfigService(
         const val KEY_DISMISSED_ANNOUNCEMENT = "dismissedAnnouncement"
         const val KEY_DISMISSED_UPDATE = "dismissedUpdate"
         const val KEY_INSTALL_ID = "installId"
-
-        private const val REPORT_PENDING = 0
-        private const val REPORT_SENDING = 1
-        private const val REPORT_DONE = 2
+        /** The last UTC hour (epoch millis / 3 600 000) Tower confirmed a check-in for. */
+        const val KEY_CHECK_IN_HOUR = "checkInHour"
     }
 }

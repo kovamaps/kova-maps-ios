@@ -681,6 +681,12 @@ object ClientCheckIn {
 
     /** Only `production` and `beta` count as installs in Tower; a debuggable build is `dev`. */
     fun channel(isDebugBuild: Boolean): String = if (isDebugBuild) "dev" else "production"
+
+    /** The UTC clock hour [epochMillis] falls in, counted from the epoch: at most one check-in each. */
+    fun utcHour(epochMillis: Long): Long = Math.floorDiv(epochMillis, 3_600_000L)
+
+    /** Minutes east of UTC in [zone] at [epochMillis], daylight saving included (New York in winter: -300). */
+    fun utcOffsetMinutes(zone: java.util.TimeZone, epochMillis: Long): Int = zone.getOffset(epochMillis) / 60_000
 }
 
 private fun JsonElement?.string(): String? =

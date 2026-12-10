@@ -91,8 +91,15 @@ class SupabaseRemoteTransport(
     private fun quoted(value: String): String =
         "%22" + java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20") + "%22"
 
+    /**
+     * Set once Tower has said it has no `report_client_hour` (PostgREST's PGRST202: the
+     * function is missing, its migration not applied). From then until the process ends the
+     * check-in goes straight to `report_client`, without the offset.
+     */
+    @Volatile private var hourFunctionMissing = false
+
     override suspend fun report(report: ClientReport) {
-        fun body(extended: Boolean) = buildJsonObject {
+        fun body(extended: Boolean, offset: Boolean) = buildJsonObject {
             put("install_id", report.installId)
             put("platform", RemoteConfig.PLATFORM)
             put("app_version", report.appVersion)
@@ -102,17 +109,34 @@ class SupabaseRemoteTransport(
                 put("channel", report.channel)
                 put("config_keys", JsonArray(report.configKeys.map(::JsonPrimitive)))
             }
+            if (offset) put("utc_offset_minutes", report.utcOffsetMinutes)
         }.toString()
-        asUserOrAnon { headers ->
+        asUserOrAnon<Unit> { headers ->
+            if (!hourFunctionMissing) {
+                try {
+                    http.post("$base/rpc/report_client_hour", body(extended = true, offset = true), JSON, headers)
+                    return@asUserOrAnon
+                } catch (e: HttpException) {
+                    if (!functionMissing(e)) throw e
+                    hourFunctionMissing = true
+                }
+            }
             try {
-                http.post("$base/rpc/report_client", body(extended = true), JSON, headers)
+                http.post("$base/rpc/report_client", body(extended = true, offset = false), JSON, headers)
             } catch (e: HttpException) {
                 // A Tower that only knows the five documented arguments has no such function.
                 if (e.code != 404) throw e
-                http.post("$base/rpc/report_client", body(extended = false), JSON, headers)
+                http.post("$base/rpc/report_client", body(extended = false, offset = false), JSON, headers)
             }
         }
     }
+
+    /** PostgREST's "no such function" (404, code PGRST202), as opposed to any other 404. */
+    private fun functionMissing(e: HttpException): Boolean =
+        e.code == 404 && runCatching {
+            (kotlinx.serialization.json.Json.parseToJsonElement(e.body) as? kotlinx.serialization.json.JsonObject)
+                ?.get("code")?.let { it as? JsonPrimitive }?.content == "PGRST202"
+        }.getOrDefault(false)
 
     override fun accountId(): String? = backend.currentAccount()?.id
 
