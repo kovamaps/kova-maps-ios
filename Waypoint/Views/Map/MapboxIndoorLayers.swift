@@ -10,12 +10,31 @@ import SwiftUI
 struct MapboxIndoorLayers: MapboxMaps.MapContent {
     let floorIDs: [String]
     let isDark: Bool
+    /// The map is tilted: the terminal stands as a block from afar, and close in the chosen
+    /// floor's rooms rise as short walls, as Apple's do.
+    var is3D = false
+
+    /// The rooms come in while you zoom rather than switching on: the terminal's lighter
+    /// footprint alone at zoom 15, the floor plan over it by 16.6.
+    private static func zoomFade(_ value: Double) -> Exp {
+        Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.8; 0; 16.6; value }
+    }
+
+    /// Rooms that rise as walls in 3D: not the corridors or open areas people walk through.
+    private static let walkable = ["corridor", "post_security", "pre_security", "travel", "vacant"]
 
     private var onFloor: Exp {
         Exp(.inExpression) {
             Exp(.get) { "floor_id" }
             Exp(.literal) { floorIDs }
         }
+    }
+
+    /// Indoor places fade in from zoom 15: at an airport-wide view a dot for every carousel and
+    /// restroom of every terminal was a speckle over the map (the circles don't collide away as
+    /// names do), and the terminals and the ways in are what that view is for.
+    private var placeOpacity: Exp {
+        Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0; 15.75; 1 }
     }
 
     var body: some MapboxMaps.MapContent {
@@ -31,7 +50,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .slot(.middle)
 
         // Concourses, then the rooms along them, then baggage carousels on top.
-        FillLayer(id: "waypoint-indoor-floorplan", source: MapboxIndoor.sourceID)
+        FillLayer(id: MapboxIndoor.floorplanLayerID, source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floorplan")
             .filter(onFloor)
             .fillSortKey(Exp(.match) {
@@ -48,6 +67,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
                 ["retail", "restaurants", "services", "venue_services", "ticketing"]; palette.room
                 palette.room
             })
+            .fillOpacity(Self.zoomFade(1))
             .fillEmissiveStrength(1)
             .slot(.middle)
 
@@ -60,20 +80,62 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             })
             .lineColor(palette.wall)
             .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.4; 19; 1.2 })
+            .lineOpacity(Self.zoomFade(1))
             .lineEmissiveStrength(1)
+            .slot(.middle)
+
+        // 3D: the terminals as blocks from afar, settling to a slab's edge as you step in, then
+        // the chosen floor's rooms as short walls. Hidden on a flat map, so it pays nothing for them.
+        let rise = StyleTransition(duration: 0.35, delay: 0)
+        FillExtrusionLayer(id: "waypoint-indoor-block", source: MapboxIndoor.sourceID)
+            .sourceLayer("indoor_structure")
+            .fillExtrusionColor(palette.structure)
+            .fillExtrusionHeight(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 14; is3D ? 16 : 0; 16.6; is3D ? 1.2 : 0 })
+            .fillExtrusionHeightTransition(rise)
+            .fillExtrusionOpacity(0.92)
+            // Hidden, not just transparent, when flat: a layer at zero opacity gets no tile
+            // buckets, so tilting a map opened flat drew nothing until new tiles loaded.
+            .shown(is3D)
+            .fillExtrusionEmissiveStrength(0.6)
+            .slot(.middle)
+        FillExtrusionLayer(id: "waypoint-indoor-room-walls", source: MapboxIndoor.sourceID)
+            .sourceLayer("indoor_floorplan")
+            .minZoom(16)
+            .filter(Exp(.all) {
+                onFloor
+                Exp(.match) { Exp(.get) { "shape_type" }; ["area", "carousel"]; false; true }
+                Exp(.match) { Exp(.get) { "class" }; Self.walkable; false; true }
+            })
+            .fillExtrusionColor(Exp(.match) {
+                Exp(.get) { "class" }
+                "security"; palette.security
+                ["inaccessible", "parking"]; palette.inaccessible
+                palette.room
+            })
+            .fillExtrusionHeight(is3D ? 3 : 0)
+            .fillExtrusionHeightTransition(rise)
+            .fillExtrusionOpacity(0.9)
+            // Hidden, not just transparent, when flat: a layer at zero opacity gets no tile
+            // buckets, so tilting a map opened flat drew nothing until new tiles loaded.
+            .shown(is3D)
+            .fillExtrusionEmissiveStrength(0.7)
             .slot(.middle)
 
         // A dot for every named place, coloured by kind; Mapbox hides the names that collide.
         CircleLayer(id: "waypoint-indoor-dots", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_label")
+            // Gone, not just faded, below 15: an invisible restroom mustn't take a tap.
+            .minZoom(15)
             .filter(Exp(.all) {
                 placeFilter
                 Exp(.neq) { Exp(.get) { "class" }; "connector" }
             })
             .circleColor(categoryColor)
             .circleRadius(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 3; 18; 5.5 })
+            .circleOpacity(placeOpacity)
             .circleStrokeColor(UIColor.white)
             .circleStrokeWidth(1.2)
+            .circleStrokeOpacity(placeOpacity)
             .circleEmissiveStrength(1)
             .slot(.top)
 
@@ -95,6 +157,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
         SymbolLayer(id: "waypoint-indoor-names", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_label")
+            .minZoom(15)
             .filter(Exp(.all) {
                 placeFilter
                 // Lifts and stairs keep their dot but not a name, as in Apple Maps.
@@ -103,11 +166,14 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .textField(Exp(.get) { "name" })
             .textFont(["DIN Pro Medium", "Arial Unicode MS Regular"])
             .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 16; 10.5; 19; 13 })
-            .textAnchor(.left)
-            .textOffset(x: 0.7, y: 0)
+            // Beside the dot on whichever side has room: always on the right, names ran off the
+            // right edge of the screen and into the floor and 3D buttons.
+            .textVariableAnchor([.left, .right])
+            .textRadialOffset(0.7)
             .textMaxWidth(7)
-            .textJustify(.left)
+            .textJustify(.auto)
             .textColor(labelColor)
+            .textOpacity(placeOpacity)
             .textHaloColor(palette.halo)
             .textHaloWidth(1.4)
             .textOptional(true)
@@ -209,5 +275,14 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             security: UIColor(red: 0.95, green: 0.89, blue: 0.90, alpha: 1),
             wall: UIColor(white: 0.70, alpha: 1),
             halo: UIColor.white)
+    }
+}
+
+extension FillExtrusionLayer {
+    /// Shown or hidden (`visibility`), chained like the other layer modifiers.
+    func shown(_ isShown: Bool) -> Self {
+        var layer = self
+        layer.visibility = .constant(isShown ? .visible : .none)
+        return layer
     }
 }

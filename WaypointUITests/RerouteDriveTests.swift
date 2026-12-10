@@ -18,9 +18,12 @@ final class RerouteDriveTests: XCTestCase {
     }
 
     func testDrivingOffTheRouteBringsBackANewRoute() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.underTest()
         app.launch()
 
+        let searchPill = app.buttons["homeSearchPill"]
+        XCTAssertTrue(searchPill.waitForExistence(timeout: 20))
+        searchPill.tap()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 20), "search field never appeared")
         searchField.tap()
@@ -38,7 +41,7 @@ final class RerouteDriveTests: XCTestCase {
         capture(app, "1-route-preview")
         go.tap()
 
-        let banner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let banner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(banner.waitForExistence(timeout: 15), "navigation never started")
         Thread.sleep(forTimeInterval: 4)
         capture(app, "2-navigating")

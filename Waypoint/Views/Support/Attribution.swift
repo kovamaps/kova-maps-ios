@@ -17,7 +17,7 @@ struct GoogleMapsAttribution: View {
     }
 }
 
-/// Credits for every outside data source, shown in the Profile sheet. OpenStreetMap's ODbL and
+/// Credits for every outside data source, shown in Profile → About. OpenStreetMap's ODbL and
 /// Open-Meteo's CC BY 4.0 both require visible credit; Apple Weather requires its mark and a link
 /// to its legal page.
 struct DataSourcesSection: View {
@@ -31,8 +31,24 @@ struct DataSourcesSection: View {
     private let sources = [
         Source(name: "Google Maps", detail: "Places, photos, reviews, transit and bike routes", url: "https://cloud.google.com/maps-platform/terms"),
         Source(name: "© Mapbox", detail: "Map rendering and traffic layer", url: "https://www.mapbox.com/about/maps/"),
-        Source(name: "© OpenStreetMap contributors", detail: "Speed limits and lane guidance (ODbL)", url: "https://www.openstreetmap.org/copyright"),
+        Source(name: "© OpenStreetMap contributors", detail: "Speed limits, lane guidance, speed and toll cameras, traffic signals (ODbL)", url: "https://www.openstreetmap.org/copyright"),
+        Source(name: "© ESA WorldCover project 2021", detail: "Where trees stand on the 3D map. Contains modified Copernicus Sentinel data (CC BY 4.0)", url: "https://esa-worldcover.org"),
+        Source(name: "Meta and World Resources Institute", detail: "Single trees and their heights, from High Resolution Canopy Height Maps (CC BY 4.0)", url: "https://registry.opendata.aws/dataforgood-fb-forests/"),
+        Source(name: "Overture Maps Foundation", detail: "Roads, buildings and water the trees keep clear of (ODbL, CDLA)", url: "https://overturemaps.org"),
+        Source(name: "Overture Maps Places", detail: "Names of some shops and cafés inside airports and stations (CDLA-Permissive-2.0; Foursquare Open Source Places, Apache-2.0; AllThePlaces, CC0)", url: "https://docs.overturemaps.org/attribution/"),
         Source(name: "NYC Open Data", detail: "New York City speed limits", url: "https://opendata.cityofnewyork.us"),
+        Source(name: "NYC DOT", detail: "New York City traffic cameras and their live pictures", url: "https://webcams.nyctmc.org"),
+        // Enforcement cameras (supabase/imports/cameras_import.py). DDOT's CC BY 4.0 and the
+        // Canadian open government licences require this credit; Chicago's terms require the notice.
+        Source(name: "District of Columbia, DDOT", detail: "Washington DC speed, red-light and stop-sign cameras, from Open Data DC (CC BY 4.0)", url: "https://creativecommons.org/licenses/by/4.0/"),
+        Source(name: "City of Chicago", detail: "Chicago speed and red-light cameras. Data modified for use from its original source, www.cityofchicago.org; the City makes no claims as to its content, accuracy, timeliness or completeness", url: "https://www.chicago.gov/city/en/narr/foia/data_disclaimer.html"),
+        Source(name: "City of Seattle, SDOT", detail: "Seattle red-light, school-zone, speed and transit-lane cameras", url: "https://data.seattle.gov"),
+        Source(name: "City of Toronto", detail: "Toronto red-light cameras. Contains information licensed under the Open Government Licence – Toronto", url: "https://open.toronto.ca/open-data-licence/"),
+        Source(name: "City of Ottawa", detail: "Ottawa red-light cameras. Contains information licensed under the Open Government Licence – City of Ottawa", url: "https://ottawa.ca/en/city-hall/get-know-your-city/open-data#open-data-licence-version-2-0"),
+        Source(name: "York Region", detail: "York Region red-light cameras. Contains information licensed under the York Region Open Data Licence", url: "https://insights-york.opendata.arcgis.com"),
+        Source(name: "Region of Peel", detail: "Brampton and Mississauga red-light cameras. Contains information licensed under the Open Data Licence for The Regional Municipality of Peel", url: "https://data.peelregion.ca"),
+        Source(name: "City of Edmonton", detail: "Edmonton intersection safety cameras. Contains information licensed under the Open Government Licence – Edmonton", url: "https://data.edmonton.ca/stories/s/City-of-Edmonton-Open-Data-Terms-of-Use/msh8-if28/"),
+        Source(name: "State DOT work zone feeds", detail: "Roadworks and closures (WZDx)", url: "https://www.transportation.gov/av/data/wzdx"),
         Source(name: "MTA", detail: "New York City subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
         Source(name: "Apple Weather", detail: "Weather conditions", url: "https://weatherkit.apple.com/legal-attribution.html"),
         Source(name: "Open-Meteo", detail: "Backup weather and air quality (CC BY 4.0)", url: "https://open-meteo.com"),
@@ -43,11 +59,24 @@ struct DataSourcesSection: View {
             ForEach(sources) { source in
                 if let url = URL(string: source.url) {
                     Link(destination: url) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(source.name).font(.subheadline.weight(.medium))
-                            Text(source.detail).font(.caption).foregroundStyle(.secondary)
+                        // Plain label colours, as Settings' own links to the web have: the tint
+                        // on a dark row read as faint teal. The arrow says it leaves the app.
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(source.name).font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.primary)
+                                // `Color.secondary`, not `.secondary`: inside a Link the latter
+                                // dims the link tint rather than the label colour.
+                                Text(source.detail).font(.caption).foregroundStyle(Color.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.secondary)
+                                .accessibilityHidden(true)
                         }
                     }
+                    .tint(.settingsAction)
                 }
             }
         } header: {

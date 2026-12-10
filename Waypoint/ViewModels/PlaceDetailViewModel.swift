@@ -8,6 +8,9 @@ final class PlaceDetailViewModel {
     private(set) var place: DetailedPlace?
     private(set) var isLoading = false
     private(set) var errorMessage: String?
+    /// The card fell back to MapKit because the proxy's signed-out allowance ran out; signing
+    /// in would bring photos, ratings and hours back.
+    private(set) var signInForMore = false
 
     private let googleService = GooglePlacesService()
     private let appleService = ApplePlacesService()
@@ -16,28 +19,102 @@ final class PlaceDetailViewModel {
     /// asks it first. Apple is the fallback when there's no API key configured or the lookup
     /// fails — the card then renders name/category/address/phone only, which is genuinely all
     /// MapKit exposes, rather than showing an error over an otherwise usable place.
+    /// Shows a place that is already in hand (a result from Add Stop's list) rather than
+    /// looking it up again: the lookup is a paid request, and by name alone "bp" can miss.
+    func adopt(_ known: DetailedPlace) {
+        guard place?.id != known.id else { return }
+        reviewsTask?.cancel()
+        reviewsTask = nil
+        errorMessage = nil
+        isLoading = false
+        place = known
+        // A shelf or along-route result comes off the Pro-tier Nearby Search, which carries no
+        // rating, hours, phone or Maps link (the proxy's Pro-tier Nearby mask). Show it at
+        // once, then fill those in with the same single Details call a searched card makes.
+        guard known.isFromGoogle, known.googleMapsUri == nil else { return }
+        detailsTask?.cancel()
+        detailsTask = Task { [googleService] in
+            guard let full = try? await googleService.details(placeID: known.id),
+                  !Task.isCancelled, self.place?.id == full.id else { return }
+            self.place = full
+        }
+    }
+
+    private var detailsTask: Task<Void, Never>?
+    /// Finds an address card's street line when it came without one (free: Apple's).
+    var addressGeocoder: any BuildingGeocoder = AppleBuildingGeocoder()
+
+    /// Which `load` is the card's own: one this card moved on from leaves the spinner alone.
+    private var loadGeneration = 0
+
     func load(for result: SearchResult) async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         isLoading = true
         errorMessage = nil
+        signInForMore = false
         place = nil
-        defer { isLoading = false }
+        detailsTask?.cancel()
+        detailsTask = nil
+        reviewsTask?.cancel()
+        reviewsTask = nil
+        defer { if generation == loadGeneration { isLoading = false } }
+
+        // A tapped building's address: Apple's own answer is the card, at no cost.
+        if result.isAddress {
+            var card = DetailedPlace(mapItem: result.mapItem, addressLine: result.addressLine)
+            place = card
+            // Saved before favourites kept the full address: Apple's (free) reverse lookup
+            // gives the street line back.
+            if card.formattedAddress == nil,
+               let found = await SearchViewModel.lookUp(result.coordinate, with: addressGeocoder,
+                                                        deadline: { try? await Task.sleep(for: SearchViewModel.buildingLookupTimeout) }),
+               let line = found.fullAddress, !Task.isCancelled, place?.id == card.id {
+                card.formattedAddress = line
+                place = card
+            }
+            return
+        }
 
         if googleService.isConfigured {
             do {
-                place = try await Self.retryingOnce {
+                let found = try await Self.retryingOnce {
                     try await googleService.details(name: result.title, coordinate: result.coordinate)
                 }
+                // A lookup this card moved on from (another place tapped) doesn't overwrite it.
+                guard !Task.isCancelled else { return }
+                place = found
                 return
             } catch {
+                // Moved on: no fallback lookup for a card nobody is looking at.
+                if Task.isCancelled || generation != loadGeneration { return }
+                signInForMore = GoogleCallGate.signingInWouldLift(.details) || GoogleCallGate.signingInWouldLift(.textSearch)
                 Logger.places.error("Google Places details failed, falling back to MapKit: \(String(describing: error), privacy: .public)")
                 // Fall through to MapKit rather than leaving the card empty.
             }
         }
 
         do {
-            place = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
+            let found = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
+            guard !Task.isCancelled else { return }
+            place = found
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = "Couldn't load place details."
+        }
+    }
+
+    private var reviewsTask: Task<Void, Never>?
+
+    /// Called when the card is scrolled near the reviews. One request per place, ever: the
+    /// merged result goes back into the details cache.
+    func loadReviews() {
+        guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return }
+        reviewsTask = Task { [googleService] in
+            if let merged = try? await googleService.reviews(for: place), self.place?.id == merged.id {
+                self.place = merged
+            }
+            reviewsTask = nil
         }
     }
 
@@ -49,8 +126,16 @@ final class PlaceDetailViewModel {
             return try await work()
         } catch GooglePlacesError.noMatch {
             throw GooglePlacesError.noMatch
+        } catch GooglePlacesError.disabled {
+            // The spend gate said no; asking again 600ms later would only delay the fallback.
+            throw GooglePlacesError.disabled
         } catch {
+            // The card moved on: asking again would buy another Text Search for nobody.
+            // (A shared lookup every other card left can end in CancellationError for this
+            // still-open one: that is retried like any other failure.)
+            if Task.isCancelled { throw error }
             try? await Task.sleep(for: .milliseconds(600))
+            if Task.isCancelled { throw CancellationError() }
             return try await work()
         }
     }

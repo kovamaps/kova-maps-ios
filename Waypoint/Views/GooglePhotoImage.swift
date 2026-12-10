@@ -14,44 +14,47 @@ struct GooglePhotoImage<Content: View>: View {
     let url: URL?
     @ViewBuilder let content: (GooglePhotoImagePhase) -> Content
 
-    private var isLoaded: Bool {
-        if case .success = phase { return true }
-        return false
+    private struct Request: Equatable {
+        let url: URL?
+        let generation: Int
     }
 
+    @State private var generation = AccountSession.generation
+    @State private var displayedRequest: Request?
     @State private var phase: GooglePhotoImagePhase = .empty
-    /// Only a photo that had to come off the network fades in. Cross-fading a cache hit would
-    /// put a 200ms veil over something that was already ready to draw, which reads as the app
-    /// being slower than it is.
     @State private var fadesIn = false
 
     var body: some View {
-        content(phase)
+        let request = Request(url: url, generation: generation)
+        let visiblePhase: GooglePhotoImagePhase = displayedRequest == request ? phase : .empty
+        let isLoaded = if case .success = visiblePhase { true } else { false }
+        content(visiblePhase)
             .animation(fadesIn ? .easeOut(duration: 0.22) : nil, value: isLoaded)
-            .task(id: url) {
-                guard let url else {
-                    phase = .empty
-                    return
-                }
-                // Photos are billed per request, so check the disk cache before spending one.
-                if let cached = await PhotoCache.shared.image(for: url) {
+            .onAppear { generation = AccountSession.generation }
+            .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+                generation = AccountSession.generation
+            }
+            .task(id: request) {
+                guard let url = request.url else { return }
+                let cached = await GooglePhotoLoader.cached(url, since: request.generation)
+                guard !Task.isCancelled, AccountSession.generation == request.generation else { return }
+                displayedRequest = request
+                if let cached {
                     fadesIn = false
                     phase = .success(Image(uiImage: cached))
                     return
                 }
                 fadesIn = true
                 phase = .empty
-                var request = URLRequest(url: url)
-                GoogleAPIRequest.authorize(&request)
-                guard let (data, _) = try? await URLSession.shared.data(for: request),
-                      let uiImage = UIImage(data: data) else {
-                    phase = .failure
-                    return
+                // A list cover is bought only once its row has stayed on screen a moment: a fling
+                // through a long list or directory cancels this task before then, and buys nothing.
+                if url.scheme == PlacePhoto.scheme {
+                    try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                    if Task.isCancelled { return }
                 }
-                // Render the decoded copy the cache just produced — handing SwiftUI the raw
-                // `UIImage(data:)` would defer the bitmap decode to the main thread at draw time.
-                let ready = await PhotoCache.shared.store(data, image: uiImage, for: url)
-                phase = .success(Image(uiImage: ready))
+                let ready = await GooglePhotoLoader.image(at: url)
+                guard !Task.isCancelled, AccountSession.generation == request.generation else { return }
+                phase = ready.map { .success(Image(uiImage: $0)) } ?? .failure
             }
     }
 }

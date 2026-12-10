@@ -10,8 +10,10 @@ enum CongestionLevel: String, Codable {
     var overlayColor: Color? {
         switch self {
         case .normal: nil
-        case .slow: Color(red: 0.97, green: 0.68, blue: 0.13)
-        case .jam: Color(red: 0.86, green: 0.21, blue: 0.20)
+        // Blue is moving, yellow is slow, red is heavy — the same three the traffic layer on
+        // the roads uses, so a route and the streets around it mean the same thing.
+        case .slow: Color(red: 1.0, green: 0.80, blue: 0.0)
+        case .jam: Color(red: 0.92, green: 0.17, blue: 0.16)
         }
     }
 }

@@ -74,8 +74,7 @@ struct SearchHomeSections: View {
     private func distanceText(to place: DetailedPlace) -> String? {
         guard let currentLocation, let coordinate = place.coordinate else { return nil }
         let meters = currentLocation.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-        return Measurement(value: meters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        return Units.formatDistance(meters: meters)
     }
 }
 
@@ -149,7 +148,8 @@ private struct NearYouCarousel: View {
     var body: some View {
         VStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                LazyHStack(spacing: 12) {
                     ForEach(places) { place in
                         NearYouCard(place: place, url: photoURL(place), distance: distance(place)) {
                             onSelect(place)

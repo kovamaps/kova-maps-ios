@@ -7,6 +7,9 @@ final class IndoorMapTests: XCTestCase {
         XCTAssertEqual(IndoorMapParsing.levels(from: "1"), [1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "-1"), [-1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "0;1"), [0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,1,2"), [0, 1, 2])   // Saks at Brickell City Centre
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,1"), [0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,5"), [0.5])         // still a half floor
         XCTAssertEqual(IndoorMapParsing.levels(from: "1-3"), [1, 2, 3])
         XCTAssertEqual(IndoorMapParsing.levels(from: "-1-1"), [-1, 0, 1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "0.5"), [0.5])
@@ -168,30 +171,13 @@ final class BundledIndoorVenueTests: XCTestCase {
             let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: features,
                 around: .init(latitude: latitude, longitude: longitude), radius: 220), "Missing venue: \(name)")
             XCTAssertEqual(venue.footprint.name, name)
-            XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.contains(venue.footprint.coordinates, $0.centroid) })
+            XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.isInside(venue.footprint.coordinates, $0) })
         }
     }
 }
 
 @MainActor
 final class IndoorLabelTests: XCTestCase {
-    private func shop(_ name: String, _ lat: Double, _ lon: Double) -> IndoorPOI {
-        IndoorPOI(id: name, name: name, category: .shop, level: 1, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))
-    }
-
-    func testCloseUpEveryShopIsNamed() {
-        // Three shops 30m apart: all fit at a close zoom.
-        let shops = (0..<3).map { shop("S\($0)", 40.6400, -73.7800 + Double($0) * 0.00036) }
-        XCTAssertEqual(IndoorViewModel.declutter(shops, cameraDistance: 120).badges.count, 3)
-    }
-
-    func testZoomedOutNeighboursShareOneLabel() {
-        let shops = (0..<3).map { shop("S\($0)", 40.6400, -73.7800 + Double($0) * 0.00012) }
-        let result = IndoorViewModel.declutter(shops, cameraDistance: 1_200)
-        XCTAssertEqual(result.badges.count, 1)
-        XCTAssertEqual(result.dots.count, 2)
-    }
-
     func testLongTerminalGetsMoreThanOneSearch() {
         // ~850m × 170m, about the size of JFK Terminal 4.
         let ring = [(40.6430, -73.7860), (40.6430, -73.7760), (40.6445, -73.7760), (40.6445, -73.7860), (40.6430, -73.7860)]

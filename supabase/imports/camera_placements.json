@@ -1,0 +1,444 @@
+{
+ "fl_miami_beach": {
+  "17th Street & Alton Rd Westbound": {
+   "bearing": 270,
+   "lat": 25.792035,
+   "lon": -80.141261
+  },
+  "17th Street & Washington Ave Eastbound": {
+   "bearing": 90,
+   "lat": 25.792288,
+   "lon": -80.131929
+  },
+  "23rd Street & Prairie Ave Westbound": {
+   "bearing": 270,
+   "lat": 25.799807,
+   "lon": -80.133639
+  },
+  "Alton Rd & Chase Ave Northbound": {
+   "bearing": 0,
+   "lat": 25.808748,
+   "lon": -80.136384
+  },
+  "Dade Blvd & Washington Ave Eastbound": {
+   "bearing": 90,
+   "lat": 25.79835,
+   "lon": -80.132164
+  },
+  "Indian Creek Dr & 63rd Street Southbound": {
+   "bearing": 180,
+   "lat": 25.84455,
+   "lon": -80.121547
+  },
+  "Indian Creek Dr & 71st Street Northbound": {
+   "bearing": 0,
+   "lat": 25.856,
+   "lon": -80.125037
+  },
+  "Indian Creek Dr & Abbott Ave Southbound": {
+   "bearing": 180,
+   "lat": 25.851748,
+   "lon": -80.122274
+  },
+  "Prairie Ave & 41st Street Northbound": {
+   "bearing": 0,
+   "lat": 25.813847,
+   "lon": -80.130515
+  },
+  "Washington Ave & 17th Street Southbound": {
+   "bearing": 180,
+   "lat": 25.792288,
+   "lon": -80.131929
+  }
+ },
+ "fl_tampa": {
+  "Eastbound E. Busch Boulevard at N. Florida Avenue": {
+   "bearing": 90,
+   "lat": 28.032955,
+   "lon": -82.459461
+  },
+  "Eastbound E. Busch Boulevard at N. Nebraska Avenue": {
+   "bearing": 90,
+   "lat": 28.032865,
+   "lon": -82.451276
+  },
+  "Eastbound E. Fowler Avenue at N. 30th Street": {
+   "bearing": 90,
+   "lat": 28.054418,
+   "lon": -82.426144
+  },
+  "Eastbound E. Fowler Avenue at N. Nebraska Avenue": {
+   "bearing": 90,
+   "lat": 28.05457,
+   "lon": -82.451136
+  },
+  "Eastbound E. Hillsborough Avenue at N. 22nd Street": {
+   "bearing": 90,
+   "lat": 27.996071,
+   "lon": -82.434756
+  },
+  "Eastbound E. Hillsborough Avenue at N. 40th Street": {
+   "bearing": 90,
+   "lat": 27.996086,
+   "lon": -82.414083
+  },
+  "Eastbound N. Dale Mabry Highway at W. Columbus Drive": {
+   "bearing": null,
+   "lat": 27.966788,
+   "lon": -82.505509
+  },
+  "Eastbound W. Gandy Boulevard at S. Dale Mabry Highway": {
+   "bearing": 90,
+   "lat": 27.893701,
+   "lon": -82.506341
+  },
+  "Eastbound W. Gandy Boulevard at S. Manhattan Avenue": {
+   "bearing": 90,
+   "lat": 27.893553,
+   "lon": -82.518432
+  },
+  "Eastbound W. Kennedy Boulevard at N. Ashley Drive": {
+   "bearing": 90,
+   "lat": 27.947067,
+   "lon": -82.459735
+  },
+  "Eastbound W. Kennedy Boulevard at S. Howard Avenue": {
+   "bearing": 90,
+   "lat": 27.944749,
+   "lon": -82.482998
+  },
+  "Eastbound W. Waters Avenue at N. Armenia Avenue": {
+   "bearing": 90,
+   "lat": 28.025356,
+   "lon": -82.48427
+  },
+  "Eastbound W. Waters Avenue at N. Florida Avenue": {
+   "bearing": 90,
+   "lat": 28.025335,
+   "lon": -82.459541
+  },
+  "Northbound N. 30th Street at E. Fowler Avenue": {
+   "bearing": 0,
+   "lat": 28.054418,
+   "lon": -82.426144
+  },
+  "Northbound N. 40th Street at E. Hillsborough Avenue": {
+   "bearing": 0,
+   "lat": 27.996086,
+   "lon": -82.414083
+  },
+  "Northbound N. Armenia Avenue at W. Hillsborough Avenue": {
+   "bearing": 0,
+   "lat": 27.996188,
+   "lon": -82.484418
+  },
+  "Northbound N. Florida Avenue at E. Waters Avenue": {
+   "bearing": 0,
+   "lat": 28.025371,
+   "lon": -82.459503
+  },
+  "Northbound N. Lois Avenue at W. Hillsborough Avenue": {
+   "bearing": 0,
+   "lat": 27.996042,
+   "lon": -82.513488
+  },
+  "Northbound N. Nebraska Avenue at E. Fowler Avenue": {
+   "bearing": 0,
+   "lat": 28.05457,
+   "lon": -82.451136
+  },
+  "Northbound N. Nebraska Avenue at E. Hillsborough Avenue": {
+   "bearing": 0,
+   "lat": 27.996069,
+   "lon": -82.451141
+  },
+  "Northbound S. Dale Mabry Highway at W. Gandy Boulevard": {
+   "bearing": 0,
+   "lat": 27.893701,
+   "lon": -82.506341
+  },
+  "Northbound S. Howard Avenue at W. Kennedy Boulevard": {
+   "bearing": 0,
+   "lat": 27.944749,
+   "lon": -82.482998
+  },
+  "Southbound N. 30th Street at E. Fowler Avenue": {
+   "bearing": 180,
+   "lat": 28.054418,
+   "lon": -82.426144
+  },
+  "Southbound N. Armenia Avenue at W. Waters Avenue": {
+   "bearing": 180,
+   "lat": 28.025356,
+   "lon": -82.48427
+  },
+  "Southbound N. Florida Avenue at E. Busch Boulevard": {
+   "bearing": 180,
+   "lat": 28.032955,
+   "lon": -82.459461
+  },
+  "Southbound N. Florida Avenue at E. Waters Avenue": {
+   "bearing": 180,
+   "lat": 28.025371,
+   "lon": -82.459503
+  },
+  "Southbound N. Himes Avenue at W. Hillsborough Avenue": {
+   "bearing": 180,
+   "lat": 27.995966,
+   "lon": -82.500908
+  },
+  "Southbound N. Nebraska Avenue at E. Busch Boulevard": {
+   "bearing": 180,
+   "lat": 28.032865,
+   "lon": -82.451276
+  },
+  "Southbound S. Dale Mabry Highway at W. Gandy Boulevard": {
+   "bearing": 180,
+   "lat": 27.893701,
+   "lon": -82.506341
+  },
+  "Southbound S. Manhattan Avenue at W. Gandy Boulevard": {
+   "bearing": 180,
+   "lat": 27.893553,
+   "lon": -82.518432
+  },
+  "Westbound E. Busch Boulevard at N. Florida Avenue": {
+   "bearing": 270,
+   "lat": 28.032955,
+   "lon": -82.459461
+  },
+  "Westbound E. Busch Boulevard at N. Nebraska Avenue": {
+   "bearing": 270,
+   "lat": 28.032865,
+   "lon": -82.451276
+  },
+  "Westbound E. Fowler Avenue at N. 30th Street": {
+   "bearing": 270,
+   "lat": 28.054418,
+   "lon": -82.426144
+  },
+  "Westbound E. Hillsborough Avenue at N. 22nd Street": {
+   "bearing": 270,
+   "lat": 27.996071,
+   "lon": -82.434756
+  },
+  "Westbound E. Hillsborough Avenue at N. 40th Street": {
+   "bearing": 270,
+   "lat": 27.996086,
+   "lon": -82.414083
+  },
+  "Westbound E. Hillsborough Avenue at N. Florida Avenue": {
+   "bearing": 270,
+   "lat": 27.996146,
+   "lon": -82.459452
+  },
+  "Westbound E. Hillsborough Avenue at N. Nebraska Avenue": {
+   "bearing": 270,
+   "lat": 27.996069,
+   "lon": -82.451141
+  },
+  "Westbound N. Dale Mabry Highway at W. Columbus Drive": {
+   "bearing": null,
+   "lat": 27.966788,
+   "lon": -82.505509
+  },
+  "Westbound W. Gandy Boulevard at S. Manhattan Avenue": {
+   "bearing": 270,
+   "lat": 27.893553,
+   "lon": -82.518432
+  },
+  "Westbound W. Waters Avenue at N. Armenia Avenue": {
+   "bearing": 270,
+   "lat": 28.025356,
+   "lon": -82.48427
+  }
+ },
+ "pa_philadelphia_redlight": {
+  "Belmont Avenue & Parkside Avenue": {
+   "bearing": null,
+   "lat": 39.977782,
+   "lon": -75.213466
+  },
+  "Bustleton Avenue & Byberry Road": {
+   "bearing": null,
+   "lat": 40.123599,
+   "lon": -75.015384
+  },
+  "Byberry Road & Worthington Road": {
+   "bearing": null,
+   "lat": 40.11858,
+   "lon": -75.00702
+  },
+  "Castor Avenue & Aramingo Avenue": {
+   "bearing": null,
+   "lat": 39.994674,
+   "lon": -75.094561
+  },
+  "Cottman Avenue & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.04449,
+   "lon": -75.054369
+  },
+  "Grant Avenue & Academy Road": {
+   "bearing": null,
+   "lat": 40.069239,
+   "lon": -75.007271
+  },
+  "Grant Avenue & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.080844,
+   "lon": -75.028611
+  },
+  "Henry Avenue & Walnut Lane": {
+   "bearing": null,
+   "lat": 40.028659,
+   "lon": -75.205604
+  },
+  "Island Avenue & Bartram Avenue": {
+   "bearing": null,
+   "lat": 39.894642,
+   "lon": -75.236711
+  },
+  "Island Avenue & Lindbergh Boulevard": {
+   "bearing": null,
+   "lat": 39.904085,
+   "lon": -75.240332
+  },
+  "Kelly Drive & Eakins Oval": {
+   "bearing": null,
+   "lat": 39.96452,
+   "lon": -75.178474
+  },
+  "Knights Road & Woodhaven Road": {
+   "bearing": null,
+   "lat": 40.087221,
+   "lon": -74.97153
+  },
+  "Levick Street & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.03528,
+   "lon": -75.069746
+  },
+  "North 20th Street & John F. Kennedy Boulevard": {
+   "bearing": null,
+   "lat": 39.954597,
+   "lon": -75.173012
+  },
+  "North 2nd Street & Erie Avenue": {
+   "bearing": null,
+   "lat": 40.006768,
+   "lon": -75.131606
+  },
+  "North 31st Street & Spring Garden Street": {
+   "bearing": null,
+   "lat": 39.963376,
+   "lon": -75.18743
+  },
+  "North 52nd Street & Lancaster Avenue": {
+   "bearing": null,
+   "lat": 39.977213,
+   "lon": -75.22676
+  },
+  "North 9th Street & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.021326,
+   "lon": -75.13987
+  },
+  "North Broad Street & Hunting Park Avenue": {
+   "bearing": null,
+   "lat": 40.016937,
+   "lon": -75.149526
+  },
+  "North Broad Street & John F. Kennedy Boulevard": {
+   "bearing": null,
+   "lat": 39.953394,
+   "lon": -75.163595
+  },
+  "North Broad Street & Vine Street": {
+   "bearing": null,
+   "lat": 39.957872,
+   "lon": -75.162404
+  },
+  "North Front Street & West Hunting Park Avenue": {
+   "bearing": null,
+   "lat": 40.013862,
+   "lon": -75.125988
+  },
+  "North Mascher Street & Roosevelt Boulevard": null,
+  "Ogontz Avenue & Stenton Avenue": {
+   "bearing": null,
+   "lat": 40.051582,
+   "lon": -75.150159
+  },
+  "Red Lion Road & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.094724,
+   "lon": -75.015271
+  },
+  "Rhawn Street & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.056665,
+   "lon": -75.046705
+  },
+  "Rising Sun Avenue & Adams Avenue": {
+   "bearing": null,
+   "lat": 40.039149,
+   "lon": -75.110011
+  },
+  "Rising Sun Avenue & Levick Street": {
+   "bearing": null,
+   "lat": 40.049584,
+   "lon": -75.095623
+  },
+  "South 26th Street & Penrose Avenue": {
+   "bearing": null,
+   "lat": 39.905752,
+   "lon": -75.193907
+  },
+  "South 34th Street & Grays Ferry Avenue": {
+   "bearing": null,
+   "lat": 39.939641,
+   "lon": -75.198147
+  },
+  "South 58th Street & Baltimore Avenue": {
+   "bearing": null,
+   "lat": 39.945948,
+   "lon": -75.240019
+  },
+  "South 58th Street & Walnut Street": {
+   "bearing": null,
+   "lat": 39.958454,
+   "lon": -75.237446
+  },
+  "South 70th Street & Lindbergh Boulevard": {
+   "bearing": null,
+   "lat": 39.911239,
+   "lon": -75.230431
+  },
+  "South Broad Street & Oregon Avenue": {
+   "bearing": null,
+   "lat": 39.916829,
+   "lon": -75.171353
+  },
+  "South Broad Street & South Penn Square": {
+   "bearing": null,
+   "lat": 39.951667,
+   "lon": -75.164039
+  },
+  "Southampton Road & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.114198,
+   "lon": -74.987866
+  },
+  "Welsh Road & Roosevelt Boulevard": {
+   "bearing": null,
+   "lat": 40.074411,
+   "lon": -75.034896
+  },
+  "York Street & Aramingo Avenue": {
+   "bearing": null,
+   "lat": 39.975311,
+   "lon": -75.121124
+  }
+ }
+}

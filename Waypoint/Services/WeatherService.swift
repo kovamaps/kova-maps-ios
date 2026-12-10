@@ -78,7 +78,7 @@ final class WeatherService {
     }
 
     private var usesFahrenheit: Bool {
-        Locale.current.measurementSystem != .metric
+        Preferences.usesFahrenheit()
     }
 
     /// WMO weather codes mapped to the SF Symbols the widget already draws.

@@ -8,18 +8,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ ! -f Secrets.xcconfig ]; then
-  echo "error: Secrets.xcconfig is missing — the Release build will ship with no Google API key." >&2
+  echo "error: Secrets.xcconfig is missing — the Release build will ship with no Supabase project (no sync, no Google place data, no live bus times)." >&2
   exit 1
 fi
 
+# Only public values may go into the app: refuse a service-role or secret key before building.
+Scripts/check-release-secrets.sh --config Secrets.xcconfig
+
 # Secrets.xcconfig is gitignored. Missing/placeholder Mapbox token = blank map for every tester,
-# so fail here rather than after a 90-day-clock TestFlight upload.
+# so fail here rather than after a 90-day-clock TestFlight upload. Requiring a `pk.` prefix also
+# rules out a secret `sk.` token, which must never be embedded in the app.
 if ! grep -Eq '^MAPBOX_ACCESS_TOKEN *= *pk\.' Secrets.xcconfig; then
   echo "error: MAPBOX_ACCESS_TOKEN in Secrets.xcconfig must be a public pk. token." >&2
-  exit 1
-fi
-if grep -Eq '^MAPBOX_ACCESS_TOKEN *= *sk\.' Secrets.xcconfig; then
-  echo "error: a secret sk. token must never be embedded in the app." >&2
   exit 1
 fi
 if grep -Eq 'YOUR_|_HERE' Secrets.xcconfig; then
@@ -27,14 +27,13 @@ if grep -Eq 'YOUR_|_HERE' Secrets.xcconfig; then
   echo "         Delete those lines for features you are not shipping, or testers get bogus config." >&2
 fi
 
-BUILD_NUMBER=$(git rev-list --count HEAD)
 ARCHIVE_PATH="build/Waypoint.xcarchive"
 EXPORT_PATH="build/export"
 
 echo "== Regenerating Xcode project =="
 xcodegen generate
 
-echo "== Archiving (build $BUILD_NUMBER) =="
+echo "== Archiving (version/build from project.yml) =="
 xcodebuild archive \
   -packageAuthorizationProvider netrc \
   -allowProvisioningUpdates \
@@ -42,8 +41,10 @@ xcodebuild archive \
   -scheme Waypoint \
   -configuration Release \
   -destination "generic/platform=iOS" \
-  -archivePath "$ARCHIVE_PATH" \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+  -archivePath "$ARCHIVE_PATH"
+
+echo "== Checking the archived app carries no secret =="
+Scripts/check-release-secrets.sh --app "$ARCHIVE_PATH/Products/Applications/Waypoint.app"
 
 echo "== Exporting .ipa =="
 xcodebuild -exportArchive \
@@ -53,7 +54,7 @@ xcodebuild -exportArchive \
   -exportOptionsPlist exportOptions.plist
 
 echo
-echo "Done: $EXPORT_PATH/Waypoint.ipa (build $BUILD_NUMBER)"
+echo "Done: $EXPORT_PATH/Waypoint.ipa"
 echo
 echo "Upload with Xcode Organizer / Transporter.app, or once you have an"
 echo "App Store Connect API key:"

@@ -1,0 +1,561 @@
+import CoreLocation
+import MapboxMaps
+import XCTest
+@testable import Waypoint
+
+/// The floor plan as native layers: every floor in one source, the floor shown a filter, places
+/// tiered by zoom, gates on top, rooms tinted by what they are.
+@MainActor
+final class IndoorPlanLayersTests: XCTestCase {
+    private func square(_ id: Int64, kind: IndoorFeature.Kind, levels: [Double], subtype: String? = nil,
+                        name: String? = nil) -> IndoorFeature {
+        let ring = [(40.0, -73.0), (40.0, -72.999), (40.001, -72.999), (40.001, -73.0), (40.0, -73.0)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        return IndoorFeature(id: id, kind: kind, name: name, levels: levels, coordinates: ring, isArea: kind != .wall,
+                             subtype: subtype)
+    }
+
+    private func place(_ id: String, _ category: IndoorPOI.Category, level: Double?, name: String? = nil) -> IndoorPOI {
+        IndoorPOI(id: id, name: name ?? id, category: category, level: level,
+                  coordinate: CLLocationCoordinate2D(latitude: 40.0005, longitude: -72.9995))
+    }
+
+    private func property(_ feature: Feature, _ key: String) -> JSONValue? { feature.properties?[key] ?? nil }
+
+    func testEveryFloorIsInTheSourceAndTheFloorIsAFilterToken() {
+        let content = IndoorPlanLayers.content(
+            features: [square(1, kind: .footprint, levels: []), square(2, kind: .room, levels: [0, 1]),
+                       square(3, kind: .corridor, levels: [-1])],
+            pois: [place("a", .shop, level: 2), place("gate", .gate, level: nil, name: "B22")],
+            isAirport: true, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(content.shapes.count, 3)
+        XCTAssertEqual(content.shapes.map { property($0, "floors")?.string }, ["*", ",0,1,", ",-1,"])
+        XCTAssertEqual(content.places.map { property($0, "floors")?.string }, [",2,", "*"])
+        XCTAssertEqual(IndoorPlanLayers.floorToken(-1), ",-1,")
+        XCTAssertEqual(IndoorPlanLayers.floorToken(0.5), ",0.5,")
+        // ",1," is not found inside ",-1,": a floor never matches its basement twin.
+        XCTAssertFalse(",-1,".contains(IndoorPlanLayers.floorToken(1)))
+    }
+
+    func testAFloorChangeCrossFadesBetweenTheTwoLayerSets() {
+        var phase = IndoorPlanLayers.Phase(current: 0)
+        XCTAssertTrue(phase.front)
+        phase.show(1)
+        XCTAssertEqual(phase.current, 1)
+        XCTAssertEqual(phase.previous, 0)
+        XCTAssertFalse(phase.front)
+        phase.show(1)
+        XCTAssertFalse(phase.front, "showing the same floor again changes nothing")
+        phase.show(2)
+        XCTAssertEqual(phase.previous, 1)
+        XCTAssertTrue(phase.front)
+    }
+
+    func testPlacesAreTieredByWhatPeopleComeFor() {
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("s", .shop, level: 0, name: "Hudson")), .wanted)
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("r", .restroom, level: 0)), .amenities)
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("x", .service, level: 0)), .services)
+        // A generic "Escalator" named like a shop is not what people browse for.
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("e", .shop, level: 0, name: "Escalator")), .amenities)
+        XCTAssertLessThan(IndoorPlanLayers.Tier.wanted.minZoom, IndoorPlanLayers.Tier.amenities.minZoom)
+        XCTAssertLessThan(IndoorPlanLayers.Tier.amenities.minZoom, IndoorPlanLayers.Tier.services.minZoom)
+        // Gates first, then food and shops, then restrooms; a known floor before a guessed one.
+        var guessed = place("g", .food, level: 0, name: "Cafe")
+        guessed.floorIsGuess = true
+        let ranks = [place("gate", .gate, level: 1), place("f", .food, level: 0, name: "Cafe"), guessed,
+                     place("r", .restroom, level: 0)].map { IndoorPlanLayers.rank($0) }
+        XCTAssertEqual(ranks, ranks.sorted())
+    }
+
+    func testRoomsAreTintedByWhatTheyAre() {
+        let palette = IndoorPlanPalette.light
+        func fill(_ feature: IndoorFeature) -> String? {
+            IndoorPlanLayers.shapeStyle(feature, isAirport: true, palette: palette)?.fill
+        }
+        XCTAssertEqual(fill(square(1, kind: .amenity, levels: [0], subtype: "restaurant")), palette.room(for: .food).fill)
+        XCTAssertEqual(fill(square(2, kind: .shop, levels: [0], subtype: "clothes")), palette.room(for: .shop).fill)
+        XCTAssertEqual(fill(square(3, kind: .amenity, levels: [0], subtype: "toilets")), palette.room(for: .restroom).fill)
+        XCTAssertEqual(fill(square(4, kind: .room, levels: [0], name: "TSA Checkpoint 2")), palette.room(for: .security).fill)
+        XCTAssertEqual(fill(square(5, kind: .room, levels: [0])), palette.plainRoom.fill)
+        XCTAssertEqual(fill(square(6, kind: .corridor, levels: [0])), palette.corridor)
+        XCTAssertNil(IndoorPlanLayers.shapeStyle(square(7, kind: .landside, levels: []), isAirport: true, palette: palette))
+        // Every tinted category stands apart from a plain room, in both palettes.
+        for palette in [IndoorPlanPalette.light, .dark] {
+            for category in [IndoorPOI.Category.food, .shop, .restroom, .security, .lounge] {
+                XCTAssertNotEqual(palette.room(for: category).fill, palette.plainRoom.fill)
+            }
+        }
+    }
+
+    func testGateTagsShowTheirFloorStateAndPlacesGetAnIcon() {
+        let content = IndoorPlanLayers.content(
+            features: [], pois: [place("known", .gate, level: 1, name: "A1"), place("unknown", .gate, level: nil, name: "A2"),
+                                 place("cafe", .food, level: 1, name: "Starbucks")],
+            isAirport: true, isDark: true, key: "k", prefix: "kova-indoor")
+        let icons = content.places.compactMap { property($0, "icon")?.string }
+        XCTAssertEqual(icons, ["kova-indoor-gate", "kova-indoor-gate-unfloored", "kova-indoor-disc-food-cup.and.saucer.fill"])
+        XCTAssertEqual(Set(content.images.map(\.id)), Set(icons))
+        XCTAssertEqual(content.places.map { property($0, "gate")?.boolean }, [true, true, false])
+        // The gate's plate stretches around its text: only its middle may stretch.
+        let plate = try? XCTUnwrap(content.images.first { $0.id == "kova-indoor-gate" })
+        XCTAssertGreaterThan(plate?.image.capInsets.left ?? 0, 0)
+    }
+
+    func testEveryFloorModePutsPlacesOnAllFloors() {
+        let content = IndoorPlanLayers.content(features: [], pois: [place("a", .parking, level: 2)], isAirport: true,
+                                               isDark: false, key: "k", prefix: "kova-ground", everyFloor: true)
+        XCTAssertEqual(content.places.first.flatMap { property($0, "floors")?.string }, "*")
+    }
+
+    func testContentCompareByKeyOnly() {
+        let a = IndoorPlanLayers.content(features: [], pois: [place("a", .shop, level: 1)], isAirport: false,
+                                         isDark: false, key: "same", prefix: "p")
+        let b = IndoorPlanLayers.content(features: [], pois: [], isAirport: false, isDark: false, key: "same", prefix: "p")
+        XCTAssertEqual(a, b)
+        let dark = IndoorPlanLayers.content(features: [], pois: [], isAirport: false, isDark: true, key: "same", prefix: "p")
+        XCTAssertNotEqual(a, dark)
+    }
+
+    func testFloorButtonStepsToTheNextFloor() {
+        let levels = [-1.0, 0, 1, 2].map(IndoorLevel.init(value:))
+        XCTAssertEqual(IndoorFloorButton.neighbour(of: 0, in: levels, step: 1), 1)
+        XCTAssertEqual(IndoorFloorButton.neighbour(of: 0, in: levels, step: -1), -1)
+        XCTAssertNil(IndoorFloorButton.neighbour(of: 2, in: levels, step: 1))
+        XCTAssertNil(IndoorFloorButton.neighbour(of: -1, in: levels, step: -1))
+    }
+
+    func testAFollowingCameraStillEntersAndLeavesVenues() {
+        // Following the dot, the map never settles: the live camera feed must still reach the
+        // model, throttled, and at once when it crosses into or out of indoor range.
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let grandCentral = CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772)
+        let start = Date(timeIntervalSince1970: 1_000)
+        model.cameraMoving(center: grandCentral, distance: 5_000, now: start)
+        XCTAssertNil(model.browseTitle)
+        model.cameraMoving(center: grandCentral, distance: 600, now: start.addingTimeInterval(0.05))
+        XCTAssertEqual(model.browseTitle, "Grand Central", "crossing into range is passed on at once")
+        model.cameraMoving(center: grandCentral, distance: 5_000, now: start.addingTimeInterval(0.1))
+        XCTAssertNil(model.browseTitle, "and so is crossing out of it")
+        model.cameraMoving(center: grandCentral, distance: 5_500, now: start.addingTimeInterval(0.15))
+        model.cameraMoving(center: grandCentral, distance: 6_000, now: start.addingTimeInterval(0.6))
+        XCTAssertNil(model.browseTitle)
+    }
+
+    func testPlacesAndRoomsWithNoFloorStayOffThePlan() {
+        let content = IndoorPlanLayers.content(
+            features: [square(1, kind: .footprint, levels: []), square(2, kind: .room, levels: []),
+                       square(3, kind: .room, levels: [1])],
+            pois: [place("nofloor", .shop, level: nil), place("gate", .gate, level: nil), place("cafe", .food, level: 1)],
+            isAirport: true, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(content.shapes.compactMap { property($0, "floors")?.string }, ["*", ",1,"], "the outline, and the room on floor 1")
+        XCTAssertEqual(content.places.compactMap { property($0, "id")?.string }, ["gate", "cafe"])
+        // A floor only guessed (Apple's place with nothing to floor it by) is the directory's.
+        var guessed = place("guessed", .shop, level: 1)
+        guessed.floorIsGuess = true
+        let withGuess = IndoorPlanLayers.content(features: [], pois: [guessed, place("cafe", .food, level: 1)],
+                                                 isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(withGuess.places.compactMap { property($0, "id")?.string }, ["cafe"])
+        let everywhere = IndoorPlanLayers.content(features: [], pois: [place("nofloor", .shop, level: nil)], isAirport: false,
+                                                  isDark: false, key: "k", prefix: "p", everyFloor: true)
+        XCTAssertEqual(everywhere.places.count, 1, "a mall with no plan names every place")
+    }
+
+    // MARK: The look (indoor/look)
+
+    private func unit(_ id: Int64, south: Double, west: Double, size: Double, levels: [Double], name: String? = nil) -> IndoorFeature {
+        let ring = [(south, west), (south, west + size), (south + size, west + size), (south + size, west), (south, west)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        return IndoorFeature(id: id, kind: .room, name: name, levels: levels, coordinates: ring, isArea: true)
+    }
+
+    private func place(_ id: String, _ category: IndoorPOI.Category, at latitude: Double, _ longitude: Double,
+                       level: Double = 0) -> IndoorPOI {
+        IndoorPOI(id: id, name: id, category: category, level: level,
+                  coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude))
+    }
+
+    private func shape(_ content: IndoorPlanLayers.Content, _ id: Int64) -> Feature? {
+        content.shapes.first { $0.identifier == .string("\(id)") }
+    }
+
+    func testABareRoomTakesTheTintOfTheStoreStandingInIt() {
+        // Aventura maps 257 unnamed rooms; Apple's stores stand in them.
+        let rooms = [unit(1, south: 40, west: -73, size: 0.0002, levels: [0]),
+                     unit(2, south: 40.001, west: -73, size: 0.0002, levels: [0]),
+                     unit(3, south: 40.002, west: -73, size: 0.0002, levels: [0], name: "Information Booth")]
+        let pois = [place("Cafe", .food, at: 40.0001, -72.9999),
+                    // On another floor: not in room 2 on floor 0.
+                    place("Shoes", .shop, at: 40.0011, -72.9999, level: 1),
+                    // A named room is something of its own, whatever pin landed in it.
+                    place("Oysters", .food, at: 40.0021, -72.9999)]
+        let palette = IndoorPlanPalette.light
+        let content = IndoorPlanLayers.content(features: rooms, pois: pois, isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, palette.room(for: .food).fill)
+        XCTAssertEqual(shape(content, 2).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
+        XCTAssertEqual(shape(content, 3).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
+    }
+
+    func testAPlaceOnAGuessedFloorDoesNotTintTheUnitUnderIt() {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        var guessed = place("Guess", .shop, at: 40.0001, -72.9999)
+        guessed.floorIsGuess = true
+        let content = IndoorPlanLayers.content(features: [room], pois: [guessed], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, IndoorPlanPalette.light.plainRoom.fill)
+        XCTAssertTrue(content.places.isEmpty)
+    }
+
+    /// A unit mapped on two floors with a different store on each: a tap on the floor shown
+    /// opens that floor's store, and a floor with none opens nothing.
+    func testAUnitTapOpensOnlyTheStoreOnTheFloorShown() {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0, 1, 2])
+        let content = IndoorPlanLayers.content(
+            features: [room],
+            pois: [place("Zara", .shop, at: 40.0001, -72.9999, level: 0), place("Apple", .shop, at: 40.0001, -72.9999, level: 1)],
+            isAirport: false, isDark: false, key: "k", prefix: "p")
+        let properties = shape(content, 1)?.properties ?? [:]
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: properties, level: 0), "Zara")
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: properties, level: 1), "Apple")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: properties, level: 2), "no store on this floor: nothing")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: properties, level: nil))
+    }
+
+    /// A store mapped on two floors stands in each floor's own unit: the upstairs unit opens it
+    /// upstairs even though a smaller unit holds it downstairs.
+    func testAStoreOnTwoFloorsOpensFromEachFloorsUnit() {
+        let small = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let big = unit(2, south: 40, west: -73, size: 0.0004, levels: [1])
+        var store = place("Nordstrom", .shop, at: 40.0001, -72.9999, level: 0)
+        store.additionalLevels = [1]
+        let content = IndoorPlanLayers.content(features: [small, big], pois: [store], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: shape(content, 1)?.properties ?? [:], level: 0), "Nordstrom")
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: shape(content, 2)?.properties ?? [:], level: 1), "Nordstrom")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: shape(content, 2)?.properties ?? [:], level: 0))
+    }
+
+    /// Between rooms a tap goes to the footprint's own layer, under Standard's labels and
+    /// buildings, and every outline (each wing) is in it, not only the largest.
+    func testEveryOutlineTakesTapsBetweenRoomsUnderTheLabels() {
+        XCTAssertEqual(IndoorPlanLayers.footprintSlot, .middle)
+        // In the venue targets' slot, so it sits above them by being added after them
+        // (`MapScreen` mounts `VenueTargetLayers` before the plan): the plan wins a tap between
+        // rooms over the venue, and Standard's labels and buildings win over both.
+        XCTAssertEqual(IndoorPlanLayers.footprintSlot, VenueTapTargets.slot)
+        func outline(_ id: Int64, south: Double) -> IndoorFeature {
+            let ring = [(south, -73.0), (south, -72.999), (south + 0.001, -72.999), (south + 0.001, -73.0), (south, -73.0)]
+                .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+            return IndoorFeature(id: id, kind: .footprint, name: nil, levels: [0], coordinates: ring, isArea: true)
+        }
+        let room = unit(9, south: 40.0002, west: -72.9998, size: 0.0002, levels: [0])
+        let content = IndoorPlanLayers.content(features: [outline(1, south: 40), outline(2, south: 40.002), room], pois: [],
+                                               isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "footprint") }, .boolean(true))
+        XCTAssertEqual(shape(content, 2).flatMap { property($0, "footprint") }, .boolean(true), "the other wing too")
+        XCTAssertEqual(shape(content, 9).flatMap { property($0, "footprint") }, .boolean(false))
+        // A building tapped inside either wing is the plan's.
+        let wing = CLLocationCoordinate2D(latitude: 40.0025, longitude: -72.9995)
+        XCTAssertTrue(IndoorViewModel.holds(wing, outlines: [outline(1, south: 40).coordinates, outline(2, south: 40.002).coordinates]))
+        XCTAssertFalse(IndoorViewModel.holds(CLLocationCoordinate2D(latitude: 40.0015, longitude: -72.9995),
+                                             outlines: [outline(1, south: 40).coordinates, outline(2, south: 40.002).coordinates]))
+    }
+
+    /// Between rooms a building tap is the plan's only inside the outlines of the floor shown;
+    /// the boundary counts only for a plan with no footprints, and never with under 3 points.
+    func testThePlanHoldsOnlyTheFloorShown() {
+        func ring(_ south: Double) -> [CLLocationCoordinate2D] {
+            [(south, -73.0), (south, -72.999), (south + 0.001, -72.999), (south + 0.001, -73.0), (south, -73.0)]
+                .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        }
+        let ground = IndoorFeature(id: 1, kind: .footprint, name: nil, levels: [0], coordinates: ring(40), isArea: true)
+        let upper = IndoorFeature(id: 2, kind: .footprint, name: nil, levels: [1], coordinates: ring(40.002), isArea: true)
+        let wingPoint = CLLocationCoordinate2D(latitude: 40.0025, longitude: -72.9995)
+        XCTAssertTrue(IndoorViewModel.holds(wingPoint, outlines: IndoorViewModel.planOutlines(features: [ground, upper], level: 1, boundary: [])))
+        XCTAssertFalse(IndoorViewModel.holds(wingPoint, outlines: IndoorViewModel.planOutlines(features: [ground, upper], level: 0, boundary: ring(40.002))))
+        XCTAssertEqual(IndoorViewModel.planOutlines(features: [], level: 0, boundary: ring(40)).count, 1)
+        XCTAssertTrue(IndoorViewModel.planOutlines(features: [], level: 0, boundary: Array(ring(40).prefix(2))).isEmpty)
+        // The tap layer has the same floors.
+        let content = IndoorPlanLayers.content(features: [ground, upper], pois: [], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 2).flatMap { property($0, "footprintFloors") }, .string(IndoorPlanLayers.floorsValue([1])))
+    }
+
+    /// A plan's wings (outlines overlapping the venue's) are part of it; a separate building
+    /// nearby and a bigger copy of the venue aren't.
+    func testEveryWingOfThePlanReachesTheLivePlan() {
+        func ring(_ south: Double, _ west: Double, _ size: Double) -> [CLLocationCoordinate2D] {
+            [(south, west), (south, west + size), (south + size, west + size), (south + size, west), (south, west)]
+                .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        }
+        let venue = IndoorFeature(id: 1, kind: .footprint, name: nil, levels: [0], coordinates: ring(40, -73, 0.002), isArea: true)
+        let wing = IndoorFeature(id: 2, kind: .footprint, name: nil, levels: [1], coordinates: ring(40.0015, -73, 0.001), isArea: true)
+        let apart = IndoorFeature(id: 3, kind: .footprint, name: nil, levels: [0], coordinates: ring(40.01, -73, 0.001), isArea: true)
+        let copy = IndoorFeature(id: 4, kind: .footprint, name: nil, levels: [0], coordinates: ring(39.999, -73.001, 0.004), isArea: true)
+        // A neighbour sharing the venue's east wall.
+        let neighbour = IndoorFeature(id: 5, kind: .footprint, name: nil, levels: [0], coordinates: ring(40, -72.998, 0.001), isArea: true)
+        let plan = IndoorViewModel.planFootprints(of: venue, among: [venue, wing, apart, copy, neighbour])
+        XCTAssertEqual(plan.map(\.id), [1, 2])
+        // On the wing's floor, a tap in the wing is the plan's.
+        let inWing = CLLocationCoordinate2D(latitude: 40.0022, longitude: -72.9995)
+        XCTAssertTrue(IndoorViewModel.holds(inWing, outlines: IndoorViewModel.planOutlines(features: plan, level: 1, boundary: [])))
+    }
+
+    /// A corridor or common area carries no place, so its room tap falls through (to a Standard
+    /// label over it, else the footprint's layer).
+    func testARoomWithNoPlaceHasNothingToOpen() {
+        let corridor = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let content = IndoorPlanLayers.content(features: [corridor], pois: [], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: shape(content, 1)?.properties ?? [:], level: 0))
+    }
+
+    func testAStoreBeatsARestroomPinForItsUnitsTint() {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let (_, primary) = IndoorPlanLayers.placesInUnits(
+            [IndoorPlanLayers.Unit(room)!],
+            pois: [place("Restroom", .restroom, at: 40.0001, -72.9999), place("Tory Burch", .shop, at: 40.00002, -72.99998)])
+        XCTAssertEqual(primary[0]?.name, "Tory Burch")
+    }
+
+    func testAnchorsAreTheStoresInTheBiggestUnits() {
+        // ~2,700 m²: a department store; ~11 m²: a kiosk.
+        let rooms = [unit(1, south: 40, west: -73, size: 0.0005, levels: [0]),
+                     unit(2, south: 40.001, west: -73, size: 0.00003, levels: [0])]
+        let content = IndoorPlanLayers.content(
+            features: rooms, pois: [place("Macy's", .shop, at: 40.00025, -72.99975), place("Kiosk", .shop, at: 40.001015, -72.999985),
+                                    place("Restroom", .restroom, at: 40.0001, -72.9999)],
+            isAirport: false, isDark: false, key: "k", prefix: "p")
+        let tiers = Dictionary(uniqueKeysWithValues: content.places.compactMap { place -> (String, Double)? in
+            guard let id = property(place, "id")?.string, let tier = property(place, "tier")?.number else { return nil }
+            return (id, tier)
+        })
+        XCTAssertEqual(tiers["Macy's"], Double(IndoorPlanLayers.Tier.anchor.rawValue))
+        XCTAssertEqual(tiers["Kiosk"], Double(IndoorPlanLayers.Tier.kiosk.rawValue))
+        XCTAssertEqual(tiers["Restroom"], Double(IndoorPlanLayers.Tier.amenities.rawValue), "an anchor is a store, not the restroom inside it")
+        XCTAssertEqual(IndoorPlanLayers.Tier.placementOrder.last, .anchor, "the last layer is placed first")
+        XCTAssertLessThan(IndoorPlanLayers.Tier.anchor.minZoom, IndoorPlanLayers.Tier.wanted.minZoom)
+        XCTAssertLessThan(IndoorPlanLayers.rank(place("Big", .shop, at: 0, 0), unitArea: 3_000),
+                          IndoorPlanLayers.rank(place("Small", .shop, at: 0, 0), unitArea: 20))
+    }
+
+    func testStoresJoinByTheSizeOfTheirUnitAnchorsFirst() {
+        // Side by side on one floor: ~2,700 m², ~680 m², ~170 m² and ~11 m² units.
+        let sizes = [0.0005, 0.00025, 0.000125, 0.00003]
+        let rooms = sizes.enumerated().map { unit(Int64($0.offset + 1), south: 40, west: -73 + Double($0.offset) * 0.001,
+                                                  size: $0.element, levels: [0]) }
+        let names = ["Macy's", "Zara", "Lush", "Cart"]
+        let pois = sizes.enumerated().map { place(names[$0.offset], .shop, at: 40 + $0.element / 2,
+                                                  -73 + Double($0.offset) * 0.001 + $0.element / 2) }
+        let content = IndoorPlanLayers.content(features: rooms, pois: pois, isAirport: false, isDark: false, key: "k", prefix: "p")
+        let tiers = Dictionary(uniqueKeysWithValues: content.places.compactMap { place -> (String, IndoorPlanLayers.Tier)? in
+            guard let id = property(place, "id")?.string, let raw = property(place, "tier")?.number,
+                  let tier = IndoorPlanLayers.Tier(rawValue: Int(raw)) else { return nil }
+            return (id, tier)
+        })
+        XCTAssertEqual(tiers, ["Macy's": .anchor, "Zara": .wanted, "Lush": .shopfront, "Cart": .kiosk])
+        let zooms = names.compactMap { tiers[$0]?.minZoom }
+        XCTAssertEqual(zooms, zooms.sorted(), "bigger units are named from further out")
+        XCTAssertEqual(Set(IndoorPlanLayers.Tier.placementOrder), Set(IndoorPlanLayers.Tier.allCases), "every tier has a layer")
+        // A store with no unit of its own (Hudson Yards) joins with the flagships.
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Madewell", .shop, at: 40, -73)), .wanted)
+        // An airport's checkpoint, lounge or baggage hall in a small room still shows from afar.
+        for category in [IndoorPOI.Category.security, .lounge, .baggage, .checkIn] {
+            XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Room", category, at: 40, -73), unitArea: 30), .wanted, "\(category)")
+        }
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Cart", .food, at: 40, -73), unitArea: 30), .kiosk)
+    }
+
+    func testPlacesOnAFloorWithNoUnitsGetDiscs() {
+        // Floor 0 has its units mapped; floor 1 (Hudson Yards' every floor) has none.
+        let rooms = (0..<5).map { unit(Int64($0 + 1), south: 40 + Double($0) * 0.001, west: -73, size: 0.0002, levels: [0]) }
+        let content = IndoorPlanLayers.content(
+            features: rooms,
+            pois: [place("InCorridor", .shop, at: 40.0005, -72.99), place("Upstairs", .shop, at: 40.0005, -72.99, level: 1),
+                   place("UpstairsTwin", .shop, at: 40.00051, -72.99, level: 1), place("ATM", .service, at: 40.0007, -72.99, level: 1)],
+            isAirport: false, isDark: false, key: "k", prefix: "p")
+        let discs = content.places.filter { property($0, "unit")?.boolean == true }.compactMap { property($0, "id")?.string }
+        XCTAssertEqual(discs, ["Upstairs"], "a corridor pin on a mapped floor, a twin a metre away and a cash machine get none")
+        XCTAssertGreaterThan(content.unitRadius, 1)
+    }
+
+    func testTheVenueIsCutOutOfTheDimmedWorld() throws {
+        let footprint = square(1, kind: .footprint, levels: [])
+        let venue = IndoorPlanLayers.venueFeatures([footprint])
+        XCTAssertEqual(venue.compactMap { property($0, "role")?.string }, ["mask", "slab"])
+        guard case .polygon(let mask) = venue[0].geometry, case .polygon(let slab) = venue[1].geometry else {
+            return XCTFail("polygons expected")
+        }
+        XCTAssertEqual(mask.coordinates.count, 2, "the box and the venue as its hole")
+        // Opposite windings: Mapbox tells a hole from a second polygon by it.
+        XCTAssertGreaterThan(IndoorPlanLayers.signedArea(mask.coordinates[0]), 0)
+        XCTAssertLessThan(IndoorPlanLayers.signedArea(mask.coordinates[1]), 0)
+        XCTAssertGreaterThan(IndoorPlanLayers.signedArea(slab.coordinates[0]), 0)
+        XCTAssertTrue(IndoorPlanLayers.venueFeatures([]).isEmpty)
+        // Only the venue plan has an outline: a mall's places and an airport's ground dim nothing.
+        let places = IndoorPlanLayers.content(features: [], pois: [place("a", .shop, level: 1)], isAirport: false,
+                                              isDark: false, key: "k", prefix: "p", everyFloor: true)
+        XCTAssertTrue(places.venue.isEmpty)
+        let plan = IndoorPlanLayers.content(features: [footprint], pois: [], isAirport: false, isDark: true, key: "k", prefix: "p")
+        XCTAssertEqual(plan.venue.count, 2)
+    }
+
+    func testOnlyTheLargestOutlineIsCutOutSoNestedWingsLeaveNoDimmedPatch() throws {
+        let wing = square(1, kind: .footprint, levels: [])
+        let ring = [(39.999, -73.001), (39.999, -72.998), (40.002, -72.998), (40.002, -73.001), (39.999, -73.001)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let building = IndoorFeature(id: 2, kind: .footprint, name: nil, levels: [], coordinates: ring, isArea: true, subtype: nil)
+        let venue = IndoorPlanLayers.venueFeatures([wing, building])
+        XCTAssertEqual(venue.compactMap { property($0, "role")?.string }, ["mask", "slab"])
+        guard case .polygon(let mask) = venue[0].geometry else { return XCTFail("polygon expected") }
+        XCTAssertEqual(mask.coordinates.count, 2, "one hole: the building, not the wing inside it")
+        XCTAssertEqual(Set(mask.coordinates[1].map(\.latitude)), [39.999, 40.002])
+    }
+
+    func testBothPalettesTellTheFloorCorridorsAndUnitsApart() {
+        for palette in [IndoorPlanPalette.light, .dark] {
+            let bases = [palette.footprint, palette.corridor, palette.plainRoom.fill]
+            XCTAssertEqual(Set(bases).count, 3)
+            for category in [IndoorPOI.Category.food, .shop, .restroom, .service, .gate] {
+                XCTAssertFalse(bases.contains(palette.room(for: category).fill), "\(category) stands out")
+            }
+            XCTAssertNotEqual(palette.room(for: .food).fill, palette.room(for: .shop).fill)
+        }
+    }
+}
+
+/// MapKit's place searches, paced and kept (`ApplePlacesPacer`, `ApplePlacesCache`).
+final class ApplePlacesPacingTests: XCTestCase {
+    func testAFullMinuteWaitsForTheOldestSearchToAgeOut() async {
+        let pacer = ApplePlacesPacer()
+        let start = Date(timeIntervalSince1970: 1_000)
+        for _ in 0..<ApplePlacesPacer.perMinute {
+            let granted = await pacer.reserve(now: { start })
+            XCTAssertTrue(granted)
+        }
+        // A minute later the slots are free again, at once.
+        let later = await pacer.reserve(now: { start.addingTimeInterval(ApplePlacesPacer.window + 1) })
+        XCTAssertTrue(later)
+        // A cancelled wait gives up rather than searching.
+        let full = ApplePlacesPacer()
+        for _ in 0..<ApplePlacesPacer.perMinute { _ = await full.reserve(now: { start }) }
+        let waiting = Task { await full.reserve(now: { start }) }
+        waiting.cancel()
+        let cancelled = await waiting.value
+        XCTAssertFalse(cancelled)
+    }
+
+    func testARefusedSearchHoldsTheNextUntilTheBackOffEnds() async {
+        let pacer = ApplePlacesPacer()
+        let start = Date(timeIntervalSince1970: 1_000)
+        await pacer.backOff(seconds: 30, now: start)
+        // Still blocked: the wait doesn't end on its own, only by cancelling it.
+        let waiting = Task { await pacer.reserve(now: { start.addingTimeInterval(5) }) }
+        try? await Task.sleep(for: .milliseconds(150))
+        waiting.cancel()
+        let blocked = await waiting.value
+        XCTAssertFalse(blocked)
+        let after = await pacer.reserve(now: { start.addingTimeInterval(31) })
+        XCTAssertTrue(after)
+    }
+
+    @MainActor
+    func testPartialPlacesWaitForTheIntervalAndAStillCamera() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let long = IndoorViewModel.applePlacesProgressInterval + 0.1
+        let settled = IndoorViewModel.applePlacesSettle + 0.1
+        XCTAssertTrue(IndoorViewModel.showsPartialPlaces(now: now, lastShown: .distantPast, lastCameraMotion: .distantPast))
+        XCTAssertTrue(IndoorViewModel.showsPartialPlaces(now: now, lastShown: now - long, lastCameraMotion: now - settled))
+        XCTAssertFalse(IndoorViewModel.showsPartialPlaces(now: now, lastShown: now - 1, lastCameraMotion: .distantPast),
+                       "too soon after the last redraw")
+        XCTAssertFalse(IndoorViewModel.showsPartialPlaces(now: now, lastShown: .distantPast, lastCameraMotion: now - 0.1),
+                       "mid-pinch")
+    }
+
+    /// A building about 600 m across: several search circles.
+    private let mall = [(40.0, -73.0), (40.0, -72.993), (40.005, -72.993), (40.005, -73.0), (40.0, -73.0)]
+        .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+
+    private actor Calls {
+        var points: [CLLocationCoordinate2D] = []
+        /// The first circle searched is refused this many times; the rest always answer.
+        var failuresLeft: Int
+        var failing: CLLocationCoordinate2D?
+        init(failures: Int) { failuresLeft = failures }
+        func search(_ point: CLLocationCoordinate2D) -> [IndoorPOI]? {
+            points.append(point)
+            if failing == nil { failing = point }
+            if let failing, failing.latitude == point.latitude, failing.longitude == point.longitude, failuresLeft > 0 {
+                failuresLeft -= 1
+                return nil
+            }
+            return [IndoorPOI(id: "apple:\(points.count)", name: "Shop \(points.count)", category: .shop, level: nil,
+                              coordinate: point)]
+        }
+    }
+
+    @MainActor
+    func testTheSearchGoesNearestFirstRetriesRefusalsAndCachesOnlyAFullAnswer() async {
+        let centre = mall[0]
+        let circles = AppleIndoorPlacesService.searchCentres(covering: mall, around: centre).count
+        XCTAssertGreaterThan(circles, 6, "more than one batch")
+
+        // Every search answers: nearest the centre first, progress between batches, then cached.
+        let calls = Calls(failures: 0)
+        let cache = ApplePlacesCache()
+        var heard: [Int] = []
+        let places = await AppleIndoorPlacesService.places(covering: mall, around: centre, search: { point, _ in
+            await calls.search(point)
+        }, cache: cache, progress: { heard.append($0.count) })
+        let searched = await calls.points
+        XCTAssertEqual(places.count, circles)
+        let here = CLLocation(latitude: centre.latitude, longitude: centre.longitude)
+        let firstBatch = searched.prefix(6).map { CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: here) }
+        let rest = searched.dropFirst(6).map { CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: here) }
+        XCTAssertLessThanOrEqual(firstBatch.max() ?? 0, rest.min() ?? .infinity, "the nearest circles go first")
+        XCTAssertFalse(heard.isEmpty)
+        XCTAssertLessThan(heard.last ?? .max, places.count, "progress never repeats the final answer")
+        let kept = await cache.places(for: ApplePlacesCache.key(for: mall, around: centre))
+        XCTAssertEqual(kept?.count, circles)
+
+        // A refused search is tried again, at most `maxRetryRounds` times; one never answered
+        // leaves the venue uncached, so the next visit searches again.
+        let stubborn = Calls(failures: 1 + AppleIndoorPlacesService.maxRetryRounds)
+        let uncached = ApplePlacesCache()
+        var heardStubborn: [Int] = []
+        let partial = await AppleIndoorPlacesService.places(covering: mall, around: centre, search: { point, _ in
+            await stubborn.search(point)
+        }, cache: uncached, progress: { heardStubborn.append($0.count) })
+        XCTAssertEqual(heardStubborn, heardStubborn.sorted().reduce(into: [Int]()) { if $0.last != $1 { $0.append($1) } },
+                       "progress only on news")
+        // Shown before the retries (which wait on the pacer), then not again for the same places.
+        XCTAssertEqual(heardStubborn.last, partial.count)
+        let tries = await stubborn.points.count
+        XCTAssertLessThanOrEqual(tries, circles + AppleIndoorPlacesService.maxRetryRounds)
+        XCTAssertEqual(partial.count, circles - 1)
+        let none = await uncached.places(for: ApplePlacesCache.key(for: mall, around: centre))
+        XCTAssertNil(none)
+
+        // Refused once, answered on the retry: everything found, and kept.
+        let once = Calls(failures: 1)
+        let retried = ApplePlacesCache()
+        let full = await AppleIndoorPlacesService.places(covering: mall, around: centre, search: { point, _ in
+            await once.search(point)
+        }, cache: retried)
+        XCTAssertEqual(full.count, circles)
+        let keptAfterRetry = await retried.places(for: ApplePlacesCache.key(for: mall, around: centre))
+        XCTAssertNotNil(keptAfterRetry)
+    }
+
+    func testAVenueAnsweredInFullIsKeptForTheSession() async {
+        let cache = ApplePlacesCache()
+        let ring = [(40.0, -73.0), (40.0, -72.99), (40.01, -72.99), (40.0, -73.0)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let key = ApplePlacesCache.key(for: ring, around: ring[0])
+        let now = Date(timeIntervalSince1970: 1_000)
+        let place = IndoorPOI(id: "apple:x", name: "Shop", category: .shop, level: nil, coordinate: ring[0])
+        await cache.store([place], for: key, now: now)
+        let kept = await cache.places(for: key, now: now.addingTimeInterval(60))
+        XCTAssertEqual(kept?.map(\.id), ["apple:x"])
+        let expired = await cache.places(for: key, now: now.addingTimeInterval(ApplePlacesCache.lifetime + 1))
+        XCTAssertNil(expired)
+        XCTAssertNotEqual(key, ApplePlacesCache.key(for: Array(ring.dropLast()), around: ring[0]))
+    }
+}

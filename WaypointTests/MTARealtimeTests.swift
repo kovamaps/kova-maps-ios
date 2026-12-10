@@ -6,13 +6,21 @@ import XCTest
 @MainActor
 final class MTARealtimeTests: XCTestCase {
     func testDecodesLiveDeparturesForTheJTrain() async throws {
-        let service = MTARealtimeService()
-        await service.load(line: "J", boardingStop: "Flushing Av", exitStop: "Fulton St")
-
-        // The J runs 24/7, so there should always be an upcoming Manhattan-bound train.
-        XCTAssertFalse(service.departures.isEmpty,
-                       "Expected live J departures — an empty result means the protobuf walk failed")
-        let minutes = service.departures.map(\.minutesAway)
+        // The J runs 24/7, but not always the whole way: on a weekend service change the feed
+        // can carry only the Jamaica–Myrtle Av stretch (seen 2026-11-08). Any pair the feed
+        // serves proves the protobuf walk; only a feed with no J trips at all is inconclusive.
+        let pairs = [("Flushing Av", "Fulton St"), ("Myrtle Av", "Jamaica Center-Parsons/Archer"),
+                     ("Jamaica Center-Parsons/Archer", "Myrtle Av")]
+        var departures: [MTARealtimeService.Departure] = []
+        for (from, to) in pairs {
+            let service = MTARealtimeService()
+            await service.load(line: "J", boardingStop: from, exitStop: to, force: true)
+            if case .unavailable = service.status { throw XCTSkip("MTA J/Z feed unreachable") }
+            if !service.departures.isEmpty { departures = service.departures; break }
+        }
+        XCTAssertFalse(departures.isEmpty,
+                       "Expected live J departures on at least one served stretch — an empty result means the protobuf walk failed")
+        let minutes = departures.map(\.minutesAway)
         XCTAssertEqual(minutes, minutes.sorted(), "Departures should be in chronological order")
         XCTAssertTrue(minutes.allSatisfy { $0 < 120 }, "Departures should be soon, got \(minutes)")
     }

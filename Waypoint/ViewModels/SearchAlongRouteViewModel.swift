@@ -1,19 +1,23 @@
 import CoreLocation
 import Observation
 
-/// Browses Google Places near the road ahead during active navigation — Apple Maps' "search
-/// along route" for gas, food, coffee, EV charging, and parking.
+/// Finds places on the road ahead during a trip: gas, food, coffee and the rest, as Google's
+/// and Apple's "search along route" do.
 ///
-/// Honest simplification: this searches around a single point roughly a third of the way along
-/// the remaining route, not a true corridor along the whole remaining polyline. Building an
-/// actual corridor search (bucketing results by how close they sit to the route line, not just
-/// to one point on it) is real additional work; this gets "things generally ahead of you"
-/// without overclaiming precision it doesn't have.
+/// The route ahead is searched at up to three points (the next few minutes, the next quarter
+/// hour, and well down the road), and every result is placed against the route: how far ahead
+/// it is and how far off to the side. Anything more than 2.5 km off is dropped and the rest are
+/// listed nearest first. It used to search one point a third of the way along, so a 40 mile
+/// trip offered eight places around a single exit and nothing near the car.
+///
+/// Only the nearest point is a paid Google search, as before, so the stops the driver is most
+/// likely to take keep their ratings and hours. The further points use Apple's search, which
+/// is free.
 @Observable
 @MainActor
 final class SearchAlongRouteViewModel {
     enum Category: String, CaseIterable, Identifiable {
-        case gas, food, coffee, evCharging, parking
+        case gas, food, coffee, groceries, restStops, evCharging, parking, hotels
 
         var id: String { rawValue }
 
@@ -22,8 +26,11 @@ final class SearchAlongRouteViewModel {
             case .gas: "Gas"
             case .food: "Food"
             case .coffee: "Coffee"
+            case .groceries: "Groceries"
+            case .restStops: "Rest Stops"
             case .evCharging: "EV Charging"
             case .parking: "Parking"
+            case .hotels: "Hotels"
             }
         }
 
@@ -32,70 +39,119 @@ final class SearchAlongRouteViewModel {
             case .gas: "fuelpump.fill"
             case .food: "fork.knife"
             case .coffee: "cup.and.saucer.fill"
+            case .groceries: "cart.fill"
+            case .restStops: "figure.walk"
             case .evCharging: "bolt.car.fill"
             case .parking: "parkingsign"
+            case .hotels: "bed.double.fill"
             }
         }
 
+        /// Google's place type first; Apple's search is given the same words with spaces.
         var placeTypes: [String] {
             switch self {
             case .gas: ["gas_station"]
             case .food: ["restaurant"]
             case .coffee: ["cafe"]
+            case .groceries: ["grocery_store"]
+            case .restStops: ["rest_stop"]
             case .evCharging: ["electric_vehicle_charging_station"]
             case .parking: ["parking"]
+            case .hotels: ["hotel"]
             }
         }
     }
 
+    struct Result: Identifiable {
+        let place: DetailedPlace
+        let position: AlongRoute.Position
+        var id: String { place.id }
+    }
+
     private(set) var selectedCategory: Category?
-    private(set) var results: [DetailedPlace] = []
+    private(set) var results: [Result] = []
     private(set) var isLoading = false
     private(set) var errorMessage: String?
 
     private let service = GooglePlacesService()
+    private let freeService = ApplePlacesService()
     private var searchTask: Task<Void, Never>?
 
     func select(_ category: Category, along remainingCoordinates: [CLLocationCoordinate2D]) {
-        selectedCategory = category
         searchTask?.cancel()
-        searchTask = Task {
-            isLoading = true
-            errorMessage = nil
-            results = []
-            defer { isLoading = false }
+        searchTask = Task { _ = await search(category, along: remainingCoordinates) }
+    }
 
-            guard let aheadPoint = Self.pointAhead(in: remainingCoordinates) else {
-                errorMessage = "Not enough of the route left to search ahead."
-                return
-            }
-            do {
-                let places = try await service.searchNearby(
-                    includedTypes: category.placeTypes,
-                    coordinate: aheadPoint,
-                    radius: 4000,
-                    maxResults: 8
-                )
-                guard !Task.isCancelled else { return }
-                results = places
-                if places.isEmpty { errorMessage = "No \(category.label.lowercased()) found ahead." }
-            } catch {
-                guard !Task.isCancelled else { return }
-                errorMessage = "Couldn't search along the route."
-            }
+    /// The same search, awaited: the car's lists are built once the results are in.
+    @discardableResult
+    func search(_ category: Category, along remainingCoordinates: [CLLocationCoordinate2D]) async -> [Result] {
+        selectedCategory = category
+        isLoading = true
+        errorMessage = nil
+        results = []
+        defer { isLoading = false }
+
+        let points = AlongRoute.samplePoints(on: remainingCoordinates)
+        guard let nearest = points.first else {
+            errorMessage = "Not enough of the route left to search ahead."
+            return []
         }
+        var places: [DetailedPlace] = []
+        var failed = false
+        do {
+            places = try await service.searchNearby(includedTypes: category.placeTypes, coordinate: nearest,
+                                                    radius: 4000, maxResults: 8)
+        } catch {
+            failed = true
+        }
+        guard !Task.isCancelled else { return [] }
+        // Apple's search fills in when Google's has nothing or is unreachable, and covers
+        // the points further down the road.
+        let free = freeService
+        let further = places.isEmpty ? points : Array(points.dropFirst())
+        for point in further {
+            let more = (try? await free.searchNearby(includedTypes: category.placeTypes, coordinate: point,
+                                                     radius: 5000, maxResults: 8)) ?? []
+            guard !Task.isCancelled else { return [] }
+            places += more
+        }
+        results = Self.ranked(places, along: remainingCoordinates)
+        if results.isEmpty {
+            errorMessage = failed && places.isEmpty ? "Couldn't search along the route."
+                                                    : "No \(category.label.lowercased()) found ahead."
+        }
+        return results
+    }
+
+    /// Places on the way, nearest first, each one once. The same station comes back from
+    /// neighbouring searches and from both sources; the first copy (Google's, with its rating)
+    /// is the one kept.
+    nonisolated static func ranked(_ places: [DetailedPlace], along route: [CLLocationCoordinate2D],
+                                   limit: Int = 20) -> [Result] {
+        var kept: [Result] = []
+        for place in places {
+            guard let coordinate = place.coordinate,
+                  let position = AlongRoute.position(of: coordinate, on: route),
+                  position.metresOff <= AlongRoute.maximumMetresOff else { continue }
+            let name = place.displayName?.text.lowercased() ?? ""
+            let isRepeat = kept.contains { other in
+                guard let otherCoordinate = other.place.coordinate else { return false }
+                let apart = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+                    .distance(from: CLLocation(latitude: otherCoordinate.latitude, longitude: otherCoordinate.longitude))
+                return other.place.id == place.id || (apart < 120 && (other.place.displayName?.text.lowercased() ?? "") == name)
+            }
+            if !isRepeat { kept.append(Result(place: place, position: position)) }
+        }
+        return Array(kept.sorted { $0.position.metresAhead < $1.position.metresAhead }.prefix(limit))
+    }
+
+    func photoURL(photoName: String, maxWidthPx: Int) -> URL? {
+        service.photoURL(photoName: photoName, maxWidthPx: maxWidthPx)
     }
 
     func photoURL(for place: DetailedPlace, maxWidthPx: Int = 400) -> URL? {
-        guard let photo = place.photos?.first else { return nil }
-        return service.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
-    }
-
-    /// A point about a third of the way along what's left of the route — "ahead" without being
-    /// so far out that it's past where the driver will actually be by the time they get there.
-    private static func pointAhead(in coordinates: [CLLocationCoordinate2D]) -> CLLocationCoordinate2D? {
-        guard !coordinates.isEmpty else { return nil }
-        let index = min(coordinates.count - 1, coordinates.count / 3)
-        return coordinates[index]
+        // The cover photo through the shared cached endpoint (`PlacePhoto`); an Apple result is
+        // matched to its Google place first, so it gets a photo before it's tapped too.
+        PlacePhoto.url(for: place, maxWidthPx: maxWidthPx)
     }
 }

@@ -37,6 +37,19 @@ extension PresentationDetent {
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
     static let directionsCollapsed = PresentationDetent.height(78)
+    /// The collapsed search bar / place peek. One fixed identity whatever the bar measures: as
+    /// `.height(measured)` every re-measure made a *different* detent, so the sheet's detent set
+    /// and its selection changed underneath it — and closing a place card (which swaps the
+    /// card for the search bar, which re-measures) could leave the sheet re-laying itself out
+    /// in a loop: a frozen app and a hot phone.
+    static let collapsedBar = PresentationDetent.custom(CollapsedBarDetent.self)
+}
+
+struct CollapsedBarDetent: CustomPresentationDetent {
+    /// The bar's last measured height, whole points. Read when the sheet lays out.
+    nonisolated(unsafe) static var measured: CGFloat = 90
+
+    static func height(in context: Context) -> CGFloat? { min(measured, context.maxDetentValue) }
 }
 
 /// 47% of the window, but never shorter than the place card's photo, title and action row. On
@@ -52,8 +65,10 @@ struct HomeDetent: CustomPresentationDetent {
 
 /// The directions card's 46%, floored at the ~428pt its content needs (see `directionsRest`).
 struct DirectionsRestDetent: CustomPresentationDetent {
+    /// The route deck at rest is header, modes, trip row, hero and the alternates chips: about
+    /// 470pt. Floored there so the chips are never cut off, capped so the map keeps a third.
     static func height(forWindow height: CGFloat) -> CGFloat {
-        min(max(height * 0.46, 428), height * 0.8)
+        min(max(height * 0.46, 470), height * 0.72)
     }
 
     static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
@@ -67,6 +82,8 @@ struct SearchSheet: View {
     @Binding var detent: PresentationDetent
     @Binding var collapsedHeight: CGFloat
     @Binding var directionsHeight: CGFloat
+    /// iPhone Duo's open display docks the sheet as a panel; the directions deck uses the room.
+    var isWideLayout = false
     /// Swaps the directions card for the stop-picker in place — see `AddStopSheet` for why this
     /// isn't a nested sheet, and MapScreen for why the state lives up there.
     @Binding var isAddingStop: Bool
@@ -74,6 +91,7 @@ struct SearchSheet: View {
     /// Bubbled up to MapScreen, which owns the actual sheet presentation — see the comment on
     /// DirectionsCard's matching properties for why this can't be presented from in here.
     let onShowSteps: (RouteOption) -> Void
+    let onShowConnectionLab: () -> Void
     /// Owned by MapScreen now: the home screen's glass pill and chips start a search session,
     /// and the sheet itself is only presented while one (or a place, or directions) is open.
     @Binding var isSearching: Bool
@@ -102,6 +120,10 @@ struct SearchSheet: View {
     @State private var activeSheet: ActiveSheet?
 
     @State private var isAddingFavorite = false
+    /// Briefly shows "Already Saved" over the place card when "Search to Add Favorite" picks a
+    /// place that is already a favorite; the id restarts the timer for a second pick.
+    @State private var alreadySavedNotice: UUID?
+    private let parkedCar = ParkedCarStore.shared
     /// Which "see all" list the user opened from a section header chevron.
     /// The favorite currently open in the rename/emoji/color editor, from either the home row
     /// or a search-results circle — `SavedListSheet` has its own copy of this for edits started
@@ -120,6 +142,8 @@ struct SearchSheet: View {
             if directionsViewModel.isActive, isAddingStop {
                 AddStopSheet(
                     currentRegion: originRegionForAddStop,
+                    suggestions: AddStopSheet.Suggestion.list(favorites: viewModel.favoritesStore.orderedFavorites,
+                                                              recents: viewModel.recentsStore.recents),
                     onCancel: { isAddingStop = false }
                 ) { item in
                     directionsViewModel.addStop(item)
@@ -131,6 +155,7 @@ struct SearchSheet: View {
                     viewModel: directionsViewModel,
                     detent: $detent,
                     contentHeight: $directionsHeight,
+                    isWideLayout: isWideLayout,
                     onClose: { directionsViewModel.stop() },
                     onStartNavigation: { route in onStartNavigation(route) },
                     onAddStop: {
@@ -138,15 +163,20 @@ struct SearchSheet: View {
                         detent = .large
                         isAddingStop = true
                     },
-                    onShowSteps: onShowSteps
+                    onShowSteps: onShowSteps,
+                    onShowConnectionLab: onShowConnectionLab
                 )
+                // Measured here, above the card, so the card's own environment carries the
+                // rail width its header steps around at full height.
+                .measuresHorizontalSafeArea()
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else if let selected = viewModel.selectedResult, !isSearching {
                 PlaceDetailContent(
                     result: selected,
                     currentLocation: currentLocation,
                     directionsViewModel: directionsViewModel,
-                    favoritesStore: viewModel.favoritesStore
+                    favoritesStore: viewModel.favoritesStore,
+                    isCollapsed: detent == .collapsedBar
                 ) {
                     viewModel.clearSelection()
                 }
@@ -191,7 +221,12 @@ struct SearchSheet: View {
                     // Hug the bar: just the row plus its own padding, no trailing dead space.
                     // Measured against Apple's collapsed bar, which sits ~12pt shorter than ours
                     // did — the extra slack here was most of that difference.
-                    collapsedHeight = newValue + 2
+                    // Whole points, and only on a real change: a sub-point wobble while the
+                    // sheet animates must not re-render the map screen every frame.
+                    let measured = (newValue + 2).rounded()
+                    guard abs(measured - collapsedHeight) >= 1 else { return }
+                    CollapsedBarDetent.measured = measured
+                    collapsedHeight = measured
                 }
 
                 if isSearching {
@@ -236,6 +271,31 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .top) {
+            // The animation is scoped to the notice: on the sheet it would also animate the
+            // place card and list changing in the same update.
+            ZStack {
+                if alreadySavedNotice != nil {
+                    Label("Already Saved", systemImage: "star.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 8)
+                        .transition(.opacity)
+                        .accessibilityIdentifier("alreadySavedNotice")
+                }
+            }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: alreadySavedNotice)
+        }
+        .task(id: alreadySavedNotice) {
+            guard alreadySavedNotice != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            alreadySavedNotice = nil
+        }
+        // The sheet is its own presentation, so it asks for the horizontal status bar itself.
+        .horizontalStatusBarOnDuo(true)
         .task {
             guard isSearching else { return }
             viewModel.loadDiscover()
@@ -294,11 +354,11 @@ struct SearchSheet: View {
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .profile:
-                ProfileSheet(coordinator: viewModel.syncCoordinator)
+                ProfileSheet(coordinator: viewModel.syncCoordinator, favorites: viewModel.favoritesStore, recents: viewModel.recentsStore)
             case .savedList(let list):
                 SavedListSheet(
                     list: list,
-                    favorites: viewModel.favoritesStore.favorites,
+                    favorites: viewModel.favoritesStore.orderedFavorites,
                     recents: viewModel.recentsStore.recents,
                     distanceText: distanceText(to:),
                     onSelectFavorite: { favorite in
@@ -311,13 +371,13 @@ struct SearchSheet: View {
                     },
                     onRemoveFavorite: { viewModel.favoritesStore.remove($0) },
                     onRemoveRecent: { viewModel.recentsStore.remove($0) },
-                    onUpdateFavorite: { favorite, title, emoji, colorHex in
-                        viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex)
+                    onUpdateFavorite: { favorite, title, emoji, colorHex, role in
+                        viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
                     }
                 )
             case .editFavorite(let favorite):
-                EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex in
-                    viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex)
+                EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
+                    viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
                 }
             case .guideDetail(let guide):
                 PlaceListDetailSheet(
@@ -399,12 +459,25 @@ struct SearchSheet: View {
                 // fourth favourite off screen, and Apple's own row sits nearly shoulder to
                 // shoulder.
                 HStack(alignment: .top, spacing: 8) {
-                    ForEach(viewModel.favoritesStore.favorites) { favorite in
+                    if let car = parkedCar.parkedCar {
                         PlaceCircle(
-                            title: favorite.displayTitle,
+                            title: "Parked Car",
+                            subtitle: distanceText(to: car.coordinate) ?? car.parkedText,
+                            symbol: "car.fill",
+                            tint: .indigo,
+                            onForget: { parkedCar.forget() }
+                        ) {
+                            isFieldFocused = false
+                            isSearching = false
+                            viewModel.selectParkedCar(car)
+                        }
+                    }
+                    ForEach(viewModel.favoritesStore.orderedFavorites) { favorite in
+                        PlaceCircle(
+                            title: favorite.role?.title ?? favorite.displayTitle,
                             subtitle: distanceText(to: favorite.coordinate),
-                            symbol: PlaceCategoryIcon.icon(for: favorite.title).symbol,
-                            tint: Color(hex: favorite.colorHex) ?? PlaceCategoryIcon.icon(for: favorite.title).color,
+                            symbol: favorite.defaultSymbol,
+                            tint: favorite.tint,
                             emoji: favorite.emoji,
                             onEdit: { activeSheet = .editFavorite(favorite) }
                         ) {
@@ -468,8 +541,9 @@ struct SearchSheet: View {
                 .foregroundStyle(.secondary)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(aroundMe.results) { place in
+                // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                LazyHStack(spacing: 12) {
+                    ForEach(Array(aroundMe.results.enumerated()), id: \.element.id) { index, place in
                         AroundMeResultCard(
                             place: place,
                             imageURL: aroundMe.photoURL(for: place),
@@ -477,6 +551,11 @@ struct SearchSheet: View {
                         ) {
                             Haptics.select()
                             selectDiscover(place)
+                        }
+                        .task {
+                            try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                            guard !Task.isCancelled else { return }
+                            GooglePhotoLoader.prefetch(aroundMe.results, after: index) { aroundMe.photoURL(for: $0) }
                         }
                     }
                 }
@@ -570,7 +649,8 @@ struct SearchSheet: View {
             }
         } else {
             Section {
-                ForEach(viewModel.categoryResults) { place in
+                let results = viewModel.categoryResults
+                ForEach(Array(results.enumerated()), id: \.element.id) { index, place in
                     SuggestedRow(
                         place: place,
                         imageURL: viewModel.photoURL(forCategoryResult: place),
@@ -578,6 +658,14 @@ struct SearchSheet: View {
                     ) {
                         Haptics.select()
                         selectDiscover(place)
+                    }
+                    // The rows just below get their photos started as this one shows, so a
+                    // scroll lands on photos rather than placeholders. Never the whole list.
+                    .task {
+                        // Only once this row has stayed on screen: a fling cancels it first.
+                        try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                        guard !Task.isCancelled else { return }
+                        GooglePhotoLoader.prefetch(results, after: index) { viewModel.photoURL(forCategoryResult: $0) }
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
                     .listRowSeparator(.hidden)
@@ -590,8 +678,7 @@ struct SearchSheet: View {
         guard let currentLocation else { return nil }
         let meters = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             .distance(from: currentLocation)
-        return Measurement(value: meters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        return Units.formatDistance(meters: meters)
     }
 
     private var searchField: some View {
@@ -785,8 +872,16 @@ struct SearchSheet: View {
 
     private func handleSelectionForFavorites() {
         if isAddingFavorite, let result = viewModel.selectedResult {
-            viewModel.favoritesStore.toggle(result)
             isAddingFavorite = false
+            // Adding a place that is already saved keeps it saved: nothing to do, nothing to ask,
+            // only a word that it's there already.
+            guard !viewModel.favoritesStore.isFavorite(result) else {
+                Haptics.tap()
+                alreadySavedNotice = UUID()
+                AccessibilityNotification.Announcement("Already saved").post()
+                return
+            }
+            viewModel.favoritesStore.toggle(result)
             Haptics.commit()
         }
     }
@@ -839,6 +934,7 @@ private struct PlaceCircle: View {
     var emoji: String? = nil
     var isPlaceholder = false
     var onEdit: (() -> Void)? = nil
+    var onForget: (() -> Void)? = nil
     let action: () -> Void
 
     var body: some View {
@@ -883,6 +979,11 @@ private struct PlaceCircle: View {
             if let onEdit {
                 Button(action: onEdit) {
                     Label("Edit", systemImage: "pencil")
+                }
+            }
+            if let onForget {
+                Button(role: .destructive, action: onForget) {
+                    Label("Forget Parked Car", systemImage: "car.slash")
                 }
             }
         }
@@ -950,7 +1051,7 @@ private struct SavedListSheet: View {
     let onSelectRecent: (RecentSearch) -> Void
     let onRemoveFavorite: (FavoritePlace) -> Void
     let onRemoveRecent: (RecentSearch) -> Void
-    let onUpdateFavorite: (FavoritePlace, String, String?, String?) -> Void
+    let onUpdateFavorite: (FavoritePlace, String, String?, String?, FavoritePlace.Role?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editingFavorite: FavoritePlace?
 
@@ -967,10 +1068,11 @@ private struct SavedListSheet: View {
                             onSelectFavorite(favorite)
                         } label: {
                             row(
-                                title: favorite.displayTitle,
+                                title: favorite.role.map { "\($0.title) · \(favorite.displayTitle)" } ?? favorite.displayTitle,
                                 subtitle: distanceText(favorite.coordinate) ?? favorite.subtitle,
                                 emoji: favorite.emoji,
-                                colorOverride: Color(hex: favorite.colorHex)
+                                symbol: favorite.defaultSymbol,
+                                color: favorite.tint
                             )
                         }
                         .buttonStyle(.plain)
@@ -1013,21 +1115,23 @@ private struct SavedListSheet: View {
         }
         .presentationDetents([.medium, .large])
         .sheet(item: $editingFavorite) { favorite in
-            EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex in
-                onUpdateFavorite(favorite, title, emoji, colorHex)
+            EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
+                onUpdateFavorite(favorite, title, emoji, colorHex, role)
             }
         }
     }
 
-    private func row(title: String, subtitle: String, emoji: String? = nil, colorOverride: Color? = nil) -> some View {
+    /// `symbol` and `color` default to `title`'s category look (a recent); a favorite passes its
+    /// own (`FavoritePlace.defaultSymbol`, `tint`), as the home row draws it.
+    private func row(title: String, subtitle: String, emoji: String? = nil, symbol: String? = nil, color: Color? = nil) -> some View {
         let icon = PlaceCategoryIcon.icon(for: title)
         return HStack(spacing: 12) {
             ZStack {
-                Circle().fill((colorOverride ?? icon.color).gradient).frame(width: 34, height: 34)
+                Circle().fill((color ?? icon.color).gradient).frame(width: 34, height: 34)
                 if let emoji, !emoji.isEmpty {
                     Text(emoji).font(.caption)
                 } else {
-                    Image(systemName: icon.symbol).font(.caption).foregroundStyle(.white)
+                    Image(systemName: symbol ?? icon.symbol).font(.caption).foregroundStyle(.white)
                 }
             }
             VStack(alignment: .leading, spacing: 2) {

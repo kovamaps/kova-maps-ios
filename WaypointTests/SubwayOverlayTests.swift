@@ -112,6 +112,13 @@ struct SubwayOverlayTests {
         #expect(nearest < 30)
     }
 
+    @Test func drawnCoordinatesMatchPolylinePointCount() {
+        for line in MTASubwayLines.all {
+            #expect(!line.drawnCoordinates.isEmpty)
+            #expect(line.drawnCoordinates.count == line.polyline.pointCount)
+        }
+    }
+
 }
 
 @MainActor

@@ -8,9 +8,18 @@ struct PlaceDetailContent: View {
     let currentLocation: CLLocation?
     let directionsViewModel: DirectionsViewModel
     let favoritesStore: FavoritesStore
+    /// Pulled down to the peek height: show the name and the three buttons, not a slice of
+    /// the photo. Apple's peek is the title row, and the photo strip read as "trees".
+    var isCollapsed = false
+    /// Set when the card is opened from Add Stop on a trip: the main button then reads
+    /// "Add Stop" and does this, since Directions would throw the running trip away.
+    var stopAction: (() -> Void)? = nil
+    /// The place, when the caller already holds Google's record of it.
+    var knownPlace: DetailedPlace? = nil
     let onClose: () -> Void
 
     @State private var viewModel = PlaceDetailViewModel()
+    @State private var scrollWidth: CGFloat = 0
     @State private var lightbox: LightboxSelection?
     @State private var lookAroundScene: MKLookAroundScene?
     @State private var isShowingLookAround = false
@@ -21,8 +30,53 @@ struct PlaceDetailContent: View {
     @State private var isResolvingAppleCard = false
     /// Which of the place's photos read as menu pages — see `MenuPhotoDetector`.
     @State private var menuPhotoNames: Set<String> = []
+    /// Where the floating share button and the star/close pair sit, in `cardSurface` space.
+    /// The hero photo is a button too, and it leaves these patches out of its tap area.
+    @State private var leadingControlsFrame: CGRect = .null
+    @State private var trailingControlsFrame: CGRect = .null
+    /// A favorite holding Home or Work or a custom name, whose unsave from the star waits on a
+    /// confirmation (`FavoritesStore.toggleUnlessConfirming`).
+    @State private var pendingUnsave: FavoritePlace?
+
+    /// The card's own coordinate space, shared by the floating controls (outside the scroll view)
+    /// and the hero (inside it), so one can be measured against the other.
+    private static let cardSurface = "placeCardSurface"
 
     var body: some View {
+        Group {
+            if isCollapsed {
+                collapsedPeek
+            } else {
+                fullCard
+            }
+        }
+        .confirmingUnsave($pendingUnsave, in: favoritesStore)
+    }
+
+    private var collapsedPeek: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewModel.place?.displayName?.text ?? result.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                if let type = viewModel.place?.primaryTypeDisplayName?.text ?? (result.subtitle.isEmpty ? nil : result.subtitle) {
+                    Text(type).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            floatingHeaderControls
+                .padding(0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: result.id) {
+            if let knownPlace { viewModel.adopt(knownPlace) }
+            if viewModel.place == nil { await viewModel.load(for: result) }
+        }
+    }
+
+    private var fullCard: some View {
         ZStack(alignment: .top) {
             // Explicitly vertical: without this, any section that measures wider than the sheet
             // lets the whole card pan sideways.
@@ -55,6 +109,25 @@ struct PlaceDetailContent: View {
 
                         lookAroundSection()
 
+                        // Reviews and the blurb are fetched only once this point scrolls into
+                        // reach (within a screen of the top), which is what keeps most opens out
+                        // of Google's priciest tier.
+                        Color.clear.frame(height: 1)
+                            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("placeDetailScroll")).minY < 900 } action: { near in
+                                if near { viewModel.loadReviews() }
+                            }
+
+                        if !place.isFromGoogle {
+                            appleCardPrompt
+                            if viewModel.signInForMore {
+                                Text("Sign in from your profile to see photos, ratings and hours here.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal)
+                                    .padding(.top, 6)
+                                    .accessibilityIdentifier("placeSignInForMore")
+                            }
+                        }
                         aboutSection(place)
                         ratingsSection(place)
                         goodToKnowSection(place)
@@ -73,7 +146,7 @@ struct PlaceDetailContent: View {
                         VStack(spacing: 14) {
                             Text(result.title).font(.title2.weight(.bold))
                             Button(action: openDirections) {
-                                Label("Directions", systemImage: "car.fill")
+                                Label(stopAction == nil ? "Directions" : "Add Stop", systemImage: stopAction == nil ? "car.fill" : "plus")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity)
@@ -81,6 +154,7 @@ struct PlaceDetailContent: View {
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+                            appleCardPrompt
                             Text(errorMessage)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -92,19 +166,27 @@ struct PlaceDetailContent: View {
                 }
                 .padding(.bottom, 40)
                 // Pin content to the scroll view's own width so no section can widen the card.
-                .containerRelativeFrame(.horizontal)
+                // Measured live rather than `containerRelativeFrame`: that kept the width the
+                // scroll view had when iPhone Duo's status rail was still up, and after a
+                // fold the card's content sat 40pt narrower than the card.
+                .frame(width: scrollWidth > 0 ? scrollWidth : nil)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
             .scrollIndicators(.hidden)
             .scrollClipDisabled(false)
             .coordinateSpace(name: "placeDetailScroll")
+            .measuresHorizontalSafeArea()
 
             floatingHeaderControls
                 .clearsReservedRegions()
         }
+        .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
+            let isKnown = knownPlace?.isFromGoogle == true
+            if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
             lookAroundScene = try? await request.scene
-            await viewModel.load(for: result)
+            if !isKnown { await viewModel.load(for: result) }
         }
         .fullScreenCover(item: $lightbox) { selection in
             PhotoLightbox(
@@ -128,8 +210,12 @@ struct PlaceDetailContent: View {
                             .font(.title)
                             .foregroundStyle(.white, .black.opacity(0.4))
                             .padding()
+                            // The padding is part of the target: without a shape only the glyph
+                            // answered, and a near miss went to the street view underneath.
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Close Look Around")
+                    .accessibilityIdentifier("closeLookAroundButton")
                 }
             }
         }
@@ -142,40 +228,87 @@ struct PlaceDetailContent: View {
     // MARK: Apple-style header
 
     /// Floating share/close buttons that sit over the hero photo, always reachable.
+    ///
+    /// The hero photo under them is itself a button (it opens the photo viewer), and on a phone
+    /// a tap on the star or X landed on the photo instead. So each control answers a full 44pt
+    /// square, and the hero leaves the patches measured here out of its own tap area — under a
+    /// control there is nothing else to win the tap.
     private var floatingHeaderControls: some View {
         HStack {
             ShareLink(item: shareText) {
                 floatingCircle("square.and.arrow.up")
             }
             .buttonStyle(.plain)
-            Spacer()
-            Button {
-                favoritesStore.toggle(result)
-            } label: {
-                floatingCircle(isFavorite ? "star.fill" : "star", tint: isFavorite ? .yellow : .primary)
+            .accessibilityIdentifier("shareDetailButton")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.cardSurface)) } action: {
+                // The collapsed peek has no hero and isn't inside the card's space.
+                if !isCollapsed { leadingControlsFrame = $0 }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("favoriteButton")
-            Button(action: onClose) {
-                floatingCircle("xmark")
+            if !isCollapsed { Spacer() }
+            // Default spacing (8pt) is less than the two targets' 10pt of bleed, so they share a
+            // 2pt sliver, which the X (drawn later) wins. Wider spacing would move the star.
+            HStack {
+                Button {
+                    pendingUnsave = favoritesStore.toggleUnlessConfirming(result)
+                } label: {
+                    floatingCircle(isFavorite ? "star.fill" : "star", tint: isFavorite ? .yellow : .primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                .accessibilityIdentifier("favoriteButton")
+                Button(action: onClose) {
+                    floatingCircle("xmark")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("closeDetailButton")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("closeDetailButton")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.cardSurface)) } action: {
+                if !isCollapsed { trailingControlsFrame = $0 }
+            }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        // Right in the corners, the way Apple's close button sits: the card already measures the
+        // status rail, and with the bar back to horizontal there's nothing in the corner to avoid.
+        .padding(.horizontal, isCollapsed ? 0 : 8)
+        .padding(.top, isCollapsed ? 0 : 8)
     }
 
     private var isFavorite: Bool {
         favoritesStore.isFavorite(result)
     }
 
+    /// A 34pt circle that answers taps across a 44pt square. The negative padding hands the
+    /// layout back its 34pt, so the buttons sit exactly where they always did (and nothing moves
+    /// on iPhone Duo, whose corners are measured to the point).
     private func floatingCircle(_ systemName: String, tint: Color = .primary) -> some View {
         Image(systemName: systemName)
             .scaledFont(size: 15, weight: .bold, relativeTo: .subheadline)
             .foregroundStyle(tint)
             .frame(width: 34, height: 34)
             .background(.regularMaterial, in: Circle())
+            .frame(width: Self.controlHitSide, height: Self.controlHitSide)
+            .contentShape(Rectangle())
+            .padding(-(Self.controlHitSide - 34) / 2)
+    }
+
+    /// Apple's minimum tap target. The extra 5pt on each side isn't part of the layout, so on
+    /// iPhone Duo `clearsReservedRegions` still steps the 34pt circles clear of the clock and the
+    /// invisible edge of a target may reach into the reserved region, which costs nothing.
+    private static let controlHitSide: CGFloat = 44
+    private static let heroExclusionMargin: CGFloat = 14
+
+    /// The patches the hero leaves untappable: each control cluster's 44pt hit area plus a
+    /// margin about a fingertip's radius wide, so a touch on a control's edge isn't shared
+    /// with the photo either. A tap in the margin, off the controls, does nothing.
+    private var heroExcludedRegions: [CGRect] {
+        let grow = (Self.controlHitSide - 34) / 2 + Self.heroExclusionMargin
+        let regions = [leadingControlsFrame, trailingControlsFrame]
+            .filter { !$0.isNull && !$0.isEmpty }
+            .map { $0.insetBy(dx: -grow, dy: -grow) }
+        // Merged when they touch (a very narrow card): the hero's shape is even-odd filled, and
+        // an overlap would read as photo again.
+        if regions.count == 2, regions[0].intersects(regions[1]) { return [regions[0].union(regions[1])] }
+        return regions
     }
 
     private var shareText: String {
@@ -196,25 +329,44 @@ struct PlaceDetailContent: View {
         if let photo = place.photos?.first {
             GeometryReader { proxy in
                 let stretch = max(0, proxy.frame(in: .named("placeDetailScroll")).minY)
+                // The label's top-left in card space: the header's frame, lifted by the stretch.
+                // The holes are in the label's own space, which relies on `.offset(y: -stretch)`
+                // staying on the Button, outside the label's `contentShape`.
+                let onCard = proxy.frame(in: .named(Self.cardSurface))
+                let holes = heroExcludedRegions.map { $0.offsetBy(dx: -onCard.minX, dy: -(onCard.minY - stretch)) }
                 Button {
                     openLightbox(place.photos ?? [], at: 0)
                 } label: {
                     photoImage(photo, contentMode: .fill)
-                        .frame(width: proxy.size.width, height: 210 + stretch)
+                        .frame(width: proxy.size.width, height: 230 + stretch)
                         .clipped()
                         .overlay(alignment: .bottom) {
+                            // A light fade so the title reads over the photo's lower edge;
+                            // the heavy black one made the whole card look dark.
                             LinearGradient(
-                                colors: [.clear, Color(uiColor: .systemBackground)],
+                                colors: [.clear, .black.opacity(0.28)],
                                 startPoint: .center,
                                 endPoint: .bottom
                             )
                             .frame(height: 90)
                         }
+                        // The tap area is the visible photo minus the floating controls. Without
+                        // a shape the hit area was the image's own frame, which `.fill` grows
+                        // past the clip on every side.
+                        .contentShape(.interaction, HeroTapShape(holes: holes), eoFill: true)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Photos")
+                .accessibilityHint("Opens the photo viewer")
+                .accessibilityIdentifier("placeHeroPhoto")
                 .offset(y: -stretch)
             }
-            .frame(height: 210)
+            .frame(height: 230)
+        } else if let cover = PlacePhoto.url(for: place, maxWidthPx: 400) {
+            // No Google photos on this card yet (still loading, or Google is off for now): the
+            // cover its list row already showed, from the phone only. Never a purchase of its
+            // own, so it can't buy the photo the full card is about to fetch anyway.
+            CachedCoverPhoto(url: cover)
         } else {
             Color.clear.frame(height: 56)
         }
@@ -246,8 +398,8 @@ struct PlaceDetailContent: View {
         HStack(spacing: 10) {
             Button(action: openDirections) {
                 VStack(spacing: 3) {
-                    Image(systemName: "car.fill").scaledFont(size: 17, weight: .semibold, relativeTo: .body)
-                    Text("Directions").font(.caption.weight(.semibold))
+                    Image(systemName: stopAction == nil ? "car.fill" : "plus").scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+                    Text(stopAction == nil ? "Directions" : "Add Stop").font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
@@ -256,8 +408,8 @@ struct PlaceDetailContent: View {
             }
             .accessibilityIdentifier("getDirectionsButton")
             Button {
-                favoritesStore.toggle(result)
-                Haptics.commit()
+                pendingUnsave = favoritesStore.toggleUnlessConfirming(result)
+                if pendingUnsave == nil { Haptics.commit() }
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: favoritesStore.isFavorite(result) ? "star.fill" : "star")
@@ -265,11 +417,11 @@ struct PlaceDetailContent: View {
                         .foregroundStyle(favoritesStore.isFavorite(result) ? Color.yellow : Color.accentColor)
                     Text(favoritesStore.isFavorite(result) ? "Saved" : "Save")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.primary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(.plain)
 
@@ -286,6 +438,38 @@ struct PlaceDetailContent: View {
                 }
             }
         }
+    }
+
+    /// Shown when the card is built from Apple's data instead of Google's (Google unreachable,
+    /// paused by `GoogleCallGate`, or no Google match): MapKit's own place card has Apple's
+    /// photos, ratings and hours, so the user is one tap from them rather than left with a
+    /// name and a phone number.
+    private var appleCardPrompt: some View {
+        Button {
+            Task { await showAppleCard() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "apple.logo")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Photos, ratings and hours")
+                        .font(.subheadline.weight(.semibold))
+                    Text(isResolvingAppleCard ? "Loading…" : "View in Apple Maps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.top, 16)
+        .accessibilityHint("Opens Apple's place card")
     }
 
     /// Resolves and presents Apple's card for this place.
@@ -312,14 +496,17 @@ struct PlaceDetailContent: View {
 
     private func secondaryAction(symbol: String, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            // Teal text on 15% teal over dark glass was unreadable on the Duo; the icon keeps
+            // the tint, the label reads in the primary colour on real material.
             VStack(spacing: 3) {
                 Image(systemName: symbol).scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+                    .foregroundStyle(Color.accentColor)
                 Text(title).font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
             }
-            .foregroundStyle(Color.accentColor)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
-            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
     }
@@ -373,14 +560,17 @@ struct PlaceDetailContent: View {
     private func distanceText(_ place: DetailedPlace) -> String? {
         guard let currentLocation, let coordinate = place.coordinate else { return nil }
         let meters = currentLocation.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-        return Measurement(value: meters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        return Units.formatDistance(meters: meters)
     }
 
     /// Horizontally scrolling photo cards, mirroring Apple's "From the Business / All Photos".
     private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            // Lazy: every photo is a billed Google request. Only the cards on screen as the card
+            // opens (the first one or two at 200 pt) load; the rest load as they're swiped to.
+            // The per-device photo budget (`GoogleCallGate`) still caps them. Must stay lazy:
+            // `PlacePhotoShowcaseTests` pins it.
+            LazyHStack(spacing: 10) {
                 ForEach(Array(photos.prefix(10).enumerated()), id: \.element.id) { index, photo in
                     Button {
                         openLightbox(photos, at: index)
@@ -388,6 +578,9 @@ struct PlaceDetailContent: View {
                         photoImage(photo, contentMode: .fill)
                             .frame(width: 200, height: 150)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
+                            // Clipping doesn't trim the hit area: a `.fill` photo answered taps
+                            // well outside its card. The shape keeps the tap to what's visible.
+                            .contentShape(.interaction, RoundedRectangle(cornerRadius: 14))
                             .overlay(alignment: .topLeading) {
                                 if index == 0 {
                                     Text("All Photos")
@@ -447,6 +640,7 @@ struct PlaceDetailContent: View {
                                     photoImage(photo, contentMode: .fill)
                                         .frame(width: 150, height: 200)
                                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .contentShape(.interaction, RoundedRectangle(cornerRadius: 16, style: .continuous))
                                         .overlay {
                                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                                 .strokeBorder(.white.opacity(0.35), lineWidth: 0.5)
@@ -497,7 +691,17 @@ struct PlaceDetailContent: View {
                 let candidates = photos.prefix(10).compactMap { photo in
                     viewModel.photoURL(for: photo).map { (name: photo.name, url: $0) }
                 }
+                // Reads only photos already on the device (no billed fetch of its own), so it's
+                // rerun as the showcase is swiped and more photos arrive.
                 menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                let urls = Set(candidates.map(\.url))
+                for await loaded in NotificationCenter.default.notifications(named: GooglePhotoLoader.didLoad) {
+                    // Only this place's photos (at any width the detector would accept).
+                    guard let url = loaded.object as? URL,
+                          urls.contains(url) || candidates.contains(where: { GooglePhotoLoader.largerVariants(of: $0.url).contains(url) })
+                    else { continue }
+                    menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                }
             }
         }
     }
@@ -698,8 +902,17 @@ struct PlaceDetailContent: View {
                     switch phase {
                     case .success(let image):
                         image.resizable().aspectRatio(contentMode: contentMode)
-                    default:
+                    case .empty:
                         Rectangle().fill(.quaternary)
+                    case .failure:
+                        // Not the loading tile: a photo that won't come says so, as Apple's do.
+                        Rectangle().fill(.quaternary)
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .font(.title2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .accessibilityLabel("Photo unavailable")
                     }
                 }
             } else {
@@ -710,10 +923,50 @@ struct PlaceDetailContent: View {
     }
 
     private func openDirections() {
+        if let stopAction { return stopAction() }
         directionsViewModel.start(destination: result.mapItem, from: currentLocation)
     }
 }
 
+
+/// A place card's cover from the phone's photo cache only: the photo its list row showed, at once,
+/// while the card's own photos load. Nothing cached: the card keeps its short photo-less header.
+private struct CachedCoverPhoto: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 230)
+                    .clipped()
+                    .accessibilityIdentifier("placeCachedCoverPhoto")
+            } else {
+                Color.clear.frame(height: 56)
+            }
+        }
+        .task(id: url) { image = await GooglePhotoLoader.cached(url) }
+    }
+}
+
+/// The hero photo's tap area: its whole frame, with holes where the floating controls sit.
+/// Filled even-odd, so each hole (kept inside the frame and apart from the others) is cut out.
+private struct HeroTapShape: Shape {
+    var holes: [CGRect]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        for hole in holes {
+            let clipped = hole.intersection(rect)
+            if !clipped.isNull, !clipped.isEmpty { path.addRect(clipped) }
+        }
+        return path
+    }
+}
 
 /// iOS 26 Maps-style action chip: soft rounded-rect card, icon in a tinted circle up top,
 /// label below, evenly filling the row rather than floating bare circles.
@@ -786,5 +1039,44 @@ struct RatingStarsView: View {
         } else {
             return "star"
         }
+    }
+}
+
+/// Asks before a star unsaves a favorite holding Home or Work or a name the person gave it
+/// (`FavoritesStore.unsavingNeedsConfirmation`); a plain favorite unsaves at once, without this.
+/// Confirming removes exactly the favorite asked about, by its id.
+private struct UnsaveFavoriteConfirmation: ViewModifier {
+    @Binding var pending: FavoritePlace?
+    let favoritesStore: FavoritesStore
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            pending.map { "Remove \($0.displayTitle) from Favorites?" } ?? "",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            titleVisibility: .visible,
+            presenting: pending
+        ) { favorite in
+            Button("Remove", role: .destructive) {
+                favoritesStore.remove(favorite)
+                Haptics.commit()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { favorite in
+            Text(Self.message(for: favorite))
+        }
+    }
+
+    static func message(for favorite: FavoritePlace) -> String {
+        if let role = favorite.role {
+            return "It's your \(role.title). Removing it also clears your \(role.title)."
+        }
+        return "The name you gave it is removed with it."
+    }
+}
+
+extension View {
+    /// See `UnsaveFavoriteConfirmation`.
+    func confirmingUnsave(_ pending: Binding<FavoritePlace?>, in favoritesStore: FavoritesStore) -> some View {
+        modifier(UnsaveFavoriteConfirmation(pending: pending, favoritesStore: favoritesStore))
     }
 }

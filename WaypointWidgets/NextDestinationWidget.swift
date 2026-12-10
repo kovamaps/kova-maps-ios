@@ -14,7 +14,7 @@ struct NextDestinationProvider: TimelineProvider {
     func placeholder(in context: Context) -> NextDestinationEntry {
         NextDestinationEntry(
             date: .now,
-            snapshot: .init(destinationName: "Golden Gate Park", arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
+            snapshot: .init(arrivalDate: .now.addingTimeInterval(600), remainingMinutes: 10)
         )
     }
 
@@ -27,7 +27,10 @@ struct NextDestinationProvider: TimelineProvider {
         // The app force-reloads this widget's timeline on every real change (trip start/update/
         // end), so this fallback refresh only matters if that ever gets missed — frequent during
         // an active trip so the ETA doesn't visibly go stale, rare otherwise.
-        let nextRefresh: Date = entry.snapshot == nil ? .now.addingTimeInterval(3600) : .now.addingTimeInterval(300)
+        let nextRefresh: Date = entry.snapshot.map {
+            // At the latest, the moment the trip goes stale, so an orphaned one drops off.
+            min(.now.addingTimeInterval(300), $0.arrivalDate.addingTimeInterval(NavigationWidgetDataStore.staleAfterArrival + 1))
+        } ?? .now.addingTimeInterval(3600)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 }
@@ -37,33 +40,62 @@ struct NextDestinationWidgetView: View {
 
     var body: some View {
         if let snapshot = entry.snapshot {
+            // No destination name: WidgetKit keeps a rendered entry until the app's reload
+            // lands, so after a sign-out or account switch it could still be on the home screen
+            // for a moment. The arrival time says nothing about where.
             VStack(alignment: .leading, spacing: 4) {
                 Label {
-                    Text(snapshot.destinationName).font(.headline).lineLimit(1)
+                    Text("Arriving").font(.headline).lineLimit(1)
                 } icon: {
                     Image(systemName: "location.fill").foregroundStyle(.blue)
                 }
                 Spacer(minLength: 4)
                 Text(snapshot.arrivalDate, style: .time)
                     .font(.title2.weight(.semibold))
-                Text("\(snapshot.remainingMinutes) min")
+                Text(TripDuration.text(minutes: snapshot.remainingMinutes))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .containerBackground(.fill.tertiary, for: .widget)
+            .widgetURL(NavigationWidgetDataStore.openURL)
+        } else if NavigationWidgetDataStore.isHomeSaved() {
+            // No trip: one tap to the drive home, as Apple Maps' widget offers in the car. An
+            // App Intent, not a link (see `DriveHomeIntent`).
+            Button(intent: DriveHomeIntent()) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Image(systemName: "house.fill")
+                        .font(.title2)
+                        .foregroundStyle(.blue)
+                    Spacer(minLength: 4)
+                    Text("Drive Home")
+                        .font(.headline)
+                    Text("Kova Maps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding()
+            .containerBackground(.fill.tertiary, for: .widget)
+            .widgetURL(NavigationWidgetDataStore.openURL)
         } else {
             VStack(spacing: 6) {
-                Image(systemName: "location.slash")
+                Image(systemName: "map.fill")
                     .font(.title2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.blue)
+                Text("Kova Maps")
+                    .font(.headline)
                 Text("No active trip")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .containerBackground(.fill.tertiary, for: .widget)
+            .widgetURL(NavigationWidgetDataStore.openURL)
         }
     }
 }
@@ -74,7 +106,7 @@ struct NextDestinationWidget: Widget {
             NextDestinationWidgetView(entry: entry)
         }
         .configurationDisplayName("Next Destination")
-        .description("Shows your active trip's destination and ETA.")
+        .description("Your trip's arrival time, or a drive home when there's no trip. On the phone and in CarPlay.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

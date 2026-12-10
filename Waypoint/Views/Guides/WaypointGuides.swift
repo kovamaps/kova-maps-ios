@@ -35,7 +35,7 @@ struct ActiveGuide: Identifiable {
 private func guideDistance(_ place: DetailedPlace, from location: CLLocation?) -> String? {
     guard let location, let coordinate = place.coordinate else { return nil }
     let meters = location.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-    return Measurement(value: meters, unit: UnitLength.meters).formatted(.measurement(width: .abbreviated, usage: .road))
+    return Units.formatDistance(meters: meters)
 }
 
 // MARK: - Discover shelf
@@ -56,7 +56,8 @@ struct GuideShelf: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 0, trailing: 0))
                     .listRowSeparator(.hidden)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
+                    // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                    LazyHStack(spacing: 12) {
                         ForEach(guides) { guide in
                             GuideCoverCard(guide: guide) { onOpen(guide) }
                         }
@@ -137,7 +138,8 @@ struct GuideDetailScreen: View {
                 .accessibilityIdentifier("guideShowOnMap")
 
                 GlassEffectContainer(spacing: 10) {
-                    VStack(spacing: 10) {
+                    // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                    LazyVStack(spacing: 10) {
                         ForEach(Array(guide.places.enumerated()), id: \.element.id) { index, place in
                             GuidePlaceRow(number: index + 1, place: place,
                                           url: guide.photoURL(place, 300),

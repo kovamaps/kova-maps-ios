@@ -65,3 +65,8 @@ android/app/*.iml
 android/app/release/
 android/release/
 android/buildSrc/.kotlin/
+__pycache__/
+docs/indoor-audit/apple-diff.json
+*.pyc
+.*.build-lock
+supabase/imports/*.lock

@@ -30,16 +30,21 @@ struct PhotoLightbox: View {
                 .opacity(backgroundOpacity)
                 .ignoresSafeArea()
 
-            TabView(selection: $index) {
-                ForEach(Array(photos.enumerated()), id: \.element.id) { i, photo in
-                    ZoomablePhoto(url: urlProvider(photo))
-                        .tag(i)
+            // The header sits above the pager rather than floating over it. Floated over the
+            // paging view, its X did nothing on a phone, most likely because the pager and its
+            // zoom gestures underneath won the tap. Side by side, the pager's frame never reaches
+            // the header, so a tap there has nothing else to go to.
+            VStack(spacing: 0) {
+                header
+                TabView(selection: $index) {
+                    ForEach(Array(photos.enumerated()), id: \.element.id) { i, photo in
+                        ZoomablePhoto(url: urlProvider(photo))
+                            .tag(i)
+                    }
                 }
+                .tabViewStyle(.page(indexDisplayMode: photos.count > 1 ? .always : .never))
+                .offset(y: dragOffset)
             }
-            .tabViewStyle(.page(indexDisplayMode: photos.count > 1 ? .always : .never))
-            .offset(y: dragOffset)
-
-            header
         }
         .overlay(alignment: .bottom) {
             if let author = currentAuthor {
@@ -90,12 +95,24 @@ struct PhotoLightbox: View {
                     .foregroundStyle(.white)
                     .frame(width: 32, height: 32)
                     .background(.ultraThinMaterial, in: Circle())
+                    // A 44pt target around the 32pt circle. The negative padding hands the
+                    // layout back its 32pt, so the circle and the "N of M" counter sit where
+                    // they always did.
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .padding(-6)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close")
             .accessibilityIdentifier("closeLightboxButton")
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
+        // The X's target already reaches 6pt below the circle; this keeps the pager starting a
+        // little below that, so the target never sits over the pager's double-tap and pinch.
+        .padding(.bottom, 8)
+        // The whole strip is the header's, so a near miss of the X isn't handed to anything else.
+        .contentShape(Rectangle())
     }
 }
 

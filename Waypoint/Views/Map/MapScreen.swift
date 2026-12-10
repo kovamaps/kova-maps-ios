@@ -1,3 +1,4 @@
+import Combine
 import MapKit
 import MapboxMaps
 import OSLog
@@ -12,6 +13,14 @@ enum UserTrackingMode {
     /// you, filled once it is, and the compass needle when the map is turning to face the way
     /// you are. Same symbols `MKUserTrackingButton` uses, so the button reads the way a
     /// tracking button is supposed to read.
+    var locationAccessibilityLabel: String {
+        switch self {
+        case .off: "Recenter on my location"
+        case .follow: "Following my location"
+        case .followHeading: "Following my location and heading"
+        }
+    }
+
     var locationSymbol: String {
         switch self {
         case .off: "location"
@@ -51,7 +60,7 @@ struct MapScreen: View {
         self.searchViewModel = searchViewModel
     }
     @State private var directionsViewModel = DirectionsViewModel()
-    @State private var navigationViewModel = NavigationViewModel()
+    @State private var navigationViewModel = NavigationViewModel.shared
     @State private var weatherService = WeatherService()
     @State private var lastWeatherAttempt: Date = .distantPast
     @State private var searchDetent: PresentationDetent = .home
@@ -67,13 +76,51 @@ struct MapScreen: View {
     /// screen anyway, so this multiplies that fraction directly instead of trusting the
     /// measured value.
     @State private var screenHeight: CGFloat = 956
+    /// Measured height of the presented search/place/directions sheet; 0 when none is up.
+    @State private var searchSheetHeight: CGFloat = 0
+    /// How far from the leading edge the card docked on a wide window ends (see `isSheetDockedLeading`).
+    @State private var searchSheetFrame: CGRect = .zero
+    /// `searchSheetHeight` once it has held still for a moment: what the map's coverage (route
+    /// fit, credits, centring) follows, so a drag doesn't re-fit the map every 4pt.
+    @State private var settledSheetHeight: CGFloat = 0
+    /// The one route fit owed once the sheet settles (see `PendingRouteFit`), and the deadline
+    /// that makes it if the settled height never changes.
+    @State private var pendingRouteFit = PendingRouteFit()
+    @State private var routeFitDeadline: Task<Void, Never>?
+    @State private var layoutRefitRevision = 0
+    /// Bumped on a rotation or fold, so the sheet's height settles again for the new layout
+    /// even if it measures the same as before.
+    @State private var layoutEpoch = 0
+    /// The window's larger horizontal safe-area inset (a Pro iPhone on its side: 62pt).
+    @State private var horizontalSafeInset: CGFloat = 0
+    /// The window width `searchSheetFrame` was measured at; a frame from another width is
+    /// the old layout's and doesn't count.
+    @State private var searchSheetFrameWindowWidth: CGFloat = 0
+    /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
+    /// whether this window has ever shown it (see `usesInlineCard`).
+    @State private var railWidth: CGFloat = 0
+    /// The leading safe-area inset, to tell the Duo's one-sided status column from a notch.
+    @State private var leadingSafeInset: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutDirection) private var layoutDirection
+    @State private var hasStatusRail = false
+    @State private var inlineDragOffset: CGFloat = 0
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
     /// Remembered across launches, like Apple Maps' own mode.
     @State private var mapLook: MapLook = MapLook.stored
-    @State private var mapMode: MapMode = MapMode(rawValue: UserDefaults.standard.string(forKey: "waypoint.mapMode") ?? "") ?? .explore
+    @State private var mapMode: MapMode = Preferences.mapMode()
     @State private var isImageryUnavailable = false
+    /// Shown for a few seconds when a stop could not be added: it is also spoken, but with the
+    /// voice muted that was no word at all.
+    @State private var stopNotice: StopNotice?
+    @State private var stopNoticeTimer: Task<Void, Never>?
+    /// Asked for on the phone while a car has the map (`CarConnectedPhoneView`); until the car goes.
+    @State private var phoneMapWhileCar = false
+    /// Each failure is its own notice, even with the same words: timed by the text, a second
+    /// one four seconds after the first was gone a second later.
+    private struct StopNotice: Equatable { let id = UUID(); let text: String }
     @State private var isShowingMapModes = false
     @State private var mapCenter: CLLocationCoordinate2D?
     /// One-shot: the discover shelves are warmed on the first camera settle, not on every pan.
@@ -93,21 +140,42 @@ struct MapScreen: View {
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
     @State private var bottomSafeArea: CGFloat = 34
+    /// The bottom safe area with the keyboard ignored (`bottomSafeArea` grows by the keyboard).
+    @State private var keyboardFreeBottomSafeArea: CGFloat = 34
+    /// The bottom safe area with the keyboard, held up until a hiding keyboard has slid away.
+    @State private var keyboardBottomSafeArea: CGFloat = 34
     /// Measured from the transit card, which replaces the driving bottom bar during a transit
     /// trip — without this the map controls were spaced off a bar that wasn't on screen and ended
     /// up sitting directly on the card.
     @State private var transitCardHeight: CGFloat = 150
     @State private var voiceGuidance = VoiceGuidanceService()
     @State private var speedLimitService = SpeedLimitService()
-    @State private var laneGuidance = LaneGuidanceService()
+    /// Shared with the car's screen: one lookup and one row latch for both.
+    @State private var laneGuidance = LaneGuidanceService.shared
     @State private var trafficReports = TrafficReportsService()
+    @State private var roadwork = RoadworkService()
+    /// Speed and red-light cameras from OpenStreetMap around the drive, plus the driver's own
+    /// speed-trap reports; the alert is what's worth saying right now.
+    @State private var speedCameras = SpeedCameraService.shared
+    @State private var cameraAlerts = CameraAlertCenter.shared
+    /// The traffic camera whose live picture is open.
+    @State private var liveTrafficCamera: SpeedCamera?
+    @State private var trafficSignals = TrafficSignalService()
+    @State private var treeCover = TreeCoverService()
+    @State private var greenCover = GreenCoverService()
+    @State private var buildingFootprints = BuildingFootprintService()
+    @State private var currentRoad = CurrentRoadService()
     /// A trip that was running when the app last went away, offered back on launch.
-    @State private var resumableTrip: ActiveTripStore.SavedTrip?
+    /// The Resume Trip offer, bound to the account session it was read in.
+    @State private var resumableTrip: ActiveTripStore.ResumeOffer?
     /// Set when a reroute couldn't be computed, so the retry can fire the moment the connection
     /// comes back rather than waiting for the driver to drift off the route again.
     @State private var needsRerouteRetry = false
-    @State private var navigationNotifications = NavigationNotificationService()
-    @State private var isRerouting = false
+    @State private var lastRoadMatchTry = Date()
+    @State private var roadMatchRetries = 0
+    private let navigationNotifications = NavigationNotificationService.shared
+    private var isRerouting: Bool { navigationViewModel.rerouter.isRunning }
+    @State private var phoneRerouteHandler = UUID()
     /// A quicker way to the destination found mid-drive, offered the way Apple does.
     @State private var fasterRoute: FasterRouteOffer?
     @State private var lastFasterRouteCheck = Date()
@@ -119,6 +187,7 @@ struct MapScreen: View {
     /// picker back off. `detent` already lives here for the same reason.
     @State private var isAddingDirectionsStop = false
     @State private var stepsRoute: RouteOption?
+    @State private var showsConnectionLab = false
     @State private var isReportingIncident = false
     @State private var showingTransitDetails = false
     @State private var liveActivity = LiveActivityService()
@@ -130,13 +199,59 @@ struct MapScreen: View {
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
+    /// The venues' own tap targets, from zoom 14 (`VenueTapTargets`).
+    @State private var venueTargets = VenueTapTargets()
+    @State private var transit = TransitDirectory()
+    @State private var streetPlaces = StreetPlacesViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
+    /// The buildings in Mapbox's last indoor report (see `reportMapboxCoverage`).
+    @State private var mapboxStructures: [MapboxIndoorStructure] = []
+    /// The zoomed-out "Look Inside" labels (`IndoorLookInsideLayer`), rebuilt only when the
+    /// venues or Mapbox's terminals change, so the map's source isn't re-sent every pass.
+    @State private var lookInsideSpots: [IndoorLookInsideLayer.Spot] = []
+    /// The floor list is open: Apple's floor banner shows along the bottom.
+    @State private var isFloorListOpen = false
+    /// A "Look Inside" tap asks for the floor list; the floor button opens it once it shows.
+    @State private var floorListOpenRequested = false
+    @State private var venueArrival = VenueArrival()
+    @State private var airportFloorFollower = DeviceFloorFollower()
+    @State private var venueFloorFollower = DeviceFloorFollower()
     @State private var isShowingVenueDirectory = false
+    /// The row last picked in a venue directory, marked on the map until the camera moves away
+    /// from it (`updateMapCamera`).
+    @State private var directoryPick: IndoorPOI?
     @Environment(\.colorScheme) private var colorScheme
     /// Set when the driver taps the compass mid-trip to stop the map spinning. Apple navigates
     /// course-up by default and keeps north-up only until you ask to be recentred, so this resets
     /// on the next tap of the location button rather than persisting across the trip.
     @State private var isNavigationNorthUp = false
+    @AppStorage(Preferences.prefers3DMapKey) private var prefers3DMap = false
+    // Observed so a change in Settings redraws the map underneath the sheet straight away.
+    @AppStorage(Preferences.showsTrafficKey) private var showsTrafficSetting = true
+    @AppStorage(Preferences.showsTreesKey) private var showsTreesSetting = true
+    @AppStorage(Preferences.shows3DBuildingsKey) private var shows3DBuildings = true
+    @AppStorage(Preferences.mapModeKey) private var storedMapMode = MapMode.explore.rawValue
+    /// The mode a `-WaypointDebugMapMode` launch argument opened in, which is not saved.
+    @State private var debugMapModeOverride: MapMode?
+
+    /// Whether a map mode change is the user's to remember: anything but the debug override
+    /// itself. A change away from it is the user's again.
+    nonisolated static func persistsMapMode(_ mode: MapMode, debugOverride: MapMode?) -> Bool {
+        mode != debugOverride
+    }
+    // Observed only so the camera markers redraw the moment a switch changes; the filter itself
+    // reads them through `Preferences.alerts(for:)`.
+    @AppStorage(Preferences.speedCameraAlertsKey) private var observedSpeedCameraAlerts = true
+    @AppStorage(Preferences.tollAlertsKey) private var observedTollAlerts = true
+    @AppStorage(Preferences.showsTrafficCamerasKey) private var observedTrafficCameras = true
+    @State private var commandedPitch: CGFloat?
+    @State private var commandedPitchUntil = Date.distantPast
+    /// Bumped by every map gesture, so only the last one's timer brings the route camera back.
+    @State private var routeTrackingResumeToken = 0
+    /// The turn banner is unrolled into the list of every turn left.
+    @State private var isStepListExpanded = false
+    /// The trip bar pulled up into its list; the turn banner steps aside while it is.
+    @State private var isTripListExpanded = false
     /// So the first fix of a session can put the button into its following state, the way Apple
     /// Maps opens already tracking you.
     @State private var hasAppliedInitialTracking = false
@@ -148,6 +263,9 @@ struct MapScreen: View {
     /// earlier hasn't been applied yet. The result was launching zoomed out to North America with
     /// the tracking arrow lit.
     @State private var pendingInitialCentering = false
+    @State private var liveMapHeading: Double?
+    /// Heading-up was the last browsing mode chosen, and this launch hasn't turned to it yet.
+    @State private var restoresHeadingUp = false
     /// The flight currently in the air, and the counter that fires it. See `MapCameraFlight`.
     @State private var cameraFlight: MapCameraFlight?
     @State private var cameraFlightToken = 0
@@ -170,6 +288,22 @@ struct MapScreen: View {
         case .directions(let text):
             query = text
             startsDirections = true
+        case .shortcut(let role):
+            // Home and Work are saved places, so there's nothing to look up — the coordinate is
+            // already on the favorite. Missing ones are refused by the intent before it gets here.
+            guard let favorite = searchViewModel.favoritesStore.favorite(with: role) else {
+                Logger.navigation.error("\(role.rawValue) shortcut used with no favorite assigned")
+                return
+            }
+            let item = MKMapItem(placemark: MKPlacemark(coordinate: favorite.coordinate))
+            item.name = favorite.displayTitle
+            searchViewModel.selectFavorite(favorite)
+            directionsViewModel.start(destination: item, from: viewModel.currentLocation)
+            return
+        case .parkedCar:
+            guard let car = ParkedCarStore.shared.parkedCar else { return }
+            searchViewModel.selectParkedCar(car)
+            return
         }
 
         let searchRequest = MKLocalSearch.Request()
@@ -192,11 +326,27 @@ struct MapScreen: View {
 
     var body: some View {
         ZStack {
-            mapSurface
+            if carHasTheMap {
+                Color.black.ignoresSafeArea()
+            } else if carIsShowingTheMap {
+                CarConnectedPhoneView { phoneMapWhileCar = true }
+            } else {
+                mapSurface
+            }
 
             if viewModel.authorizationStatus == .denied || viewModel.authorizationStatus == .restricted {
                 LocationPermissionDeniedView()
             }
+
+            #if DEBUG
+            if CarScreenPreview.isRequested {
+                CarScreenPreview(location: viewModel.currentLocation, matchedCourse: navigationViewModel.matchedCourse,
+                                 route: navigationViewModel.remainingCoordinates, isDriving: navigationViewModel.isActive)
+                    .frame(width: CarScreenPreview.size.width, height: CarScreenPreview.size.height)
+                    .frame(maxHeight: .infinity, alignment: .center)
+                    .allowsHitTesting(false)
+            }
+            #endif
 
             // While navigating, the nav overlay carries its own offline line under the maneuver
             // banner — a second strip over the top of it would cover the turn.
@@ -252,11 +402,13 @@ struct MapScreen: View {
                         onRoute: { result in
                             routesToNextSelection = false
                             directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
-                        }
+                        },
+                        isWideLayout: isWideLayout,
+                        duoSearchTopInset: hasStatusRail ? topSafeArea : 0
                     )
                     // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
                     // page becomes a panel down the leading edge and the map stays live beside it.
-                    .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
+                    .frame(maxWidth: isWideLayout ? wideSearchPanelWidth : .infinity)
                     // Only the wide panel is clipped: any clip — even a zero radius — cut the
                     // page's material off at the safe area, and the map showed through under
                     // iPhone Duo's status-bar column.
@@ -277,8 +429,13 @@ struct MapScreen: View {
                 weatherWidgetOverlay
                     .transition(.opacity)
             }
-            if navigationViewModel.isActive {
+            if navigationViewModel.isActive, !carHasTheMap {
                 navigationOverlay
+                    #if DEBUG
+                    // `-WaypointDebugRailInset 190` reserves that much more of the trailing
+                    // edge, as a real closed Duo does and the simulator does not.
+                    .safeAreaPadding(.trailing, CGFloat(UserDefaults.standard.double(forKey: "WaypointDebugRailInset")))
+                    #endif
                     .transition(.opacity)
             }
         }
@@ -302,7 +459,7 @@ struct MapScreen: View {
             // Only offered when nothing is running — an intent that started a trip on launch is
             // the newer intention.
             if !navigationViewModel.isActive {
-                resumableTrip = ActiveTripStore.shared.resumableTrip()
+                resumableTrip = ActiveTripStore.shared.resumableTrip().map { ActiveTripStore.ResumeOffer(trip: $0) }
             }
         }
         .onChange(of: networkMonitor.isConnected) { _, isConnected in
@@ -310,32 +467,67 @@ struct MapScreen: View {
             needsRerouteRetry = false
             recomputeActiveRoute()
         }
+        // Off (a route, a venue, another mode): the street's fill-ins and what was read for them
+        // go at once, not at the next idle. Back on with the camera still (leaving a venue,
+        // dismissing directions), the map surface restarts the search from the live camera
+        // (`onStreetCamera`; `mapCenter` is only kept at idle, which following never reaches)
+        // and reads the labels once Standard has drawn them.
+        .onChange(of: allowsStreetPlaces) { _, allowed in
+            if !allowed { streetPlaces.stop() }
+        }
         .onChange(of: PendingIntent.shared.request) { _, newValue in
             guard newValue != nil else { return }
             Task { await handlePendingIntent() }
+        }
+        #if DEBUG
+        // `-WaypointPerfSweep`: the sweep steps a floor the way the floor button does.
+        .onReceive(NotificationCenter.default.publisher(for: DebugPerfSweep.stepFloor)) { note in
+            let step = note.object as? Int ?? 1
+            if indoor.drawsOwnFloorPlan, let next = IndoorFloorButton.neighbour(of: indoor.selectedLevel, in: indoor.levels, step: step) {
+                indoor.selectedLevel = next
+            } else if let next = IndoorFloorButton.neighbour(of: airportIndoor.pickedLevel, in: airportIndoor.levels, step: step) {
+                airportIndoor.pickedLevel = next
+            }
+        }
+        #endif
+        // Signing out (or into another account) ends the trip in progress: its destination is
+        // the outgoing account's, and the next location update would otherwise put it back in
+        // the widget the sign-out just cleared.
+        // No parked car either: the drive was the outgoing account's, and the store has already
+        // switched to the incoming one.
+        // A Resume Trip offer still up is the outgoing person's trip: it goes, with the saved copy.
+        .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+            resumableTrip = nil
+            ActiveTripStore.shared.clear()
+            if navigationViewModel.isActive { endTrip(parksCar: false) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            // Profile → Map Light writes the same key the map-modes card does; follow it without
+            // a relaunch. Only assigned when it differs so the style isn't reloaded on every save.
+            let stored = MapLook.stored
+            if stored != mapLook { mapLook = stored }
         }
         .task {
             // Apple Maps opens centred on you with the arrow already filled — it's following
             // before you touch anything. Ours centred on you but reported "not tracking", so the
             // button looked wrong from launch and the first tap appeared to do nothing.
             #if DEBUG
-            // `-WaypointDebugCamera "lat,lon,distance"` opens the map at a fixed spot, so a venue can
-            // be checked from `simctl launch` without the camera wandering off to follow the dot.
-            if let raw = UserDefaults.standard.string(forKey: "WaypointDebugCamera") {
-                let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                if parts.count == 3 {
-                    hasAppliedInitialTracking = true
-                    viewModel.skipInitialCentering()
-                    isCameraUserControlled = true
-                    trackingMode = .off
+            // `-WaypointDebugCamera "lat,lon,distance[,pitch]"` or `"lat,lon,z16.5"`: see `DebugCamera`.
+            if let debug = DebugCamera.launch {
+                hasAppliedInitialTracking = true
+                viewModel.skipInitialCentering()
+                isCameraUserControlled = true
+                trackingMode = .off
+                // A zoom is set by the map itself as it loads; a distance goes through the camera.
+                if let distance = debug.distance {
                     viewModel.cameraPosition = .camera(MapCamera(
-                        centerCoordinate: CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]),
-                        distance: parts[2], heading: 0, pitch: 0))
+                        centerCoordinate: debug.coordinate, distance: distance, heading: 0, pitch: debug.pitch))
                 }
             }
             // `-WaypointDebugMapMode transit` opens in that map mode, for screenshots.
             if let raw = UserDefaults.standard.string(forKey: "WaypointDebugMapMode"),
                let mode = MapMode(rawValue: raw) {
+                debugMapModeOverride = mode
                 mapMode = mode
             }
             // `-WaypointDebugMapLook night` pins the map light, for screenshots.
@@ -348,6 +540,7 @@ struct MapScreen: View {
                let mode = MapMode(rawValue: raw) {
                 Task {
                     try? await Task.sleep(for: .seconds(8))
+                    debugMapModeOverride = mode
                     mapMode = mode
                 }
             }
@@ -374,6 +567,25 @@ struct MapScreen: View {
                     isShowingSearchScreen = true
                 }
             }
+            // `-WaypointDebugRideDestination "Empire State Building|40.7484|-73.9857|US"` opens
+            // directions to that fixed place with its country already known, so the Ride UI
+            // tests depend on neither a live search nor the geocoder.
+            if let destination = DebugRideDestination.launch {
+                Task {
+                    // Up to 10 s for a first fix, so the drive starts from it (and the route text is
+                    // the same on a slow simulator as on a fast one), then on regardless.
+                    for _ in 0..<100 where viewModel.currentLocation == nil {
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                    let item = MKMapItem(location: CLLocation(latitude: destination.coordinate.latitude,
+                                                              longitude: destination.coordinate.longitude),
+                                         address: nil)
+                    item.name = destination.name
+                    searchViewModel.selectResult(SearchResult(mapItem: item))
+                    directionsViewModel.start(destination: item, from: viewModel.currentLocation)
+                    directionsViewModel.debugSetRideCountry(destination.countryCode)
+                }
+            }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
                 let route = DebugNavigationFixture.route
@@ -392,12 +604,55 @@ struct MapScreen: View {
                 guard trackingMode == .off, !isCameraUserControlled else { return }
                 trackingMode = .follow
                 pendingInitialCentering = true
+                restoresHeadingUp = Preferences.browsingHeadingUp()
             }
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
-                    navigationViewModel.update(with: location)
-                    if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
+                    // A fix the trip refused (a jump, a stale one) goes no further: the camera,
+                    // the speed limit and the faster-route check would otherwise follow it.
+                    guard navigationViewModel.update(with: location) != .refused else { return }
+                    if navigationViewModel.travelMode == .automobile {
+                        // Looked up where the car is on the route, not at the raw fix: the limits
+                        // are stored along the road's centreline, and a fix two lanes over on a
+                        // wide road fell outside the match distance and blanked the sign.
+                        // Only when this fix itself matched the route: a puck held on the highway
+                        // while the car is on the frontage road looks up (and confirms) nothing
+                        // for the highway.
+                        let onRoad = navigationViewModel.speedLimitPosition(for: location)
+                        let trusted = navigationViewModel.isFixMeasuredOnRoute
+                        let mayLookUp = navigationViewModel.speedLimitMayLookUp
+                        Task { await speedLimitService.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted, mayLookUp: mayLookUp) }
+                    }
+                    if navigationViewModel.travelMode == .automobile {
+                        currentRoad.refresh(at: navigationViewModel.matchedCoordinate ?? location.coordinate)
+                    }
+                    if !isCameraUserControlled {
+                        let here = navigationViewModel.matchedCoordinate ?? location.coordinate
+                        if drawsTrees {
+                            treeCover.refresh(around: here)
+                            greenCover.refresh(around: here)
+                        }
+                        if drawsExtraBuildings { buildingFootprints.refresh(around: here) }
+                    }
+                    if navigationViewModel.travelMode == .automobile {
+                        trafficSignals.setRoute(id: navigationViewModel.route?.id,
+                                                coordinates: navigationViewModel.route?.coordinates ?? [])
+                        trafficSignals.refresh(around: location.coordinate)
+                    }
+                    if navigationViewModel.travelMode == .automobile, Preferences.anyCameraAlerts() {
+                        cameraAlerts.update(with: location)
+                    } else if cameraAlerts.current != nil {
+                        cameraAlerts.hideCurrent()
+                    }
+                    // Traffic webcams are drawn on their own terms (Tower's switch), not the
+                    // enforcement-alert setting, so their area is loaded either way.
+                    if navigationViewModel.travelMode == .automobile {
+                        // The raw fix, as the alert centre uses: two positions either side of a tile edge
+                        // reordered the held areas twice a fix.
+                        speedCameras.refresh(around: location.coordinate)
+                    }
                     checkForFasterRouteIfDue(from: location)
+                    finishRoadMatchingIfDue()
                     refreshTrafficIfDue()
                     if let route = navigationViewModel.route {
                         ActiveTripStore.shared.save(
@@ -405,12 +660,12 @@ struct MapScreen: View {
                             destinationName: navigationViewModel.destinationName,
                             destinationCoordinate: navigationViewModel.destinationCoordinate,
                             stops: navigationViewModel.remainingStops,
-                            travelMode: directionsViewModel.mode.rawValue
+                            travelMode: navigationViewModel.travelMode.rawValue
                         )
                     }
                     // Top the prefetched limits up as the driver eats through the stretch already
                     // pulled; it no-ops until there's actually more road to cover.
-                    if directionsViewModel.mode == .automobile, let coordinates = navigationViewModel.route?.coordinates {
+                    if navigationViewModel.travelMode == .automobile, let coordinates = navigationViewModel.route?.coordinates {
                         speedLimitService.prefetch(
                             along: navigationViewModel.remainingCoordinates.isEmpty
                                 ? coordinates
@@ -419,29 +674,17 @@ struct MapScreen: View {
                         )
                     }
                     // Lane arrows only mean anything behind a wheel, so a transit trip skips the
-                    // lookup entirely rather than querying Overpass from a subway car.
-                    if directionsViewModel.mode == .automobile {
-                        let course = navigationViewModel.matchedCourse
-                            ?? (location.course >= 0 ? location.course : nil)
-                        Task {
-                            await laneGuidance.refreshIfNeeded(
-                                tripID: navigationViewModel.route?.id,
-                                stepIndex: navigationViewModel.currentStepIndex + 1,
-                                // Both halves have to describe the *same* junction. The next
-                                // maneuver point is where the step you're on ends, which is the
-                                // next step's first coordinate — and the turn made there is the
-                                // one the current step's instruction describes.
-                                maneuver: navigationViewModel.currentStep?.maneuver,
-                                maneuverCoordinate: navigationViewModel.nextStep?.startCoordinate,
-                                approachBearing: course,
-                                distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                            )
-                        }
+                    // lookup entirely rather than querying Overpass from a subway car. The service
+                    // reads the trip itself and shows nothing off the route.
+                    if navigationViewModel.travelMode == .automobile {
+                        laneGuidance.updateVisibility(for: navigationViewModel)
+                        let course = location.course >= 0 ? location.course : nil
+                        Task { await laneGuidance.refresh(for: navigationViewModel, course: course) }
                     }
                     if Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
                         lastLiveActivityUpdate = Date()
                         let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
-                        let minutes = max(1, Int((navigationViewModel.remainingTime / 60).rounded()))
+                        let minutes = navigationViewModel.remainingMinutes
                         liveActivity.update(
                             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                             remainingMinutes: minutes,
@@ -449,49 +692,10 @@ struct MapScreen: View {
                             arrivalDate: arrival
                         )
                         NavigationWidgetDataStore.publish(
-                            .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
+                            .init(arrivalDate: arrival, remainingMinutes: minutes)
                         )
                     }
-                    // Once the user has panned the map themselves, stop dragging the camera
-                    // back to them — they regain control until they tap re-center.
-                    guard !isCameraUserControlled else { return }
-                    // Course-up, the way Apple drives. The map turns as the road turns, so what's
-                    // in front of the car is what's at the top of the screen — the whole reason a
-                    // navigation view is worth looking at. It used to sit north-up unless you'd
-                    // gone hunting for heading mode, which meant a left turn swung the road
-                    // sideways underneath a dot that never changed direction.
-                    //
-                    // The course comes from the route first: a fix's own course jitters at low
-                    // speed and goes to nonsense at a standstill, whereas the direction the road
-                    // runs where you're standing on it is stable and is the way you're pointing.
-                    let heading = navigationViewModel.matchedCourse
-                        ?? (location.course >= 0 ? location.course : nil)
-                        ?? viewModel.currentHeading
-                        ?? 0
-                    // Linear, not `.smooth`: fixes now arrive faster than the animation lasts,
-                    // so an eased curve restarted every fix read as a pulse — accelerate, coast,
-                    // decelerate, repeat. Linear segments chain into one continuous glide.
-                    let followFrom = CLLocation(
-                        latitude: puckCoordinate(for: location).latitude,
-                        longitude: puckCoordinate(for: location).longitude
-                    )
-                    // The glide driver in the map surface moves the camera every frame toward
-                    // this target, so there's nothing for a SwiftUI animation to interpolate —
-                    // wrapping it only added a transaction per fix.
-                    let followCall = {
-                        viewModel.followUser(
-                            at: followFrom,
-                            heading: heading,
-                            speed: location.speed,
-                            northUp: isNavigationNorthUp,
-                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                        )
-                    }
-                    if reduceMotion {
-                        animateCamera(duration: 0.9, linear: true, followCall)
-                    } else {
-                        followCall()
-                    }
+                    followTrip(location)
                 } else if trackingMode == .follow, !isCameraUserControlled {
                     if pendingInitialCentering {
                         // The opening camera was just set from this same fix; leave it alone.
@@ -502,6 +706,21 @@ struct MapScreen: View {
                             viewModel.recenterKeepingZoom(on: location, camera: currentCamera)
                         }
                     }
+                    // Heading-up was chosen on a past launch: turn to it once there's a fix.
+                    if restoresHeadingUp {
+                        restoresHeadingUp = false
+                        trackingMode = .followHeading
+                        animateCamera(duration: 0.5) {
+                            viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
+                        }
+                    }
+                } else if trackingMode == .followHeading, !isCameraUserControlled {
+                    // Heading-up follows the dot too. This used to move only when the compass
+                    // changed, so on a straight road with the phone in a mount the compass went
+                    // quiet and the dot drove off the middle of the screen.
+                    animateCamera(duration: 0.6, linear: true) {
+                        viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
+                    }
                 }
                 // Other drivers' reports, kept current whether or not a trip is running — the pins
                 // are worth seeing while you're still deciding where to go. The spoken heads-up
@@ -509,6 +728,8 @@ struct MapScreen: View {
                 Task {
                     await trafficReports.refreshIfNeeded(near: location.coordinate)
                     navigationViewModel.warnAbout(trafficReports.reports)
+                    await roadwork.refreshIfNeeded(near: location.coordinate)
+                    navigationViewModel.warnAbout(roadwork.events)
                 }
                 // Marking this fetched *before* awaiting meant a single failure — no network yet
                 // on launch, WeatherKit not warmed up — permanently suppressed the widget for the
@@ -523,6 +744,7 @@ struct MapScreen: View {
                     viewModel.fitCamera(toRoute: selected.boundingMapRect)
                 }
             }
+            navigationViewModel.voiceOwner = UUID()
             navigationViewModel.onAnnouncement = { text in
                 voiceGuidance.speak(text)
                 // A tap alongside the voice cue so a turn still registers over road noise or
@@ -534,14 +756,48 @@ struct MapScreen: View {
             }
             navigationViewModel.onAlert = { text in
                 voiceGuidance.speak(text, isAlert: true)
-                navigationNotifications.postNextTurn(text)
+                navigationNotifications.postNextTurn(text, isAlert: true)
             }
             // The view model can tell us we've drifted off the path, or that a stop was added
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
             // that's recomputeActiveRoute()'s job.
-            directionsViewModel.reportedIncidentCoordinates = { trafficReports.blockedCoordinates }
-            navigationViewModel.onOffRoute = { recomputeActiveRoute() }
-            navigationViewModel.onStopAdded = { recomputeActiveRoute() }
+            directionsViewModel.reportedIncidentCoordinates = { trafficReports.blockedCoordinates + roadwork.blockedCoordinates }
+            // The trip's rerouter does the asking. This screen gives it what only it knows (the
+            // roads reported blocked, the ferry setting) and does the extra work a new route
+            // needs here.
+            navigationViewModel.rerouter.blocked = { trafficReports.blockedCoordinates + roadwork.blockedCoordinates }
+            navigationViewModel.rerouter.avoidsFerries = { directionsViewModel.avoidFerries }
+            navigationViewModel.rerouter.adopt = { adoptActiveRoute($0) }
+            // One slot each, set again whenever this runs, so nothing piles up. They are left in
+            // place while the screen is out of view (a full-screen cover, another tab): this is
+            // the app's root screen and lives as long as the app, and a reroute in that time
+            // still has to save the trip and update the Live Activity.
+            // Dead reckoning (a tunnel): the camera keeps following without fixes.
+            navigationViewModel.estimateHandlers[phoneRerouteHandler] = {
+                guard navigationViewModel.isActive, let location = viewModel.currentLocation else { return }
+                followTrip(location)
+                // The junction ahead keeps its lane row through a tunnel, as the banner does.
+                if navigationViewModel.travelMode == .automobile {
+                    laneGuidance.updateVisibility(for: navigationViewModel)
+                    Task { await laneGuidance.refresh(for: navigationViewModel, course: nil) }
+                }
+            }
+            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { failure in
+                // A stop that could not be added is said as that, whenever it happens: arrived
+                // or not, and whether or not a route failure has been said already.
+                if failure.stopsRemoved > 0 {
+                    let message = failure.stopsRemoved == 1 ? "Couldn't add that stop." : "Couldn't add those stops."
+                    voiceGuidance.speak(message, isAlert: true)
+                    // Only over a trip (or its arrival): with none on screen it is spoken and
+                    // no more, not a stray label on the browsing map.
+                    if navigationViewModel.isActive {
+                        showStopNotice(String(message.dropLast()) + (networkMonitor.isConnected ? "" : ": you're offline"))
+                    }
+                }
+                // A stop that came off with a failed off-route reroute is still a failed
+                // reroute: say it is offline or has no new route, and try again when it can.
+                if failure.reason != .stopAdded || failure.wasOffRoute { handleRerouteFailure() }
+            }
             await viewModel.start()
         }
         // Compass-driven camera rotation ONLY applies once the user explicitly opts in via the
@@ -566,118 +822,112 @@ struct MapScreen: View {
                             latitude: puckCoordinate(for: location).latitude,
                             longitude: puckCoordinate(for: location).longitude
                         ),
-                        heading: navigationViewModel.matchedCourse ?? newHeading,
+                        heading: navigationViewModel.travelCourse ?? newHeading,
                         speed: location.speed,
                         northUp: isNavigationNorthUp,
                         distanceToManeuver: navigationViewModel.distanceToNextManeuver
                     )
                 } else {
-                    viewModel.orientToHeading(at: location, heading: newHeading, camera: currentCamera)
+                    viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
                 }
             }
         }
-        .sheet(isPresented: .constant(isSearchSheetPresented)) {
-            SearchSheet(
-                viewModel: searchViewModel,
-                directionsViewModel: directionsViewModel,
-                currentLocation: viewModel.currentLocation,
-                detent: $searchDetent,
-                collapsedHeight: $collapsedHeight,
-                directionsHeight: $directionsCardHeight,
-                isAddingStop: $isAddingDirectionsStop,
-                onStartNavigation: { route in
-                    viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
-                    viewModel.navigationIsWalking = directionsViewModel.mode == .walking
-                    let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
-                    // The route's own endpoint is the most reliable destination coordinate —
-                    // it's guaranteed to exist for any route that was actually computed, unlike
-                    // the search selection, which directionsViewModel.stop() clears right below.
-                    let destinationCoordinate = route.coordinates.last
-                        ?? searchViewModel.selectedResult?.coordinate
-                        ?? viewModel.currentLocation?.coordinate
-                        ?? CLLocationCoordinate2D()
-                    navigationViewModel.isWalking = directionsViewModel.mode == .walking
-                    navigationViewModel.start(
-                        route: route,
-                        destinationName: name,
-                        destinationCoordinate: destinationCoordinate,
-                        intermediateStops: directionsViewModel.stops.map(\.coordinate)
-                    )
-                    ActiveTripStore.shared.save(
-                        route: route,
-                        destinationName: name,
-                        destinationCoordinate: destinationCoordinate,
-                        stops: directionsViewModel.stops.map(\.coordinate),
-                        force: true,
-                        travelMode: directionsViewModel.mode.rawValue
-                    )
-                    // Pull the posted limits for the road ahead now, while the phone still has
-                    // signal and the driver hasn't moved — that's what keeps the sign up through
-                    // a tunnel later.
-                    if directionsViewModel.mode == .automobile { speedLimitService.prefetch(
-                        along: route.coordinates,
-                        metresRemaining: route.distanceMeters
-                    ) }
-                    // Kick off the first lookup here rather than waiting on a location update —
-                    // starting from a standstill can otherwise leave the sign blank until the
-                    // first 80m of movement.
-                    if let location = viewModel.currentLocation {
-                        if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
-                    }
-                    let arrival = Date().addingTimeInterval(route.travelTime)
-                    let minutes = max(1, Int((route.travelTime / 60).rounded()))
-                    liveActivity.start(
-                        destinationName: name,
-                        instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
-                        remainingMinutes: minutes,
-                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                        arrivalDate: arrival
-                    )
-                    NavigationWidgetDataStore.publish(.init(destinationName: name, arrivalDate: arrival, remainingMinutes: minutes))
-                    lastLiveActivityUpdate = Date()
-                    directionsViewModel.stop()
-                    // Contextual, not upfront: this is the moment background tracking actually
-                    // becomes useful, which is exactly when Apple expects an Always-location ask.
-                    viewModel.beginBackgroundTracking(driving: directionsViewModel.mode == .automobile)
-                    Task { await navigationNotifications.requestAuthorization() }
-                    // Starting navigation always takes the camera back, even if the user had
-                    // panned away while choosing a route.
-                    isCameraUserControlled = false
-                    lastCameraAnimation = .distantPast
-                    // Zoom straight into the user's pin the moment GO is tapped, instead of
-                    // waiting for the next GPS fix to snap the camera into follow-mode.
-                    isNavigationNorthUp = false
-                    trackingMode = .follow
-                    if let location = viewModel.currentLocation {
-                        // Same course-up camera the trip will hold from here, so tapping GO
-                        // settles straight into it instead of swinging round on the first fix.
-                        let heading = navigationViewModel.matchedCourse
-                            ?? (location.course >= 0 ? location.course : nil)
-                            ?? viewModel.currentHeading
-                            ?? 0
-                        // Flown rather than cut. Apple's GO drops the camera out of the flat
-                        // overview and tilts it into the road in one continuous move, and that
-                        // descent is what tells you the map has changed job — from something you
-                        // were reading to something you're driving. Aimed at the exact camera the
-                        // trip then holds, so the first fix has nothing left to correct.
-                        let entry = viewModel.followCamera(
-                            at: location, heading: heading, speed: location.speed,
-                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                        )
-                        flyCamera(
-                            to: entry.centerCoordinate,
-                            distance: entry.distance,
-                            pitch: entry.pitch,
-                            heading: entry.heading
-                        )
-                    }
-                },
-                onShowSteps: { route in stepsRoute = route },
-                isSearching: $isSearching,
-                focusOnAppear: focusSearchOnAppear
-            )
+        // On iPhone Duo's closed screen the card is drawn here, in the window, instead of as a
+        // system sheet: iOS keeps the vertical status rail over any partial sheet whatever the
+        // app asks for, but honours the horizontal bar for in-window content (the search page
+        // already gets it). Same content, same detents, same bindings.
+        .overlay(alignment: .bottom) {
+            if isSearchSheetPresented, usesInlineCard {
+                // Measured here, on the window itself, rather than from `screenHeight`: that
+                // value shrinks as the tab bar hides, which is the moment the card appears.
+                GeometryReader { window in
+                    // Safe-area aware on purpose: the insets are the status bar and the home
+                    // indicator. The tab bar's inset can linger for a frame as it hides, so
+                    // the bottom is capped at the indicator's size.
+                    let top = window.safeAreaInsets.top
+                    let bottom = min(window.safeAreaInsets.bottom, 40)
+                    inlineCard(window: window.size.height + top + bottom, topInset: top, bottomInset: bottom)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        // No render-time mute sync either way: the voice follows the car's taps itself
+        // (`VoiceGuidanceService.observeTripMute`) and writes its own at once (`isMuted`).
+        // Replayed at the next render, one undid a CarPlay tap and the other missed a mute and
+        // unmute made between two renders.
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in
+            fasterRoute = nil
+            roadMatchRetries = 0
+            lastRoadMatchTry = Date()
+            // A new trip starts with a clean slate; left set, it muted that trip's first failure.
+            needsRerouteRetry = false
+        }
+        .onChange(of: navigationViewModel.itineraryRevision) { _, _ in
+            // The stops changed: an offer worked out before is for another trip. A reroute that
+            // keeps the stops also counts, and an offer older than the road now under the car
+            // is stale too.
+            if let offer = fasterRoute, offer.stopsRevision != navigationViewModel.itineraryRevision { fasterRoute = nil }
+        }
+        .onChange(of: carHasTheMap || carIsShowingTheMap) { _, hasIt in
+            // The phone's map is built afresh when the car gives it back, and a fresh map opens
+            // on its built-in starting point (lower Manhattan). Seen on 2026-11-15: a trip
+            // ended in Florida and the phone came back looking at New York. Give it somewhere
+            // to open: where the phone is.
+            guard !hasIt else { return }
+            // What brought the map back is what it opens on. Its own camera move was sent to a
+            // map that did not exist yet, and a new map does not see a starting value change.
+            // So it opens there at once, then flies to the framing once the new map is up.
+            if let guide = searchViewModel.activeGuide {
+                if let first = guide.stops.first { viewModel.centerCamera(on: first.coordinate) }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if let current = searchViewModel.activeGuide, current.id == guide.id,
+                       searchViewModel.selectedResult == nil { fitGuide(current) }
+                }
+            } else if let place = searchViewModel.selectedResult {
+                viewModel.centerCamera(on: place.coordinate)
+            } else if let location = viewModel.currentLocation {
+                viewModel.centerCamera(on: location.coordinate)
+            }
+        }
+        .overlay { carTripOverlay }
+        // A notice belongs to the trip it happened on. Here, on the screen itself, and not on the
+        // map, which is taken away while a car has it: the next trip opened with the last one's.
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { clearStopNotice() } }
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in clearStopNotice() }
+        .onChange(of: CarScreen.shared.isConnected) { _, connected in if !connected { phoneMapWhileCar = false } }
+        .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
+            searchSheetContent
+            // The sheet's real height, not the detent's nominal one: the detents floor at
+            // ~430pt, and on a short window the sheet is taller than the fraction suggests.
+            // Not while it is going away: a reading from the dismiss animation would outlive the
+            // reset and place the next card's buttons off this one.
+            .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: {
+                if isSearchSheetPresented { searchSheetHeight = $0 }
+            }
+            // How far the card reaches in from its edge, not how wide it is: the docked card sits
+            // in from the edge, and its content width alone left the route and credits a margin
+            // short. Taken from whichever side the card is on, so it holds whether right-to-left
+            // frames come back mirrored or physical; never more than most of the window.
+            // The frame is kept and the reach worked out against the current window width
+            // (`searchSheetReach`): the sheet's own update can land before the window's on a
+            // rotation, and a reach taken then was never corrected.
+            // Only its horizontal extent, rounded: the full frame changed with every point of a
+            // drag and re-ran this whole screen's body each time.
+            .onGeometryChange(for: CGRect.self) { proxy in
+                let frame = proxy.frame(in: .global)
+                return CGRect(x: frame.minX.rounded(), y: 0, width: frame.width.rounded(), height: 1)
+            } action: { frame in
+                if isSearchSheetPresented {
+                    searchSheetFrame = frame
+                    searchSheetFrameWindowWidth = screenWidth
+                }
+            }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
+            .horizontalStatusBarOnDuo(true)
             // Unfolded, the card docks down the leading edge beside the map instead of
             // floating over the middle of it.
             .waypointSheetPlacement(isWide: isWideLayout)
@@ -700,32 +950,11 @@ struct MapScreen: View {
             // presentation, which iOS handles correctly.
             // Chained here for the same reason as the steps sheet below: the search sheet is
             // already presented, so a sibling `.sheet` on MapScreen's root would never show.
-            .sheet(isPresented: $isShowingMapModes) {
-                MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
-                .presentationDetents([.height(300)])
-                .presentationDragIndicator(.hidden)
-                .presentationBackground(.regularMaterial)
-                .presentationCornerRadius(28)
-            }
-            .sheet(item: $stepsRoute) { route in
-                // Transit has no `RouteStep` list by nature, so the generic steps sheet could
-                // only ever say "turn-by-turn isn't available". The itinerary is the directions
-                // for this mode.
-                if route.transitSteps.isEmpty {
-                    RouteStepsSheet(destination: directionsViewModel.destinationTitle, route: route)
-                } else {
-                    TransitItinerarySheet(
-                        route: route,
-                        destinationName: directionsViewModel.destinationTitle,
-                        onClose: { stepsRoute = nil }
-                    )
-                }
-            }
         }
         .sheet(item: $homeSheet) { sheet in
             switch sheet {
             case .profile:
-                ProfileSheet(coordinator: searchViewModel.syncCoordinator)
+                ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             case .mapModes:
                 MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
                     .presentationDetents([.height(300)])
@@ -735,9 +964,28 @@ struct MapScreen: View {
             }
         }
         .sheet(isPresented: $isSearchingAlongRoute) {
-            SearchAlongRouteSheet(remainingCoordinates: navigationViewModel.remainingCoordinates) { coordinate in
+            SearchAlongRouteSheet(remainingCoordinates: navigationViewModel.remainingCoordinates,
+                                  currentLocation: viewModel.currentLocation,
+                                  directionsViewModel: directionsViewModel,
+                                  favoritesStore: searchViewModel.favoritesStore) { coordinate in
                 navigationViewModel.addStop(coordinate)
+            } onSearchAnywhere: {
+                // One sheet at a time: the search opens once this one is down.
+                isSearchingAlongRoute = false
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    if navigationViewModel.isActive { isAddingNavStop = true }
+                }
             }
+        }
+        // A route preview or a trip beginning cancels a building's address still being looked
+        // up; the check before it opens covers one that lands as the route starts.
+        .onChange(of: navigationViewModel.isActive || directionsViewModel.isActive) { _, routing in
+            if routing { searchViewModel.routeDidStart() }
+        }
+        .task {
+            let navigation = navigationViewModel, directions = directionsViewModel
+            searchViewModel.allowsBuildingSelection = { !navigation.isActive && !directions.isActive }
         }
         .onChange(of: searchViewModel.selectedResult) { _, newValue in
             // Not mid-trip: the driving camera is the one thing on screen a driver is relying on,
@@ -753,6 +1001,8 @@ struct MapScreen: View {
             // `.follow`, and the very next GPS fix drags the camera off the place we just flew
             // to and back onto the blue dot.
             trackingMode = .off
+            // A building or venue tapped on the map is already in view: the camera stays.
+            guard !newValue.keepsCamera else { return }
             // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
@@ -770,9 +1020,23 @@ struct MapScreen: View {
         .onChange(of: mapLook) { _, look in
             UserDefaults.standard.set(look.rawValue, forKey: MapLook.storageKey)
         }
+        // Switching the Transit map on (or closing a card) with the map standing still.
+        .onChange(of: drawsSystemwideTransit) { _, enabled in
+            guard let center = mapCenter, let distance = currentCamera?.distance else { return }
+            transit.cameraChanged(center: center, distance: distance, enabled: enabled)
+        }
         .onChange(of: mapMode) { _, mode in
-            UserDefaults.standard.set(mode.rawValue, forKey: "waypoint.mapMode")
+            // A screenshot run's debug mode is for that launch only: saved, it became the mode
+            // every later launch opened in (a fresh-looking install opening in Transit).
+            if MapScreen.persistsMapMode(mode, debugOverride: debugMapModeOverride) {
+                debugMapModeOverride = nil
+                if storedMapMode != mode.rawValue { storedMapMode = mode.rawValue }
+            }
             isImageryUnavailable = false
+        }
+        // Map Type picked in Settings.
+        .onChange(of: storedMapMode) { _, raw in
+            if let mode = MapMode(rawValue: raw), mode != mapMode { mapMode = mode }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isImageryUnavailable)
         .onChange(of: isSearching) { _, searching in
@@ -780,30 +1044,94 @@ struct MapScreen: View {
             if !searching, searchViewModel.selectedResult == nil { routesToNextSelection = false }
         }
         .onChange(of: viewModel.currentLocation) { _, newValue in
-            if let newValue { directionsViewModel.updateOrigin(newValue) }
+            if let newValue {
+                directionsViewModel.updateOrigin(newValue)
+                openVenueIfArrived(newValue)
+            }
         }
-        .onChange(of: searchDetent) { _, detent in
+        .onChange(of: searchDetent) { old, detent in
             // Pulling the card down is how you ask to see the route, so give the whole thing back
-            // rather than leaving the map wherever the expanded card had it.
-            guard detent == .directionsCollapsed, !navigationViewModel.isActive,
-                  let selected = directionsViewModel.selectedRoute else { return }
-            viewModel.fitCamera(toRoute: selected.boundingMapRect)
+            // rather than leaving the map wherever the expanded card had it. Lifting it from
+            // there back to rest keeps the whole route in view above the taller card.
+            // Made when the sheet's settled height lands (`SheetAndKeyboardTracking` waits for
+            // it to hold still), however late, so the fit is framed against the card where it
+            // came to rest; once per settle.
+            guard MapOrnamentLayout.detentChangeRefitsRoute(from: old, to: detent),
+                  !navigationViewModel.isActive else { return }
+            // Down from full height keeps a pan; to or from collapsed asks for the route.
+            owesRouteFit(old == .large ? .layout : .explicit)
+        }
+        .onChange(of: navigationViewModel.isActive, initial: true) { _, active in
+            // Both Apple and Google keep the screen on for a trip; Settings can turn it off.
+            UIApplication.shared.isIdleTimerDisabled = active && Preferences.keepsScreenAwake()
+            // Tower's gates, banners and messages wait until the trip is over.
+            RemoteConfigService.shared.isNavigating = active
         }
         .onChange(of: directionsViewModel.isActive) { oldValue, active in
             if active {
                 searchDetent = .directionsRest
             } else if oldValue == true {
                 searchDetent = .home
-                if let currentCamera, currentCamera.pitch > 1 {
+                // A fit owed to the directions card is void once it has closed.
+                pendingRouteFit.cancel()
+                routeFitDeadline?.cancel()
+                viewModel.releaseRouteFraming(at: currentCamera)
+                // A car-screen trip that ended a Ride preview has its follow camera being set
+                // up right now; flattening the map would fight it. Only that close skips it (a
+                // one-shot flag): a phone Go, or a card closed during a car trip for any other
+                // reason, still flattens.
+                if !directionsViewModel.consumeEndedForCarTrip() {
                     viewModel.resetTo2D(from: currentCamera)
                 }
             }
         }
         .onChange(of: navigationViewModel.isActive) { oldValue, active in
+            if active, !oldValue, navigationViewModel.origin == .carPlay {
+                // Started on the car screen: none of the GO button's setup ran here, so do the
+                // parts the phone needs to guide alongside it.
+                directionsViewModel.endRidePreviewForCarTrip()
+                viewModel.navigationUsesRoadCamera = true
+                viewModel.navigationIsWalking = false
+                // The trip's mute as it stands, not the setting: the driver may already have
+                // tapped the car's speaker button before this ran.
+                voiceGuidance.adoptTripMute()
+                viewModel.beginBackgroundTracking(driving: true)
+                isCameraUserControlled = false
+                lastCameraAnimation = .distantPast
+                isNavigationNorthUp = Preferences.navigationNorthUp()
+                trackingMode = .follow
+            }
             if !active && oldValue == true {
+                isStepListExpanded = false
+                isTripListExpanded = false
+                // Every way a trip ends lands here, including the End button on the car screen,
+                // so the clean-up can't depend on which button was pressed.
+                speedLimitService.reset()
+                laneGuidance.reset()
+                ActiveTripStore.shared.clear()
+                liveActivity.end()
+                NavigationWidgetDataStore.clear()
+                viewModel.endBackgroundTracking()
+                navigationNotifications.clear()
                 voiceGuidance.stop()
-                if let currentCamera, currentCamera.pitch > 1 {
-                    viewModel.resetTo2D(from: currentCamera)
+                // The trip is over: Apple Maps goes back to the plain map, not the place
+                // you just arrived at, and the tilted driving camera comes back flat and
+                // centred on you.
+                searchViewModel.clearSelection()
+                viewModel.navigationUsesRoadCamera = false
+                viewModel.navigationIsWalking = false
+                trackingMode = .follow
+                animateCamera(duration: 0.6) {
+                    viewModel.recenterOnUser(camera: currentCamera.map { camera in
+                        MapCamera(centerCoordinate: camera.centerCoordinate, distance: max(camera.distance, 1200), heading: 0, pitch: 0)
+                    })
+                }
+                // The last navigation fix can land after this and re-tilt the camera; flatten
+                // again once it has settled.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard !navigationViewModel.isActive, let camera = currentCamera else { return }
+                    animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
                 }
             }
         }
@@ -811,6 +1139,29 @@ struct MapScreen: View {
         // on either screen — a width read once on appear stayed at the inner screen's 950pt on
         // the 466pt outer one and kept the wide layout. This fires on every size change.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
+        // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
+        .onChange(of: screenWidth) { _, _ in
+            DuoStatusBar.reassert()
+            // A rotation or fold: the old settled height may be a side card's, not this
+            // layout's. Settle it again for the new layout (even at the same height), then
+            // frame the route once for it (a panned map is left alone).
+            layoutEpoch &+= 1
+            if directionsViewModel.isActive, !navigationViewModel.isActive { owesRouteFit(.layout) }
+        }
+        .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
+        // The card's frame is kept across a rotation: its reach is worked out against the
+        // current width (`searchSheetReach`), and a reset could wipe a reading that landed
+        // first. Its height goes when the inline card and the sheet trade places (below).
+        .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented, usesInlineCard: usesInlineCard,
+                                           sheetHeight: $searchSheetHeight, settledSheetHeight: $settledSheetHeight,
+                                           layoutEpoch: layoutEpoch,
+                                           horizontalSafeInset: $horizontalSafeInset,
+                                           onSettleStarted: { pendingRouteFit.heightStartedSettling() },
+                                           onSettleAbandoned: { pendingRouteFit.heightSettleAbandoned() },
+                                           onSettled: makeOwedRouteFit(measuredAt:),
+                                           sheetFrame: $searchSheetFrame,
+                                           keyboardBottomInset: $keyboardBottomSafeArea,
+                                           keyboardFreeBottomInset: $keyboardFreeBottomSafeArea))
         .background {
             GeometryReader { proxy in
                 Color.clear.onAppear {
@@ -821,7 +1172,24 @@ struct MapScreen: View {
                 // The tab bar comes and goes with the sheet and with navigation, and the bottom
                 // inset moves with it; a value read once on appear would keep the tab bar's.
                 .onChange(of: proxy.safeAreaInsets.bottom) { _, bottom in bottomSafeArea = bottom }
+                // The top inset moves too: asking for iPhone Duo's horizontal status bar swaps a
+                // side rail for a top strip after this view has appeared.
+                .onChange(of: proxy.safeAreaInsets.top) { _, top in topSafeArea = top }
                 .onChange(of: proxy.size.height) { _, height in screenHeight = height }
+                .onChange(of: proxy.safeAreaInsets.leading, initial: true) { _, leading in leadingSafeInset = leading }
+                .onChange(of: proxy.safeAreaInsets.trailing, initial: true) { _, trailing in
+                    railWidth = trailing
+                    if trailing > 20, !isWideLayout, !Self.debugRegularPhone { hasStatusRail = true }
+                    // The rail coming back while a card is up means a fold reset it: ask
+                    // again. Once granted the inset drops to nothing, so this can't loop.
+                    if trailing > 20, DuoStatusBar.isHorizontal { DuoStatusBar.reassert() }
+                }
+                // Refolding reports the rail's inset before the width shrinks, so the inset
+                // change alone missed it and the card came back as a system sheet (which
+                // keeps the rail and shifts under it). Decide again once the width is known.
+                .onChange(of: isWideLayout) { _, wide in
+                    if wide { hasStatusRail = false } else if railWidth > 20, !Self.debugRegularPhone { hasStatusRail = true }
+                }
             }
         }
     }
@@ -829,8 +1197,125 @@ struct MapScreen: View {
     /// How much room the bottom controls need to clear whatever is docked below them — the
     /// driving bar, or the transit card when a transit trip is running.
     private var bottomControlClearance: CGFloat {
-        let isTransit = navigationViewModel.route.map { !$0.transitSteps.isEmpty } ?? false
-        return (isTransit ? transitCardHeight : navBarHeight) + 14
+        (isTransitTrip ? transitCardHeight : navBarHeight) + 14
+    }
+
+    private var isTransitTrip: Bool { navigationViewModel.route.map { !$0.transitSteps.isEmpty } ?? false }
+
+    /// Bottom edge of the turn banner in the trip overlay's own (safe-area) space.
+    private var navigationBannerBottom: CGFloat {
+        max(0, navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0) + bannerTopGap)
+    }
+
+    /// Extra room above the banner beside the rail or on a wide window, where the window can
+    /// report little or no top inset (the unfolded Duo on its side reports none, and the
+    /// banner touched the top edge of the glass). The rail column is never wide, and neither
+    /// uses the corner banner with a short top inset, so this never adds up with the others.
+    private var bannerTopGap: CGFloat {
+        usesRailColumn || isWideLayout ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0
+    }
+
+    /// Whether the floating trip buttons (three stacked on the right) have room between the
+    /// turn banner and the trip card. With the card pulled up on a short screen they don't.
+    private var navigationControlsFit: Bool {
+        // With the trip buttons in the rail's column only the location button is left here.
+        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
+    }
+
+    /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
+    /// stand in the rail's column under the clock, where Apple Maps puts them.
+    private var usesRailColumn: Bool {
+        navigationViewModel.isActive && railWidth > 20 && !isWideLayout && !Self.debugRegularPhone
+    }
+
+    /// A card up on a wide window: the credits go in the bottom-right corner under the location
+    /// and map-mode column (`MapOrnamentLayout.browsingCreditsInCorner`). Not over the search
+    /// page, which keeps them past its panel, and not on the home screen, whose tab bar holds
+    /// that corner.
+    /// A card not yet measured counts as docked only beside the Duo's status column: on an
+    /// iPhone on its side the card may come up centred, and the credits flashed into the corner
+    /// for a frame before it was measured.
+    private var browsingCreditsInCorner: Bool {
+        let docked = searchSheetReach.map { $0 > 0 }
+            ?? (isSheetDockedLeading && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
+        return !isShowingSearchScreen && !navigationViewModel.isActive
+            && MapOrnamentLayout.browsingCreditsInCorner(
+                isWide: isWideLayout, hasCard: isSearchSheetPresented, dockedLeading: docked,
+                windowDocksCards: MapOrnamentLayout.windowDocksCards(width: screenWidth, height: screenHeight),
+                fullHeightCard: searchDetent == .large, keyboardUp: keyboardOrnamentLift > 0)
+    }
+
+    /// With a card up, the location and map-mode column stands in the open Duo's status column
+    /// under its clock, as the trip buttons do (`buttonsOnStatusColumn`); left inside the safe
+    /// area it floated a column's width in from the edge.
+    private var browseColumnOnStatusColumn: Bool {
+        browsingCreditsInCorner && layoutDirection == .leftToRight && !Self.debugRegularPhone
+            && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth)
+    }
+
+    /// The location and map-mode pair's width (and the compass's above it).
+    private static let browseColumnWidth: CGFloat = 48
+
+    /// Mid-trip, the trip buttons stand in the status column under its clock: closed beside the
+    /// rail (`usesRailColumn`), and open too, where the column runs down the trailing edge of
+    /// the whole inner display. Left inside the safe area they floated a column's width (about
+    /// 80pt) in from it, in the middle of the map. A notch or the Dynamic Island, on a phone on
+    /// its side, reserves both sides and keeps them in the safe area.
+    /// Left to right only: the reach across the column below is measured on the physical right,
+    /// and right to left the buttons stand on the left, away from the column. An inset that
+    /// isn't one-sided on the trailing edge (the column, if the phone ever puts it on the leading
+    /// side) also keeps them in the safe area, where they were before.
+    /// Upright phone mid-trip: the credits sit bottom left above the recenter button.
+    private var navigationCreditsAboveRecenter: Bool {
+        MapOrnamentLayout.tripCreditsAboveRecenter(isWide: isWideLayout, onTransitCard: isTransitTrip,
+                                                   buttonsOnBar: !buttonsOnStatusColumn && navigationControlsFit)
+    }
+
+    private var buttonsOnStatusColumn: Bool {
+        usesRailColumn || (navigationViewModel.isActive && isWideLayout && !Self.debugRegularPhone
+            && layoutDirection == .leftToRight
+            && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
+    }
+
+    /// Top of the trip buttons in the trip overlay's (safe-area) space: just under the rail's
+    /// clock and signal ring, which end about 160pt down the screen.
+    /// Open, the status pill is shorter (it ends about 104-112pt down, with the location arrow): 12pt under it.
+    private var railButtonsTop: CGFloat {
+        max(0, (usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight) - topSafeArea)
+    }
+    private static let railContentHeight: CGFloat = 172
+    private static let openRailContentHeight: CGFloat = 124
+
+    /// The window's full width, safe area or not. Asked of UIKit because every SwiftUI
+    /// measurement on this screen is taken inside the safe area, which is the thing in doubt.
+    private static func windowWidth(fallback proxy: GeometryProxy) -> CGFloat {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.session.role == .windowApplication }
+            .flatMap(\.windows)
+        if let width = (windows.first(where: \.isKeyWindow) ?? windows.first)?.bounds.width, width > 0 {
+            return width
+        }
+        return proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
+    }
+    /// Room left for the rail beside the turn banner (the banner adds 10pt of its own).
+    private static let railBannerTrailing: CGFloat = 80
+    /// Three buttons and the gaps between them.
+    private static let railButtonsHeight: CGFloat = navSideButtonSize * 3 + navSideButtonGap * 2
+    /// The trip buttons' column as shown: no report button off the road.
+    private var navSideButtonsHeight: CGFloat {
+        let count: CGFloat = tripMode == .automobile ? 3 : 2
+        return Self.navSideButtonSize * count + Self.navSideButtonGap * (count - 1)
+    }
+
+    private var railButtonsFit: Bool {
+        !isTripListExpanded && railButtonsTop + navSideButtonsHeight + 8 <= screenHeight - bottomControlClearance
+    }
+
+    /// The speed-limit sign hangs under the banner; with the card pulled up it was half
+    /// hidden behind the card's top edge.
+    private var speedLimitSignFits: Bool {
+        navigationBannerBottom + 96 <= screenHeight - bottomControlClearance
     }
 
     /// Wide enough for the search page to sit beside the map rather than over it.
@@ -841,6 +1326,12 @@ struct MapScreen: View {
 
     /// Width of the search page, and of the home pill and chips, on a wide window.
     private static let widePanelWidth: CGFloat = 400
+    /// The horizontal status pill on iPhone Duo's closed screen, which the safe area doesn't report.
+    private static let duoStatusClusterHeight: CGFloat = 70
+    /// The search page on iPhone Duo's open display: a little over half the window, so two
+    /// photo cards sit side by side at a real size and the map still shows where they are. A
+    /// 400pt panel boxed the grid in and wasted the rest of the screen.
+    private var wideSearchPanelWidth: CGFloat { min(600, max(Self.widePanelWidth, screenWidth * 0.6)) }
 
     /// Width of the turn banner and the trip bar on a wide window.
     private static let wideNavigationWidth: CGFloat = 520
@@ -869,66 +1360,419 @@ struct MapScreen: View {
         flyCamera(to: center, distance: min(max(diagonal * 1.7, 1800), 60_000))
     }
 
+    /// Trees stand wherever the map shows its other 3D objects: not on the flat transit map,
+    /// not over a floor plan, and not on satellite, which has the real ones.
+    private var showsTrees: Bool {
+        let mode = navigationViewModel.isActive ? (tripMode == .automobile ? MapMode.driving : .explore) : mapMode
+        return mode != .transit && mode != .satellite
+            && !(indoor.drawsOwnFloorPlan || airportIndoor.isShowing)
+            && RemoteFlags.allows(.mapTrees)
+    }
+
+    /// Our trees and the green ground under them, unless switched off in Settings → Map.
+    private var drawsTrees: Bool { showsTrees && showsTreesSetting }
+    /// The buildings Mapbox lacks stand with its own 3D buildings, and go when they're off.
+    private var drawsExtraBuildings: Bool { showsTrees && shows3DBuildings }
+
+    /// The mode that decides driving-only behaviour (speed sign, cameras, lanes, road widths).
+    /// During a trip it's the trip's own mode, not the directions card's: a drive started on the
+    /// car screen while the phone showed a Ride preview is still a drive.
+    private var tripMode: DirectionsViewModel.Mode {
+        navigationViewModel.isActive ? navigationViewModel.travelMode : directionsViewModel.mode
+    }
+
+    /// Ends the trip from the phone, whichever screen the button was on.
+    private func endRoute() { endTrip(parksCar: true) }
+
+    /// `parksCar` false: ended by an account change, which leaves no pin.
+    private func endTrip(parksCar: Bool) {
+        if parksCar {
+            ParkedCarStore.shared.tripEnded(mode: navigationViewModel.travelMode, at: viewModel.currentLocation,
+                                            startedUnder: navigationViewModel.accountSession)
+        }
+        navigationViewModel.end()
+        speedLimitService.reset()
+        laneGuidance.reset()
+        ActiveTripStore.shared.clear()
+        liveActivity.end()
+        NavigationWidgetDataStore.clear()
+        viewModel.endBackgroundTracking()
+        navigationNotifications.clear()
+    }
+
+    /// The notice where the guidance stack cannot carry it. While a car has the map the phone
+    /// shows the turn list over everything: the notice goes at its foot, in room the list keeps
+    /// clear above End Route. With the trip list pulled up the guidance stack is hidden: the
+    /// notice goes over the top. Otherwise it is a row of the stack (see `navigationOverlay`).
+    /// The phone's turn list while a car has the map, with the failed-stop notice over it.
+    @ViewBuilder
+    private var carTripOverlay: some View {
+        ZStack {
+            if carHasTheMap {
+                CarTripPhoneView(extraBottomInset: stopNotice == nil ? 0 : 72,
+                                 navigation: navigationViewModel, onEndRoute: endRoute)
+                    .transition(.opacity)
+            }
+            stopNoticeOverlay
+        }
+    }
+
+    @ViewBuilder
+    private var stopNoticeOverlay: some View {
+        if let stopNotice, navigationViewModel.isActive {
+            if carHasTheMap {
+                stopNoticeLabel(stopNotice)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 84)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if isTripListExpanded {
+                stopNoticeLabel(stopNotice)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+
+    /// The failed-stop notice. One per failure (`id`); timed by `showStopNotice`.
+    private func stopNoticeLabel(_ notice: StopNotice) -> some View {
+        Label(notice.text, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(2)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+            .accessibilityIdentifier("stopNotice")
+    }
+
+    private func clearStopNotice() {
+        stopNoticeTimer?.cancel()
+        stopNoticeTimer = nil
+        stopNotice = nil
+    }
+
+    /// Puts a notice up for five seconds. Timed here, not on the label: the label moves between
+    /// places (a car connecting, the trip list opening) and a timer on it started again each time.
+    private func showStopNotice(_ text: String) {
+        let notice = StopNotice(text: text)
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { stopNotice = notice }
+        stopNoticeTimer?.cancel()
+        stopNoticeTimer = Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, stopNotice?.id == notice.id else { return }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { stopNotice = nil }
+        }
+    }
+
+    /// True while a drive is running with a car screen connected. The car draws the map then,
+    /// and the phone shows the turn list (`CarTripPhoneView`) with no map under it: the map view
+    /// is taken out of the screen, not hidden, so nothing is drawn for it at all.
+    /// A car is connected, nothing is under way on the phone, and the phone's map was not asked
+    /// for: the car draws the only map. Two Mapbox maps drawing at once on the main thread is
+    /// what froze the car screen before, and launching on the car with the phone awake did that
+    /// until a trip started. As Apple Maps does, the phone says the map is on the car; a search,
+    /// a place card or directions bring the phone's map back, as does its button.
+    private var carIsShowingTheMap: Bool {
+        CarScreen.shared.isConnected && !phoneMapWhileCar && !navigationViewModel.isActive
+            && !isShowingSearchScreen && !isSearching && searchViewModel.selectedResult == nil && !directionsViewModel.isActive
+            && searchViewModel.activeGuide == nil
+    }
+
+    private var carHasTheMap: Bool {
+        CarScreen.shared.isConnected && navigationViewModel.isActive && navigationViewModel.isDrivingTrip
+    }
+
     private var mapSurface: some View {
-        MapboxMapSurface(
+        // Read the fill-ins during SwiftUI's view update: Mapbox evaluates its content later,
+        // outside observation, so fill-ins that changed alone never reached the map.
+        let streetLayer: StreetPlaceLayers.Content? = allowsStreetPlaces
+            ? streetPlaces.layerContent(dark: mapLook.drawsDark(in: colorScheme)) : nil
+        return MapboxMapSurface(
             position: viewModel.cameraPosition,
+            fitRevision: viewModel.fitRevision,
+            layoutRefitRevision: layoutRefitRevision,
+            layoutFitOwed: pendingRouteFit.pending != nil,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
-                ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
+                ? (tripMode == .automobile ? .driving : .explore) : mapMode,
             look: mapLook,
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             puck: puckState,
+            liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
+            // Venues replace the style's places with their own directory. On the street the
+            // style keeps its places and the street search only fills in around them.
+            hidesStylePlaces: drawsVenuePlaces,
+            hidesStyleTransitLabels: drawsAirportGround,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
-            topCoverage: navBannerHeight + topSafeArea + 8,
-            ornamentBottomInset: isSearchSheetPresented
+            showsTraffic: showsTrafficSetting && RemoteFlags.allows(.trafficColoring),
+            trees: drawsTrees ? treeCover.cover : nil,
+            greenery: drawsTrees ? greenCover.cover : nil,
+            extraBuildings: drawsExtraBuildings ? buildingFootprints.buildings : nil,
+            shows3DBuildings: shows3DBuildings,
+            showsStyleTrees: showsTreesSetting,
+            widensRoads: navigationViewModel.isActive && tripMode == .automobile,
+            topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + bannerTopGap + 8,
+            // Unfolded Duo: the card docked down the leading edge covered half the route it framed.
+            leadingCoverage: isSheetDockedLeading && isSearchSheetPresented
+                ? (searchSheetReach ?? dockedCardFallbackEdge) : 0,
+            refitsFramedRoute: directionsViewModel.isActive && !navigationViewModel.isActive,
+            ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
-                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
+                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8)),
+            ornamentLeadingInset: ornamentLeadingInset,
+            // Measured from the map's safe area (Mapbox pins ornaments to its layout guide), so
+            // 8 already clears the home indicator on an iPhone on its side. Above the transit
+            // card when one is up (its measured height includes its gap off the safe area).
+            navigationOrnamentBottom: navigationCreditsAboveRecenter
+                ? MapOrnamentLayout.recenterCreditsBottom(buttonBottom: bottomControlClearance)
+                : MapOrnamentLayout.tripCreditsBottom(
+                isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
+                transitCardTop: isTransitTrip ? transitCardHeight : nil,
+                // Standing on the trip bar, the buttons fill the corner above it: the credits
+                // go on top of them rather than under the bottom one.
+                buttonColumnTop: !buttonsOnStatusColumn && navigationControlsFit
+                    ? bottomControlClearance + navSideButtonsHeight : nil),
+            navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
+                onTransitCard: isTransitTrip, buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
+                buttonColumnWidth: Self.navSideButtonSize),
+            // The credits line up with the trip buttons mid-trip, else the location and
+            // map-mode column beside a card.
+            trailingColumnWidth: navigationViewModel.isActive ? Self.navSideButtonSize : Self.browseColumnWidth,
+            trailingColumnMargin: navigationViewModel.isActive ? MapOrnamentLayout.buttonColumnMargin : Self.wideCornerInset,
+            trailingColumnOnStatusColumn: navigationViewModel.isActive ? buttonsOnStatusColumn : browseColumnOnStatusColumn,
+            trailingSafeInset: railWidth,
+            browsingCreditsInCorner: browsingCreditsInCorner,
+            navigationCreditsLeading: navigationViewModel.isActive && navigationCreditsAboveRecenter,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
+            onBearingChange: { bearing in
+                guard bearing != liveMapHeading else { return }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { liveMapHeading = bearing }
+                // Rotations are commanded "the short way round from where the map is", so a
+                // stale heading here sent the next turn the long way.
+                if let camera = currentCamera {
+                    currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                              heading: bearing, pitch: camera.pitch)
+                }
+            },
             onGesture: {
+                commandedPitchUntil = .distantPast
                 trackingMode = .off
                 isCameraUserControlled = true
+                scheduleRouteTrackingResume()
                 // Invalidate a flight's delayed reconciliation when a gesture interrupts it.
                 cameraFlightToken += 1
                 cameraFlightEndsAt = .distantPast
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
+            onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
+            // Moving the map outdates a building's address still being looked up. A tap doesn't:
+            // Mapbox reports it after the tap's own handler has started the lookup.
+            onMapMoveGesture: { searchViewModel.cancelBuildingLookup() },
+            onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
+            venueAt: { venueTargets.venue(at: $0, zoom: $1) },
+            hasOpenCard: searchViewModel.selectedResult != nil,
+            // A near-miss on a result pin would open the building under it and replace the
+            // search with its address; elsewhere a loaded list doesn't block building taps.
+            pinCoordinates: searchViewModel.categoryPins.map { $0.mapItem.location.coordinate },
+            planHolds: { indoor.planHolds($0, zoom: $1) },
+            onEmptyTap: { searchViewModel.cancelBuildingLookup() },
+            allowsBuildingTaps: !navigationViewModel.isActive && !directionsViewModel.isActive,
+            onTeardown: { searchViewModel.cancelBuildingLookup() },
+            onBaseMapPlaces: baseMapPlacesReader,
+            onStreetCamera: { center, distance in
+                streetPlaces.cameraChanged(center: center, distance: distance, enabled: allowsStreetPlaces)
+            },
+            // A camera following the dot never settles: zooming in on a venue while following
+            // must still take you inside (and out again), so indoor also hears the live camera.
+            // Not on a trip or a route preview: the navigation camera sits well inside indoor
+            // range, and venues along a drive are not to be loaded or drawn.
+            onLiveCamera: navigationViewModel.isActive || directionsViewModel.isActive ? nil : { center, distance in
+                indoor.cameraMoving(center: center, distance: distance)
+            },
+            onFillInsStale: { streetPlaces.setFillInsSuspended(true) },
+            startingCamera: Self.startingCamera,
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
-            }
+                mapboxStructures = structures
+                // Only while the camera is close enough for floor tiles; further out an empty list
+                // would read as "Mapbox has nothing here".
+                if (currentCamera?.distance ?? .infinity) <= IndoorViewModel.maxCameraDistance {
+                    reportMapboxCoverage()
+                    if let mapCenter, indoor.mapboxReportCenter.map({ $0.latitude != mapCenter.latitude || $0.longitude != mapCenter.longitude }) ?? true {
+                        indoor.mapboxReportCenter = mapCenter
+                    }
+                }
+                // Any airport Mapbox maps inside gets a directory and a Browse button, listed
+                // or not: the building names carry the airport code.
+                indoor.airportHint = airportIndoor.structure.flatMap {
+                    KnownVenue.airport(fromStructureName: $0.name, center: $0.center)
+                }
+                // The terminal may only become known once its tiles load, after the fix that
+                // put us in it.
+                if let location = viewModel.currentLocation { openVenueIfArrived(location) }
+            },
+            onIndoorReadFailed: {
+                // Unknown again: at an airport our plan waits rather than risk drawing over Mapbox's.
+                indoor.mapboxStructureCenters = nil
+            },
+            indoorProbe: indoor.mapboxProbe(floorIDs: airportIndoor.visibleFloorIDs),
+            onIndoorProbe: { probe, drawn in indoor.mapboxProbeAnswered(probe, drawn: drawn) }
         ) {
-            mapOverlays
+            mapOverlays(streetLayer: streetLayer)
         }
+        #if DEBUG
+        // UI audits on iPhone Duo: the map's accessibility tree is big enough that XCTest's
+        // snapshots time out, so a launch argument hides it from the automation.
+        .accessibilityHidden(ProcessInfo.processInfo.arguments.contains("-WaypointAuditHidesMap"))
+        #endif
         .ignoresSafeArea()
+        // The vertical status rail goes back to a horizontal bar whenever a card or the search
+        // page is up: that's when the right edge is wanted for buttons and content. The window's
+        // root is where SwiftUI reads this from; the sheet carries its own copy below.
+        .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
+        .task { await VenueDirectory.shared.refreshIfNeeded() }
+        .task(id: LookInsideInputs(venues: VenueDirectory.shared.venues, structures: mapboxStructures)) {
+            lookInsideSpots = IndoorLookInsideLayer.spots(venues: VenueDirectory.shared.venues, structures: mapboxStructures)
+        }
+        // The plan on screen (or none): its venue's target takes its outline and, up close,
+        // hands taps to it.
+        .onChange(of: PlanOutlineKey(indoor.shownPlanOutline, name: indoor.knownVenue?.name ?? indoor.venueName,
+                                     venues: VenueDirectory.shared.venues.count),
+                  initial: true) { _, _ in
+            venueTargets.planShown(indoor.shownPlanOutline, name: indoor.knownVenue?.name ?? indoor.venueName, venues: VenueDirectory.shared.venues)
+        }
+        .onChange(of: airportIndoor.visibleFloorIDs, initial: true) { _, floorIDs in
+            indoor.mapboxFloorsChanged(to: floorIDs)
+            if indoor.mapboxStructureCenters != nil { reportMapboxCoverage() }
+        }
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { trafficSignals.setRoute(id: nil, coordinates: []) } }
+        // Another place picked, directions or a trip: the directory's pick is done with.
+        .onChange(of: searchViewModel.selectedResult?.id) { _, id in if id != nil { directoryPick = nil } }
+        .onChange(of: directionsViewModel.isActive) { _, active in if active { directoryPick = nil } }
+        .onChange(of: navigationViewModel.isActive) { _, active in if active { directoryPick = nil } }
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { currentRoad.reset() } }
+        // A notice belongs to the trip it happened on. Left set, the next trip opened with
+        // "Couldn't add that stop" from the last one.
+        // A new step is usually a new road: look it up at the next fix, not 70 m later.
+        .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlerts.clear() } }
+        .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
+            DuoStatusBar.set(horizontal: horizontal)
+        }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
-            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
-                if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
+            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
+                                countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
+                indoor.focus(on: poi)
+                directoryPick = poi
+                // Where Mapbox draws the terminal, its floor is Mapbox's to change.
+                // A floor only guessed (`floorIsGuess`) isn't switched to.
+                airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
+                                    match: indoor.mapboxBuildingTest(for: poi.coordinate))
                 flyCamera(to: poi.coordinate, distance: 220)
             }
         }
     }
 
+    /// A place tapped on the indoor layers opens like any map place.
+    private func selectIndoorPlace(_ id: String) {
+        guard let poi = indoor.place(withID: id) else { return }
+        let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+        item.name = poi.name
+        searchViewModel.selectMapItem(item)
+    }
+
     @MapboxMaps.MapContentBuilder
-    private var mapOverlays: some MapboxMaps.MapContent {
+    private func mapOverlays(streetLayer: StreetPlaceLayers.Content?) -> some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
-        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: colorScheme == .dark)
-        if indoor.drawsOwnFloorPlan {
-            IndoorMapLayers(features: indoor.visibleFeatures, badges: indoor.visibleLabels.badges,
-                            dots: indoor.visibleLabels.dots, isDark: colorScheme == .dark) { poi in
-                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
-                item.name = poi.name
+        // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
+        // plan on a Day map (or the reverse) read as grey on grey.
+        let dark = mapLook.drawsDark(in: colorScheme)
+        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark, is3D: is3D)
+        // The venues' own tap targets, under the plan and its places (hit after them). Empty on
+        // a trip or a route preview, as building taps are.
+        VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
+                                       ? .empty : venueTargets.content)
+        // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
+        // not drawn): adding and removing layers re-lays every label, and the venue now comes and
+        // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
+        // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
+        // marker, not a second time by its own tag.
+        // Not on a trip: the drive's camera never reaches the model, so a plan left up would stay.
+        IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
+                                      ? indoor.planContent(isDark: dark)
+                                      : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
+                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        // A mall, a district, a park: no floor plan, so its places are named on the map.
+        IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
+                                                   : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
+            // The row picked in the directory, named where it is. A gate mapped without a floor
+            // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
+            // say which one it is.
+            MapViewAnnotation(coordinate: pick.coordinate) {
+                // A tap on it puts it away.
+                Button { directoryPick = nil } label: { DirectoryPickMarker(poi: pick) }.buttonStyle(.plain)
+            }
+            .allowOverlap(true)
+            .variableAnchors([ViewAnnotationAnchorConfig(anchor: .bottom)])
+            .priority(100)
+        }
+        // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars, named the
+        // way Apple Maps names them around an airport.
+        IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
+                                                     : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        if !navigationViewModel.isActive, !directionsViewModel.isActive {
+            // Added after the plan layers so it draws, and is hit, above a venue's outline:
+            // a tap on the badge steps inside rather than opening the venue's card.
+            // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
+            IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
+                searchViewModel.cancelBuildingLookup()
+                Haptics.tap()
+                isCameraUserControlled = true
+                trackingMode = .off
+                // In past where the label fades (`IndoorLookInsideLayer.zoomRange`), so the plan
+                // is drawn: from 650 m a tap near that zoom already showed the same view and
+                // looked like it did nothing. Its floors open as soon as their button shows.
+                floorListOpenRequested = true
+                flyCamera(to: coordinate, distance: 350)
+                // Not left standing for a venue visited later.
+                Task {
+                    try? await Task.sleep(for: .seconds(10))
+                    floorListOpenRequested = false
+                }
+            }
+        }
+        if let streetLayer {
+            // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
+            // Apple's place search, drawn among them in the same style. Kept on the map while
+            // allowed, empty or not: adding and removing a layer re-lays every label.
+            // Coloured for the map's light (Profile → Map Light), not the phone's appearance.
+            StreetPlaceLayers(content: streetLayer,
+                              zoomBand: streetPlaces.zoomBand) { item in
                 searchViewModel.selectMapItem(item)
             }
         }
         if shouldDrawTransitLines {
             // The bundled subway geometry is shared with the existing transit services.
             ForEvery(MTASubwayLines.all) { line in
-                MapboxRouteLine(line.polyline)
+                MapboxRouteLine(coordinates: line.drawnCoordinates)
                     .stroke(line.color, style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
             }
             // Apple's line roundels — the "A" in its blue circle, stacked where
@@ -945,6 +1789,23 @@ struct MapScreen: View {
         ForEvery(visibleSubwayStations) { station in
             MapViewAnnotation(coordinate: station.coordinate) {
                 SubwayStationLabel(station: station)
+            }
+        }
+        // Everywhere but New York: lines, stations and stops from our own database.
+        ForEvery(visibleRegionalLines) { line in
+            MapboxRouteLine(coordinates: line.coordinates)
+                .stroke(Color(hex: line.color) ?? Self.regionalLineColor(mode: line.mode),
+                        style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
+        }
+        ForEvery(visibleRegionalStations) { stop in
+            MapViewAnnotation(coordinate: stop.coordinate) {
+                RegionalStationLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 30_000)
+            }
+        }
+        ForEvery(visibleRegionalBusStops) { stop in
+            MapViewAnnotation(coordinate: stop.coordinate) {
+                BusStopLabel(stop: MTASubwayData.BusStop(id: stop.id, name: stop.name, coordinate: stop.coordinate, routes: stop.routes),
+                             showsName: (currentCamera?.distance ?? 0) < 850)
             }
         }
         // Only earns a place on the map once you're zoomed to street level — see
@@ -988,7 +1849,8 @@ struct MapScreen: View {
         }
         // Numbered rather than three identical pins: the whole point of a stop list is the
         // order, and a map with matching markers on it doesn't say which one comes first.
-        ForEvery(Array(directionsViewModel.stops.enumerated()), id: \.element.id) { index, stop in
+        // Only the stops the shown route takes: a ride has none, though the card keeps them.
+        ForEvery(Array(directionsViewModel.routedStops.enumerated()), id: \.element.id) { index, stop in
             MapViewAnnotation(coordinate: stop.coordinate) {
                 VStack(spacing: 2) {
                     RouteStopMarker(number: index + 1)
@@ -998,6 +1860,74 @@ struct MapScreen: View {
         }
         // Reported incidents — this driver's and, when signed in, everyone else's from
         // the last couple of hours.
+        // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
+        // Only while driving a route, so the map at rest stays as clean as it was.
+        // Each kind only while its switch in Settings is on.
+        let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras)
+        if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
+            // The camera being warned about (`CameraAlertCenter.shown`) is the indicator: drawn
+            // larger, with the distance to it, and never dropped for a street label. `shown`
+            // changes with the warning only; the countdown (`shownDistance`) is read by that
+            // one marker, so this content isn't rebuilt as it ticks.
+            let ahead = cameraAlerts.shown
+            ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
+                let warning = ahead?.cameraID == camera.id ? ahead : nil
+                MapViewAnnotation(coordinate: camera.coordinate) {
+                    CameraMarker(camera: camera, usesMiles: Preferences.usesMiles(), warning: warning)
+                        // A traffic camera opens its live picture; the rest are just markers.
+                        .onTapGesture { if camera.liveImageURL != nil { liveTrafficCamera = camera } }
+                        .accessibilityAddTraits(camera.liveImageURL != nil ? .isButton : [])
+                }
+                .allowOverlap(warning != nil)
+                .priority(warning != nil ? 10 : 0)
+                // The drive's camera padding puts the car low on the screen, and Mapbox hides
+                // annotations outside it: the camera being warned about stayed hidden until it
+                // was about 60 m away, too late to be the warning. Only that one ignores it, so
+                // the rest don't crowd the turn banner and the status bar.
+                .ignoreCameraPadding(warning != nil)
+            }
+        }
+        // The streets of the next two turns, named at their junctions.
+        if navigationViewModel.isActive, tripMode == .automobile, let steps = navigationViewModel.route?.steps {
+            ForEvery(RoadName.bubbles(steps: steps, currentIndex: navigationViewModel.currentStepIndex)) { bubble in
+                MapViewAnnotation(coordinate: bubble.coordinate) {
+                    StreetNameBubble(name: bubble.name)
+                }
+                // Beside the junction, whichever side is free, never on top of the turn itself.
+                .variableAnchors([
+                    ViewAnnotationAnchorConfig(anchor: .bottomLeft, offsetX: -10, offsetY: 10),
+                    ViewAnnotationAnchorConfig(anchor: .bottomRight, offsetX: 10, offsetY: 10),
+                    ViewAnnotationAnchorConfig(anchor: .topLeft, offsetX: -10, offsetY: -10),
+                    ViewAnnotationAnchorConfig(anchor: .topRight, offsetX: 10, offsetY: -10),
+                ])
+                .allowOverlap(false)
+            }
+        }
+        // Traffic lights and stop signs on the route ahead, as Google's driving map shows them.
+        if navigationViewModel.isActive, tripMode == .automobile,
+           let here = viewModel.currentLocation?.coordinate {
+            ForEvery(TrafficSignalService.nearest(trafficSignals.onRoute, to: here)) { signal in
+                MapViewAnnotation(coordinate: signal.coordinate) {
+                    TrafficSignalMarker(kind: signal.kind, isAllWay: signal.isAllWay == true)
+                }
+                .allowOverlap(true)
+            }
+        }
+        if navigationViewModel.isActive || directionsViewModel.isActive {
+            ForEvery(roadwork.events) { event in
+                MapViewAnnotation(coordinate: event.coordinate) {
+                    Image(systemName: event.kind.symbol)
+                        .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
+                        .foregroundStyle(.white)
+                        .padding(6)
+                        .background(event.kind.tint, in: Circle())
+                        .overlay { Circle().stroke(.white, lineWidth: 1.5) }
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .accessibilityLabel(event.title + ", " + event.source)
+                }
+                .allowOverlap(false)
+            }
+        }
         ForEvery(trafficReports.reports) { incident in
             MapViewAnnotation(coordinate: incident.coordinate) {
                 Image(systemName: incident.kind.symbol)
@@ -1099,7 +2029,9 @@ struct MapScreen: View {
             // A transit trip in progress keeps its per-line colours — the leg you're on
             // and the ones still ahead at full strength, the ones already ridden dimmed,
             // so a glance tells you both where you are and which train you're on next.
-            ForEvery(navigationViewModel.drawableSegments) { piece in
+            // A drive's line is drawn by `MapboxLiveRouteLine`, which cuts it at the dot every
+            // frame; these once-a-fix pieces are for walks and transit.
+            ForEvery(liveRoute == nil ? navigationViewModel.drawableSegments : []) { piece in
                 if piece.isTraveled {
                     // The road behind you is a faint trace, not a second bright line
                     // competing with the one you're meant to be following.
@@ -1124,7 +2056,7 @@ struct MapScreen: View {
             }
             // Same reordering as the preview route above: on top of the casing, not
             // under it, or the road ahead's opaque casing hides it completely.
-            if let active = navigationViewModel.route {
+            if liveRoute == nil, let active = navigationViewModel.route {
                 congestionOverlay(
                     for: active,
                     width: 11,
@@ -1158,27 +2090,113 @@ struct MapScreen: View {
         }
     }
 
+    /// Apple Maps shows the inside of a venue the moment you're in it: the map drops to you at
+    /// floor-plan zoom and the floor button follows the floor you're on.
+    private func openVenueIfArrived(_ location: CLLocation) {
+        let venue = VenueArrival.venue(at: location.coordinate, listed: VenueDirectory.shared.venues,
+                                       found: indoor.airportHint)
+        let cameraIsFree = scenePhase == .active && !isCameraUserControlled && !navigationViewModel.isActive
+            && !directionsViewModel.isActive && searchViewModel.selectedResult == nil
+        if venueArrival.venueToPresent(at: location, venue: venue, cameraIsFree: cameraIsFree) != nil {
+            trackingMode = .follow
+            flyCamera(to: location.coordinate, distance: VenueArrival.cameraDistance)
+        }
+        // Only while the map is on you: panned over to another terminal, its floor is yours to pick.
+        guard venue != nil, trackingMode != .off else { return }
+        let deviceFloor = location.floor?.level
+        if let value = airportFloorFollower.floorToSelect(
+            deviceFloor: deviceFloor, available: airportIndoor.levels.map(\.value)) {
+            airportIndoor.selectedLevel = value
+        }
+        // OpenStreetMap numbers the ground floor 0, as Core Location does.
+        if indoor.drawsOwnFloorPlan, let value = venueFloorFollower.floorToSelect(
+            deviceFloor: deviceFloor, available: indoor.levels.map(\.value), groundIsZero: true) {
+            indoor.selectedLevel = value
+        }
+    }
+
     private func updateMapCamera(_ context: MapboxCameraContext) {
-        searchViewModel.updateSearchRegion(context.region)
+        searchViewModel.updateSearchRegion(
+            context.region,
+            movedByHand: isCameraUserControlled && Date() >= cameraFlightEndsAt)
         mapCenter = context.region.center
+        // The whole visible area for Settings → Offline Maps, ahead of a tilted camera included.
+        OfflineMapsService.shared.lastMapBounds = context.visibleBounds
+        // The directory's pick is let go once the camera has moved on from it (after its flight):
+        // panned 400 m away, or zoomed out past where floor plans show.
+        if let pick = directoryPick, Date() >= cameraFlightEndsAt,
+           IndoorViewModel.metres(from: pick.coordinate, to: context.region.center) > 400
+            || context.camera.distance > IndoorViewModel.maxCameraDistance {
+            directoryPick = nil
+        }
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
+        let indoorModel = indoor
+        venueTargets.cameraChanged(region: context.region, venues: VenueDirectory.shared.venues,
+                                   enabled: !navigationViewModel.isActive && !directionsViewModel.isActive) {
+            await indoorModel.storedOutline(for: $0)
+        }
+        transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
+                              enabled: drawsSystemwideTransit)
+        streetPlaces.cameraChanged(center: context.region.center, distance: context.camera.distance,
+                                   enabled: allowsStreetPlaces)
+        // On a drive the map never settles, so the trees follow the car instead (see the
+        // location handler); here they follow the map being looked at.
+        if !navigationViewModel.isActive || isCameraUserControlled {
+            if drawsTrees, context.camera.distance <= GreenCoverService.maxCameraDistance {
+                greenCover.refresh(around: context.region.center)
+            } else {
+                greenCover.clear()
+            }
+            // Fetched from close in, dropped only from well out: with one line for both, a
+            // pinch back and forth across it tore down and rebuilt 12,000 houses each way.
+            if drawsExtraBuildings, context.camera.distance <= BuildingFootprintService.maxCameraDistance {
+                buildingFootprints.refresh(around: context.region.center)
+            } else if !drawsExtraBuildings || context.camera.distance > BuildingFootprintService.maxCameraDistance * 1.35 {
+                buildingFootprints.clear()
+            }
+            if drawsTrees, TreeCoverService.isWorthDrawing(cameraDistance: context.camera.distance, pitch: context.camera.pitch) {
+                treeCover.refresh(around: context.region.center)
+            } else {
+                treeCover.clear()
+            }
+        }
         // 111_320m is a degree of latitude; longitude varies with latitude but the halo
         // is a circle either way, so the vertical scale is the one that matters.
         let visibleMetres = context.region.span.latitudeDelta * 111_320
         metresPerPoint = max(visibleMetres / max(screenHeight, 1), 0.0001)
         viewModel.metresPerPoint = metresPerPoint
         viewModel.viewportHeightPoints = screenHeight
+        var camera = context.camera
+        // A tilt that was just asked for (the 2D/3D button, the Settings choice) wins over
+        // whatever the map reports while it is still getting there. Following the dot, a
+        // location update cuts the tilt short, the half-tilted map reports itself as settled,
+        // and the next update then held it there: neither 2D nor 3D.
+        if let commandedPitch, Date() < commandedPitchUntil {
+            camera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                               heading: camera.heading, pitch: commandedPitch)
+        }
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
-            currentCamera = context.camera
+            currentCamera = camera
+            liveMapHeading = camera.heading
+        }
+        // Tilted back down by hand and left a few degrees short of flat: finish the job, as
+        // Apple Maps does. The map looked flat but still counted as 3D, so the button read
+        // "2D" over a map that already was.
+        if MapViewModel.snapsFlat(pitch: camera.pitch), isCameraUserControlled, !navigationViewModel.isActive {
+            animateCamera(duration: 0.25) { viewModel.resetPitch(from: camera, to: 0) }
+            currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                      heading: camera.heading, pitch: 0)
         }
         // Warm the search page's shelves once the map knows where we are, instead of
         // waiting for the user to tap the field and then watch it load. Bounded on
         // purpose: `loadIfNeeded` no-ops within 500m of the last load and every call
         // underneath is disk-cached for 2h+, so this is a couple of requests per session,
         // and they're the same ones opening search would have spent anyway.
+        // Never on a test run (unit tests hosting the app, or UI tests driving it): each run
+        // would buy Google Nearby searches nobody looks at.
         if !hasPrefetchedDiscover {
             hasPrefetchedDiscover = true
-            searchViewModel.loadDiscover()
+            if !ClientCheckIn.isAutomatedRun { searchViewModel.loadDiscover() }
         }
     }
 
@@ -1187,7 +2205,8 @@ struct MapScreen: View {
               let center = mapCenter, let distance = currentCamera?.distance, distance < 22_000
         else { return [] }
         let radius = max(distance, 1_000) * 0.8
-        return MTASubwayLines.bulletIndex.items(within: radius, of: center)
+        // Each roundel is a live SwiftUI view on the map, so cap them like stations and stops.
+        return nearest(MTASubwayLines.bulletIndex.items(within: radius, of: center), to: center, limit: 40) { $0.coordinate }
     }
 
     private var visibleSubwayStations: [MTASubwayData.Station] {
@@ -1208,6 +2227,94 @@ struct MapScreen: View {
         let radius = max(450, distance * 0.7)
         let limit = distance < 850 ? 20 : 14
         return nearest(MTASubwayData.busStopIndex.items(within: radius, of: center), to: center, limit: limit) { $0.coordinate }
+    }
+
+    /// A listed venue's places drawn on the map: only where no floor plan (ours or Mapbox's) is
+    /// already naming them, and not over a route or a trip.
+    private var drawsVenuePlaces: Bool {
+        indoor.drawsVenuePlaces && !indoor.drawsOwnFloorPlan && !airportIndoor.isShowing
+            && !navigationViewModel.isActive && !directionsViewModel.isActive
+            // The Transit map is for stops and lines; a mall's shops come back with Explore.
+            && mapMode != .transit
+    }
+
+    /// Tells the indoor model which buildings Mapbox draws a floor of right now. Run on each
+    /// indoor report and whenever the chosen Mapbox floor changes, since that changes which
+    /// buildings' floors are on screen.
+    private func reportMapboxCoverage() {
+        let shownFloors = Set(airportIndoor.visibleFloorIDs)
+        let drawn = Set(airportIndoor.floors.filter { shownFloors.contains($0.id) }.flatMap(\.structureIDs))
+        // A Mapbox car park isn't a reason to hide our terminal's plan.
+        let centers = mapboxStructures.filter { drawn.contains($0.id) && !$0.name.localizedCaseInsensitiveContains("parking") }
+            .map(\.center)
+        let known = indoor.mapboxStructureCenters
+        if known == nil || centers.map(\.latitude) != known!.map(\.latitude)
+            || centers.map(\.longitude) != known!.map(\.longitude) {
+            indoor.mapboxStructureCenters = centers
+        }
+    }
+
+    /// An airport's garages, stations and pick-up points: not over a route or a trip, and not on
+    /// the Transit or Satellite maps, which carry no place labels.
+    private var drawsAirportGround: Bool {
+        indoor.isNearAirport && !indoor.groundPlaces.isEmpty && !navigationViewModel.isActive
+            && !directionsViewModel.isActive && mapMode != .transit && mapMode != .satellite
+    }
+
+    /// Whether the map may name storefronts itself: on Explore only (Driving keeps its sparse
+    /// labels, Transit and Satellite carry none), not in a venue (which names its own), and not
+    /// over a route or a trip.
+    private var allowsStreetPlaces: Bool {
+        indoor.knownVenue == nil && !indoor.isShowing && !airportIndoor.isShowing
+            && !navigationViewModel.isActive && !directionsViewModel.isActive
+            && mapMode == .explore
+    }
+
+    /// `-WaypointDebugCamera lat,lon,z16.5` opens the map at that exact zoom (`DebugCamera`).
+    private static let startingCamera: CameraOptions? = {
+        #if DEBUG
+        if let debug = DebugCamera.launch, let zoom = debug.zoom {
+            return CameraOptions(center: debug.coordinate, zoom: zoom, bearing: 0, pitch: debug.pitch)
+        }
+        #endif
+        return nil
+    }()
+
+    /// Where the street search may draw, the map reads its own labels as it settles; elsewhere
+    /// nothing is queried.
+    private var baseMapPlacesReader: MapboxBaseMapQuery.Report? {
+        guard allowsStreetPlaces else { return nil }
+        let model = streetPlaces
+        return { labels, area in model.baseMapPlacesChanged(labels, over: area) }
+    }
+
+    private var visibleRegionalLines: [TransitLine] {
+        guard drawsSystemwideTransit, (currentCamera?.distance ?? .greatestFiniteMagnitude) <= TransitNetwork.lineMaxCameraDistance
+        else { return [] }
+        return transit.lines
+    }
+
+    private var visibleRegionalStations: [TransitStop] {
+        guard drawsSystemwideTransit, let center = mapCenter, let distance = currentCamera?.distance,
+              distance <= TransitNetwork.stationMaxCameraDistance else { return [] }
+        return TransitNetwork.nearest(transit.stations, to: center, within: max(1_500, distance * 0.8), limit: 24)
+    }
+
+    private var visibleRegionalBusStops: [TransitStop] {
+        guard drawsSystemwideTransit, let center = mapCenter, let distance = currentCamera?.distance,
+              distance < TransitNetwork.busStopMaxCameraDistance else { return [] }
+        return TransitNetwork.nearest(transit.busStops, to: center, within: max(450, distance * 0.7),
+                                      limit: distance < 850 ? 20 : 14)
+    }
+
+    /// For lines whose agency publishes no colour.
+    private static func regionalLineColor(mode: String) -> Color {
+        switch mode {
+        case "ferry": .cyan
+        case "tram": .orange
+        case "metro": .purple
+        default: .indigo
+        }
     }
 
     /// The grid returns everything in radius unsorted; this keeps only the closest few so a
@@ -1239,7 +2346,9 @@ struct MapScreen: View {
             hasSelectedPlace: searchViewModel.selectedResult != nil,
             isBrowsingCategory: searchViewModel.activeCategory != nil
         )
-        .drawsSystemwideTransit
+        // Tower's transit switch hides the whole layer, New York's bundled one included, and
+        // (through `transit.cameraChanged`) stops the stop and line requests.
+        .drawsSystemwideTransit && RemoteFlags.allows(.transit)
     }
 
     /// Apple's subway lines thicken as you zoom in rather than holding one width across every
@@ -1262,6 +2371,260 @@ struct MapScreen: View {
         return inRegion && zoomedIn
     }
 
+
+    // MARK: - Card hosting
+
+    /// The sheet's content with the sheets it presents chained onto it. Chained here rather
+    /// than on MapScreen's root because, when this is inside a system sheet, a sibling sheet
+    /// would never show (see the note on `inlineCard` for the in-window case).
+    private var searchSheetContent: some View {
+        SearchSheet(
+                viewModel: searchViewModel,
+                directionsViewModel: directionsViewModel,
+                currentLocation: viewModel.currentLocation,
+                detent: $searchDetent,
+                collapsedHeight: $collapsedHeight,
+                directionsHeight: $directionsCardHeight,
+                isWideLayout: isWideLayout,
+                isAddingStop: $isAddingDirectionsStop,
+                onStartNavigation: { route in
+                    // The Ride tab has no Go button; a ride is navigated by the provider's driver.
+                    guard directionsViewModel.mode.startsNavigation else { return }
+                    viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
+                    viewModel.navigationIsWalking = directionsViewModel.mode == .walking
+                    let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
+                    // The route's own endpoint is the most reliable destination coordinate —
+                    // it's guaranteed to exist for any route that was actually computed, unlike
+                    // the search selection, which directionsViewModel.stop() clears right below.
+                    let destinationCoordinate = route.coordinates.last
+                        ?? searchViewModel.selectedResult?.coordinate
+                        ?? viewModel.currentLocation?.coordinate
+                        ?? CLLocationCoordinate2D()
+                    navigationViewModel.isWalking = directionsViewModel.mode == .walking
+                    navigationViewModel.start(
+                        route: route,
+                        destinationName: name,
+                        destinationCoordinate: destinationCoordinate,
+                        intermediateStops: directionsViewModel.stops.map(\.coordinate),
+                        mode: directionsViewModel.mode
+                    )
+                    // The shared start set the trip's mute from Voice Guidance; the voice takes it.
+                    voiceGuidance.adoptTripMute()
+                    ActiveTripStore.shared.save(
+                        route: route,
+                        destinationName: name,
+                        destinationCoordinate: destinationCoordinate,
+                        stops: directionsViewModel.stops.map(\.coordinate),
+                        force: true,
+                        travelMode: directionsViewModel.mode.rawValue
+                    )
+                    // Pull the posted limits for the road ahead now, while the phone still has
+                    // signal and the driver hasn't moved — that's what keeps the sign up through
+                    // a tunnel later.
+                    if directionsViewModel.mode == .automobile { speedLimitService.prefetch(
+                        along: route.coordinates,
+                        metresRemaining: route.distanceMeters
+                    ) }
+                    // Kick off the first lookup here rather than waiting on a location update —
+                    // starting from a standstill can otherwise leave the sign blank until the
+                    // first 80m of movement.
+                    if let location = viewModel.currentLocation {
+                        if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
+                    }
+                    let arrival = Date().addingTimeInterval(route.travelTime)
+                    let minutes = TripDuration.minutes(seconds: route.travelTime)
+                    liveActivity.start(
+                        destinationName: name,
+                        instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
+                        remainingMinutes: minutes,
+                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
+                        arrivalDate: arrival
+                    )
+                    NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
+                    lastLiveActivityUpdate = Date()
+                    directionsViewModel.stop()
+                    // Contextual, not upfront: this is the moment background tracking actually
+                    // becomes useful, which is exactly when Apple expects an Always-location ask.
+                    viewModel.beginBackgroundTracking(driving: navigationViewModel.travelMode == .automobile)
+                    // Not asked at all with Turns and Alerts in Background switched off in Settings.
+                    if Preferences.turnNotifications() {
+                        Task { await navigationNotifications.requestAuthorization() }
+                    }
+                    // Starting navigation always takes the camera back, even if the user had
+                    // panned away while choosing a route.
+                    isCameraUserControlled = false
+                    lastCameraAnimation = .distantPast
+                    // Zoom straight into the user's pin the moment GO is tapped, instead of
+                    // waiting for the next GPS fix to snap the camera into follow-mode.
+                    isNavigationNorthUp = Preferences.navigationNorthUp()
+                    trackingMode = .follow
+                    if let location = viewModel.currentLocation {
+                        // Same course-up camera the trip will hold from here, so tapping GO
+                        // settles straight into it instead of swinging round on the first fix.
+                        let heading = navigationViewModel.travelCourse
+                            ?? (location.course >= 0 ? location.course : nil)
+                            ?? viewModel.currentHeading
+                            ?? 0
+                        // Flown rather than cut. Apple's GO drops the camera out of the flat
+                        // overview and tilts it into the road in one continuous move, and that
+                        // descent is what tells you the map has changed job — from something you
+                        // were reading to something you're driving. Aimed at the exact camera the
+                        // trip then holds, so the first fix has nothing left to correct.
+                        let entry = viewModel.followCamera(
+                            at: location, heading: heading, speed: location.speed,
+                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
+                        )
+                        flyCamera(
+                            to: entry.centerCoordinate,
+                            distance: entry.distance,
+                            pitch: entry.pitch,
+                            heading: entry.heading
+                        )
+                    }
+                },
+                onShowSteps: { route in stepsRoute = route },
+                onShowConnectionLab: { showsConnectionLab = true },
+                isSearching: $isSearching,
+                focusOnAppear: focusSearchOnAppear
+            )
+        .sheet(isPresented: $isShowingMapModes) {
+            MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
+            .presentationDetents([.height(300)])
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(.regularMaterial)
+            .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showsConnectionLab) {
+            MapboxConnectionLabView(routes: directionsViewModel.routeOptions)
+        }
+        .sheet(item: $liveTrafficCamera) { camera in
+            TrafficCameraSheet(camera: camera)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $stepsRoute) { route in
+            // Transit has no `RouteStep` list by nature, so the generic steps sheet could
+            // only ever say "turn-by-turn isn't available". The itinerary is the directions
+            // for this mode.
+            if route.transitSteps.isEmpty {
+                RouteStepsSheet(destination: directionsViewModel.destinationTitle, route: route)
+            } else {
+                TransitItinerarySheet(
+                    route: route,
+                    destinationName: directionsViewModel.destinationTitle,
+                    isLeavingNow: (directionsViewModel.departureDate.map { $0 <= Date() } ?? true)
+                        && directionsViewModel.arrivalDate == nil,
+                    onClose: { stepsRoute = nil }
+                )
+            }
+        }
+    }
+
+    /// Closed iPhone Duo: the status rail has been seen on this window size. Sticky, because the
+    /// rail disappears the moment the horizontal bar is granted and the decision must not flip
+    /// back and forth with it.
+    private var usesInlineCard: Bool { hasStatusRail && !isWideLayout }
+
+    /// `-WaypointDebugRegularPhone YES` lays the screen out as an ordinary iPhone would (system
+    /// sheets, full-width turn banner) on an iPhone Duo simulator, the only kind this runtime has.
+    private static let debugRegularPhone: Bool = {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "WaypointDebugRegularPhone") || DebugDeviceSize.size != nil
+        #else
+        false
+        #endif
+    }()
+
+    /// Closed iPhone Duo, mid-trip. The horizontal status pill takes the top-right corner and
+    /// the safe area keeps the whole strip beside it empty, so the turn banner started a
+    /// status-bar's height down the screen with dead map to the left of the clock. Here the
+    /// banner moves up into that corner as a narrower card and gives the road the height back.
+    private var usesCornerBanner: Bool {
+        usesInlineCard && navigationViewModel.isActive && topSafeArea > Self.cornerBannerTopMargin + 20
+    }
+
+    /// Gap between the top of the window and the corner banner.
+    private static let cornerBannerTopMargin: CGFloat = 10
+
+    /// Card height for a stop, from the window's full height and its insets. The sheet's
+    /// detents were sized against the safe-area height, so that's what they get here too.
+    private func inlineHeight(for detent: PresentationDetent, window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> CGFloat {
+        let safe = window - topInset - bottomInset
+        // Full height stops under the status cluster, which iPhone Duo reports as no top
+        // inset at all: the card's share, favourite and close buttons live in that top row,
+        // and on the phone they were pushed up under the clock and out of reach.
+        if detent == .large { return window - max(topInset, Self.duoStatusClusterHeight) - 6 }
+        if detent == .directionsCollapsed { return 78 + bottomInset }
+        if detent == .directionsRest { return DirectionsRestDetent.height(forWindow: safe) + bottomInset }
+        if detent == .collapsedBar { return collapsedHeight + bottomInset }
+        return HomeDetent.height(forWindow: safe) + bottomInset
+    }
+
+    private var inlineDetents: [PresentationDetent] {
+        directionsViewModel.isActive
+            ? [.directionsCollapsed, .directionsRest, .large]
+            : [.collapsedBar, .home, .large]
+    }
+
+    /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
+    private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .onChanged { inlineDragOffset = $0.translation.height }
+            .onEnded { value in
+                // A decisive pull moves one stop in that direction; a flick counts as
+                // decisive. Anything shorter settles back where it was.
+                let travel = -value.translation.height
+                let flick = abs(value.predictedEndTranslation.height - value.translation.height) > 120
+                let stops = inlineDetents.sorted { heightOf($0) < heightOf($1) }
+                let index = stops.firstIndex(of: searchDetent) ?? 1
+                var target = searchDetent
+                if travel > 50 || (flick && travel > 0) { target = stops[min(index + 1, stops.count - 1)] }
+                if travel < -50 || (flick && travel < 0) { target = stops[max(index - 1, 0)] }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
+                    inlineDragOffset = 0
+                    searchDetent = target
+                }
+            }
+    }
+
+    private func inlineCard(window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        let heightOf: (PresentationDetent) -> CGFloat = { inlineHeight(for: $0, window: window, topInset: topInset, bottomInset: bottomInset) }
+        let resting = heightOf(searchDetent)
+        let height = max(78, min(window - max(topInset, Self.duoStatusClusterHeight) - 6, resting - inlineDragOffset))
+        let isFull = searchDetent == .large
+        return ZStack(alignment: .top) {
+            searchSheetContent
+                .padding(.bottom, bottomInset)
+                .environment(\.backgroundMaterial, nil)
+                // Apple's card: below full height a pull anywhere raises the card and the
+                // content doesn't scroll under the buttons; at full height the content
+                // scrolls and the grabber is the handle.
+                .scrollDisabled(!isFull)
+                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
+            // The grabber floats over the content, as on a system sheet, so the photo runs
+            // right up to the card's top edge instead of stopping under a strip.
+            Capsule()
+                .fill(.white.opacity(0.7))
+                .frame(width: 36, height: 5)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Sheet Grabber")
+                .accessibilityAddTraits(.isButton)
+                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height, alignment: .top)
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
+        // Liquid Glass, like the system sheet this stands in for: a flat material read as a
+        // dark slab against the map at night.
+        .glassEffect(.regular, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 14, y: -2)
+        .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { searchSheetHeight = $0 }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
+    }
+
     private var sheetDetents: Set<PresentationDetent> {
         if directionsViewModel.isActive {
             // Fixed stops on purpose. This used to include `.height(directionsCardHeight)`, a
@@ -1271,7 +2634,7 @@ struct MapScreen: View {
             // height the content didn't fit. A stable set drags smoothly.
             return [.directionsCollapsed, .directionsRest, .large]
         }
-        return [.height(collapsedHeight), .home, .large]
+        return [.collapsedBar, .home, .large]
     }
 
     /// Recomputes the active navigation route from wherever the driver currently is to the
@@ -1279,59 +2642,13 @@ struct MapScreen: View {
     /// original path and for a stop added mid-trip via search-along-route, since both are "the
     /// route changed, get a new one" the same way.
     private func recomputeActiveRoute() {
-        guard !isRerouting else { return }
-        isRerouting = true
-        Task {
-            defer { isRerouting = false }
-            guard let location = viewModel.currentLocation else { return }
-            let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
-            let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
-            let options: [RouteOption]?
-            if directionsViewModel.mode == .cycling {
-                options = try? await BicycleRoutesService().routes(
-                    from: location.coordinate,
-                    to: destinationItem,
-                    stops: stopItems
-                )
-            } else if directionsViewModel.mode == .transit {
-                options = try? await GoogleTransitService().routes(
-                    from: location.coordinate,
-                    to: navigationViewModel.destinationCoordinate,
-                    departureDate: nil
-                )
-            } else if directionsViewModel.mode == .automobile {
-                // Back through Google so the new route keeps its traffic colours.
-                options = try? await DrivingRoutesService().routes(
-                    from: location.coordinate,
-                    to: destinationItem,
-                    stops: stopItems,
-                    avoidTolls: directionsViewModel.avoidTolls,
-                    avoidHighways: directionsViewModel.avoidHighways,
-                    avoidFerries: directionsViewModel.avoidFerries,
-                    departureDate: nil,
-                    arrivalDate: nil,
-                    avoiding: trafficReports.blockedCoordinates
-                )
-            } else {
-                options = try? await AppleRoutesService().computeRoutes(
-                    from: location.coordinate,
-                    to: destinationItem,
-                    stops: stopItems,
-                    transportType: .walking
-                )
-            }
-            guard navigationViewModel.isActive, let newRoute = options?.first else {
-                handleRerouteFailure()
-                return
-            }
-            adoptActiveRoute(newRoute)
-        }
+        navigationViewModel.rerouter.request(.offRoute)
     }
 
-    /// Swaps the trip onto a new route — after drifting off the old one, a stop added mid-trip,
-    /// or a faster route the driver accepted.
     private func adoptActiveRoute(_ newRoute: RouteOption) {
         fasterRoute = nil
+        roadMatchRetries = 0
+        lastRoadMatchTry = Date()
         // A new route has no colouring yet; let the next fix measure it instead of waiting minutes.
         lastTrafficRefresh = .distantPast
         needsRerouteRetry = false
@@ -1341,7 +2658,7 @@ struct MapScreen: View {
         // driven, so they're rebuilt for the new one — without clearing the sign, which is
         // still right for the road under the car.
         speedLimitService.invalidatePrefetch()
-        if directionsViewModel.mode == .automobile {
+        if navigationViewModel.travelMode == .automobile {
             speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters)
         }
         ActiveTripStore.shared.save(
@@ -1350,12 +2667,12 @@ struct MapScreen: View {
             destinationCoordinate: navigationViewModel.destinationCoordinate,
             stops: navigationViewModel.remainingStops,
             force: true,
-                    travelMode: directionsViewModel.mode.rawValue
+                    travelMode: navigationViewModel.travelMode.rawValue
         )
         // A reroute changes the ETA/instruction enough that it's worth refreshing right
         // away rather than waiting out the normal GPS-driven throttle window.
         let arrival = Date().addingTimeInterval(newRoute.travelTime)
-        let minutes = max(1, Int((newRoute.travelTime / 60).rounded()))
+        let minutes = TripDuration.minutes(seconds: newRoute.travelTime)
         liveActivity.update(
             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
             remainingMinutes: minutes,
@@ -1363,7 +2680,7 @@ struct MapScreen: View {
             arrivalDate: arrival
         )
         NavigationWidgetDataStore.publish(
-            .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
+            .init(arrivalDate: arrival, remainingMinutes: minutes)
         )
         lastLiveActivityUpdate = Date()
     }
@@ -1371,28 +2688,53 @@ struct MapScreen: View {
     /// Re-measures traffic on the road still ahead every three minutes, and right away on a new
     /// route. Only from the driver's position onward: the stretch behind them is already hidden.
     private func refreshTrafficIfDue() {
-        guard directionsViewModel.mode == .automobile, navigationViewModel.isActive,
+        guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive,
               let route = navigationViewModel.route,
               Date().timeIntervalSince(lastTrafficRefresh) > 180 else { return }
         lastTrafficRefresh = Date()
         let start = navigationViewModel.progressIndex
         Task {
             guard let spans = await AppleTrafficEstimator.shared.spans(along: route.coordinates, from: start) else { return }
-            navigationViewModel.updateCongestion(spans, forRouteID: route.id)
+            navigationViewModel.updateCongestion(spans, forRouteID: route.id, on: route.coordinates)
         }
     }
 
     /// Apple re-checks traffic as you drive and offers a quicker way when one opens up. Every
     /// couple of minutes the remaining trip is re-planned with live traffic; a route that saves
     /// at least two minutes (and a noticeable share of what's left) is offered, not forced.
+    /// Stretches of the route that got no answer in time are tried again (15 s, then a minute
+    /// apart, five times at most), each waiting run whole, and swapped in quietly.
+    private func finishRoadMatchingIfDue() {
+        guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive, !isRerouting,
+              let route = navigationViewModel.route, route.roadMatchPending,
+              roadMatchRetries < 5, Date().timeIntervalSince(lastRoadMatchTry) > (roadMatchRetries == 0 ? 15 : 60) else { return }
+        lastRoadMatchTry = Date()
+        roadMatchRetries += 1
+        let trip = navigationViewModel.tripGeneration
+        let progress = navigationViewModel.progressIndex
+        Task {
+            // In the background, so with time for a long trip: only what is still waiting.
+            let better = await RouteRoadMatcher.matched(route, budget: 20, skippingBefore: progress)
+            guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == trip,
+                  navigationViewModel.route?.id == route.id else { return }
+            navigationViewModel.replaceGeometry(of: better)
+            // Traffic for the new line now, not in three minutes: the swap cleared it.
+            if better.coordinates != route.coordinates { lastTrafficRefresh = .distantPast }
+        }
+    }
+
     private func checkForFasterRouteIfDue(from location: CLLocation) {
-        guard directionsViewModel.mode == .automobile, navigationViewModel.isActive,
+        guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive,
               !isRerouting, fasterRoute == nil,
               Date().timeIntervalSince(lastFasterRouteCheck) > 150,
               // Close to arriving there's nothing worth switching for.
               navigationViewModel.remainingTime > 360 else { return }
         lastFasterRouteCheck = Date()
         let remaining = navigationViewModel.remainingTime
+        let tripAsked = navigationViewModel.tripGeneration
+        // The stops as they are when the route is asked for. Read when the answer came back,
+        // a stop added meanwhile stamped the old route as good for the new stops.
+        let stopsAsked = navigationViewModel.itineraryRevision
         let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
         let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
         Task {
@@ -1405,13 +2747,24 @@ struct MapScreen: View {
                 avoidFerries: directionsViewModel.avoidFerries,
                 departureDate: nil,
                 arrivalDate: nil,
-                avoiding: trafficReports.blockedCoordinates
+                avoiding: trafficReports.blockedCoordinates + roadwork.blockedCoordinates,
+                // Only compared on time; the one offered is put on the map's roads below.
+                matching: .none
             )
-            guard navigationViewModel.isActive, !isRerouting,
+            // An offer is for the trip it was worked out for, and not once arrived.
+            guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == tripAsked,
+                  navigationViewModel.itineraryRevision == stopsAsked,
+                  !navigationViewModel.hasAnnouncedArrival,
                   let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }
             let saved = remaining - best.travelTime
             guard saved >= 120, saved >= remaining * 0.08 else { return }
-            let offer = FasterRouteOffer(route: best, savedSeconds: saved)
+            let offered = await RouteRoadMatcher.matched(best, budget: RouteRoadMatcher.timeout)
+            // Matching takes a moment: everything that stops an offer is checked again.
+            guard navigationViewModel.isActive, !isRerouting, fasterRoute == nil,
+                  !navigationViewModel.hasAnnouncedArrival,
+                  navigationViewModel.tripGeneration == tripAsked,
+                  navigationViewModel.itineraryRevision == stopsAsked else { return }
+            let offer = FasterRouteOffer(route: offered, savedSeconds: saved, trip: tripAsked, stopsRevision: stopsAsked)
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = offer }
             let minutes = max(2, Int((saved / 60).rounded()))
             voiceGuidance.speak("Faster route available. It saves \(minutes) minutes.", isAlert: true)
@@ -1430,19 +2783,18 @@ struct MapScreen: View {
     /// hand is still good — the road hasn't moved — so it stays up, the driver is told once, and
     /// the retry is armed for the moment the connection comes back.
     private func handleRerouteFailure() {
-        guard navigationViewModel.isActive else { return }
-        guard !needsRerouteRetry else { return }
+        // Not once arrived: there is no route to carry on along.
+        guard navigationViewModel.isActive, !navigationViewModel.hasAnnouncedArrival else { return }
+        // Said once, then again only after a minute: one failure early in a drive must not
+        // silence a later one for the rest of it. The trip keeps asking by itself.
+        // The trip says it itself (`NavigationViewModel.sayRerouteFailed`), through whichever
+        // screen owns the voice; here the retry is armed for when the connection comes back.
         needsRerouteRetry = true
-        voiceGuidance.speak(
-            networkMonitor.isConnected
-                ? "Couldn't find a new route. Continuing on the current one."
-                : "You're offline. Continuing on the saved route — head back to it when you can."
-        )
     }
 
     /// Picks a trip back up after the app went away mid-drive.
     private func resume(_ trip: ActiveTripStore.SavedTrip) {
-        let mode = trip.travelMode.flatMap(DirectionsViewModel.Mode.init(rawValue:)) ?? .automobile
+        let mode = DirectionsViewModel.Mode.restoring(trip.travelMode)
         directionsViewModel.mode = mode
         navigationViewModel.isWalking = mode == .walking
         viewModel.navigationUsesRoadCamera = mode.usesRoadCamera
@@ -1452,7 +2804,8 @@ struct MapScreen: View {
             route: route,
             destinationName: trip.destinationName,
             destinationCoordinate: trip.destination.coordinate,
-            intermediateStops: trip.stops.map(\.coordinate)
+            intermediateStops: trip.stops.map(\.coordinate),
+            mode: mode
         )
         if mode == .automobile {
             speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
@@ -1460,6 +2813,20 @@ struct MapScreen: View {
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
         if let location = viewModel.currentLocation {
             navigationViewModel.update(with: location)
+        }
+        if mode == .automobile {
+            // A saved route may predate matching onto the map's roads (build 53), and its
+            // traffic is old: fetch a fresh one from here once there is a fix to route from.
+            // Fresh from a cold start there may be none yet, and the rerouter gives up without
+            // one, so this waits for it (a minute at most). Until then the saved route guides.
+            let trip = navigationViewModel.tripGeneration
+            Task { @MainActor in
+                for _ in 0..<60 {
+                    guard navigationViewModel.isActive, navigationViewModel.tripGeneration == trip else { return }
+                    if navigationViewModel.currentLocation != nil { recomputeActiveRoute(); return }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
         }
         Haptics.commit()
     }
@@ -1568,9 +2935,99 @@ struct MapScreen: View {
         }
     }
 
+    /// How long the map stays where a driver dragged it before going back to the car.
+    static let routeTrackingResumeDelay: Duration = .seconds(10)
+
+    /// Mid-trip, a pan is a glance, not a decision: Apple Maps drifts back to the car on its own
+    /// a few seconds after the last touch. Without this one stray brush of the screen left the
+    /// map parked wherever it was — sideways and north-up — for the rest of the drive.
+    private func scheduleRouteTrackingResume() {
+        routeTrackingResumeToken += 1
+        guard navigationViewModel.isActive else { return }
+        let token = routeTrackingResumeToken
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.routeTrackingResumeDelay)
+            guard token == routeTrackingResumeToken, navigationViewModel.isActive, isCameraUserControlled else { return }
+            resumeRouteTracking()
+        }
+    }
+
+    /// Moves the trip's camera to the vehicle: on a fix, and between fixes while dead reckoning
+    /// carries the car through a tunnel.
+    private func followTrip(_ location: CLLocation) {
+        // Once the user has panned the map themselves, stop dragging the camera
+        // back to them — they regain control until they tap re-center.
+        guard !isCameraUserControlled else { return }
+        // Course-up, the way Apple drives. The map turns as the road turns, so what's
+        // in front of the car is what's at the top of the screen.
+        //
+        // The trip's own direction of travel (the route's while matched, a moving fix's course
+        // otherwise, held at a standstill): the same bearing the car's screen uses. The compass
+        // only if no course was ever known.
+        let vehicle = navigationViewModel.vehicle
+        let heading = navigationViewModel.travelCourse
+            ?? viewModel.currentHeading
+            ?? 0
+        let at = vehicle?.coordinate ?? puckCoordinate(for: location)
+        let followFrom = CLLocation(latitude: at.latitude, longitude: at.longitude)
+        // The trip's speed, smoothed and kept through dead reckoning, not the raw fix's.
+        let speed = vehicle.map { $0.speed } ?? location.speed
+        // The glide driver in the map surface moves the camera every frame toward
+        // this target, so there's nothing for a SwiftUI animation to interpolate —
+        // wrapping it only added a transaction per fix.
+        let followCall = {
+            viewModel.followUser(
+                at: followFrom,
+                heading: heading,
+                speed: speed,
+                northUp: isNavigationNorthUp,
+                distanceToManeuver: navigationViewModel.distanceToNextManeuver
+            )
+        }
+        if reduceMotion {
+            animateCamera(duration: 0.9, linear: true, followCall)
+        } else {
+            followCall()
+        }
+    }
+
+    /// Back to the route camera, keeping whichever of heading-up and north-up was in use.
+    private func resumeRouteTracking() {
+        cameraFlightToken += 1
+        cameraFlightEndsAt = .distantPast
+        lastCameraAnimation = .distantPast
+        lastHeadingAnimation = .distantPast
+        isCameraUserControlled = false
+        trackingMode = .follow
+        guard let location = viewModel.currentLocation else { return }
+        let heading = navigationViewModel.travelCourse
+            ?? (location.course >= 0 ? location.course : nil)
+            ?? viewModel.currentHeading
+            ?? 0
+        let followFrom = CLLocation(
+            latitude: puckCoordinate(for: location).latitude,
+            longitude: puckCoordinate(for: location).longitude
+        )
+        animateCamera(duration: 0.5) {
+            viewModel.followUser(
+                at: followFrom, heading: heading, speed: location.speed,
+                northUp: isNavigationNorthUp,
+                distanceToManeuver: navigationViewModel.distanceToNextManeuver
+            )
+        }
+    }
+
+    /// Which way is "up" in heading-up browsing. Moving at more than a walk it is the way you
+    /// are travelling, as in Apple Maps: a phone in a car mount or a cup holder isn't pointing
+    /// the way the car is going, and the compass is at its worst inside a car. Standing or
+    /// walking it is the compass.
+    private func browsingHeading(for location: CLLocation) -> CLLocationDirection {
+        if location.speed >= 3, location.course >= 0 { return location.course }
+        return viewModel.currentHeading ?? currentCamera?.heading ?? 0
+    }
+
     private func handleLocationButtonTap() {
-        // During navigation this is Apple's tracking control: after a pan, return to the route
-        // camera; while following, switch between north-up and heading-up.
+        // During navigation this returns to the route camera, heading-up.
         cameraFlightToken += 1
         cameraFlightEndsAt = .distantPast
         lastCameraAnimation = .distantPast
@@ -1578,31 +3035,13 @@ struct MapScreen: View {
 
         if navigationViewModel.isActive {
             Haptics.select()
-            let wasPannedAway = isCameraUserControlled
-            isCameraUserControlled = false
-            if wasPannedAway {
-                isNavigationNorthUp = false
-            } else {
-                isNavigationNorthUp.toggle()
-            }
-            trackingMode = .follow
-            if let location = viewModel.currentLocation {
-                let heading = navigationViewModel.matchedCourse
-                    ?? (location.course >= 0 ? location.course : nil)
-                    ?? viewModel.currentHeading
-                    ?? 0
-                let followFrom = CLLocation(
-                    latitude: puckCoordinate(for: location).latitude,
-                    longitude: puckCoordinate(for: location).longitude
-                )
-                animateCamera(duration: 0.5) {
-                    viewModel.followUser(
-                        at: followFrom, heading: heading, speed: location.speed,
-                        northUp: isNavigationNorthUp,
-                        distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                    )
-                }
-            }
+            // Always back to the road running up the screen. This used to flip to north-up when
+            // tapped while already following, so one stray tap left the route running sideways
+            // across the screen with no obvious way back. North-up is still there on the
+            // compass and in Settings, for anyone who wants it on purpose.
+            isNavigationNorthUp = false
+            routeTrackingResumeToken += 1
+            resumeRouteTracking()
             return
         }
 
@@ -1617,12 +3056,13 @@ struct MapScreen: View {
         case .follow:
             Haptics.select()
             trackingMode = .followHeading
+            Preferences.setBrowsingHeadingUp(true)
             // Apple's second tap spins the map so the way you're facing points up, and changes
             // nothing else. Going through `followUser` here used to also force a 400m tilted
             // navigation camera, so browsing the map and asking to face north-of-you threw you
             // into a 3D street view you never asked for.
             if let location = viewModel.currentLocation {
-                let heading = viewModel.currentHeading ?? 0
+                let heading = browsingHeading(for: location)
                 animateCamera(duration: 0.5) {
                     viewModel.orientToHeading(at: location, heading: heading, camera: currentCamera)
                 }
@@ -1630,6 +3070,7 @@ struct MapScreen: View {
         case .followHeading:
             Haptics.select()
             trackingMode = .follow
+            Preferences.setBrowsingHeadingUp(false)
             if let location = viewModel.currentLocation {
                 animateCamera(duration: 0.5) {
                     viewModel.straightenToNorth(at: location, camera: currentCamera)
@@ -1660,18 +3101,88 @@ struct MapScreen: View {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
             height = searchDetent == .directionsCollapsed ? 78 : DirectionsRestDetent.height(forWindow: screenHeight)
-        } else if searchDetent == .height(collapsedHeight) {
+        } else if searchDetent == .collapsedBar {
             height = collapsedHeight
         } else {
             height = HomeDetent.height(forWindow: screenHeight)
         }
-        return min(max(height / max(screenHeight, 1), 0), 0.9)
+        // The sheet's measured height once it has one: the detents floor at ~430pt, so on a
+        // short window the nominal height left the credits and the route fit under the card.
+        // Never less than the detent's own height: the content measures short of the home
+        // indicator (and the keyboard), which left ordinary iPhones a little under-covered.
+        let covered = !usesInlineCard && settledSheetHeight > 0 ? max(settledSheetHeight, height) : height
+        return min(max(covered / max(screenHeight, 1), 0), 0.9)
     }
 
-    /// The sheet docks to the leading edge on a wide window (iOS 27's leading placement).
+    /// On a wide window the map stays live beside the search panel, and the search page opens
+    /// with the keyboard up across the whole width; the credits ride above it instead of
+    /// sitting underneath, where the unfolded Duo showed no wordmark at all.
+    private var keyboardOrnamentLift: CGFloat {
+        MapOrnamentLayout.keyboardLift(bottomInset: keyboardBottomSafeArea, keyboardFreeBottomInset: keyboardFreeBottomSafeArea,
+                                       isWide: isWideLayout, isNavigating: navigationViewModel.isActive)
+    }
+
+    /// The credits start past a panel or card down the leading edge of a wide window. Bottom
+    /// left, the unfolded Duo's search page and docked place card both covered the wordmark
+    /// and (i), which Mapbox's terms need visible.
+    private var ornamentLeadingInset: CGFloat {
+        MapOrnamentLayout.leadingInset(isWide: isWideLayout, isNavigating: navigationViewModel.isActive,
+                                       searchPanelWidth: isShowingSearchScreen ? wideSearchPanelWidth : nil,
+                                       hasDockedCard: isSheetDockedLeading && isSearchSheetPresented,
+                                       measuredCardEdge: searchSheetReach, fallbackCardEdge: dockedCardFallbackEdge)
+    }
+
+    /// How far the docked card reaches into the window, from its last measured frame.
+    /// Nil before the card has been measured; 0 when it turned out not to be docked.
+    private var searchSheetReach: CGFloat? {
+        searchSheetFrame == .zero || abs(searchSheetFrameWindowWidth - screenWidth) > 1 ? nil
+            : MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth,
+                                                windowHeight: screenHeight, sideInset: horizontalSafeInset)
+    }
+
+    private func owesRouteFit(_ kind: PendingRouteFit.Kind) {
+        pendingRouteFit.request(kind, at: .now)
+        // If the settled height never changes (the same height again), no settle arrives.
+        routeFitDeadline?.cancel()
+        routeFitDeadline = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(800))
+            // While a height is still settling, look again shortly rather than give up: its
+            // settle normally makes the fit, and this catches one that never lands.
+            while !Task.isCancelled, pendingRouteFit.pending != nil {
+                if let kind = pendingRouteFit.deadline(at: .now) { makeRouteFit(kind); return }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    private func makeOwedRouteFit(measuredAt: Date) {
+        guard let kind = pendingRouteFit.settle(measuredAt: measuredAt) else { return }
+        routeFitDeadline?.cancel()
+        makeRouteFit(kind)
+    }
+
+    private func makeRouteFit(_ kind: PendingRouteFit.Kind) {
+        guard directionsViewModel.isActive, !navigationViewModel.isActive,
+              let selected = directionsViewModel.selectedRoute else { return }
+        switch kind {
+        case .explicit: viewModel.fitCamera(toRoute: selected.boundingMapRect)
+        case .layout: layoutRefitRevision &+= 1
+        }
+    }
+
+    /// The docked card's trailing edge before it has been measured: its share of the open Duo on its
+    /// side (about 660 of 951pt), so the first frame's credits and route fit aren't under it.
+    private var dockedCardFallbackEdge: CGFloat { (screenWidth * 0.7).rounded() }
+
+    /// iOS can resolve leading placement to a bottom sheet, as on the open Duo in portrait.
     private var isSheetDockedLeading: Bool {
-        guard #available(iOS 27.0, *) else { return false }
-        return isWideLayout
+        guard #available(iOS 27.0, *), isWideLayout else { return false }
+        // Before the card is measured, judge by the window: iOS docks it down a side only on a
+        // window wider than tall, and gives an upright one a bottom sheet.
+        guard isSearchSheetPresented, let reach = searchSheetReach else {
+            return MapOrnamentLayout.windowDocksCards(width: screenWidth, height: screenHeight)
+        }
+        return reach > 0
     }
 
     private var mapControlsBottomPadding: CGFloat {
@@ -1681,12 +3192,19 @@ struct MapScreen: View {
             // the search bar's row instead of a bottom offset that'd sit under the sheet.
             return screenHeight - 140
         }
-        if directionsViewModel.isActive {
-            if searchDetent == .directionsCollapsed { return 78 + 12 }
-            return DirectionsRestDetent.height(forWindow: screenHeight) + 12
+        if directionsViewModel.isActive, searchDetent == .directionsCollapsed { return 78 + 12 }
+        if !directionsViewModel.isActive, searchDetent == .collapsedBar { return collapsedHeight + 12 }
+        let nominal = directionsViewModel.isActive
+            ? DirectionsRestDetent.height(forWindow: screenHeight) : HomeDetent.height(forWindow: screenHeight)
+        // The system sheet's measured height only where it outgrows the detent: the detents
+        // floor at ~430pt, so on a short window (iPhone Duo, open) the nominal fraction put the
+        // buttons under the sheet's top edge. Elsewhere the nominal height moves with the detent
+        // change and its animation; the measurement lands a frame later. The closed Duo's
+        // inline card keeps its own heights.
+        if isSearchSheetPresented, !usesInlineCard, searchSheetHeight > nominal + 4 {
+            return min(searchSheetHeight, screenHeight - 140) + 12
         }
-        if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
-        return HomeDetent.height(forWindow: screenHeight) + 12
+        return nominal + 12
     }
 
     /// The search sheet only comes up when there's something for it to show: a search session,
@@ -1732,8 +3250,12 @@ struct MapScreen: View {
                         isShowingSearchScreen = true
                     }
                 }
+                // Unfolded iPhone Duo: the clock and signal ring sit in the top-right corner, and
+                // the chip row ran on underneath them.
+                .clearsReservedRegions(isWideLayout)
             }
-            .padding(.top, 8)
+            // Unfolded Duo in landscape has no top inset, and the pill sat on the glass's edge.
+            .padding(.top, isWideLayout ? max(8, Self.wideCornerInset / 2 - topSafeArea) : 8)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeChromeHeight = $0 }
 
             HStack(alignment: .top) {
@@ -1757,40 +3279,45 @@ struct MapScreen: View {
             Spacer()
 
             HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls || indoor.isShowing {
+                if showsStreetControls {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
-                            if indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                            // Same choice as the narrow layout: Mapbox's airport floors first,
+                            // then our own plan. The unfolded Duo used to offer neither at airports.
+                            // The floors of the plan that's drawn: ours when it draws (a terminal
+                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
+                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
+                                    .transition(.scale.combined(with: .opacity))
                             }
-                            ClearMapButton {
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
-                                    viewModel.toggle3D(from: currentCamera)
+                            // Out of the way while the floor list is open: on a short map (a card
+                            // up) the column outgrew the space and pushed the weather chip up
+                            // over the status bar. The list is the one thing in use then.
+                            if !isFloorListOpen {
+                                ClearMapButton {
+                                    toggle3D()
+                                } label: {
+                                    Text(is3D ? "2D" : "3D")
+                                        .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                                 }
-                            } label: {
-                                Text(is3D ? "2D" : "3D")
-                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                             }
-                            LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                         }
                     }
                     .padding(.bottom, Self.creditsClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                if indoor.isShowing, let venue = indoor.venueName {
-                    IndoorBrowseButton(venueName: venue) {
-                        Haptics.tap()
-                        isShowingVenueDirectory = true
-                    }
-                    .padding(.leading, 8)
-                    .padding(.bottom, Self.creditsClearance)
-                }
                 Spacer()
                 GlassEffectContainer(spacing: 12) {
                     VStack(spacing: 12) {
                         if isMapRotated {
-                            CompassRoseButton(heading: currentCamera?.heading ?? 0) {
-                                if trackingMode == .followHeading { trackingMode = .follow }
+                            CompassRoseButton(heading: mapHeading) {
+                                if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
                                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
                                     viewModel.resetHeading(from: currentCamera)
                                 }
@@ -1800,7 +3327,7 @@ struct MapScreen: View {
                         HomeGlassCircleButton(
                             systemName: trackingMode.locationSymbol,
                             tint: trackingMode == .off ? .primary : .accentColor,
-                            accessibilityLabel: trackingMode == .off ? "Recenter on my location" : "Following my location",
+                            accessibilityLabel: trackingMode.locationAccessibilityLabel,
                             action: handleLocationButtonTap
                         )
                         .accessibilityIdentifier("locationButton")
@@ -1816,8 +3343,10 @@ struct MapScreen: View {
                     }
                 }
             }
+            .overlay(alignment: .bottom) { browsePill(hidden: false) }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
+            floorBanner
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
@@ -1833,54 +3362,65 @@ struct MapScreen: View {
             }
             Spacer()
             HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing {
+                if showsStreetControls {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
-                            if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
+                            // The floors of the plan that's drawn: ours when it draws (a terminal
+                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
+                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
-                            } else if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                            } else if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                  openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
                             }
-                            ClearMapButton {
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
-                                    viewModel.toggle3D(from: currentCamera)
+                            // Out of the way while the floor list is open: on a short map (a card
+                            // up) the column outgrew the space and pushed the weather chip up
+                            // over the status bar. The list is the one thing in use then.
+                            if !isFloorListOpen {
+                                ClearMapButton {
+                                    toggle3D()
+                                } label: {
+                                    Text(is3D ? "2D" : "3D")
+                                        .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                                 }
-                            } label: {
-                                Text(is3D ? "2D" : "3D")
-                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                             }
-                            LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                         }
                     }
                     // Same clearance as the home screen: the Mapbox wordmark and scale bar ride
                     // just above the sheet, and on a short window (iPhone Duo unfolded) these
                     // buttons sat right on top of them.
-                    .padding(.bottom, navigationViewModel.isActive ? 0 : Self.creditsClearance)
+                    // With the credits in the bottom-right corner instead, level with the lifted
+                    // location and map-mode pair.
+                    .padding(.bottom, navigationViewModel.isActive ? 0
+                             : browsingCreditsInCorner ? MapOrnamentLayout.cornerCreditsLift : Self.creditsClearance)
+                    // Past a card docked down the leading edge, which otherwise covered them.
+                    .padding(.leading, isSheetDockedLeading && isSearchSheetPresented
+                             ? max(0, (searchSheetReach ?? dockedCardFallbackEdge) - 4) : 0)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchSheetReach)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if let venue = indoor.browseTitle, !navigationViewModel.isActive {
-                    IndoorBrowseButton(venueName: venue) {
-                        Haptics.tap()
-                        isShowingVenueDirectory = true
-                    }
-                    .padding(.leading, 8)
-                    .padding(.bottom, Self.creditsClearance)
-                    .transition(.scale.combined(with: .opacity))
-                }
 
                 Spacer()
 
-                VStack(spacing: 8) {
+                // Closed iPhone Duo with a card up: stacked, the compass reached a few points
+                // under the status pill, and the whole column then stepped left of the pill
+                // into the middle of the map. Beside the location button it stays clear.
+                let compassLayout = usesInlineCard && isSearchSheetPresented
+                    ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
+                    : AnyLayout(VStackLayout(spacing: 8))
+                compassLayout {
                     if isMapRotated {
-                        CompassRoseButton(heading: currentCamera?.heading ?? 0) {
+                        CompassRoseButton(heading: mapHeading) {
                             // Straightening the map is also how you leave compass mode. Without
                             // this the map snapped straight back to your heading on the next
                             // magnetometer reading, so the compass button looked broken.
-                            if trackingMode == .followHeading { trackingMode = .follow }
+                            if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
                             // Mid-trip the same tap means "stop spinning the map" — and it has to
                             // stick, or the next fix's course-up camera would spin it straight
                             // back. Recentring is what undoes it.
@@ -1900,19 +3440,89 @@ struct MapScreen: View {
                         }
                     )
                 }
+                // With a card resting over the map these sit level with iPhone Duo's status
+                // rail, which covered them; step left of whatever the rail reserves. Not once
+                // they stand in the open Duo's column, under its clock, on purpose.
+                .clearsReservedRegions(!browseColumnOnStatusColumn)
+                // In the status column, centred under the clock: past the overlay's own margin
+                // and the column's safe area (the overlay sits inside the safe area). An offset,
+                // not negative padding: in this HStack the padding could only take the column's
+                // own 48pt back, not the 88pt the reach needs. Taps follow the offset. Left to
+                // right only (`browseColumnOnStatusColumn`), so +x is towards the column.
+                .offset(x: browseColumnOnStatusColumn
+                        ? -MapOrnamentLayout.statusColumnPadding(width: Self.browseColumnWidth, overhang: railWidth,
+                                                                 margin: Self.wideCornerInset)
+                        : 0)
+                // Room for the credits in the corner beneath.
+                .padding(.bottom, browsingCreditsInCorner ? MapOrnamentLayout.cornerCreditsLift : 0)
             }
+            .overlay(alignment: .bottom) { browsePill(hidden: navigationViewModel.isActive) }
             // The unfolded panel's corners are deeply rounded and its edge sits right at the
             // bezel; controls at the usual 12 pt hug the corner.
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, mapControlsBottomPadding)
+            // Below the weather chip in the top-left corner: an open floor list on a short map
+            // (a place card up) grew up under it. The list shrinks and scrolls instead.
+            .padding(.top, showsWeatherChip ? Self.weatherChipClearance : 0)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchSheetHeight)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.browseTitle)
+            floorBanner
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isFloorListOpen)
+    }
+
+    /// Apple's "Browse <Venue>", centred along the bottom between the control columns.
+    @ViewBuilder
+    private func browsePill(hidden: Bool) -> some View {
+        if let venue = indoor.browseTitle, !hidden, visibleMapHeight >= 300 {
+            IndoorBrowseButton(venueName: venue) {
+                Haptics.tap()
+                isShowingVenueDirectory = true
+            }
+            .padding(.bottom, Self.creditsClearance)
+            .transition(.scale.combined(with: .opacity))
+        }
+    }
+
+    /// While the floor list is open: "Level 3" over the venue's name, as Apple's banner reads.
+    @ViewBuilder
+    private var floorBanner: some View {
+        if isFloorListOpen, !navigationViewModel.isActive {
+            let ownPlan = indoor.drawsOwnFloorPlan && indoor.levels.count > 1
+            let level = ownPlan ? indoor.selectedLevel : airportIndoor.pickedLevel
+            let venue = indoor.knownVenue.map { $0.isAirport && $0.shortName != $0.name ? "\($0.name) (\($0.shortName))" : $0.name }
+                ?? indoor.directoryTitle
+            IndoorFloorBanner(level: level, venue: venue)
+                .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    /// The plan outline on screen, compared by shape (`VenueTapTargets.planShown`).
+    /// With the venue's name and the directory's size, which pick the venue the plan is of and
+    /// can arrive after it.
+    private struct PlanOutlineKey: Equatable {
+        let values: [Double]?
+        let name: String?
+        let venues: Int
+        init(_ ring: [CLLocationCoordinate2D]?, name: String?, venues: Int) {
+            values = ring.map { points in points.flatMap { [$0.latitude, $0.longitude] } }
+            self.name = name
+            self.venues = venues
+        }
+    }
+
+    /// What the "Look Inside" labels are built from (`lookInsideSpots`).
+    private struct LookInsideInputs: Equatable {
+        let venues: [KnownVenue]
+        let structures: [MapboxIndoorStructure]
     }
 
     /// The accuracy halo's radius in screen points, or 0 when there's nothing worth drawing.
@@ -1971,7 +3581,9 @@ struct MapScreen: View {
         after progressIndex: Int? = nil,
         from carPoint: CLLocationCoordinate2D? = nil
     ) -> some MapboxMaps.MapContent {
-        ForEvery(route.congestionSpans) { span in
+        // Traffic off in Settings → Map, or switched off from Kova Tower: the route is drawn
+        // in its plain color.
+        ForEvery(showsTrafficSetting && RemoteFlags.allows(.trafficColoring) ? route.congestionSpans : []) { span in
             let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex, startingAt: carPoint))
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapboxRouteLine(coordinates: ahead)
@@ -2031,18 +3643,46 @@ struct MapScreen: View {
     private var puckState: MapboxPuckState? {
         guard let location = viewModel.currentLocation else { return nil }
         let navigating = navigationViewModel.isActive
+        // On a trip, the vehicle exactly as the car's screen draws it: one position (on the
+        // route while snapped, with hysteresis), one bearing, one speed, one time (which moves
+        // on through dead reckoning).
+        let vehicle = navigating ? navigationViewModel.vehicle : nil
         let bearing: Double? = navigating
-            ? (navigationViewModel.matchedCourse ?? (location.course >= 0 ? location.course : nil) ?? viewModel.currentHeading)
-            : viewModel.currentHeading
+            ? (navigationViewModel.travelCourse ?? viewModel.currentHeading)
+            : (trackingMode == .followHeading ? browsingHeading(for: location) : viewModel.currentHeading)
         return MapboxPuckState(
-            coordinate: puckCoordinate(for: location),
+            coordinate: vehicle?.coordinate ?? puckCoordinate(for: location),
             bearing: bearing,
             isNavigating: navigating,
+            isLockedUpright: !isCameraUserControlled
+                && (navigating ? !isNavigationNorthUp : trackingMode == .followHeading),
             headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
             accuracyMetres: viewModel.horizontalAccuracy,
-            timestamp: location.timestamp, speed: location.speed,
-            predictionPath: navigationViewModel.matchedCoordinate == nil ? [] : Array(navigationViewModel.remainingCoordinates.prefix(64))
+            timestamp: vehicle?.timestamp ?? location.timestamp, speed: vehicle?.speed ?? location.speed,
+            predictionPath: vehicle?.isSnapped == true ? Array(navigationViewModel.remainingCoordinates.prefix(64)) : [],
+            isStopped: MapboxPuckState.stopEvidence(location, shownAt: vehicle?.timestamp ?? location.timestamp)
         )
+    }
+
+    /// Which cameras get a marker during a drive.
+    nonisolated static func cameraMarkers(_ cameras: [SpeedCamera], alertsOn: Bool, tollsAndTraffic: Bool) -> [SpeedCamera] {
+        cameras.filter { camera in
+            if camera.type == .trafficCamera { return tollsAndTraffic }
+            if camera.type.isToll { return tollsAndTraffic && alertsOn }
+            return alertsOn
+        }
+    }
+
+    /// The route of a drive in progress, for the line that is trimmed at the dot.
+    private var liveRoute: MapboxLiveRoute? {
+        // Any trip on the road, a bicycle's included: `isDrivingTrip` is for the car's screen.
+        guard let route = navigationViewModel.route, route.transitSteps.isEmpty, !navigationViewModel.isWalking,
+              route.coordinates.count > 1 else { return nil }
+        // Traffic off in Settings → Map drops the congestion colors here too.
+        let spans = showsTrafficSetting && RemoteFlags.allows(.trafficColoring)
+            ? route.congestionSpans.map { MapboxLiveRoute.Span(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
+            : []
+        return MapboxLiveRoute(routeID: route.id, coordinates: route.coordinates, spans: spans)
     }
 
     private func puckCoordinate(for location: CLLocation) -> CLLocationCoordinate2D {
@@ -2056,8 +3696,18 @@ struct MapScreen: View {
         return min(accuracy / metresPerPoint, 260)
     }
 
+    /// Which way the map is facing right now, -180...180. `currentCamera` only updates when the
+    /// map comes to rest, which it never does while it follows a drive, so on its own the
+    /// compass kept showing (or hiding) for whatever the map was doing before you set off.
+    private var mapHeading: Double {
+        var heading = (liveMapHeading ?? currentCamera?.heading ?? 0).truncatingRemainder(dividingBy: 360)
+        if heading > 180 { heading -= 360 }
+        if heading < -180 { heading += 360 }
+        return heading
+    }
+
     private var isMapRotated: Bool {
-        abs(currentCamera?.heading ?? 0) > 1.5
+        abs(mapHeading) > 1.5
     }
 
     private var searchHereOverlay: some View {
@@ -2085,15 +3735,90 @@ struct MapScreen: View {
         (currentCamera?.pitch ?? 0) > 1
     }
 
+    /// The 2D/3D button. The new tilt is written down here as well as sent to the map: the
+    /// screen otherwise only learns the map's tilt when the map comes to rest, and while it is
+    /// following a moving dot it never rests, so the next location update carried the old tilt
+    /// and flattened the map again a second after the tap.
+    private func toggle3D() {
+        guard let camera = currentCamera else { return }
+        Haptics.select()
+        let pitch: CGFloat = camera.pitch > 1 ? 0 : MapViewModel.tiltedPitch
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
+            viewModel.toggle3D(from: camera)
+        }
+        commandedPitch = pitch
+        commandedPitchUntil = Date().addingTimeInterval(2.5)
+        currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                  heading: camera.heading, pitch: pitch)
+    }
+
+    /// Settings → Prefer 3D Map changed: show it now rather than at the next launch.
+    private func applyPreferredTilt() {
+        guard !navigationViewModel.isActive, let camera = currentCamera else { return }
+        let pitch = MapViewModel.restingPitch()
+        animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
+        commandedPitch = pitch
+        commandedPitchUntil = Date().addingTimeInterval(2.5)
+        currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                  heading: camera.heading, pitch: pitch)
+    }
+
     /// Apple Maps only shows 3D/Look Around once you're zoomed to roughly street/neighborhood level.
     private var isCloseEnoughForStreetControls: Bool {
         guard let distance = currentCamera?.distance else { return false }
         return distance < 4000
     }
 
+    /// The 3D / Look Around / floor column, and only while there's map enough to stand it in.
+    private var showsStreetControls: Bool {
+        visibleMapHeight >= 300 && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
+    }
+
+    /// Horizontal while a card rests over the map so the rail doesn't cover the map buttons;
+    /// back to the rail once the card is pulled to full height, and when nothing is up.
+    private var wantsHorizontalStatusBar: Bool {
+        if isShowingSearchScreen { return true }
+        // A trip keeps the rail, as Apple Maps does: the turn banner fills the width beside
+        // it and the trip buttons stand in the rail's own column, under the clock. The
+        // horizontal pill took the corner instead, and the banner then had to measure its way
+        // around a pill that comes and goes; on a real phone it flipped between two widths.
+        // Except while the trip list is pulled up: the tall card reaches the rail and its
+        // distance sat underneath it. The banner is hidden then, so the short pill has the
+        // top of the screen to itself and the card stops below it.
+        if navigationViewModel.isActive { return isTripListExpanded }
+        // At every card height: letting the rail return at full height shifted the whole
+        // card sideways under it.
+        return isSearchSheetPresented && !isWideLayout
+    }
+
+    /// How much map is showing above the sheet. On iPhone Duo's closed screen a resting place
+    /// card leaves about 200pt, and controls that assume a tall map (the weather widget at the
+    /// top, the 3D and Look Around column rising from the sheet) ended up on top of each other.
+    private var visibleMapHeight: CGFloat {
+        guard isSearchSheetPresented, !isSheetDockedLeading else { return screenHeight }
+        let covered = searchSheetHeight > 0 ? searchSheetHeight : mapControlsBottomPadding
+        return screenHeight - covered
+    }
+
+    /// A trap is both a local camera cone (so this phone warns on the way back) and a shared
+    /// incident report, so everyone else driving the road gets the warning too. OpenStreetMap
+    /// maps a fraction of real cameras; the shared reports are what make the layer useful.
+    private func reportSpeedTrap() {
+        guard let location = viewModel.currentLocation else { return }
+        speedCameras.reportSpeedTrap(at: location)
+        Task { await trafficReports.report(.speedTrap, at: location.coordinate) }
+        Haptics.commit()
+        voiceGuidance.speak("Speed trap reported", isAlert: true)
+    }
+
     @ViewBuilder
     private var navigationOverlay: some View {
         ZStack {
+            // Laid out against the window itself on the closed Duo, not against the safe area:
+            // how much of the right edge the rail reserves differs between phones (a real Duo
+            // reserved far more than the simulator and squeezed the banner to a stub), so the
+            // trip screen is placed by the window's own width and fixed margins instead.
+            GeometryReader { overlayProxy in
             ZStack(alignment: .top) {
                 // Floating controls sit above the card and ride up/down with it as it expands.
                 VStack(spacing: 0) {
@@ -2126,11 +3851,34 @@ struct MapScreen: View {
 
                         Spacer()
 
-                        navigationSideButtons
+                        if !buttonsOnStatusColumn { navigationSideButtons }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomControlClearance)
+                    // Pulled up, the trip card pushed these under the turn banner and the
+                    // status pill; they come back when it is lowered.
+                    .opacity(navigationControlsFit ? 1 : 0)
+                    .allowsHitTesting(navigationControlsFit)
+                    .accessibilityHidden(!navigationControlsFit)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: navBarHeight)
+                }
+
+                if buttonsOnStatusColumn {
+                    navigationSideButtons
+                        // Centred on the rail's own clock and signal ring, which sit 48pt in
+                        // from the screen edge: not on the wider strip the safe area reserves.
+                        .frame(width: MapOrnamentLayout.statusColumnCentreInset * 2)
+                        // Open, the overlay stops at the safe area: reach across the column.
+                        .padding(.trailing, usesRailColumn ? 0 : -MapOrnamentLayout.statusColumnOverhang(
+                            windowWidth: Self.windowWidth(fallback: overlayProxy),
+                            overlayMaxX: overlayProxy.frame(in: .global).maxX))
+                        .padding(.top, railButtonsTop)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .opacity(railButtonsFit ? 1 : 0)
+                        .allowsHitTesting(railButtonsFit)
+                        .accessibilityHidden(!railButtonsFit)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: railButtonsFit)
                 }
 
                 if let route = navigationViewModel.route, !route.transitSteps.isEmpty {
@@ -2172,20 +3920,40 @@ struct MapScreen: View {
                             nextInstruction: navigationViewModel.nextStep?.instruction.nilIfEmpty,
                             distanceToNextStepText: navigationViewModel.formattedDistanceToNextStep,
                             currentManeuverIcon: navigationViewModel.currentStep?.maneuverIcon ?? "arrow.up",
-                            nextManeuverIcon: navigationViewModel.nextStep?.maneuverIcon ?? "arrow.up"
+                            nextManeuverIcon: navigationViewModel.nextStep?.maneuverIcon ?? "arrow.up",
+                            upcomingSteps: navigationViewModel.upcomingSteps,
+                            isExpanded: $isStepListExpanded,
+                            isCompact: usesCornerBanner,
+                            maxListHeight: max(140, screenHeight * 0.42)
                         )
+                        // Closed iPhone Duo: the card steps left of the status pill instead of
+                        // running under it (see `usesCornerBanner`).
+                        .clearsReservedRegions(usesCornerBanner && !usesRailColumn)
                         // Across a wide window the turn sits on the leading side, phone-width,
                         // rather than a 900pt strip you'd read with your head.
                         .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { navBannerHeight = $0 }
+                        // The open step list is a glance, not the banner's new size: the road
+                        // camera keeps the framing it had with the list shut.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            if !isStepListExpanded { navBannerHeight = $0 }
+                        }
 
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.
-                        if directionsViewModel.mode == .automobile, !laneGuidance.lanes.isEmpty,
-                           laneGuidance.isVisible(distanceToManeuver: navigationViewModel.distanceToNextManeuver) {
-                            LaneGuidanceBar(lanes: laneGuidance.lanes)
+                        // Only the lanes loaded for this trip and step, as the car does: the old
+                        // junction's arrows never show for a frame after a step change.
+                        // Latched in the shared service (on within 400 m, 800 m at highway speed,
+                        // off past 850 m), so slowing for the exit no longer blinks it off.
+                        if tripMode == .automobile,
+                           let stepLanes = laneGuidance.visibleLanes(forTrip: navigationViewModel.route?.id,
+                                                                     step: navigationViewModel.currentStepIndex + 1) {
+                            LaneGuidanceBar(lanes: stepLanes)
                                 .padding(.top, 6)
+                                // Under the banner and no wider than it on a wide window; the
+                                // row was stretched across the whole unfolded Duo.
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         // The route already in hand keeps working with no signal — the line, the
@@ -2194,11 +3962,28 @@ struct MapScreen: View {
                         if !networkMonitor.isConnected {
                             OfflineBanner(message: "Offline · Navigating on the saved route")
                                 .padding(.top, 6)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        if directionsViewModel.mode == .automobile, let limit = speedLimitService.display {
+                        // In the stack, under whatever else is showing (a camera alert, the
+                        // lanes, the offline line), so it never lies over any of them.
+                        if let stopNotice, !carHasTheMap, !isTripListExpanded {
+                            stopNoticeLabel(stopNotice)
+                                .padding(.top, 6)
+                                .padding(.horizontal, 16)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        if tripMode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {
                             HStack {
-                                SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit)
+                                // Over a camera's limit, on the run-in or in its zone: the sign goes red,
+                                // but only when it shows that limit. A 25 camera on a 35 road would
+                                // otherwise turn "35" red; the camera's own marker says 25 in red.
+                                SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit,
+                                               isCameraWarning: cameraAlerts.shown.map { $0.isOverLimit && $0.limit == limit.value } ?? false)
                                     .padding(.leading, 16)
                                     .padding(.top, 6)
                                     .transition(.scale.combined(with: .opacity))
@@ -2208,55 +3993,90 @@ struct MapScreen: View {
 
                         Spacer()
                     }
+                    // Lifted out of the safe area into the corner beside the status pill.
+                    .padding(.top, usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0)
+                    // Beside the rail, as far from the top and the rail as Apple's banner is.
+                    .padding(.trailing, usesRailColumn ? Self.railBannerTrailing : 0)
+                    .padding(.top, bannerTopGap)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.shownKey)
+                    // Out of the way while the trip list is pulled up, as Apple's banner is.
+                    .opacity(isTripListExpanded ? 0 : 1)
+                    .allowsHitTesting(!isTripListExpanded)
+                    .accessibilityHidden(isTripListExpanded)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isTripListExpanded)
 
-                    VStack {
+                    VStack(spacing: 0) {
                         Spacer()
                         if let offer = fasterRoute {
                             FasterRouteCard(offer: offer) {
                                 Haptics.select()
-                                adoptActiveRoute(offer.route)
+                                // Only for the trip and the stops it was worked out for; a stale one is
+                                // dropped, not driven.
+                                if offer.trip == navigationViewModel.tripGeneration,
+                                   offer.stopsRevision == navigationViewModel.itineraryRevision,
+                                   navigationViewModel.pendingStops.isEmpty, !isRerouting,
+                                   !navigationViewModel.hasAnnouncedArrival {
+                                    adoptActiveRoute(offer.route)
+                                } else {
+                                    fasterRoute = nil
+                                }
                             } onDismiss: {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = nil }
                             }
                             .padding(.horizontal, 12)
-                            .padding(.bottom, 8)
+                            .padding(.bottom, 16)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        // The road being driven, under the car. Gone while the map is being
+                        // looked around by hand: it names where the car is, not what is on screen.
+                        if tripMode == .automobile, !isCameraUserControlled, fasterRoute == nil,
+                           !isTripListExpanded, let road = currentRoad.name {
+                            RoadNamePill(name: road)
+                                // Center above the trip bar. Equal insets keep long names
+                                // clear of the recenter button and Mapbox credits on phones.
+                                .padding(.horizontal, isWideLayout ? 0 : 112)
+                                .padding(.bottom, 8)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .transition(.opacity)
+                                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: road)
                         }
                         NavigationBottomBar(
                             arrival: navigationViewModel.formattedArrival,
-                            minutes: navigationViewModel.formattedRemainingMinutes,
+                            minutes: navigationViewModel.remainingMinutes,
                             distance: navigationViewModel.formattedRemainingDistance,
                             destinationName: navigationViewModel.destinationName,
                             isMuted: voiceGuidance.isMuted,
-                            isDriving: directionsViewModel.mode == .automobile,
+                            isDriving: tripMode == .automobile,
+                            // Everything under the turn banner, less the card's own summary row and
+                            // padding (about 100pt) and a gap below the banner.
+                            // The turn banner is hidden while the list is up, so the list has
+                            // the whole safe area (which starts under the status pill), less the
+                            // card's own summary row and padding (about 120pt).
+                            maxExpandedHeight: max(160, screenHeight - 124),
                             alertsOnly: voiceGuidance.alertsOnly,
                             onToggleAlertsOnly: {
                                 voiceGuidance.stop()
                                 voiceGuidance.isMuted = false
                                 voiceGuidance.alertsOnly.toggle()
                             },
-                            onEndRoute: {
-                                navigationViewModel.end()
-                                speedLimitService.reset()
-                                laneGuidance.reset()
-                                ActiveTripStore.shared.clear()
-                                liveActivity.end()
-                                NavigationWidgetDataStore.clear()
-                                viewModel.endBackgroundTracking()
-                                navigationNotifications.clear()
-                            },
-                            onAddStop: { isAddingNavStop = true },
-                            onShowDetails: { stepsRoute = navigationViewModel.route },
+                            onEndRoute: endRoute,
+                            onAddStop: { isSearchingAlongRoute = true },
                             onReportIncident: { isReportingIncident = true },
                             onToggleMute: { voiceGuidance.isMuted.toggle() },
-                            onHeightChange: { navBarHeight = $0 }
+                            onHeightChange: { if !isTripListExpanded { navBarHeight = $0 } },
+                            isExpanded: $isTripListExpanded
                         )
                         .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+            }
+            .frame(width: usesRailColumn ? Self.windowWidth(fallback: overlayProxy) : overlayProxy.size.width,
+                   height: overlayProxy.size.height, alignment: .top)
+            .offset(x: usesRailColumn ? -overlayProxy.frame(in: .global).minX : 0)
             }
             .sheet(isPresented: $showingTransitDetails) {
                 if let route = navigationViewModel.route {
@@ -2272,6 +4092,8 @@ struct MapScreen: View {
                 // down — so this one is a genuine top-level sheet and renders fine.
                 AddStopSheet(
                     currentRegion: originRegionForAddStop,
+                    suggestions: AddStopSheet.Suggestion.list(favorites: searchViewModel.favoritesStore.orderedFavorites,
+                                                              recents: searchViewModel.recentsStore.recents),
                     onCancel: { isAddingNavStop = false }
                 ) { item in
                     navigationViewModel.addStop(item.placemark.coordinate)
@@ -2287,33 +4109,36 @@ struct MapScreen: View {
                     set: { if !$0 { resumableTrip = nil } }
                 ),
                 presenting: resumableTrip
-            ) { trip in
+            ) { offer in
                 Button("Resume") {
-                    resume(trip)
+                    // Only in the account session it was offered in.
+                    if let trip = offer.tripIfCurrent() { resume(trip) }
                     resumableTrip = nil
                 }
                 Button("Not Now", role: .cancel) {
                     ActiveTripStore.shared.clear()
                     resumableTrip = nil
                 }
-            } message: { trip in
-                Text("Kova Maps was navigating to \(trip.destinationName) when it closed.")
+            } message: { offer in
+                Text("Kova Maps was navigating to \(offer.trip.destinationName) when it closed.")
             }
-            .confirmationDialog("Report an Incident", isPresented: $isReportingIncident, titleVisibility: .visible) {
-                ForEach(ReportedIncident.Kind.allCases, id: \.self) { kind in
-                    Button(kind.rawValue) {
+            .overlay {
+                if isReportingIncident {
+                    IncidentReportCard(isSharing: trafficReports.isSharing) { kind in
+                        isReportingIncident = false
+                        // A trap is also remembered on this phone, for the way back.
+                        if kind == .speedTrap { return reportSpeedTrap() }
                         guard let coordinate = viewModel.currentLocation?.coordinate else { return }
                         Task {
                             await trafficReports.report(kind, at: coordinate)
                             recomputeActiveRoute()
                         }
+                    } onClose: {
+                        isReportingIncident = false
                     }
                 }
-            } message: {
-                Text(trafficReports.isSharing
-                     ? "Shared with other Kova Maps drivers nearby, and used to steer your route around it. It doesn't reach Apple or Google's traffic data."
-                     : "Marks the spot and steers your route around it. Sign in to share reports with other Kova Maps drivers — it never reaches Apple or Google's traffic data.")
             }
+            .animation(.easeOut(duration: 0.18), value: isReportingIncident)
         }
         // Apple Maps forces a dark nav theme at night regardless of the device's own light/dark
         // setting — glare from a bright map at 11pm is the actual reason, not aesthetics. Only
@@ -2352,20 +4177,23 @@ struct MapScreen: View {
     /// CLLocation reports speed in m/s (negative when invalid); converted to whichever unit
     /// the speed limit sign is already using so the two numbers are directly comparable.
     private func currentSpeedValue(matching unit: String) -> Int? {
-        guard let speed = viewModel.currentLocation?.speed, speed >= 0 else { return nil }
-        let converted = unit == "mph" ? speed * 2.23694 : speed * 3.6
-        return Int(converted.rounded())
+        guard let speed = viewModel.currentLocation?.speed else { return nil }
+        return Units.speedValue(metersPerSecond: speed, usesMiles: unit == "mph")
     }
 
 
-    /// Route-overview / mute / report stack on the right, matching Apple Maps' nav controls.
+    /// Route overview, sound and report, as three separate glass circles down the right: the
+    /// same three, in the same order, as Apple Maps' trip buttons. Searching along the route
+    /// moved into the trip card beside Add Stop.
     private var navigationSideButtons: some View {
         GlassEffectContainer(spacing: 0) {
-            VStack(spacing: 0) {
+            VStack(spacing: Self.navSideButtonGap) {
                 Button {
                     if let route = navigationViewModel.route {
                         isCameraUserControlled = true
                         trackingMode = .off
+                        // The overview was asked for; it stays until the driver recentres.
+                        routeTrackingResumeToken += 1
                         cameraFlightToken += 1
                         cameraFlightEndsAt = .distantPast
                         animateCamera(duration: 0.6) {
@@ -2376,44 +4204,58 @@ struct MapScreen: View {
                     navSideIcon("point.topleft.down.to.point.bottomright.curvepath")
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
                 .accessibilityLabel("Show whole route")
                 .accessibilityIdentifier("routeOverviewButton")
-
-                Divider().frame(width: 30).overlay(Color.primary.opacity(0.15))
-
-                Button {
-                    isSearchingAlongRoute = true
-                } label: {
-                    navSideIcon("magnifyingglass")
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("searchAlongRouteButton")
-
-                Divider().frame(width: 30).overlay(Color.primary.opacity(0.15))
 
                 Button {
                     voiceGuidance.isMuted.toggle()
                 } label: {
                     navSideIcon(voiceGuidance.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel(voiceGuidance.isMuted ? "Sound off" : "Sound on")
                 .accessibilityIdentifier("muteButton")
+
+                if tripMode == .automobile {
+                    Button {
+                        isReportingIncident = true
+                    } label: {
+                        navSideIcon("exclamationmark.bubble.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .accessibilityLabel("Report an incident")
+                    .accessibilityIdentifier("reportIncidentButton")
+                }
             }
-            .glassEffect(.regular.interactive(), in: Capsule())
         }
     }
 
+    private static let navSideButtonSize: CGFloat = 60
+    private static let navSideButtonGap: CGFloat = 9
+
     private func navSideIcon(_ systemName: String) -> some View {
         Image(systemName: systemName)
-            .scaledFont(size: 17, weight: .medium, relativeTo: .body)
+            .scaledFont(size: 22, weight: .medium, relativeTo: .body)
             .foregroundStyle(.primary)
-            .frame(width: 48, height: 48)
-            .contentShape(Rectangle())
+            .frame(width: Self.navSideButtonSize, height: Self.navSideButtonSize)
+            .contentShape(Circle())
     }
+
+    /// Whether the weather chip is in the top-left corner (`weatherWidgetOverlay`).
+    private var showsWeatherChip: Bool {
+        weatherService.temperature != nil && weatherService.symbolName != nil && visibleMapHeight >= 300
+    }
+
+    /// The chip's top margin with a card up (8), its height (two lines, about 52) and a gap.
+    private static let weatherChipClearance: CGFloat = 72
 
     @ViewBuilder
     private var weatherWidgetOverlay: some View {
-        if let temperature = weatherService.temperature, let symbolName = weatherService.symbolName {
+        if showsWeatherChip, let temperature = weatherService.temperature, let symbolName = weatherService.symbolName {
             VStack {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)
@@ -2501,13 +4343,7 @@ private struct FusedRightControls: View {
                 .accessibilityIdentifier("locationButton")
                 // VoiceOver gets the state as words, since the only other cue is which of three
                 // near-identical arrow glyphs is showing.
-                .accessibilityLabel({
-                    switch trackingMode {
-                    case .off: "Recenter on my location"
-                    case .follow: "Following my location"
-                    case .followHeading: "Following my location and heading"
-                    }
-                }())
+                .accessibilityLabel(trackingMode.locationAccessibilityLabel)
 
                 Divider()
                     .frame(width: 30)
@@ -2597,16 +4433,10 @@ private struct LookAroundScenePresenter: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            LookAroundPreview(initialScene: scene)
-                .ignoresSafeArea()
-            Button(action: onDismiss) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .foregroundStyle(.white, .black.opacity(0.4))
-                    .padding()
-            }
-        }
+        // Apple's viewer brings its own close button, which dismisses this cover. A second one
+        // of ours used to sit half on top of it.
+        LookAroundPreview(initialScene: scene)
+            .ignoresSafeArea()
     }
 }
 
@@ -2674,6 +4504,33 @@ private struct BusStopLabel: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(stop.name) bus stop, \(stop.routes.joined(separator: ", "))")
+    }
+}
+
+/// A station outside New York: the kind of service, the name, and the routes that call there.
+private struct RegionalStationLabel: View {
+    let stop: TransitStop
+    let showsName: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: stop.symbol)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 18, height: 18)
+                .background(Color.indigo, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.8), lineWidth: 0.8))
+            if showsName {
+                Text(stop.name)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .shadow(color: .black, radius: 1.5)
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(stop.name) station, \(stop.agencyName), \(stop.routes.joined(separator: ", "))")
     }
 }
 
@@ -2967,8 +4824,129 @@ private extension View {
     func waypointSheetPlacement(isWide: Bool) -> some View {
         if #available(iOS 27.0, *) {
             presentationPlacement(isWide ? .leading : .automatic)
+                // An iPhone on its side has a compact height, where iOS turns any sheet into a
+                // full-screen cover: the place card hid the whole map and its buttons. Kept a
+                // card docked beside the map instead.
+                .presentationCompactAdaptation(horizontal: .none, vertical: .none)
         } else {
             self
+        }
+    }
+}
+
+/// Two measurements for the map's credits, kept out of `MapScreen.body`'s long chain.
+private struct SheetAndKeyboardTracking: ViewModifier {
+    let isSheetPresented: Bool
+    let usesInlineCard: Bool
+    @Binding var sheetHeight: CGFloat
+    @Binding var settledSheetHeight: CGFloat
+    let layoutEpoch: Int
+    @Binding var horizontalSafeInset: CGFloat
+    let onSettleStarted: () -> Void
+    /// A settle under way was dropped without landing (height 0, a keyboard came up).
+    let onSettleAbandoned: () -> Void
+    /// Called each time a settled height lands, with when that height was reached.
+    let onSettled: (Date) -> Void
+    @Binding var sheetFrame: CGRect
+    @Binding var keyboardBottomInset: CGFloat
+    @Binding var keyboardFreeBottomInset: CGFloat
+
+    /// Until when a keyboard is sliding away; only then is a falling inset held back.
+    @State private var keyboardHidesUntil: Date = .distantPast
+    @State private var settle: Task<Void, Never>?
+    @State private var pendingBottom: CGFloat?
+    @State private var heightSettle: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            // A dismissed sheet's last measurement would otherwise outlive it, and the next one
+            // would place the buttons and credits off the old card until it measured itself.
+            // The settled height follows the live one once it has held still for 150ms.
+            .onChange(of: sheetHeight) { _, height in settle(height) }
+            .onChange(of: layoutEpoch) { _, _ in settle(sheetHeight) }
+            // Settled again once a keyboard has gone, as settles are skipped while it is up.
+            .onChange(of: keyboardBottomInset <= keyboardFreeBottomInset + 1) { _, clear in
+                if clear { settle(sheetHeight) }
+            }
+            // The closed Duo's inline card and the sheet trading places: one's height means
+            // nothing for the other.
+            .onChange(of: usesInlineCard) { _, _ in sheetHeight = 0 }
+            .onChange(of: isSheetPresented) { _, presented in
+                guard !presented else { return }
+                sheetHeight = 0
+                sheetFrame = .zero
+            }
+            // The keyboard's reach comes from this screen's own geometry: the bottom inset with
+            // it against the same inset ignoring it. That is this view's window and coordinate
+            // space by construction, only a keyboard over this window counts, and a keyboard on
+            // a pushed page or in another scene never moves the credits.
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.onChange(of: proxy.safeAreaInsets.bottom, initial: true) { _, bottom in
+                        followKeyboard(to: bottom)
+                    }
+                }
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onChange(of: proxy.safeAreaInsets.bottom, initial: true) { _, bottom in keyboardFreeBottomInset = bottom }
+                        .onChange(of: max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing), initial: true) { _, inset in
+                            horizontalSafeInset = inset
+                        }
+                }
+                .ignoresSafeArea(.keyboard)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+                let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+                keyboardHidesUntil = .now + duration + 0.1
+            }
+            // Off screen (another tab), a held reading would land on a map nobody can see and
+            // then be stale when it comes back; settle it now.
+            .onDisappear { settleNow() }
+    }
+
+    /// Settles `height` once it has held still for 150ms. Not while a keyboard is up: the
+    /// sheet's content measures short of it, which isn't where the card rests.
+    private func settle(_ height: CGFloat) {
+        heightSettle?.cancel()
+        guard height > 0 else { settledSheetHeight = 0; onSettleAbandoned(); return }
+        guard keyboardBottomInset <= keyboardFreeBottomInset + 1 else { onSettleAbandoned(); return }
+        let reachedAt = Date.now
+        onSettleStarted()
+        heightSettle = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            settledSheetHeight = height
+            onSettled(reachedAt)
+        }
+    }
+
+    private func settleNow() {
+        settle?.cancel()
+        settle = nil
+        if let pendingBottom { keyboardBottomInset = pendingBottom }
+        pendingBottom = nil
+    }
+
+    /// The inset jumps to its new value as the keyboard starts moving. Rising, the credits go
+    /// up at once, ahead of the keyboard; falling while a keyboard hides, they wait for it to
+    /// finish sliding away instead of dropping underneath it (Mapbox repositions ornaments
+    /// without animation). Any other change, such as a rotation, is taken at once.
+    private func followKeyboard(to bottom: CGFloat) {
+        settle?.cancel()
+        pendingBottom = nil
+        guard bottom < keyboardBottomInset, Date.now < keyboardHidesUntil else {
+            keyboardBottomInset = bottom
+            return
+        }
+        pendingBottom = bottom
+        let delay = max(0, keyboardHidesUntil.timeIntervalSinceNow)
+        settle = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            keyboardBottomInset = bottom
+            pendingBottom = nil
         }
     }
 }

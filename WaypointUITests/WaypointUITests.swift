@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 
 final class WaypointUITests: XCTestCase {
@@ -6,7 +7,7 @@ final class WaypointUITests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
+        app = XCUIApplication.underTest()
         app.launch()
         grantLocationPermissionIfAsked()
     }
@@ -40,7 +41,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.buttons["profileButton"].exists, "Profile should be in the pill")
         XCTAssertTrue(app.buttons["homeChip-Restaurants"].exists, "Category chips should show on the home screen")
         XCTAssertTrue(app.buttons["homeDirectionsButton"].exists, "Directions button should be on the map")
-        XCTAssertTrue(app.tabBars.buttons["You"].exists, "Tab bar should offer the You tab")
+        XCTAssertTrue(app.buttons["You"].exists, "Tab bar should offer the You tab")
         XCTAssertFalse(app.textFields["searchField"].exists, "Search sheet stays closed until the pill is tapped")
         attachScreenshot("01a-home-chrome")
     }
@@ -176,14 +177,20 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Sign in to sync"].waitForExistence(timeout: 5))
         // Real diagnostics (CrashReportingService), not a placeholder — every fresh launch should
         // at least show the Diagnostics section with a last-session status row.
-        XCTAssertTrue(app.staticTexts["Diagnostics"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Last Session"].exists)
         attachScreenshot("05-profile-sheet")
+        let diagnostics = app.buttons["diagnosticsRow"]
+        for _ in 0..<4 where !diagnostics.isHittable { app.swipeUp() }
+        diagnostics.tap()
+        XCTAssertTrue(app.staticTexts["Last Session"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo.
+        // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo, in About.
+        let about = app.buttons["settingsAboutRow"]
+        for _ in 0..<4 where !about.isHittable { app.swipeUp() }
+        about.tap()
         let credit = app.links.matching(NSPredicate(format: "label CONTAINS[c] 'OpenStreetMap contributors'")).firstMatch
         for _ in 0..<4 where !credit.exists { app.swipeUp() }
-        XCTAssertTrue(credit.waitForExistence(timeout: 5), "Profile should credit OpenStreetMap")
+        XCTAssertTrue(credit.waitForExistence(timeout: 5), "About should credit OpenStreetMap")
         XCTAssertTrue(app.links.matching(NSPredicate(format: "label CONTAINS[c] 'Google Maps'")).firstMatch.exists)
         attachScreenshot("05b-data-sources")
         app.buttons["Done"].tap()
@@ -410,7 +417,7 @@ final class WaypointUITests: XCTestCase {
 
         // The identifier lands on the banner's text/image children rather than a single
         // container element, so match any element type instead of one specific query type.
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation banner should appear once GO is tapped")
         attachScreenshot("10a-navigation-started")
 
@@ -488,9 +495,11 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(goButton.waitForExistence(timeout: 25))
         goButton.tap()
 
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
+        // Searching along the route lives in the pulled-up trip card.
+        app.buttons["navigationBottomBarToggle"].firstMatch.tap()
         let searchAlongRoute = app.buttons["searchAlongRouteButton"]
         XCTAssertTrue(searchAlongRoute.waitForExistence(timeout: 5))
         searchAlongRoute.tap()
@@ -531,7 +540,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(goButton.waitForExistence(timeout: 25))
         goButton.tap()
 
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
         // Every button inside NavigationBottomBar reports the container's
@@ -596,50 +605,157 @@ final class WaypointUITests: XCTestCase {
         attachScreenshot("14b-around-me-place-detail")
     }
 
-    // The star on a place card is the only way to create a favorite, since "Add" in the search
-    // results list is unreachable through normal navigation. Then verifies the rename/emoji/color
-    // editor (opened via swipe on the full Favorites list) actually persists into the list row.
-    func test15_editableFavorites() throws {
+    // The star on a place card is the only way to create a favorite. Closing the card goes back
+    // to the home map's search pill (not the search field, as it used to), and the favorite has
+    // to still be there when the same place is opened again from it.
+    // The home map no longer has a way into the full Favorites list (the "Your Places" tile was
+    // on the old search sheet's home card), so the rename editor is not reachable from here.
+    func test15_favoriteKeptAfterClosingTheCard() throws {
+        func openBlueBottle() {
+            let searchField = app.textFields["searchField"]
+            XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+            let clearSearch = app.buttons["Clear search"]
+            if clearSearch.exists { clearSearch.tap() }
+            searchField.tap()
+            searchField.typeText("Blue Bottle Coffee")
+            let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
+            XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
+            firstSuggestion.tap()
+        }
+
         openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Blue Bottle Coffee")
-
-        let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-        firstSuggestion.tap()
-
+        openBlueBottle()
         let favoriteButton = app.buttons["favoriteButton"]
         XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10), "Place detail card should show a favorite star")
+        if favoriteButton.label == "Remove from Favorites" { favoriteButton.tap() }
         favoriteButton.tap()
+        XCTAssertEqual(favoriteButton.label, "Remove from Favorites")
         attachScreenshot("13a-favorited")
 
         app.buttons["closeDetailButton"].tap()
-        XCTAssertTrue(searchField.waitForExistence(timeout: 5), "Should return to the home/search bar")
+        XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5), "Closing the card should return to the home search pill")
 
-        let yourPlacesTile = app.buttons["yourPlacesTile"]
-        XCTAssertTrue(yourPlacesTile.waitForExistence(timeout: 5), "Your Places tile should appear once a favorite exists")
-        yourPlacesTile.tap()
-
-        let favoriteRow = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(favoriteRow.waitForExistence(timeout: 5), "The new favorite should appear in the full list")
-        favoriteRow.swipeLeft()
-
-        let editAction = app.buttons["Edit"]
-        XCTAssertTrue(editAction.waitForExistence(timeout: 5), "Swiping a favorite row should reveal an Edit action")
-        editAction.tap()
-
-        let titleField = app.textFields["editFavoriteTitleField"]
-        XCTAssertTrue(titleField.waitForExistence(timeout: 5), "Edit sheet should present a name field")
-        titleField.tap()
-        titleField.typeText(" (Favorite)")
-        attachScreenshot("13b-editing-favorite")
-
-        app.buttons["Save"].tap()
-
-        let renamedRow = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] '(Favorite)'")).firstMatch
-        XCTAssertTrue(renamedRow.waitForExistence(timeout: 5), "The renamed favorite should show its custom title in the list")
-        attachScreenshot("13c-renamed")
+        openSearch()
+        openBlueBottle()
+        XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10))
+        XCTAssertEqual(favoriteButton.label, "Remove from Favorites", "The favorite should still be set when the place is opened again")
+        attachScreenshot("13b-favorite-kept")
+        // Left as found, so later runs start from no favorite.
+        favoriteButton.tap()
     }
+
+    // Ride is Apple Maps' Ride tab: picking it lists Uber and Lyft for a US destination, both
+    // reachable at the card's resting height, and offers no Go button — Kova Maps doesn't
+    // navigate a ride. Neither app is installed on a simulator, so both rows say Get.
+    func test19_rideTabListsProvidersWithoutGo() throws {
+        openRideTab()
+
+        let uber = rideRow("uber")
+        let lyft = rideRow("lyft")
+        XCTAssertTrue(uber.waitForExistence(timeout: 10), "Uber row should appear")
+        // Lyft can follow a moment later: it waits for the drop-off's country.
+        XCTAssertTrue(lyft.waitForExistence(timeout: 10), "Lyft row should appear for a US destination")
+        XCTAssertTrue(uber.isHittable && lyft.isHittable, "Both rows fit at the resting height")
+        XCTAssertEqual(uber.label, "Get Uber on the App Store")
+        XCTAssertEqual(lyft.label, "Get Lyft on the App Store")
+        XCTAssertFalse(app.buttons["goButton"].exists, "A ride has no Go button")
+        attachScreenshot("19-ride-tab")
+
+        // Back to Drive: the ride rows go. (Whether Drive's route and Go come back depends on
+        // live routing, which this test doesn't stand in for, so it isn't asserted here.)
+        let drive = app.buttons["Drive"]
+        drive.tap()
+        XCTAssertTrue(drive.isSelected)
+        XCTAssertTrue(uber.waitForNonExistence(timeout: 5), "The ride rows leave with Ride")
+    }
+
+    /// A provider row in the Ride tab. Found by identifier whatever its element type: rows carry
+    /// the link trait (they open another app), so XCUI lists them as links, not buttons.
+    private func rideRow(_ provider: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "ride-\(provider)").firstMatch
+    }
+
+    /// Relaunches with directions open to a fixed Empire State Building whose country (US) is
+    /// already known (`-WaypointDebugRideDestination`), so it needs no live search, geocoding
+    /// or routing. Sets a simulated pickup location and selects Ride.
+    private func openRideTab(extraArguments: [String] = []) {
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 40.7484, longitude: -73.9967))
+        app.terminate()
+        app.launchArguments += ["-WaypointDebugRideDestination", "Empire State Building|40.7484|-73.9857|US"]
+        app.launchArguments += extraArguments
+        app.launch()
+        grantLocationPermissionIfAsked()
+
+        let ride = app.buttons["Ride"]
+        XCTAssertTrue(ride.waitForExistence(timeout: 15), "Ride should be one of the modes")
+        ride.tap()
+        XCTAssertTrue(ride.isSelected)
+    }
+
+    // With the apps "installed" (a debug stand-in; a simulator has neither), the rows say Open.
+    // Neither the app link nor the universal link can open here (universal links may only open
+    // the app, never Safari), so the card says so and offers Try Again; Cancel leaves the card
+    // as it was.
+    func test20_rideOpenThatFailsOffersTryAgain() throws {
+        openRideTab(extraArguments: ["-WaypointRideInstalled", "uber,lyft"])
+
+        let uber = rideRow("uber")
+        XCTAssertTrue(uber.waitForExistence(timeout: 10))
+        XCTAssertEqual(uber.label, "Open in Uber")
+        XCTAssertTrue(rideRow("lyft").waitForExistence(timeout: 10))
+        XCTAssertEqual(rideRow("lyft").label, "Open in Lyft")
+        uber.tap()
+
+        let alert = app.alerts["Couldn't open Uber"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "A failed hand-off is reported, not silent")
+        XCTAssertTrue(alert.buttons["Try Again"].exists)
+        // What was tried (debug builds log each link's scheme on the rows): the app link, then
+        // the universal link, app-only.
+        let rides = app.descendants(matching: .any).matching(identifier: "ridePanel").firstMatch
+        XCTAssertEqual(rides.value as? String, "uber,https")
+        attachScreenshot("20-ride-try-again")
+
+        // Try Again really tries again, the same two links, and reports the same failure.
+        alert.buttons["Try Again"].tap()
+        let again = app.alerts["Couldn't open Uber"]
+        XCTAssertTrue(again.waitForExistence(timeout: 10), "The retry ran and failed the same way")
+        XCTAssertEqual(rides.value as? String, "uber,https,uber,https")
+        again.buttons["Cancel"].tap()
+        XCTAssertFalse(alert.waitForExistence(timeout: 2))
+        XCTAssertTrue(uber.isHittable)
+    }
+
+    // On an iPhone SE-sized screen (the app laid out in a 375x667 window) both ride rows still
+    // fit at the card's resting height.
+    func test21_rideRowsFitOnSESizedScreen() throws {
+        openRideTab(extraArguments: ["-WaypointDebugDeviceSize", "375x667"])
+
+        let uber = rideRow("uber")
+        let lyft = rideRow("lyft")
+        XCTAssertTrue(uber.waitForExistence(timeout: 10))
+        XCTAssertTrue(lyft.waitForExistence(timeout: 10))
+        attachScreenshot("21-ride-tab-se")
+        // The emulated window is scaled to fit the simulator, which XCUI's hit test doesn't
+        // follow (isHittable is false for everything in it), so the rows are measured instead:
+        // both, and the footnote under them, lie inside the window.
+        // Inside the window isn't enough (a row clipped by the sheet or its scroll view is still
+        // inside it), so the visible area is the sheet below its grabber, cut to the innermost
+        // scroll view holding the rows when the card scrolls.
+        let window = app.windows.firstMatch.frame
+        var visible = window
+        let grabber = app.buttons["Sheet Grabber"].firstMatch
+        XCTAssertTrue(grabber.exists, "The directions sheet is up")
+        visible = visible.intersection(CGRect(x: window.minX, y: grabber.frame.minY,
+                                              width: window.width, height: window.maxY - grabber.frame.minY))
+        if let scroll = app.scrollViews.containing(.any, identifier: "ride-uber").allElementsBoundByIndex.last {
+            visible = visible.intersection(scroll.frame)
+        }
+        let footnote = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Drive time and distance")).firstMatch
+        XCTAssertTrue(footnote.exists)
+        for element in [uber, lyft, footnote] {
+            XCTAssertTrue(visible.contains(element.frame),
+                          "\(element.identifier) is visible at the resting height on an SE: \(element.frame) in \(visible)")
+        }
+    }
+
 }
