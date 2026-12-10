@@ -31,7 +31,7 @@ class GoogleProxy(
      * Never another session's: a request made as one account is not retried as the next.
      */
     private val refreshToken: suspend (rejected: String) -> String? = { null },
-    /** This install's random id ([com.kovamaps.android.data.remote.RemoteConfigService.installId]). */
+    /** This install's random id, or null to send none (Share install count off: [com.kovamaps.android.data.AppGraph.proxyInstallId]). */
     private val installId: () -> String? = { null },
 ) {
     val base: String? = SupabaseBackend.projectUrl(supabaseUrl)?.let { "$it/functions/v1/google" }

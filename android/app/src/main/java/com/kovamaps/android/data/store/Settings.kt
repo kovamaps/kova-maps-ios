@@ -1,10 +1,13 @@
 package com.kovamaps.android.data.store
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,8 +38,9 @@ data class AppSettings(
 )
 
 /** User preferences, persisted per device. Read synchronously through [current]. */
-class SettingsRepository(context: Context, private val scope: CoroutineScope) {
-    private val store = context.settingsStore
+class SettingsRepository(private val store: DataStore<Preferences>, private val scope: CoroutineScope) {
+    constructor(context: Context, scope: CoroutineScope) : this(context.settingsStore, scope)
+
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings
     val current: AppSettings get() = _settings.value
@@ -44,19 +48,31 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
 
     init {
         scope.launch {
-            val p = store.data.first()
-            _settings.value = AppSettings(
-                units = p[UNITS]?.let { runCatching { Units.valueOf(it) }.getOrNull() } ?: Units.AUTO,
-                voiceGuidance = p[VOICE] ?: true,
-                avoidTolls = p[TOLLS] ?: false,
-                avoidHighways = p[HIGHWAYS] ?: false,
-                avoidFerries = p[FERRIES] ?: false,
-                showTraffic = p[TRAFFIC] ?: false,
-                defaultMode = p[MODE] ?: "DRIVE",
-                cameraAlerts = p[CAMERAS] ?: true,
-                shareInstallCount = p[SHARE_INSTALL_COUNT] ?: true,
-            )
-            read.complete(Unit)
+            var readOk = false
+            try {
+                val p = store.data.first()
+                _settings.value = AppSettings(
+                    units = p[UNITS]?.let { runCatching { Units.valueOf(it) }.getOrNull() } ?: Units.AUTO,
+                    voiceGuidance = p[VOICE] ?: true,
+                    avoidTolls = p[TOLLS] ?: false,
+                    avoidHighways = p[HIGHWAYS] ?: false,
+                    avoidFerries = p[FERRIES] ?: false,
+                    showTraffic = p[TRAFFIC] ?: false,
+                    defaultMode = p[MODE] ?: "DRIVE",
+                    cameraAlerts = p[CAMERAS] ?: true,
+                    shareInstallCount = p[SHARE_INSTALL_COUNT] ?: true,
+                )
+                readOk = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // An unreadable file keeps the defaults, except the one that sends something.
+            } finally {
+                // Fail safe: a saved choice that could not be read may have been "off".
+                if (!readOk) _settings.value = _settings.value.copy(shareInstallCount = false)
+                // Always completes, so a check-in waiting on [loaded] never hangs for the process.
+                read.complete(Unit)
+            }
         }
     }
 
@@ -68,6 +84,13 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         read.await()
         return _settings.value
     }
+
+    /**
+     * Share install count as it stands now, without waiting: false until the saved copy has been
+     * read (or failed to read), so nothing that sends the install id can go out before the
+     * person's choice is known. For callers that cannot suspend, like the Google proxy's headers.
+     */
+    val installCountShared: Boolean get() = read.isCompleted && _settings.value.shareInstallCount
 
     /** Applies [transform] now; the returned job finishes when it is on disk. */
     fun update(transform: (AppSettings) -> AppSettings): Job {
