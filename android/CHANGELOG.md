@@ -57,6 +57,7 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Ask Kova requires an explicit request for favorites or recents. Negation holds across punctuation, and place names such as History Museum do not grant access to private lists.
 - Seal favorites, recents, sync bases, and saved trips with Android Keystore-backed AES-GCM. Replace existing plaintext when first read.
 - Align the standalone database schema with the shared version and clock contract, and withhold reporter IDs through column grants. The version migration is required before this build ships.
+- The Android standalone schema is replaced by the canonical `supabase/schema.sql` shared with iOS (merge into the Mapbox mainline, PR #32): reporter IDs are masked by a security-barrier view rather than column grants, and on a Tower database it is applied only after Tower 0027. `docs/security-hardening.md` B2/B3 updated to match.
 - Check that Python can start before a release build and remove unverified archives if the scanner cannot launch.
 
 - Ask Kova respects negated requests, matches favorite names against the full requested destination, and offers a one-time in-app button naming the action and destination. A typed reply cannot accept the offer.

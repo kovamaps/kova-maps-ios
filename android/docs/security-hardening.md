@@ -64,11 +64,14 @@ the owner, never by an agent. In this order:
 Android does not select `user_id` (it knows its own reports from the ids it filed). iOS
 (`sec/hardening`) and web (kova-web `1147bbc`) still select it but only compare it with the
 signed-in user and tolerate a masked or missing value. For the shared backend, use the canonical
-iOS masking view over the private reports table. The Android standalone schema uses column grants
-instead and is for development databases where clients can omit `user_id` from their queries.
+iOS masking view over the private reports table: `supabase/schema.sql` (the canonical schema shared
+with iOS) moves the table to `kova_private.traffic_reports` behind a `security_barrier` view that
+shows each caller only their own `user_id`. On a Tower-managed database apply it only after Tower
+migration 0027.
 
-For a shared project still on the old public table, the alternative column-grant rollout requires
-these steps in order:
+*Legacy alternative, superseded by `supabase/schema.sql`:* for a shared project still on the old
+public table that cannot take the masking view, the column-grant rollout below works instead. Don't
+do both. Its steps, in order:
 1. Ship iOS and web builds that stop selecting `user_id` and recognise their own reports from the
    ids they filed (as Android does), or that use the RPC below. Until they do, step 3 makes their
    report queries fail.
@@ -106,7 +109,8 @@ more, because no app is told who filed a report; that is the point. This matches
 Android a report that is not yours offers **Flag**: two flags from different accounts delete it
 (`remove_heavily_flagged_report`). Repeat offenders are blocked server-side, from flags, by an
 admin: find them with
-`select r.user_id, count(*) from public.traffic_report_flags f join public.traffic_reports r on r.id = f.report_id group by 1 order by 2 desc;`
+`select r.user_id, count(*) from public.traffic_report_flags f join kova_private.traffic_reports r on r.id = f.report_id group by 1 order by 2 desc;`
+(on a database still on the legacy public table, join `public.traffic_reports` instead; the masking view hides other reporters even from this query)
 (service role) and `insert into public.blocked_reporters (user_id, reason) values ('<uuid>', '<why>');`,
 after which `is_blocked_reporter()` stops that account filing anything. Your own reports show
 **Remove**; a report you filed from another device shows Flag on Android (it is not in this
@@ -121,9 +125,12 @@ changes. This migration works with older clients.
 
 The canonical iOS schema and kova-web's separate `supabase/after-mobile/20261205150000_sync_snapshots_newest_wins.sql`
 also describe the `40001` stale-write and `23514` clock-error contract. Follow kova-web's rollout
-order for the later trigger, after compatible mobile builds are live. The checked-in Android
-`supabase/schema.sql` installs the final contract for a standalone development database.
-[Canonical iOS schema](https://github.com/xDaniel1/waypoint-ios/blob/8596da233cd2e4ee76abbc2c9565614a66b94244/supabase/schema.sql)
+order for the later trigger, after compatible mobile builds are live. `supabase/schema.sql` is the
+canonical schema shared with iOS: it installs the final contract (masking view, newest-wins trigger)
+for standalone and shared databases alike. On a Tower-managed database apply it only after Tower
+migration 0027, never before. Flagging (`traffic_report_flags`) comes from Tower's migrations; on a
+standalone database without Tower, Flag fails.
+[Canonical schema](../../supabase/schema.sql)
 [Kova web version migration](https://github.com/xDaniel1/kova-web/blob/4621ab23edff5f6f392ef9d68b51785867a31ed9/supabase/migrations/20261205140000_sync_snapshots_version.sql)
 
 ## Private places on disk
