@@ -712,7 +712,7 @@ final class AccountIsolationTests: XCTestCase {
         let left = UserDataVault.guestSnapshot(location: r.location)
         XCTAssertEqual(left.favorites, [guestGym], "the cafe is held by the account; the gym's own emoji isn't")
         XCTAssertTrue(left.recents.isEmpty)
-        XCTAssertEqual(r.coordinator.pendingGuestConflict, .init(favorites: [guestGym], renamed: false, accountNames: [accountGym.displayTitle]),
+        XCTAssertEqual(r.coordinator.pendingGuestConflict, .init(favorites: [guestGym], accountNames: [accountGym.displayTitle], spots: [:]),
                        "the gym is offered as a choice")
         r.coordinator.declineGuestConflict()
         // The next sign-in offers what is left on the guest list: only the gym.
@@ -743,7 +743,7 @@ final class AccountIsolationTests: XCTestCase {
             r.coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: r.location))
             r.coordinator.importGuestData()
             await waitUntil { r.coordinator.pendingGuestConflict != nil }
-            XCTAssertEqual(r.coordinator.pendingGuestConflict, .init(favorites: [guestCafe], renamed: true, accountNames: ["Work coffee"]))
+            XCTAssertEqual(r.coordinator.pendingGuestConflict, .init(favorites: [guestCafe], accountNames: ["Work coffee"], spots: [:]))
             XCTAssertEqual(ProfileSheet.guestConflictMessage(r.coordinator.pendingGuestConflict),
                            "\u{201C}Mom's coffee\u{201D} is already in your account as \u{201C}Work coffee\u{201D}.")
             XCTAssertEqual(UserDataVault.guestSnapshot(location: r.location).favorites, [guestCafe], "kept until chosen")
@@ -833,7 +833,8 @@ final class AccountIsolationTests: XCTestCase {
             r.coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: r.location))
             r.coordinator.importGuestData()
             await waitUntil { r.coordinator.pendingGuestConflict != nil }
-            XCTAssertEqual(r.coordinator.pendingGuestConflict, .init(favorites: [guestHome], renamed: true, accountNames: ["100 Main St"]))
+            XCTAssertEqual(r.coordinator.pendingGuestConflict, .init(favorites: [guestHome], accountNames: ["100 Main St"],
+                                                                         spots: [guestHome.id: accountHome.id]))
             XCTAssertEqual(backend.server.favorites.map(\.id), [accountHome.id], "skipped, not added twice")
 
             if useGuest {
@@ -854,6 +855,55 @@ final class AccountIsolationTests: XCTestCase {
             XCTAssertTrue(left.favorites.isEmpty, "either way the guest copy comes off")
             r.coordinator.offerGuestImport(left)
             XCTAssertNil(r.coordinator.pendingGuestImport, "nothing is offered at the next sign-in")
+            r.accountStore.signOut()
+        }
+    }
+
+    /// Round 17 M1, through a real import and server sync: the guest "102 Main St" seven metres
+    /// from the account's "100 Main St" (full address unknown) is skipped for it, but the server
+    /// never gets the neighbour's full address under "100 Main St". "Keep Account Version" leaves
+    /// the account's copy as it was; only "Use This Phone's Version" gives it, with its name.
+    func testANeighboursFullAddressWaitsForTheChoiceThroughASync() async throws {
+        let full = "102 Main St, Springfield, IL 62701"
+        for useGuest in [true, false] {
+            let backend = StubBackend()
+            let account100 = FavoritePlace(id: UUID(), title: "100 Main St", subtitle: "", latitude: 40.75360,
+                                           longitude: -73.98380, isAddress: true, address: nil)
+            let guest102 = FavoritePlace(id: UUID(), title: "102 Main St", subtitle: "", latitude: 40.75360 + 7.0 / 111_000,
+                                         longitude: -73.98380, isAddress: true, address: full)
+            backend.server.favorites = [account100]
+            backend.revision = 1
+            let r = rig(backend: backend, signedIn: nil)
+            r.guest.set(encode([guest102]), forKey: guestKey(UserDataVault.favoritesKey))
+            r.favorites.onChange = nil
+            r.recents.onChange = nil
+            r.accountStore.signIn(alice)
+            await settle(r.coordinator)
+            r.coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: r.location))
+            r.coordinator.importGuestData()
+            await waitUntil { r.coordinator.pendingGuestConflict != nil }
+            await settle(r.coordinator)
+            XCTAssertEqual(r.coordinator.pendingGuestConflict,
+                           .init(favorites: [guest102], accountNames: ["100 Main St"], spots: [guest102.id: account100.id]))
+            XCTAssertEqual(backend.server.favorites, [account100], "the import gives the server no neighbour's address")
+            XCTAssertEqual(r.favorites.favorites, [account100])
+
+            if useGuest {
+                let pushes = backend.pushes
+                r.coordinator.useGuestVersion()
+                await waitUntil { backend.pushes > pushes }
+                await settle(r.coordinator)
+                XCTAssertEqual(backend.server.favorites.map(\.id), [account100.id], "nothing added")
+                XCTAssertEqual(backend.server.favorites.map(\.address), [full], "the person chose it")
+                XCTAssertEqual(backend.server.favorites.map(\.displayTitle), ["102 Main St"])
+            } else {
+                r.coordinator.keepAccountVersion()
+                await settle(r.coordinator)
+                XCTAssertEqual(backend.server.favorites, [account100], "the account's copy is unchanged")
+                XCTAssertEqual(r.favorites.favorites, [account100])
+            }
+            XCTAssertNil(r.coordinator.pendingGuestConflict)
+            XCTAssertTrue(UserDataVault.guestSnapshot(location: r.location).favorites.isEmpty, "either way it comes off")
             r.accountStore.signOut()
         }
     }

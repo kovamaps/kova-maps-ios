@@ -215,18 +215,23 @@ final class FavoritesStore {
     /// Adds guest favorites to this (account) list, when the person chose to import them.
     /// A place already saved here keeps this list's version, and a Home or Work this list
     /// already has wins over the imported one's. `skippingNearby` as in `merging`.
-    func importFavorites(_ incoming: [FavoritePlace], skippingNearby: Bool = true) {
-        let merged = Self.merging(favorites, with: incoming, skippingNearby: skippingNearby)
-        guard merged != favorites else { return }
+    /// Returns which favorite here each guest copy skipped at one spot was matched to
+    /// (`mergingRecordingSpots`), so what comes after the import resolves it to the same one.
+    @discardableResult
+    func importFavorites(_ incoming: [FavoritePlace], skippingNearby: Bool = true) -> FavoritePlace.SpotMatches {
+        let (merged, spots) = Self.mergingRecordingSpots(favorites, with: incoming, skippingNearby: skippingNearby)
+        guard merged != favorites else { return spots }
         favorites = merged
         save()
+        return spots
     }
 
     /// Gives this list's copy of each of `guest` (the same place by the strict rule) that guest
     /// copy's custom name, emoji and colour (`takingDetails(_:from:)`), when the person chose the
-    /// version saved while signed out over the account's.
-    func takeDetails(from guest: [FavoritePlace]) {
-        let updated = Self.takingDetails(favorites, from: guest)
+    /// version saved while signed out over the account's. `spots`: the matches the import
+    /// recorded (`importFavorites`).
+    func takeDetails(from guest: [FavoritePlace], spots: FavoritePlace.SpotMatches = [:]) {
+        let updated = Self.takingDetails(favorites, from: guest, spots: spots)
         guard updated != favorites else { return }
         favorites = updated
         save()
@@ -239,19 +244,22 @@ final class FavoritesStore {
     /// takes them, the guest copy's shown name and a full address it lacks
     /// (`FavoritePlace.takingDetailsAtSameSpot`), unless it already holds them (`holdsAtSameSpot`).
     /// An ambiguous guest copy (more than one address here could be meant) changes nothing. The
-    /// match is resolved against `existing`, so the guest list's order never picks another one.
+    /// match is resolved against `existing`, so the guest list's order never picks another one,
+    /// and a match the import recorded (`spots`, `FavoritePlace.sameSpotMatchIndex(in:recorded:)`)
+    /// is the one it picks.
     /// Two guest copies at one spot under two shown names can't both be the one address here:
     /// the first in guest order renames it, and each later one is added as its own favorite
     /// (without a role this list already holds), so neither stays on the guest list to be offered
     /// again and nothing is lost. Otherwise nothing is added or removed, and roles stay.
-    static func takingDetails(_ existing: [FavoritePlace], from guest: [FavoritePlace]) -> [FavoritePlace] {
+    static func takingDetails(_ existing: [FavoritePlace], from guest: [FavoritePlace],
+                              spots: FavoritePlace.SpotMatches = [:]) -> [FavoritePlace] {
         var result = existing
         var renamedAtSpot = Set<Int>()
         for item in guest {
             if let index = result.firstIndex(where: { $0.isSameNamedPlace(as: item) }) {
                 guard !result.contains(where: { $0.isSameNamedPlace(as: item) && $0.holdsDetails(of: item) }) else { continue }
                 result[index] = result[index].takingDetails(from: item)
-            } else if let index = item.sameSpotMatchIndex(in: existing) {
+            } else if let index = item.sameSpotMatchIndex(in: existing, recorded: spots) {
                 if renamedAtSpot.contains(index), result[index].displayTitle != item.displayTitle {
                     guard !result.contains(where: { $0.isExactlyWithSameDetails(item) }) else { continue }
                     var added = result.contains(where: { $0.id == item.id }) ? item.withNewID() : item
@@ -282,9 +290,13 @@ final class FavoritesStore {
     /// `skippingNearby` (a guest import) also skips an address this list holds renamed at one spot
     /// (`FavoritePlace.sameSpotMatchIndex`: the one address here it can be; an ambiguous one is
     /// added), never a business under another name: the bank under a saved dentist is added. That
-    /// copy's name, emoji and colour are never given to another name here, only a full address
-    /// the copy here lacks (`FavoritePlace.fillingAddress`): it stays on the guest list, and is
-    /// offered as a choice (`SyncCoordinator.conflicting`). Without it (the quarantined list from an earlier version, deleted after the
+    /// copy's name, emoji and colour are never given to another name here, nor its full address:
+    /// only a copy here shown under the same name takes a full address it lacks
+    /// (`FavoritePlace.fillingAddress`), since under another name it may be the house next door
+    /// ("102 Main St" seven metres from "100 Main St") and nothing here may change before the
+    /// person chooses. It stays on the guest list, and is offered as a choice
+    /// (`SyncCoordinator.conflicting`), whose "Use This Phone's Version" gives it the address.
+    /// Without it (the quarantined list from an earlier version, deleted after the
     /// import) nothing under another name or subtitle is skipped. Roles as in
     /// `SyncSnapshot.collapsingFavorites`, and never lost or handed to another place: a Home or
     /// Work nothing here holds moves from a skipped copy to the copy here only when that one is
@@ -295,6 +307,17 @@ final class FavoritesStore {
     /// id, so one id never names two entries). A role this list already holds stays where it is.
     static func merging(_ existing: [FavoritePlace], with incoming: [FavoritePlace],
                         skippingNearby: Bool = true) -> [FavoritePlace] {
+        mergingRecordingSpots(existing, with: incoming, skippingNearby: skippingNearby).favorites
+    }
+
+    /// `merging`, also returning which entry here (its id) each incoming copy skipped at one spot
+    /// was matched to: resolved against `existing`, before this import added anything, so the
+    /// copies it adds (a guest's Home at the same door) never make the match ambiguous afterwards
+    /// (`SyncCoordinator.kept`, `conflicting`, and "Use This Phone's Version").
+    static func mergingRecordingSpots(_ existing: [FavoritePlace], with incoming: [FavoritePlace],
+                                      skippingNearby: Bool = true)
+        -> (favorites: [FavoritePlace], spots: FavoritePlace.SpotMatches) {
+        var spots: FavoritePlace.SpotMatches = [:]
         // Which place each entry of both lists is: `existing` first, then `incoming`.
         var placeOf = [Int](repeating: 0, count: existing.count + incoming.count)
         let places = PlaceIdentity.places(in: existing + incoming, id: \.id, isSame: { $0.isSameNamedPlace(as: $1) })
@@ -330,19 +353,25 @@ final class FavoritesStore {
             // An address renamed at one spot is skipped only by a guest import, with no role to
             // carry, and only for the one entry here it can be (`sameSpotMatchIndex`: an
             // ambiguous copy is added as its own, by the strict rule). Its name, emoji and colour
-            // stay on its guest copy, never given to another name; a full address the entry here
-            // lacks is filled (`fillingAddress`), so taking the guest copy off loses nothing.
-            // Only this list's own entries pick the match. A second guest copy whose full address
-            // no longer agrees with the one filled is another building: it is added.
+            // stay on its guest copy, never given to another name, and so does its full
+            // address: only an entry here shown under the same name takes one it lacks
+            // (`fillingAddress`), so taking that guest copy off loses nothing. Under another name
+            // it may be the next house, and the entry here changes only by the person's choice.
+            // Only this list's own entries pick the match, recorded for what follows the import.
+            // A second guest copy whose full address no longer agrees with one filled is another
+            // building: it is added.
             if skippingNearby, role == nil, let spot = item.sameSpotMatchIndex(in: existing),
                result[spot].isSameAddressSpot(as: item) {
-                result[spot] = result[spot].fillingAddress(from: item)
+                if result[spot].displayTitle == item.displayTitle {
+                    result[spot] = result[spot].fillingAddress(from: item)
+                }
+                spots[item.id] = result[spot].id
                 continue
             }
             result.append(item)
             resultPlace.append(place)
         }
-        return result
+        return (result, spots)
     }
 
     private func load() {

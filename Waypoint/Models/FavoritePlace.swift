@@ -92,6 +92,26 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
         sameSpotMatchIndex(in: favorites).map { favorites[$0] }
     }
 
+    /// Which account favorite (by id) each guest copy (by id) a guest import skipped at one spot
+    /// was matched to (`FavoritesStore.merging`). The import resolves the match against the
+    /// account's list before it, so a guest copy added beside it (a Home at the same door) can't
+    /// make it ambiguous afterwards.
+    typealias SpotMatches = [UUID: UUID]
+
+    /// `sameSpotMatchIndex(in:)`, but for a guest copy the import recorded a match for
+    /// (`recorded`), that favorite while it is still at this one's spot, else none: never another
+    /// one, so nothing the import didn't pick is named or renamed. Without a recorded match, as
+    /// `sameSpotMatchIndex(in:)`.
+    func sameSpotMatchIndex(in favorites: [FavoritePlace], recorded: SpotMatches) -> Int? {
+        guard let id = recorded[self.id] else { return sameSpotMatchIndex(in: favorites) }
+        return favorites.firstIndex { $0.id == id && $0.isSameAddressSpot(as: self) }
+    }
+
+    /// The favorite `sameSpotMatchIndex(in:recorded:)` picks.
+    func sameSpotMatch(in favorites: [FavoritePlace], recorded: SpotMatches) -> FavoritePlace? {
+        sameSpotMatchIndex(in: favorites, recorded: recorded).map { favorites[$0] }
+    }
+
     /// The same place by the strict rule (`PlaceIdentity.isSameNamedPlace`): what a sync merge
     /// collapses and an import skips. Two names, or an empty subtitle and a filled one, are never
     /// one place here.
@@ -155,13 +175,15 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
             && holds(colorHex, other.customColorHex)
     }
 
-    /// This favorite with the full address `other` has when its own is unknown: what a guest
-    /// import gives the account's copy of a guest address it skipped at one spot
-    /// (`FavoritesStore.merging`), so taking the guest copy off loses nothing. Only an address
-    /// whose full address is unknown takes one: two that differ aren't one spot.
+    /// This favorite with the full address `other` has when its own is unknown (nil): what a guest
+    /// import gives the account's copy of a guest address it skipped at one spot under the same
+    /// shown name (`FavoritesStore.merging`), so taking the guest copy off loses nothing, and what
+    /// "Use This Phone's Version" gives one under another name (`takingDetailsAtSameSpot`). Only an
+    /// address whose full address is unknown takes one: two that differ (an empty one included,
+    /// as `isSameAddressSpot` reads it) aren't one spot.
     func fillingAddress(from other: FavoritePlace) -> FavoritePlace {
         var filled = self
-        if filled.address?.isEmpty ?? true, let address = other.address, !address.isEmpty { filled.address = address }
+        if filled.address == nil, let address = other.address, !address.isEmpty { filled.address = address }
         return filled
     }
 

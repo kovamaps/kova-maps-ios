@@ -71,7 +71,8 @@ struct ProfileSheet: View {
 
     /// Names each favorite the choice concerns and, when the account shows it under another
     /// name, the name it is saved as there, so the person knows which favorite "Use This Phone's
-    /// Version" changes: "“100 Main Street” is already in your account as “102 Main St”."
+    /// Version" changes: "“100 Main Street” is already in your account as “102 Main St”." At most
+    /// `conflictNamesShown` are named, then "and N more", so a long list keeps the alert readable.
     static func guestConflictMessage(_ conflict: SyncCoordinator.GuestConflict?) -> String {
         guard let conflict else { return "" }
         func quoted(_ name: String) -> String { "\u{201C}\(name)\u{201D}" }
@@ -81,9 +82,15 @@ struct ProfileSheet: View {
             return "\(quoted(pair.guest)) is already in your account \(how)."
         }
         let how = pairs.contains { $0.guest != $0.account } ? "under another name" : "with another pin"
-        let list = pairs.map { $0.guest == $0.account ? quoted($0.guest) : "\(quoted($0.guest)) as \(quoted($0.account))" }
+        var list = pairs.prefix(conflictNamesShown)
+            .map { $0.guest == $0.account ? quoted($0.guest) : "\(quoted($0.guest)) as \(quoted($0.account))" }
+        let more = pairs.count - list.count
+        if more > 0 { list.append("and \(more) more") }
         return "\(pairs.count) favorites are already in your account \(how): \(list.joined(separator: ", "))."
     }
+
+    /// How many favorites the conflict prompt names before "and N more".
+    static let conflictNamesShown = 3
 
     static func guestImportMessage(_ offer: SyncCoordinator.GuestImport?) -> String {
         guard let offer else { return "" }

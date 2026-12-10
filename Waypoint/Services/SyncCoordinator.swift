@@ -331,8 +331,10 @@ final class SyncCoordinator {
     /// holds them (see `importGuestData`). `afterRead` is `listReads` when they were imported:
     /// only a pass that read this device's lists after that (`read > afterRead`) holds them. A
     /// pass already running read the lists before, so what it agrees on lacks them; taking that
-    /// as the answer would leave the guest copies and offer the conflict again.
-    private var pendingGuestRemoval: (accountID: String, imported: SyncSnapshot, afterRead: Int)?
+    /// as the answer would leave the guest copies and offer the conflict again. `spots`: the
+    /// account favorite the import matched each guest copy it skipped at one spot to.
+    private var pendingGuestRemoval: (accountID: String, imported: SyncSnapshot, afterRead: Int,
+                                      spots: FavoritePlace.SpotMatches)?
     /// Counts the times a sync pass read this device's lists to merge them.
     private var listReads = 0
 
@@ -357,13 +359,13 @@ final class SyncCoordinator {
         defer { endGuestOffer() }
         guard let account = accountStore.account, guestToImport != nil else { return }
         let guest = guestSnapshot()
-        favoritesStore.importFavorites(guest.favorites)
+        let spots = favoritesStore.importFavorites(guest.favorites)
         recentsStore.importRecents(guest.recents)
         if backend.isConfigured {
-            pendingGuestRemoval = (account.id, guest, listReads)
+            pendingGuestRemoval = (account.id, guest, listReads, spots)
             Task { await sync() }
         } else {
-            finishGuestRemoval(of: guest, favorites: favoritesStore.favorites, recents: recentsStore.recents)
+            finishGuestRemoval(of: guest, favorites: favoritesStore.favorites, recents: recentsStore.recents, spots: spots)
         }
     }
 
@@ -374,20 +376,22 @@ final class SyncCoordinator {
     private func finishGuestRemoval(for account: Account, agreed: SyncSnapshot, read: Int) {
         guard let pending = pendingGuestRemoval, pending.accountID == account.id, read > pending.afterRead else { return }
         pendingGuestRemoval = nil
-        finishGuestRemoval(of: pending.imported, favorites: agreed.favorites, recents: agreed.recents)
+        finishGuestRemoval(of: pending.imported, favorites: agreed.favorites, recents: agreed.recents, spots: pending.spots)
     }
 
     /// Takes the imported places the account now holds off the guest list, then offers a choice
     /// for any guest favorite left because the account holds that place under another name, emoji
     /// or colour (`conflicting`). Without one, that copy would be offered again at every sign-in
-    /// and importing it would change nothing.
-    private func finishGuestRemoval(of imported: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) {
-        removeFromGuest(Self.kept(imported, favorites: favorites, recents: recents))
-        let conflicts = Self.conflicting(imported.favorites, favorites: favorites)
+    /// and importing it would change nothing. `spots`: the matches the import recorded, so each
+    /// guest copy it skipped at one spot resolves to the account favorite it was skipped for.
+    private func finishGuestRemoval(of imported: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch],
+                                    spots: FavoritePlace.SpotMatches) {
+        removeFromGuest(Self.kept(imported, favorites: favorites, recents: recents, spots: spots))
+        let conflicts = Self.conflicting(imported.favorites, favorites: favorites, spots: spots)
         pendingGuestConflict = conflicts.isEmpty ? nil : GuestConflict(
             favorites: conflicts,
-            renamed: conflicts.contains { Self.isRenamed($0, in: favorites) },
-            accountNames: conflicts.map { Self.accountCopy(of: $0, in: favorites)?.displayTitle ?? $0.displayTitle }
+            accountNames: conflicts.map { Self.accountCopy(of: $0, in: favorites, spots: spots)?.displayTitle ?? $0.displayTitle },
+            spots: spots.filter { match in conflicts.contains { $0.id == match.key } }
         )
     }
 
@@ -395,13 +399,14 @@ final class SyncCoordinator {
 
     /// Guest favorites the account already holds as the same place (the strict rule) under
     /// another name, emoji or colour: "Mom's coffee" where the account says "Work coffee".
-    /// `renamed` when at least one of them differs by name, for the prompt's wording.
     /// `accountNames[i]` is the name the account shows its copy of `favorites[i]` under
-    /// (`accountCopy`), so the prompt says which favorite each choice changes.
+    /// (`accountCopy`), so the prompt says which favorite each choice changes. `spots`: the
+    /// account favorite the import matched each of them it skipped at one spot to, so "Use This
+    /// Phone's Version" changes that one.
     struct GuestConflict: Equatable {
         let favorites: [FavoritePlace]
-        let renamed: Bool
         let accountNames: [String]
+        let spots: FavoritePlace.SpotMatches
     }
 
     private(set) var pendingGuestConflict: GuestConflict?
@@ -413,28 +418,22 @@ final class SyncCoordinator {
     /// (`FavoritePlace.sameSpotMatch`), that the account shows under another name or with other
     /// details (`FavoritePlace.holdsAtSameSpot`). A place the account doesn't hold at all isn't
     /// one, nor is an ambiguous copy (the import added it as its own). Left out, either would stay
-    /// on the guest list and be offered at every sign-in.
-    nonisolated static func conflicting(_ offered: [FavoritePlace], favorites: [FavoritePlace]) -> [FavoritePlace] {
+    /// on the guest list and be offered at every sign-in. `spots`: the matches the import
+    /// recorded (`FavoritePlace.sameSpotMatch(in:recorded:)`).
+    nonisolated static func conflicting(_ offered: [FavoritePlace], favorites: [FavoritePlace],
+                                        spots: FavoritePlace.SpotMatches = [:]) -> [FavoritePlace] {
         let held = Set(kept(SyncSnapshot(favorites: offered, recents: [], updatedAt: Date()),
-                            favorites: favorites, recents: []).favorites)
-        return offered.filter { o in !held.contains(o) && accountCopy(of: o, in: favorites) != nil }
+                            favorites: favorites, recents: [], spots: spots).favorites)
+        return offered.filter { o in !held.contains(o) && accountCopy(of: o, in: favorites, spots: spots) != nil }
     }
 
     /// The account's copy of `guest` that a conflict choice concerns and "Use This Phone's
     /// Version" changes (`FavoritesStore.takingDetails`): the first of the same place by the strict
-    /// rule, else the one address at its spot (`FavoritePlace.sameSpotMatch`); nil when neither.
-    nonisolated static func accountCopy(of guest: FavoritePlace, in favorites: [FavoritePlace]) -> FavoritePlace? {
-        favorites.first { $0.isSameNamedPlace(as: guest) } ?? guest.sameSpotMatch(in: favorites)
-    }
-
-    /// Whether the account's copy of `guest` has another custom name than the guest copy's, or
-    /// (an address at one spot the strict rule doesn't match) shows another name.
-    nonisolated private static func isRenamed(_ guest: FavoritePlace, in favorites: [FavoritePlace]) -> Bool {
-        if !favorites.contains(where: { $0.isSameNamedPlace(as: guest) }) {
-            return guest.sameSpotMatch(in: favorites).map { $0.displayTitle != guest.displayTitle } ?? false
-        }
-        guard let name = guest.customTitle, !name.isEmpty else { return false }
-        return favorites.contains { $0.isSameNamedPlace(as: guest) && $0.customTitle != name }
+    /// rule, else the one address at its spot (`FavoritePlace.sameSpotMatch(in:recorded:)`, the
+    /// one the import recorded when it recorded one); nil when neither.
+    nonisolated static func accountCopy(of guest: FavoritePlace, in favorites: [FavoritePlace],
+                                        spots: FavoritePlace.SpotMatches = [:]) -> FavoritePlace? {
+        favorites.first { $0.isSameNamedPlace(as: guest) } ?? guest.sameSpotMatch(in: favorites, recorded: spots)
     }
 
     /// "Keep Account Version": the conflicting guest copies come off the guest list, so they
@@ -453,13 +452,14 @@ final class SyncCoordinator {
         guard let conflict = pendingGuestConflict else { return }
         pendingGuestConflict = nil
         guard let account = accountStore.account else { return }
-        favoritesStore.takeDetails(from: conflict.favorites)
+        favoritesStore.takeDetails(from: conflict.favorites, spots: conflict.spots)
         let imported = SyncSnapshot(favorites: conflict.favorites, recents: [], updatedAt: Date())
         if backend.isConfigured {
-            pendingGuestRemoval = (account.id, imported, listReads)
+            pendingGuestRemoval = (account.id, imported, listReads, conflict.spots)
             Task { await sync() }
         } else {
-            finishGuestRemoval(of: imported, favorites: favoritesStore.favorites, recents: recentsStore.recents)
+            finishGuestRemoval(of: imported, favorites: favoritesStore.favorites, recents: recentsStore.recents,
+                               spots: conflict.spots)
         }
     }
 
@@ -486,15 +486,18 @@ final class SyncCoordinator {
     /// address the import skipped as renamed at one spot (whose details aren't given to another
     /// name) counts only once the one account address it can be (`FavoritePlace.sameSpotMatch`)
     /// shows it under the guest copy's name with its full address and all its details
-    /// (`FavoritePlace.holdsAtSameSpot`, what "Use This Phone's Version" gives it); until then it
+    /// (`FavoritePlace.holdsAtSameSpot`, what "Use This Phone's Version" gives it). That address is
+    /// the one the import recorded (`spots`, `FavoritePlace.sameSpotMatch(in:recorded:)`), not one
+    /// resolved again against a list the import itself added to; until then it
     /// stays and is offered as a choice (`conflicting`). An ambiguous copy has no such match. A place the
     /// account dropped (deleted on another device meanwhile, or a recent pushed past the newest
     /// ten) stays a guest place.
-    nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
+    nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch],
+                                 spots: FavoritePlace.SpotMatches = [:]) -> SyncSnapshot {
         SyncSnapshot(
             favorites: offered.favorites.filter { o in
                 favorites.contains { $0.isExactlyWithSameDetails(o) || ($0.isSameNamedPlace(as: o) && $0.holdsDetails(of: o)) }
-                    || o.sameSpotMatch(in: favorites)?.holdsAtSameSpot(o) == true
+                    || o.sameSpotMatch(in: favorites, recorded: spots)?.holdsAtSameSpot(o) == true
             },
             recents: keptRecents(offered.recents, in: recents),
             updatedAt: Date()

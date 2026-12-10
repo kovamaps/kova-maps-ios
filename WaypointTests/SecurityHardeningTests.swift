@@ -796,12 +796,12 @@ extension UserDataScopeTests {
                                             favorites: account, recents: []).favorites, [named])
 
         // The prompt names the favorite it changes.
-        let conflict = SyncCoordinator.GuestConflict(favorites: [known], renamed: true, accountNames: ["100 Main St"])
+        let conflict = SyncCoordinator.GuestConflict(favorites: [known], accountNames: ["100 Main St"], spots: [:])
         XCTAssertEqual(ProfileSheet.guestConflictMessage(conflict),
                        "\u{201C}100 Main Street\u{201D} is already in your account as \u{201C}100 Main St\u{201D}.")
         var gym = place("Gym", "Oak St", 40.75, -73.90)
         gym.emoji = "🏋️"
-        let two = SyncCoordinator.GuestConflict(favorites: [known, gym], renamed: true, accountNames: ["100 Main St", "Gym"])
+        let two = SyncCoordinator.GuestConflict(favorites: [known, gym], accountNames: ["100 Main St", "Gym"], spots: [:])
         XCTAssertEqual(ProfileSheet.guestConflictMessage(two),
                        "2 favorites are already in your account under another name: "
                        + "\u{201C}100 Main Street\u{201D} as \u{201C}100 Main St\u{201D}, \u{201C}Gym\u{201D}.")
@@ -875,6 +875,126 @@ extension UserDataScopeTests {
                                             favorites: taken, recents: []).favorites, guest)
         XCTAssertTrue(SyncCoordinator.conflicting(guest, favorites: taken).isEmpty)
         XCTAssertEqual(FavoritesStore.takingDetails(taken, from: guest), taken, "a second time changes nothing")
+    }
+
+    /// Signs in with `account` on this device and imports `guest` (no server), for the choices.
+    @MainActor
+    private func importing(_ guest: [FavoritePlace], into account: [FavoritePlace])
+        -> (coordinator: SyncCoordinator, favorites: FavoritesStore, location: UserDataLocation, signOut: () -> Void) {
+        let location = UserDataLocation(guest: MemoryKV(), accounts: MemoryKV())
+        let favorites = FavoritesStore(location: location, scope: .guest, followsAccount: true)
+        let recents = RecentSearchesStore(location: location, scope: .guest, followsAccount: true)
+        favorites.applySynced(guest)
+        let accountStore = AccountStore(store: MemoryKV())
+        let coordinator = SyncCoordinator(favoritesStore: favorites, recentsStore: recents, accountStore: accountStore,
+                                          backend: StubBackend(configured: false), baseDefaults: flags, location: location,
+                                          clearWidget: {}, clearFeedback: { _ in })
+        favorites.onChange = nil
+        recents.onChange = nil
+        let offered = UserDataVault.guestSnapshot(location: location)
+        accountStore.signIn(Account(id: "55555555-aaaa-4bbb-8ccc-666666666666", provider: .apple))
+        favorites.applySynced(account)
+        coordinator.offerGuestImport(offered)
+        coordinator.importGuestData()
+        return (coordinator, favorites, location, { accountStore.signOut() })
+    }
+
+    /// Round 17 M1: a guest "102 Main St" seven metres from the account's "100 Main St" (whose
+    /// full address is unknown) is skipped for it, but never gives it its full address under
+    /// another name: not by the import, not by "Keep Account Version" or "Not Now". Only "Use
+    /// This Phone's Version" does, with its name.
+    @MainActor
+    func testAPlainImportGivesNoNeighbourItsFullAddress() {
+        let full = "102 Main St, Springfield, IL 62701"
+        let a100 = spot("100 Main St", nil)
+        let g102 = spot("102 Main St", full, 7)
+        XCTAssertEqual(g102.sameSpotMatch(in: [a100]), a100, "the premise: the one candidate")
+        let (merged, spots) = FavoritesStore.mergingRecordingSpots([a100], with: [g102])
+        XCTAssertEqual(merged, [a100], "skipped, and the account's copy unchanged: no neighbour's address")
+        XCTAssertEqual(spots, [g102.id: a100.id])
+        XCTAssertEqual(SyncCoordinator.conflicting([g102], favorites: merged, spots: spots), [g102], "offered as a choice")
+        let taken = FavoritesStore.takingDetails(merged, from: [g102], spots: spots)
+        XCTAssertEqual(taken.map(\.address), [full], "the choice gives it")
+        XCTAssertEqual(taken.map(\.displayTitle), ["102 Main St"])
+
+        enum Choice: CaseIterable { case keepAccount, notNow, useGuest }
+        for choice in Choice.allCases {
+            let r = importing([g102], into: [a100])
+            defer { r.signOut() }
+            XCTAssertEqual(r.favorites.favorites, [a100], "\(choice): the import changes nothing")
+            XCTAssertEqual(r.coordinator.pendingGuestConflict,
+                           .init(favorites: [g102], accountNames: ["100 Main St"], spots: [g102.id: a100.id]))
+            switch choice {
+            case .keepAccount:
+                r.coordinator.keepAccountVersion()
+                XCTAssertEqual(r.favorites.favorites, [a100], "the account's copies don't change")
+                XCTAssertTrue(UserDataVault.guestSnapshot(location: r.location).favorites.isEmpty)
+            case .notNow:
+                r.coordinator.declineGuestConflict()
+                XCTAssertEqual(r.favorites.favorites, [a100])
+                XCTAssertEqual(UserDataVault.guestSnapshot(location: r.location).favorites, [g102], "offered again")
+            case .useGuest:
+                r.coordinator.useGuestVersion()
+                XCTAssertEqual(r.favorites.favorites.map(\.id), [a100.id])
+                XCTAssertEqual(r.favorites.favorites.map(\.address), [full])
+                XCTAssertEqual(r.favorites.favorites.map(\.displayTitle), ["102 Main St"])
+                XCTAssertTrue(UserDataVault.guestSnapshot(location: r.location).favorites.isEmpty)
+                XCTAssertNil(r.coordinator.pendingGuestConflict, "held now: not offered again")
+            }
+        }
+    }
+
+    /// Round 17 L1: the account address a guest copy was skipped for is recorded at the import,
+    /// so a guest Home the same import adds three metres away doesn't make it ambiguous after:
+    /// "100 Main Street" is offered for "100 Main St" (not left to be added as a third favorite at
+    /// the building next time), and "Use This Phone's Version" renames that one, never the Home.
+    @MainActor
+    func testTheImportsSpotMatchSurvivesWhatTheImportAdds() {
+        let a100 = spot("100 Main St", nil)
+        let street = spot("100 Main Street", nil, 0.5)
+        var door = spot("98 Main St", nil, 3)
+        door.customTitle = "Mom's door"
+        door.role = .home
+        let (merged, spots) = FavoritesStore.mergingRecordingSpots([a100], with: [street, door])
+        XCTAssertEqual(merged.map(\.id), [a100.id, door.id], "the street skipped, the Home added")
+        XCTAssertEqual(spots, [street.id: a100.id])
+        XCTAssertNil(street.sameSpotMatch(in: merged), "the premise: resolved again, it is ambiguous")
+        XCTAssertTrue(SyncCoordinator.conflicting([street, door], favorites: merged).isEmpty, "which offered nothing")
+
+        let offered = SyncSnapshot(favorites: [street, door], recents: [], updatedAt: Date())
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: merged, recents: [], spots: spots).favorites, [door])
+        XCTAssertEqual(SyncCoordinator.conflicting([street, door], favorites: merged, spots: spots), [street])
+        XCTAssertEqual(SyncCoordinator.accountCopy(of: street, in: merged, spots: spots)?.id, a100.id)
+        let taken = FavoritesStore.takingDetails(merged, from: [street], spots: spots)
+        XCTAssertEqual(taken.map(\.displayTitle), ["100 Main Street", "Mom's door"], "the Home is untouched")
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: taken, recents: [], spots: spots).favorites, [street, door])
+        XCTAssertNil(SyncCoordinator.accountCopy(of: street, in: [door], spots: spots),
+                     "a recorded match the account no longer holds is none, never another favorite")
+
+        let r = importing([street, door], into: [a100])
+        defer { r.signOut() }
+        XCTAssertEqual(r.coordinator.pendingGuestConflict,
+                       .init(favorites: [street], accountNames: ["100 Main St"], spots: [street.id: a100.id]))
+        XCTAssertEqual(UserDataVault.guestSnapshot(location: r.location).favorites, [street], "the Home came off")
+        r.coordinator.useGuestVersion()
+        XCTAssertEqual(r.favorites.favorites.map(\.displayTitle), ["100 Main Street", "Mom's door"])
+        XCTAssertEqual(r.favorites.favorites.map(\.id), [a100.id, door.id], "nothing added")
+        XCTAssertTrue(UserDataVault.guestSnapshot(location: r.location).favorites.isEmpty)
+    }
+
+    /// Round 17 L3: the prompt names at most three favorites, then how many more.
+    @MainActor
+    func testTheConflictPromptNamesAtMostThree() {
+        let guests = (1...5).map { spot("\($0) Main Street", nil, Double($0)) }
+        let names = (1...5).map { "\($0) Main St" }
+        func message(_ count: Int) -> String {
+            ProfileSheet.guestConflictMessage(.init(favorites: Array(guests.prefix(count)),
+                                                    accountNames: Array(names.prefix(count)), spots: [:]))
+        }
+        func pair(_ n: Int) -> String { "\u{201C}\(n) Main Street\u{201D} as \u{201C}\(n) Main St\u{201D}" }
+        XCTAssertEqual(message(3), "3 favorites are already in your account under another name: \(pair(1)), \(pair(2)), \(pair(3)).")
+        XCTAssertEqual(message(4), "4 favorites are already in your account under another name: \(pair(1)), \(pair(2)), \(pair(3)), and 1 more.")
+        XCTAssertEqual(message(5), "5 favorites are already in your account under another name: \(pair(1)), \(pair(2)), \(pair(3)), and 2 more.")
     }
 
     /// Next-door places with different names (50 m apart) are two places; within 100 m only the
