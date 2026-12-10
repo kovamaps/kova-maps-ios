@@ -48,7 +48,8 @@ class AppGraph(context: Context) {
             http, config.supabaseUrl, config.supabaseAnonKey,
             accessToken = { if (config.hasSupabase) backend.accessToken() else null },
             refreshToken = { rejected -> if (config.hasSupabase) backend.refreshAccessToken(rejected) else null },
-            installId = { remote.installId() },
+            // Off in Settings, or not read yet: no x-kova-install header, and no id made for it.
+            installId = { proxyInstallId(settings.installCountShared) { remote } },
         )
     }
     private val defaultPlaces by lazy { PlacesService(http, googleProxy, java.io.File(context.cacheDir, "places")) }
@@ -120,6 +121,7 @@ class AppGraph(context: Context) {
             osVersion = "Android ${android.os.Build.VERSION.RELEASE}",
             channel = ClientCheckIn.channel(BuildConfig.DEBUG),
             elapsedMillis = android.os.SystemClock::elapsedRealtime,
+            shareInstallCount = { settings.loaded().shareInstallCount },
         )
     }
     val gemini by lazy { GeminiClient(http, googleProxy) }
@@ -177,6 +179,16 @@ class AppGraph(context: Context) {
     }
     // Indoor maps. `allowed` is the remote switch: while it returns false nothing new is fetched.
     val indoor by lazy { com.kovamaps.android.data.indoor.IndoorServices(context, http, config, places, allowed = { RemoteFlags.allows(RemoteConfig.Feature.INDOOR_MAPS) }, switchChanges = RemoteFlags.changes) }
+
+    companion object {
+        /**
+         * The install id the Google proxy sends with Places, Routes and Gemini calls. Share install
+         * count off, or not read yet ([sharing] false): none, and [remote] is not asked, so no id
+         * is made for it. The proxy then budgets the call by network alone.
+         */
+        internal fun proxyInstallId(sharing: Boolean, remote: () -> RemoteConfigService): String? =
+            if (sharing) remote().installId() else null
+    }
 }
 
 /**

@@ -522,7 +522,7 @@ class RemoteConfigTests {
         var server: List<String>? = null
         /** Runs before each request is answered, with how many came before it: a row can expire between two pages. */
         var beforeRequest: (Int) -> Unit = {}
-        var report: (ClientReport) -> Unit = {}
+        var report: suspend (ClientReport) -> Unit = {}
         /** Who is signed in; null is signed out. */
         var account: String? = "user-1"
         override var accountChanges: Flow<String?> = emptyFlow()
@@ -574,9 +574,18 @@ class RemoteConfigTests {
     }
 
     private var clock = 1_000_000L
+    /** The wall clock the check-in reads its UTC hour from. */
+    private var wall = Instant.parse("2026-12-10T15:20:00Z").toEpochMilli()
+    /** Settings → Share install count. */
+    private var shareInstallCount = true
 
     private fun TestScope.service(transport: FakeTransport, storage: FakeStorage = FakeStorage(), version: String = "1.0.0") =
-        RemoteConfigService(transport, storage, this, appVersion = version, build = "7", osVersion = "Android 15", channel = "test", elapsedMillis = { clock })
+        RemoteConfigService(
+            transport, storage, this, appVersion = version, build = "7", osVersion = "Android 15", channel = "test",
+            elapsedMillis = { clock }, wallMillis = { wall }, utcOffsetMinutes = { -300 }, shareInstallCount = { shareInstallCount },
+        )
+
+    private fun at(utc: String) = Instant.parse(utc).toEpochMilli()
 
     private val maintenanceOn = """[{"key":"maintenance","value":{"enabled":true,"message":"Down"}},{"key":"features","value":{"voice_guidance":false}}]"""
 
@@ -722,7 +731,7 @@ class RemoteConfigTests {
         assertEquals(4, transport.messageCalls)
     }
 
-    @Test fun reportsTheClientOncePerLaunchAfterTheFirstConfigFetch() = runTest {
+    @Test fun checksInOncePerUtcHourAfterTheConfigFetch() = runTest {
         val transport = FakeTransport()
         val storage = FakeStorage()
         val service = service(transport, storage, version = "1.4.2")
@@ -738,40 +747,130 @@ class RemoteConfigTests {
         assertEquals("Android 15", report.osVersion)
         assertEquals("test", report.channel)
         assertEquals(ClientCheckIn.configKeys, report.configKeys)
+        assertEquals(-300, report.utcOffsetMinutes)
         assertNotNull(RemoteMessage.uuid(report.installId))
         assertEquals("the install id is kept on the device", report.installId, storage.values[RemoteConfigService.KEY_INSTALL_ID])
+        assertEquals(ClientCheckIn.utcHour(wall).toString(), storage.values[RemoteConfigService.KEY_CHECK_IN_HOUR])
 
-        // The next launch reports again, with the same id.
+        // Later in the same UTC hour: nothing more.
+        wall = at("2026-12-10T15:59:59Z")
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(1, transport.reports.size)
+
+        // The hour turns while the app is in use: the next return to the foreground checks in,
+        // even when it comes inside the 30-second throttle and fetches nothing else.
+        wall = at("2026-12-10T16:00:01Z")
+        val configCalls = transport.configCalls
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(configCalls, transport.configCalls)
+        assertEquals(2, transport.reports.size)
+
+        // A relaunch in an hour already counted sends nothing; the next hour, the same id.
         val next = FakeTransport()
+        service(next, storage).refresh()
+        advanceUntilIdle()
+        assertTrue(next.reports.isEmpty())
+        wall = at("2026-12-10T17:05:00Z")
         service(next, storage).refresh()
         advanceUntilIdle()
         assertEquals(report.installId, next.reports.single().installId)
     }
 
-    @Test fun theReportGoesOutEvenWhenTheConfigFetchFailsAndFailsQuietly() = runTest {
+    @Test fun aFailedCheckInLeavesTheHourForTheNextForeground() = runTest {
         val transport = FakeTransport().apply {
             config = { throw HttpException(503, "") }
             report = { throw HttpException(400, "Unknown platform") }
         }
-        val service = service(transport)
+        val storage = FakeStorage()
+        val service = service(transport, storage)
         service.refresh()
+        advanceUntilIdle()
+        assertEquals("goes out even when the config fetch fails", 1, transport.reports.size)
+        assertNull("a refusal does not count the hour", storage.values[RemoteConfigService.KEY_CHECK_IN_HOUR])
+        assertEquals(RemoteConfig.NORMAL, service.state.value.config)
+
+        transport.report = { throw IOException("offline") }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(2, transport.reports.size)
+        assertNull(storage.values[RemoteConfigService.KEY_CHECK_IN_HOUR])
+
+        // The first 2xx counts the hour; after that this hour sends nothing more.
+        transport.report = {}
+        service.refresh(force = true)
         advanceUntilIdle()
         service.refresh(force = true)
         advanceUntilIdle()
-        assertEquals("Tower said no: not asked again", 1, transport.reports.size)
-        assertEquals(RemoteConfig.NORMAL, service.state.value.config)
+        assertEquals(3, transport.reports.size)
+        assertEquals(ClientCheckIn.utcHour(wall).toString(), storage.values[RemoteConfigService.KEY_CHECK_IN_HOUR])
+    }
 
-        // Offline at launch: the report gets another go on a later refresh, then stops.
-        val offline = FakeTransport().apply { report = { throw IOException("offline") } }
-        val second = service(offline)
-        second.refresh()
+    @Test fun switchedOffNoCheckInIsSentButConfigAndMessagesStillLoad() = runTest {
+        shareInstallCount = false
+        val transport = FakeTransport().apply { messages = { messagesJson } }
+        val storage = FakeStorage()
+        val service = service(transport, storage)
+        service.refresh()
         advanceUntilIdle()
-        offline.report = {}
-        second.refresh(force = true)
+        wall = at("2026-12-10T18:00:00Z")
+        service.refresh(force = true)
         advanceUntilIdle()
-        second.refresh(force = true)
+        assertTrue(transport.reports.isEmpty())
+        assertNull("no install id is made for it either", storage.values[RemoteConfigService.KEY_INSTALL_ID])
+        assertNull(storage.values[RemoteConfigService.KEY_CHECK_IN_HOUR])
+        assertEquals(2, transport.configCalls)
+        assertEquals(3, service.state.value.pendingMessages.size)
+
+        // Back on: the next foreground checks in.
+        shareInstallCount = true
+        service.refresh(force = true)
         advanceUntilIdle()
-        assertEquals(2, offline.reports.size)
+        assertEquals(1, transport.reports.size)
+    }
+
+    @Test fun triggersWhileACheckInIsInTheAirSendOneRequest() = runTest {
+        val answer = CompletableDeferred<Unit>()
+        val transport = FakeTransport().apply { report = { answer.await() } }
+        val storage = FakeStorage()
+        val service = service(transport, storage)
+        // Launch and the car screen at once, then a quick return to the foreground.
+        service.onForeground()
+        service.onForeground()
+        service.onForeground()
+        advanceUntilIdle()
+        service.refresh(force = true)
+        service.retry()
+        advanceUntilIdle()
+        assertEquals(1, transport.reports.size)
+        answer.complete(Unit)
+        advanceUntilIdle()
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(1, transport.reports.size)
+        assertEquals(ClientCheckIn.utcHour(wall).toString(), storage.values[RemoteConfigService.KEY_CHECK_IN_HOUR])
+    }
+
+    @Test fun theOffsetIsMinutesEastOfUtcAndTheHourIsUtc() {
+        val winter = at("2026-01-15T12:00:00Z")
+        val summer = at("2026-07-15T12:00:00Z")
+        assertEquals(-300, ClientCheckIn.utcOffsetMinutes(java.util.TimeZone.getTimeZone("America/New_York"), winter))
+        assertEquals(-240, ClientCheckIn.utcOffsetMinutes(java.util.TimeZone.getTimeZone("America/New_York"), summer))
+        assertEquals(330, ClientCheckIn.utcOffsetMinutes(java.util.TimeZone.getTimeZone("Asia/Kolkata"), winter))
+        assertEquals(0, ClientCheckIn.utcOffsetMinutes(java.util.TimeZone.getTimeZone("UTC"), winter))
+        // The hour is the UTC clock's, whatever the phone's zone.
+        assertEquals(ClientCheckIn.utcHour(at("2026-12-10T15:00:00Z")), ClientCheckIn.utcHour(at("2026-12-10T15:59:59.999Z")))
+        assertEquals(ClientCheckIn.utcHour(at("2026-12-10T15:00:00Z")) + 1, ClientCheckIn.utcHour(at("2026-12-10T16:00:00Z")))
+        assertEquals(at("2026-12-10T15:00:00Z") / 3_600_000, ClientCheckIn.utcHour(at("2026-12-10T15:30:00Z")))
+
+        // Left to the service, the offset is the phone's own zone at the moment of the check-in.
+        val transport = FakeTransport()
+        runTest {
+            RemoteConfigService(transport, FakeStorage(), this, appVersion = "1", build = null, osVersion = null, channel = "test", elapsedMillis = { clock }, wallMillis = { winter }).refresh()
+            advanceUntilIdle()
+        }
+        assertEquals(ClientCheckIn.utcOffsetMinutes(java.util.TimeZone.getDefault(), winter), transport.reports.single().utcOffsetMinutes)
     }
 
     @Test fun overlongVersionStringsAreCutToTheContractsLengths() = runTest {

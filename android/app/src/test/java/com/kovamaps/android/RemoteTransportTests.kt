@@ -54,14 +54,14 @@ class RemoteTransportTests {
         backend.token = token
     }
 
-    private val report = ClientReport("0e1c2b3a-0000-4000-8000-000000000001", "1.4.2", "7", "Android 15", "production", listOf("maintenance", "features.sync"))
+    private val report = ClientReport("0e1c2b3a-0000-4000-8000-000000000001", "1.4.2", "7", "Android 15", "production", listOf("maintenance", "features.sync"), utcOffsetMinutes = -300)
 
     @Test fun everyRequestCarriesTheAnonKeyAndTheRightBearer() = runTest {
         assertTrue(transport.isConfigured)
         transport.config()
         transport.messages(null)
         transport.report(report)
-        assertEquals(listOf("GET $base/app_config?select=key,value", "GET $base/app_messages?select=id,title,body,level,url,created_at&order=created_at.asc,id.asc&limit=20", "POST $base/rpc/report_client"), http.requests.map { "${it.method} ${it.url}" })
+        assertEquals(listOf("GET $base/app_config?select=key,value", "GET $base/app_messages?select=id,title,body,level,url,created_at&order=created_at.asc,id.asc&limit=20", "POST $base/rpc/report_client_hour"), http.requests.map { "${it.method} ${it.url}" })
         for (request in http.requests) {
             assertEquals("anon-key", request.headers["apikey"])
             assertEquals("signed out, the anon key is the bearer too", "Bearer anon-key", request.headers["Authorization"])
@@ -218,38 +218,85 @@ class RemoteTransportTests {
         assertEquals(listOf("M21"), service.state.value.pendingMessages.map { it.title })
     }
 
-    @Test fun theCheckInFallsBackToTheDocumentedFieldsOnA404() = runTest {
-        fun fields(request: Request) = Json.parseToJsonElement(request.body!!).jsonObject
+    private fun fields(request: Request) = Json.parseToJsonElement(request.body!!).jsonObject
+    private fun fresh() = SupabaseRemoteTransport({ http }, { backend }, AppConfig("project.supabase.co", "anon-key"))
+    private val missing = """{"code":"PGRST202","details":null,"hint":null,"message":"Could not find the function public.report_client_hour"}"""
+
+    @Test fun theCheckInSendsTheHourlyCallWithTheOffset() = runTest {
         transport.report(report)
-        val full = fields(http.requests.single())
-        assertEquals(setOf("install_id", "platform", "app_version", "build", "os_version", "channel", "config_keys"), full.keys)
+        val sent = http.requests.single()
+        assertEquals("$base/rpc/report_client_hour", sent.url)
+        val full = fields(sent)
+        assertEquals(setOf("install_id", "platform", "app_version", "build", "os_version", "channel", "config_keys", "utc_offset_minutes"), full.keys)
         assertEquals("android", full["platform"]!!.jsonPrimitive.content)
         assertEquals("1.4.2", full["app_version"]!!.jsonPrimitive.content)
         assertEquals("production", full["channel"]!!.jsonPrimitive.content)
         assertEquals(listOf("maintenance", "features.sync"), full["config_keys"]!!.jsonArray.map { it.jsonPrimitive.content })
-
-        // A Tower that only knows the five documented arguments answers 404 to the longer call.
-        http.requests.clear()
-        http.answer = { if ("config_keys" in it.body!!) throw HttpException(404, """{"code":"PGRST202"}""") else "" }
-        transport.report(report)
-        assertEquals(2, http.requests.size)
-        val documented = fields(http.requests[1])
-        assertEquals(setOf("install_id", "platform", "app_version", "build", "os_version"), documented.keys)
-        assertEquals(report.installId, documented["install_id"]!!.jsonPrimitive.content)
-        assertEquals("7", documented["build"]!!.jsonPrimitive.content)
-        assertEquals("Android 15", documented["os_version"]!!.jsonPrimitive.content)
+        assertEquals("a number, minutes east of UTC", "-300", full["utc_offset_minutes"]!!.toString())
 
         // The optional fields are left out, not sent as null.
         http.requests.clear()
-        http.answer = { "" }
-        transport.report(report.copy(build = null, osVersion = null))
-        assertEquals(setOf("install_id", "platform", "app_version", "channel", "config_keys"), fields(http.requests.single()).keys)
+        transport.report(report.copy(build = null, osVersion = null, utcOffsetMinutes = 330))
+        val short = fields(http.requests.single())
+        assertEquals(setOf("install_id", "platform", "app_version", "channel", "config_keys", "utc_offset_minutes"), short.keys)
+        assertEquals("330", short["utc_offset_minutes"]!!.toString())
 
-        // Any other refusal is Tower's answer: no second attempt.
+        // Any refusal of the hourly call is Tower's answer: no second attempt, and the next
+        // check-in asks for it again. A 404 that is not "no such function" included.
+        for ((code, body) in listOf(400 to "Unknown platform", 500 to "", 404 to """{"code":"PGRST205"}""", 404 to "")) {
+            http.requests.clear()
+            http.answer = { throw HttpException(code, body) }
+            try { transport.report(report); fail("expected the $code") } catch (e: HttpException) { assertEquals(code, e.code) }
+            assertEquals(listOf("$base/rpc/report_client_hour"), http.requests.map { it.url })
+        }
+    }
+
+    @Test fun aTowerWithoutTheHourlyCallGetsTheOldOneForTheRestOfTheProcess() = runTest {
+        http.answer = { if (it.url.endsWith("/report_client_hour")) throw HttpException(404, missing) else "" }
+        transport.report(report)
+        assertEquals(listOf("$base/rpc/report_client_hour", "$base/rpc/report_client"), http.requests.map { it.url })
+        val old = fields(http.requests[1])
+        assertEquals("the same body without the offset", setOf("install_id", "platform", "app_version", "build", "os_version", "channel", "config_keys"), old.keys)
+        assertEquals(report.installId, old["install_id"]!!.jsonPrimitive.content)
+
+        // From now on straight to report_client, even once the server would answer.
+        http.requests.clear()
+        http.answer = { "" }
+        transport.report(report)
+        transport.report(report)
+        assertEquals(listOf("$base/rpc/report_client", "$base/rpc/report_client"), http.requests.map { it.url })
+
+        // A Tower that only knows the five documented arguments answers 404 to the longer call:
+        // the old fallback still follows.
+        val older = fresh()
+        http.requests.clear()
+        http.answer = {
+            when {
+                it.url.endsWith("/report_client_hour") -> throw HttpException(404, missing)
+                "config_keys" in it.body!! -> throw HttpException(404, """{"code":"PGRST202"}""")
+                else -> ""
+            }
+        }
+        older.report(report)
+        assertEquals(listOf("$base/rpc/report_client_hour", "$base/rpc/report_client", "$base/rpc/report_client"), http.requests.map { it.url })
+        val documented = fields(http.requests[2])
+        assertEquals(setOf("install_id", "platform", "app_version", "build", "os_version"), documented.keys)
+        assertEquals("7", documented["build"]!!.jsonPrimitive.content)
+        assertEquals("Android 15", documented["os_version"]!!.jsonPrimitive.content)
+
+        // Any other refusal of report_client is the answer.
         http.requests.clear()
         http.answer = { throw HttpException(400, "Unknown platform") }
-        try { transport.report(report); fail("expected the 400") } catch (e: HttpException) { assertEquals(400, e.code) }
-        assertEquals(1, http.requests.size)
+        try { older.report(report); fail("expected the 400") } catch (e: HttpException) { assertEquals(400, e.code) }
+        assertEquals(listOf("$base/rpc/report_client"), http.requests.map { it.url })
+    }
+
+    @Test fun anExpiredSessionRetriesTheHourlyCallAsAnon() = runTest {
+        signIn()
+        http.answer = { if (it.headers["Authorization"] == "Bearer user-token") throw HttpException(401, "") else "" }
+        transport.report(report)
+        assertEquals(listOf("$base/rpc/report_client_hour", "$base/rpc/report_client_hour"), http.requests.map { it.url })
+        assertEquals(listOf("Bearer user-token", "Bearer anon-key"), http.requests.map { it.headers["Authorization"] })
     }
 
     @Test fun aReadIsPostedForTheSignedInAccountAndADuplicateCountsAsDone() = runTest {

@@ -320,4 +320,72 @@ class GoogleProxyTests {
         val reply = GeminiClient(appHttp, proxy(http, token = "user")).generate("s", listOf(GeminiClient.Content("user", listOf(GeminiClient.Part.Text("hi")))), emptyList())
         assertEquals("ok", reply.text)
     }
+
+    // MARK: - Share install count
+
+    private class MemoryStorage : com.kovamaps.android.data.remote.RemoteStorage {
+        val values = mutableMapOf<String, String>()
+        override fun get(key: String): String? = values[key]
+        override fun put(key: String, value: String?) { if (value == null) values.remove(key) else values[key] = value }
+    }
+
+    private object NoTower : com.kovamaps.android.data.remote.RemoteTransport {
+        override val isConfigured = false
+        override suspend fun config(): String = error("not in this test")
+        override suspend fun messages(after: com.kovamaps.android.data.remote.MessageCursor?, maxAttempts: Int) = error("not in this test")
+        override suspend fun report(report: com.kovamaps.android.data.remote.ClientReport) = error("not in this test")
+        override fun accountId(): String? = null
+        override val accountChanges: kotlinx.coroutines.flow.Flow<String?> = kotlinx.coroutines.flow.emptyFlow()
+        override suspend fun markRead(messageId: String, accountId: String) = Unit
+    }
+
+    /** The proxy wired to Settings and the install id exactly as AppGraph wires it. */
+    private fun kotlinx.coroutines.test.TestScope.wiredProxy(http: HttpFetcher, settings: com.kovamaps.android.data.store.SettingsRepository, storage: MemoryStorage): GoogleProxy {
+        val remote by lazy {
+            com.kovamaps.android.data.remote.RemoteConfigService(NoTower, storage, backgroundScope, appVersion = "1.0.0", build = "1", osVersion = "Android 15", channel = "test")
+        }
+        return GoogleProxy(
+            http, "project.supabase.co", "anon-key",
+            installId = { com.kovamaps.android.data.AppGraph.proxyInstallId(settings.installCountShared) { remote } },
+        )
+    }
+
+    @Test fun shareInstallCountOffSendsNoInstallHeaderAndMakesNoId() = runTest {
+        val settings = com.kovamaps.android.data.store.SettingsRepository(FakeSettingsStore(), backgroundScope)
+        settings.loaded()
+        settings.update { it.copy(shareInstallCount = false) }.join()
+        val storage = MemoryStorage()
+        val http = FakeHttp()
+        wiredProxy(http, settings, storage).post("places/textsearch", buildJsonObject { put("textQuery", "x") })
+        val h = http.sent.single().headers
+        assertFalse("no x-kova-install with the switch off", h.containsKey("x-kova-install"))
+        assertEquals("the call itself still goes", "android", h["x-kova-platform"])
+        assertNull("no install id was made for it", storage.values[com.kovamaps.android.data.remote.RemoteConfigService.KEY_INSTALL_ID])
+    }
+
+    @Test fun shareInstallCountNotReadYetCountsAsOff() = runTest {
+        val settings = com.kovamaps.android.data.store.SettingsRepository(FakeSettingsStore(never = true), backgroundScope)
+        val storage = MemoryStorage()
+        val http = FakeHttp()
+        wiredProxy(http, settings, storage).post("routes", buildJsonObject { })
+        assertNull(http.sent.single().headers["x-kova-install"])
+        assertNull(storage.values[com.kovamaps.android.data.remote.RemoteConfigService.KEY_INSTALL_ID])
+    }
+
+    @Test fun shareInstallCountOnSendsTheInstallsOwnId() = runTest {
+        val settings = com.kovamaps.android.data.store.SettingsRepository(FakeSettingsStore(), backgroundScope)
+        assertTrue(settings.loaded().shareInstallCount)
+        val storage = MemoryStorage()
+        val http = FakeHttp()
+        val proxy = wiredProxy(http, settings, storage)
+        proxy.post("places/textsearch", buildJsonObject { put("textQuery", "x") })
+        val id = storage.values[com.kovamaps.android.data.remote.RemoteConfigService.KEY_INSTALL_ID]
+        assertTrue(id != null && com.kovamaps.android.data.remote.RemoteMessage.uuid(id) == id)
+        assertEquals(id, http.sent.single().headers["x-kova-install"])
+
+        // Turned off later: the next call carries none, and the id stays as it was on the phone.
+        settings.update { it.copy(shareInstallCount = false) }.join()
+        proxy.post("places/textsearch", buildJsonObject { put("textQuery", "y") })
+        assertNull(http.sent.last().headers["x-kova-install"])
+    }
 }
