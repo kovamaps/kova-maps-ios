@@ -1,6 +1,6 @@
 # Contributing
 
-Kova Maps is a personal project, but every change is tracked here on GitHub.
+Kova Maps is a personal project, but every change is tracked here on GitHub. The workflow every contributor and agent follows is in [AGENTS.md](AGENTS.md).
 
 ## Workflow
 1. **Problems go in issues.** Bugs and ideas each get an issue, using the templates.
