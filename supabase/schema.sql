@@ -401,6 +401,8 @@ declare
 begin
     perform set_config('request.jwt.claims', '', true), set_config('request.jwt.claim', '', true),
             set_config('request.jwt.claim.sub', '', true);
+    -- No early RETURN below: the restore at the end must run (a caller such as delete_my_account reads
+    -- auth.uid() again right after this sweep).
     -- Under Tower, the reports' own `<id>.jpg` names (what its bind trigger allows); stand-alone, none.
     with gone as (delete from public.feedback f where f.user_id = target returning f.id, f.screenshot_path)
     select coalesce(array_agg(distinct g.screenshot_path)
@@ -487,6 +489,8 @@ begin
     perform set_config('request.jwt.claim', '', true), set_config('request.jwt.claim.sub', '', true),
             set_config('request.jwt.claims', jsonb_build_object(
                 'sub', target, 'session_id', caller_session_id, 'aal', caller_aal)::text, true);
+    -- If the check raises, the restore below is skipped, and the target's claims are undone with the aborted
+    -- (sub)transaction instead.
     perform kova_private.assert_account_deletion_allowed();
     perform set_config('request.jwt.claims', coalesce(saved_claims, ''), true),
             set_config('request.jwt.claim', coalesce(saved_claim, ''), true),

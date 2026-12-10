@@ -35,6 +35,12 @@ PGDATABASE=ios_standalone run "$ios/supabase/tests/schema_compatibility.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/sync_contract.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/traffic_report_limits.sql"
 # Hosted Supabase's postgres is not a superuser: every function SET clause must be one it can declare.
+# The probe is Tower's (supabase/tests/hosted_role_test.sql); this copy may differ only in its comments.
+if [[ -f "$tower/supabase/tests/hosted_role_test.sql" ]] \
+   && ! diff <(grep -v '^--' "$ios/supabase/tests/hosted_role.sql") <(grep -v '^--' "$tower/supabase/tests/hosted_role_test.sql") >/dev/null; then
+    echo "supabase/tests/hosted_role.sql differs from Tower's hosted_role_test.sql (beyond comments); copy it again" >&2
+    exit 1
+fi
 PGDATABASE=ios_standalone run "$ios/supabase/tests/hosted_role.sql"
 echo "iOS schema alone passed"
 
