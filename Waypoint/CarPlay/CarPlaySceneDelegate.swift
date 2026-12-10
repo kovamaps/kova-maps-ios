@@ -21,6 +21,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // Read the last switches Tower sent before deciding. Opened straight from the car, the
         // phone's screen hadn't loaded them yet, so the switch below always read "on".
         _ = RemoteConfigService.shared
+        // Used from the car alone, the phone's screen never comes forward to check in, so the car
+        // screen refreshes too (the hourly check-in and a throttled fetch), as Android Auto does.
+        Task { await RemoteConfigService.shared.refresh() }
         // Switched off from Kova Tower: a plain notice instead of the map, and none of the
         // car screen's location or routing work starts.
         guard RemoteFlags.allows(.carPlay) else {
@@ -84,7 +87,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     // On show and off: only one Kova map draws on the car at a time.
-    func sceneWillEnterForeground(_ scene: UIScene) { mapViewController?.setShowing(true) }
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        mapViewController?.setShowing(true)
+        Task { await RemoteConfigService.shared.refresh() }
+    }
     func sceneDidEnterBackground(_ scene: UIScene) { mapViewController?.setShowing(false) }
 
     /// The car says whether its map should be light or dark (its own day and night setting,

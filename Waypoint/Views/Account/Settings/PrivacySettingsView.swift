@@ -91,7 +91,7 @@ struct PrivacySettingsView: View {
             } header: {
                 Text("Sharing")
             } footer: {
-                Text("Share Install Count sends a random ID, not linked to you, with the app and iOS version once a launch. Help Improve Mapbox Maps lets Mapbox, which draws the map, collect anonymous usage data. Crash reports never leave the phone.")
+                Text("Share Install Count sends a random ID with the app and iOS version and your phone's UTC offset (not your time zone or location) when the app opens or comes back on screen, at most once an hour, and your account ID if you're signed in, so Kova can count installs and the hours they're used. Turning it off also stops the app from sending that ID with searches and directions. Help Improve Mapbox Maps lets Mapbox, which draws the map, collect anonymous usage data. Crash reports never leave the phone.")
             }
 
             Section {

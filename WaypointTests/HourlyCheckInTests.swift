@@ -161,6 +161,27 @@ struct HourlyCheckInTests {
         #expect(recorder.routes == [.hourly(utcOffsetMinutes: 540)])
     }
 
+    /// The offset is read from the zone the check-in is given at each check-in, so a time zone
+    /// change while the app was in the background is in the next hour's offset.
+    @Test func offsetComesFromTheZoneItIsGivenEachTime() async {
+        @MainActor final class Zone { var current = TimeZone(identifier: "Asia/Tokyo")! }
+        let recorder = Recorder(), clock = Clock(Self.winter), zone = Zone()
+        let checkIn = HourlyCheckIn(defaults: Self.defaults(), now: { clock.now }, timeZone: { zone.current }, send: recorder.send)
+
+        await checkIn.checkInIfDue()?.value
+        zone.current = Self.newYork
+        clock.now = Self.winter.addingTimeInterval(3600)
+        await checkIn.checkInIfDue()?.value
+        #expect(recorder.routes == [.hourly(utcOffsetMinutes: 540), .hourly(utcOffsetMinutes: -300)])
+    }
+
+    /// The default zone is the system's as it is now, not a copy cached at launch.
+    @Test func theDefaultZoneIsTheSystemsCurrentOne() {
+        NSTimeZone.resetSystemTimeZone()
+        let system = TimeZone.current.secondsFromGMT(for: Self.winter)
+        #expect(HourlyCheckIn.systemTimeZone().secondsFromGMT(for: Self.winter) == system)
+    }
+
     @Test func utcHourBoundaries() {
         let hour = 493_000
         let start = Date(timeIntervalSince1970: TimeInterval(hour) * 3600)

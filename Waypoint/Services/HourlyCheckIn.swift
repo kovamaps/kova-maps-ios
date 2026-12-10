@@ -38,11 +38,18 @@ final class HourlyCheckIn {
     private(set) var usesLegacyRPC = false
 
     init(defaults: UserDefaults, now: @escaping () -> Date = Date.init,
-         timeZone: @escaping () -> TimeZone = { .current }, send: @escaping Send) {
+         timeZone: @escaping () -> TimeZone = HourlyCheckIn.systemTimeZone, send: @escaping Send) {
         self.defaults = defaults
         self.now = now
         self.timeZone = timeZone
         self.send = send
+    }
+
+    /// The phone's time zone as it is now. The cached zone is dropped first: one changed while
+    /// the app sat in the background (a flight, a border) would otherwise give a stale offset.
+    nonisolated static func systemTimeZone() -> TimeZone {
+        NSTimeZone.resetSystemTimeZone()
+        return .autoupdatingCurrent
     }
 
     /// The UTC clock hour `date` falls in, counted from 1970.

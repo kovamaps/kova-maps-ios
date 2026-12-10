@@ -10,7 +10,7 @@ import OSLog
 /// Each request carries the contract's headers:
 /// - `apikey: <anon key>`
 /// - `Authorization: Bearer <user JWT when signed in, else the anon key>`
-/// - `x-kova-install: <install id>` and `x-kova-platform: ios`
+/// - `x-kova-install: <install id>` (left out while Share Install Count is off) and `x-kova-platform: ios`
 ///
 /// The server keeps per-user, per-install and per-IP budgets (a smaller one when signed out)
 /// and allowlists the field masks, so a client can't ask for fields Kova doesn't pay for.
@@ -24,7 +24,8 @@ struct GoogleProxy: Sendable {
     let anonKey: String
     /// The signed-in user's access token, or nil signed out.
     let accessToken: @Sendable () async -> String?
-    let installID: @Sendable () -> String
+    /// This install's id, or nil to send none: Share Install Count off (`InstallIdentity.proxyID`).
+    let installID: @Sendable () -> String?
     /// The signed-in session's token and user id together (`SupabaseBackend.caller`). Without
     /// one, the id is read from the token's `sub` (tests).
     var session: (@Sendable () async -> Caller?)? = nil
@@ -52,7 +53,7 @@ struct GoogleProxy: Sendable {
             baseURL: functionURL(project: project),
             anonKey: anon,
             accessToken: { await SupabaseBackend.shared.accessToken() },
-            installID: { InstallIdentity.id.uuidString.lowercased() },
+            installID: { InstallIdentity.proxyID(in: .standard) },
             session: { await SupabaseBackend.shared.caller() }
         )
     }()
@@ -179,6 +180,7 @@ struct GoogleProxy: Sendable {
     func authorize(_ request: inout URLRequest, bearer: String?) {
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(bearer ?? anonKey)", forHTTPHeaderField: "Authorization")
+        // Share Install Count off: no install header at all. The proxy budgets the call by network.
         request.setValue(installID(), forHTTPHeaderField: "x-kova-install")
         request.setValue(Self.platform, forHTTPHeaderField: "x-kova-platform")
     }
@@ -438,6 +440,13 @@ enum InstallIdentity {
     static let key = "remoteConfig.installID"
 
     static var id: UUID { id(in: .standard) }
+
+    /// The id the Google proxy sends, lower-cased. Nil while Settings → Privacy & Data → Share
+    /// Install Count is off, and then no id is made for it either.
+    static func proxyID(in defaults: UserDefaults) -> String? {
+        guard Preferences.sharesUsageCount(defaults) else { return nil }
+        return id(in: defaults).uuidString.lowercased()
+    }
 
     static func id(in defaults: UserDefaults) -> UUID {
         lock.lock()
