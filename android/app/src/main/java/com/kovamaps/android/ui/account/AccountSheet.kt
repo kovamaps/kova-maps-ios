@@ -253,7 +253,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         Text("Privacy & Data", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
         SettingSwitch(
             "Share install count",
-            "Sends a random ID with the app and Android version and your phone's UTC offset (not your time zone or location) when the app opens or comes back on screen, at most once an hour, and your account ID if you're signed in, so Kova can count installs and the hours they're used. Turning it off also stops the app from sending that ID with searches and directions.",
+            "Sends a random ID with the app and Android version and your phone's UTC offset (not your time zone or location) when the app opens or comes back on screen, at most once an hour, and your account ID if you're signed in, so Kova can count installs and the hours they're used. Turning it off also stops the app from sending that ID with searches, directions and Ask Kova.",
             prefs.shareInstallCount,
         ) { v -> settings.update { it.copy(shareInstallCount = v) } }
         Spacer(Modifier.height(8.dp))
