@@ -709,6 +709,29 @@ final class SupabaseBackend: AccountBackend, Sendable {
         )).execute()
     }
 
+    /// `report_client` plus the hour it happens in (`report_client_hour`): everything
+    /// `reportClient` sends, and the phone's offset from UTC in minutes east (New York in
+    /// winter: -300), so Tower can count the hours an install is in use.
+    ///
+    /// Throws `ClientCheckInError.hourlyRPCMissing` when the database doesn't have the
+    /// function yet (PostgREST `PGRST202`), so the caller can fall back to `reportClient`.
+    func reportClientHour(installID: UUID, version: String, build: String?, osVersion: String, utcOffsetMinutes: Int,
+                          channel: String = ClientCheckIn.channel, configKeys: [String] = ClientCheckIn.configKeys) async throws {
+        guard client != nil else { throw SyncError.notConfigured }
+        let bound = try await forAnyCaller()
+        do {
+            try await bound.rest.rpc("report_client_hour", params: ClientHourReport(
+                report: ClientReport(
+                    installID: installID.uuidString.lowercased(), platform: "ios", appVersion: version, build: build, osVersion: osVersion,
+                    channel: channel, configKeys: configKeys
+                ),
+                utcOffsetMinutes: utcOffsetMinutes
+            )).execute()
+        } catch let error as PostgrestError where error.code == "PGRST202" {
+            throw ClientCheckInError.hourlyRPCMissing
+        }
+    }
+
     // MARK: - SyncBackend
 
     func pull(for account: Account) async throws -> SyncSnapshot {
@@ -937,6 +960,20 @@ private struct ClientReport: Encodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case installID = "install_id", platform, appVersion = "app_version", build, osVersion = "os_version"
         case channel, configKeys = "config_keys"
+    }
+}
+
+/// `report_client_hour`'s body: `report_client`'s, plus the offset.
+private struct ClientHourReport: Encodable, Sendable {
+    let report: ClientReport
+    let utcOffsetMinutes: Int
+
+    enum CodingKeys: String, CodingKey { case utcOffsetMinutes = "utc_offset_minutes" }
+
+    func encode(to encoder: any Encoder) throws {
+        try report.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(utcOffsetMinutes, forKey: .utcOffsetMinutes)
     }
 }
 

@@ -550,6 +550,43 @@ final class GoogleProxyTests: XCTestCase {
         XCTAssertEqual(InstallIdentity.id(in: defaults), first)
     }
 
+    /// Share Install Count off: proxy calls carry no `x-kova-install`, and no id is made for them.
+    func testShareInstallCountOffSendsNoInstallHeaderAndMakesNoID() throws {
+        // The closure is @Sendable, so it captures the suite's name and opens the same store.
+        let suite = "InstallIdentityTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(false, forKey: Preferences.sharesUsageCountKey)
+        let proxy = GoogleProxy(baseURL: GoogleProxy.test.baseURL, anonKey: "anon-key", accessToken: { nil },
+                                installID: { InstallIdentity.proxyID(in: UserDefaults(suiteName: suite)!) })
+        let request = try proxy.request(for: .placeDetails(id: "ChIJabcdefgh", fieldMask: "id"), bearer: nil)
+        XCTAssertNil(request.value(forHTTPHeaderField: "x-kova-install"))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "x-kova-platform"), "ios", "the call itself still goes")
+        XCTAssertNil(defaults.string(forKey: InstallIdentity.key), "no install id was made for it")
+    }
+
+    func testShareInstallCountOnSendsTheInstallsOwnID() throws {
+        // The closure is @Sendable, so it captures the suite's name and opens the same store.
+        let suite = "InstallIdentityTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(true, forKey: Preferences.sharesUsageCountKey)
+        let proxy = GoogleProxy(baseURL: GoogleProxy.test.baseURL, anonKey: "anon-key", accessToken: { nil },
+                                installID: { InstallIdentity.proxyID(in: UserDefaults(suiteName: suite)!) })
+        let request = try proxy.request(for: .placeDetails(id: "ChIJabcdefgh", fieldMask: "id"), bearer: nil)
+        let sent = try XCTUnwrap(request.value(forHTTPHeaderField: "x-kova-install"))
+        XCTAssertEqual(sent, InstallIdentity.id(in: defaults).uuidString.lowercased())
+
+        // Turned off later: the next request carries none.
+        defaults.set(false, forKey: Preferences.sharesUsageCountKey)
+        let next = try proxy.request(for: .placeDetails(id: "ChIJabcdefgh", fieldMask: "id"), bearer: nil)
+        XCTAssertNil(next.value(forHTTPHeaderField: "x-kova-install"))
+    }
+
+    /// Never set, the switch is on (the default), as in a fresh install.
+    func testShareInstallCountDefaultsOnForTheProxy() {
+        let defaults = UserDefaults(suiteName: "InstallIdentityTests-\(UUID().uuidString)")!
+        XCTAssertNotNil(InstallIdentity.proxyID(in: defaults))
+    }
+
     // MARK: Helpers
 
     private func body(_ request: URLRequest) throws -> [String: Any] {

@@ -58,14 +58,17 @@ final class RemoteConfigService {
     private static let seenMessagesKey = "remoteConfig.seenMessages"
     private static let dismissedAnnouncementKey = "remoteConfig.dismissedAnnouncement"
     private static let dismissedUpdateKey = "remoteConfig.dismissedUpdate"
-    private var reportedThisLaunch = false
     private(set) var dismissedUpdate: String?
+    /// Tells Tower this install is in use, once per UTC hour (`HourlyCheckIn`).
+    let checkIn: HourlyCheckIn
 
     init(backend: SupabaseBackend = .shared, defaults: UserDefaults = .standard,
-         fetchMessages: (@Sendable () async throws -> Data)? = nil) {
+         fetchMessages: (@Sendable () async throws -> Data)? = nil,
+         sendCheckIn: HourlyCheckIn.Send? = nil) {
         self.backend = backend
         self.defaults = defaults
         self.fetchMessages = fetchMessages ?? { try await backend.appMessagesData() }
+        checkIn = HourlyCheckIn(defaults: defaults, send: sendCheckIn ?? Self.checkInSender(backend: backend, defaults: defaults))
         if let data = defaults.data(forKey: Self.configKey), let cached = try? JSONDecoder().decode(RemoteConfig.self, from: data) {
             config = cached
         } else {
@@ -134,9 +137,36 @@ final class RemoteConfigService {
         return a
     }
 
+    /// What a check-in sends: this install's id, version, build and OS, to `report_client_hour`
+    /// with the offset, or to `report_client` without it.
+    private static func checkInSender(backend: SupabaseBackend, defaults: UserDefaults) -> HourlyCheckIn.Send {
+        return { route in
+            let id = InstallIdentity.id(in: defaults)
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+            let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+            let os = "iOS \(osVersion.majorVersion).\(osVersion.minorVersion)"
+            switch route {
+            case .hourly(let offset):
+                try await backend.reportClientHour(installID: id, version: version, build: build, osVersion: os, utcOffsetMinutes: offset)
+            case .legacy:
+                try await backend.reportClient(installID: id, version: version, build: build, osVersion: os)
+            }
+        }
+    }
+
+    /// Checks in with Tower if this UTC hour has no check-in yet. Called at launch and at
+    /// every return to the foreground (through `refresh`), outside its 30-second throttle.
+    /// Settings → Privacy & Data can turn the install count off; config and messages still load.
+    func checkInIfDue() {
+        guard backend.isConfigured else { return }
+        checkIn.checkInIfDue()
+    }
+
     /// Refreshes unless it did so very recently; `force` skips that throttle (the "Try again"
-    /// button on the maintenance screen).
+    /// button on the maintenance screen). Checks in with Tower first, once per UTC hour.
     func refresh(force: Bool = false) async {
+        checkInIfDue()
         guard backend.isConfigured, !fetching else { return }
         guard force || Date().timeIntervalSince(lastFetch) > 30 else { return }
         fetching = true
@@ -150,14 +180,6 @@ final class RemoteConfigService {
             }
         } catch {
             Logger.remoteConfig.notice("Remote config fetch failed, keeping cached: \(error.localizedDescription, privacy: .public)")
-        }
-        // Settings → Privacy can turn the install count off; config and messages still load.
-        if !reportedThisLaunch, Preferences.sharesUsageCount(defaults) {
-            reportedThisLaunch = true
-            let id = installID, version = appVersion
-            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-            let os = "iOS \(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).\(ProcessInfo.processInfo.operatingSystemVersion.minorVersion)"
-            Task { try? await backend.reportClient(installID: id, version: version, build: build, osVersion: os) }
         }
         await refreshMessagesLocked()
         if refetchForNewAccount {

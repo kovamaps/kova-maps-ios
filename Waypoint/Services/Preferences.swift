@@ -118,7 +118,8 @@ enum Preferences {
     static let hapticsKey = "waypoint.haptics"
     /// The next turn as a notification while the app is in the background.
     static let turnNotificationsKey = "waypoint.turnNotifications"
-    /// The once-a-launch install count sent to Kova Tower (`report_client`).
+    /// Share Install Count: the hourly check-in sent to Kova Tower (`report_client_hour`) at
+    /// launch and on each return to the foreground, and the install id sent with Google proxy calls.
     static let sharesUsageCountKey = "waypoint.sharesUsageCount"
     /// The map type the app opens in, also written whenever the layers card changes it.
     static let mapModeKey = "waypoint.mapMode"
