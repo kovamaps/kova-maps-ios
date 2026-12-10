@@ -34,6 +34,8 @@ PGDATABASE=ios_standalone run "$ios/supabase/schema.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/schema_compatibility.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/sync_contract.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/traffic_report_limits.sql"
+# Hosted Supabase's postgres is not a superuser: every function SET clause must be one it can declare.
+PGDATABASE=ios_standalone run "$ios/supabase/tests/hosted_role.sql"
 echo "iOS schema alone passed"
 
 run "$tower/supabase/tests/fixtures/base_schema.sql"
@@ -118,6 +120,7 @@ awk -v contract="$tower_contract" '
     "$tower/supabase/tests/0027_security_test.sql" > "$work/tower_after_ios.sql"
 run "$work/tower_after_ios.sql"
 run "$ios/supabase/tests/sync_contract.sql"
+run "$ios/supabase/tests/hosted_role.sql"
 echo "Tower 0027 followed by iOS schema passed"
 
 # Tower's RPC is kept only with its lock ahead of the Apple check, not merely somewhere in it: a

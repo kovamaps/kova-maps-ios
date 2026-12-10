@@ -386,16 +386,21 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-set request.jwt.claims = ''
-set request.jwt.claim = ''
-set request.jwt.claim.sub = ''
 as $$
 declare
     bound text[];
     shots text[] := '{}';
     tower boolean := to_regprocedure('kova_private.tombstone_screenshot(text)') is not null;
     shot text;
+    -- The request's claims, put back on return. A `set request.jwt.*` clause on the function would need a
+    -- superuser on hosted Supabase (42501 for its postgres role), so they are cleared and restored here; if
+    -- the body fails, the rollback of its (sub)transaction restores them too.
+    saved_claims text := current_setting('request.jwt.claims', true);
+    saved_claim text := current_setting('request.jwt.claim', true);
+    saved_sub text := current_setting('request.jwt.claim.sub', true);
 begin
+    perform set_config('request.jwt.claims', '', true), set_config('request.jwt.claim', '', true),
+            set_config('request.jwt.claim.sub', '', true);
     -- Under Tower, the reports' own `<id>.jpg` names (what its bind trigger allows); stand-alone, none.
     with gone as (delete from public.feedback f where f.user_id = target returning f.id, f.screenshot_path)
     select coalesce(array_agg(distinct g.screenshot_path)
@@ -421,6 +426,9 @@ begin
         end if;
         insert into public.pending_screenshot_deletions (name) values (shot) on conflict (name) do nothing;
     end loop;
+    perform set_config('request.jwt.claims', coalesce(saved_claims, ''), true),
+            set_config('request.jwt.claim', coalesce(saved_claim, ''), true),
+            set_config('request.jwt.claim.sub', coalesce(saved_sub, ''), true);
 end;
 $$;
 revoke all on function kova_private.forget_account_feedback(uuid) from public, anon, authenticated;
@@ -467,14 +475,22 @@ returns void
 language plpgsql
 security definer
 set search_path = ''
-set request.jwt.claims = ''
-set request.jwt.claim = ''
-set request.jwt.claim.sub = ''
 as $$
+declare
+    -- The request's claims, put back on return. A `set request.jwt.*` clause on the function would need a
+    -- superuser on hosted Supabase (42501 for its postgres role), so they are cleared and restored here; if
+    -- the body fails, the rollback of its (sub)transaction restores them too.
+    saved_claims text := current_setting('request.jwt.claims', true);
+    saved_claim text := current_setting('request.jwt.claim', true);
+    saved_sub text := current_setting('request.jwt.claim.sub', true);
 begin
-    perform set_config('request.jwt.claims', jsonb_build_object(
-        'sub', target, 'session_id', caller_session_id, 'aal', caller_aal)::text, true);
+    perform set_config('request.jwt.claim', '', true), set_config('request.jwt.claim.sub', '', true),
+            set_config('request.jwt.claims', jsonb_build_object(
+                'sub', target, 'session_id', caller_session_id, 'aal', caller_aal)::text, true);
     perform kova_private.assert_account_deletion_allowed();
+    perform set_config('request.jwt.claims', coalesce(saved_claims, ''), true),
+            set_config('request.jwt.claim', coalesce(saved_claim, ''), true),
+            set_config('request.jwt.claim.sub', coalesce(saved_sub, ''), true);
 end;
 $$;
 revoke all on function public.authorize_account_deletion(uuid, uuid, text) from public, anon, authenticated;

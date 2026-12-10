@@ -233,8 +233,19 @@ end $$;
 reset role;
 
 set local role service_role;
+-- A stale claim.sub (auth.uid() reads it first) is cleared for the check, and the caller's claims come back
+-- on return. Done in the body: a `set request.jwt.*` clause on the function is refused on hosted Supabase.
+select set_config('request.jwt.claims', '{"role":"service_role"}', true),
+       set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000092', true);
 select public.authorize_account_deletion('00000000-0000-0000-0000-000000000091',
     '00000000-0000-0000-0000-000000000093', 'aal1');
+do $$ begin
+    if current_setting('request.jwt.claims') <> '{"role":"service_role"}'
+       or current_setting('request.jwt.claim.sub') <> '00000000-0000-0000-0000-000000000092' then
+        raise exception 'authorize_account_deletion left the target''s claims in place of the caller''s';
+    end if;
+end $$;
+select set_config('request.jwt.claim.sub', '', true);
 reset role;
 
 -- A revoked session is rejected again in the service transaction, even after a successful preflight.
