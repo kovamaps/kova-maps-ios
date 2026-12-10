@@ -767,6 +767,97 @@ final class AccountIsolationTests: XCTestCase {
         }
     }
 
+    /// "Use This Phone's Version" tapped while a sync pass is out with the server: that pass read
+    /// the lists before the choice, so what it agrees on still has the account's name. It must not
+    /// answer for the choice (bringing the prompt back and leaving the guest copy); the pass after
+    /// it, which carries the new name, does.
+    func testUsingThePhonesVersionDuringASyncIsNotUndoneByThatSync() async throws {
+        let backend = StubBackend()
+        var accountCafe = FavoritePlace(id: UUID(), title: "Cafe", subtitle: "Gate St", latitude: 40.75, longitude: -73.98)
+        accountCafe.customTitle = "Work coffee"
+        var guestCafe = FavoritePlace(id: UUID(), title: "Cafe", subtitle: "Gate St", latitude: 40.75, longitude: -73.98)
+        guestCafe.customTitle = "Mom's coffee"
+        backend.server.favorites = [accountCafe]
+        backend.revision = 1
+        let r = rig(backend: backend, signedIn: nil)
+        r.guest.set(encode([guestCafe]), forKey: guestKey(UserDataVault.favoritesKey))
+        r.favorites.onChange = nil
+        r.recents.onChange = nil
+        r.accountStore.signIn(alice)
+        await settle(r.coordinator)
+        r.coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: r.location))
+        r.coordinator.importGuestData()
+        await waitUntil { r.coordinator.pendingGuestConflict != nil }
+        await settle(r.coordinator)
+
+        // A pass with something to push reads the lists, then waits on the server.
+        r.favorites.importFavorites([favorite("Gym")])
+        backend.pushStarted = false
+        backend.holdPush = true
+        let pass = Task { await r.coordinator.sync() }
+        await waitUntil { backend.pushStarted }
+        r.coordinator.useGuestVersion()
+        backend.holdPush = false
+        backend.releasePush()
+        _ = await pass.value
+        await settle(r.coordinator)
+
+        XCTAssertNil(r.coordinator.pendingGuestConflict, "the pass that read the lists before the choice doesn't bring it back")
+        XCTAssertTrue(UserDataVault.guestSnapshot(location: r.location).favorites.isEmpty,
+                      "the pass after it takes the guest copy off")
+        XCTAssertEqual(backend.server.favorites.first { $0.id == accountCafe.id }?.customTitle, "Mom's coffee")
+        r.accountStore.signOut()
+    }
+
+    /// A guest address the import skipped as renamed at one spot (the geocoder's other name for
+    /// the account's address) is offered as a choice, not again at every sign-in, and either
+    /// choice ends it: "Use This Phone's Version" shows the account's copy under the guest copy's
+    /// name, "Keep Account Version" changes nothing. Either way the guest copy comes off.
+    func testARenamedAddressAtOneSpotEndsWithEitherChoice() async throws {
+        let full = "100 Main St, Springfield, IL 62701"
+        for useGuest in [true, false] {
+            let backend = StubBackend()
+            let accountHome = FavoritePlace(id: UUID(), title: "100 Main St", subtitle: "", latitude: 40.75360,
+                                            longitude: -73.98380, isAddress: true, address: full)
+            var guestHome = FavoritePlace(id: UUID(), title: "100 Main Street", subtitle: "", latitude: 40.75362,
+                                          longitude: -73.98381, isAddress: true, address: full)
+            guestHome.emoji = "🏡"
+            backend.server.favorites = [accountHome]
+            backend.revision = 1
+            let r = rig(backend: backend, signedIn: nil)
+            r.guest.set(encode([guestHome]), forKey: guestKey(UserDataVault.favoritesKey))
+            r.favorites.onChange = nil
+            r.recents.onChange = nil
+            r.accountStore.signIn(alice)
+            await settle(r.coordinator)
+            r.coordinator.offerGuestImport(UserDataVault.guestSnapshot(location: r.location))
+            r.coordinator.importGuestData()
+            await waitUntil { r.coordinator.pendingGuestConflict != nil }
+            XCTAssertEqual(r.coordinator.pendingGuestConflict, .init(favorites: [guestHome], renamed: true))
+            XCTAssertEqual(backend.server.favorites.map(\.id), [accountHome.id], "skipped, not added twice")
+
+            if useGuest {
+                let pushes = backend.pushes
+                r.coordinator.useGuestVersion()
+                await waitUntil { backend.pushes > pushes }
+                await settle(r.coordinator)
+                XCTAssertEqual(backend.server.favorites.map(\.id), [accountHome.id], "nothing added")
+                XCTAssertEqual(backend.server.favorites.map(\.displayTitle), ["100 Main Street"])
+                XCTAssertEqual(backend.server.favorites.map(\.emoji), ["🏡"])
+            } else {
+                r.coordinator.keepAccountVersion()
+                await settle(r.coordinator)
+                XCTAssertEqual(backend.server.favorites, [accountHome], "the account's copy is unchanged")
+            }
+            XCTAssertNil(r.coordinator.pendingGuestConflict)
+            let left = UserDataVault.guestSnapshot(location: r.location)
+            XCTAssertTrue(left.favorites.isEmpty, "either way the guest copy comes off")
+            r.coordinator.offerGuestImport(left)
+            XCTAssertNil(r.coordinator.pendingGuestImport, "nothing is offered at the next sign-in")
+            r.accountStore.signOut()
+        }
+    }
+
     func testAGuestImportNeverCompletesIntoTheNextAccount() async throws {
         let backend = StubBackend()
         let r = rig(backend: backend, signedIn: nil)

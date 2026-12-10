@@ -234,13 +234,20 @@ final class FavoritesStore {
 
     /// `existing` with the first copy of each `guest` favorite's place (`isSameNamedPlace`)
     /// taking that guest copy's custom details (`FavoritePlace.takingDetails`), unless a copy
-    /// here already holds them all (`holdsDetails`). Nothing is added or removed, and roles stay.
+    /// here already holds them all (`holdsDetails`). With no such copy, an address here at the
+    /// guest copy's spot under another name (`isSameAddressSpot`, which the import skipped) takes
+    /// them and the guest copy's shown name (`FavoritePlace.takingDetailsAtSameSpot`), unless one
+    /// already holds it (`holdsAtSameSpot`). Nothing is added or removed, and roles stay.
     static func takingDetails(_ existing: [FavoritePlace], from guest: [FavoritePlace]) -> [FavoritePlace] {
         var result = existing
         for item in guest {
-            guard !result.contains(where: { $0.isSameNamedPlace(as: item) && $0.holdsDetails(of: item) }),
-                  let index = result.firstIndex(where: { $0.isSameNamedPlace(as: item) }) else { continue }
-            result[index] = result[index].takingDetails(from: item)
+            if let index = result.firstIndex(where: { $0.isSameNamedPlace(as: item) }) {
+                guard !result.contains(where: { $0.isSameNamedPlace(as: item) && $0.holdsDetails(of: item) }) else { continue }
+                result[index] = result[index].takingDetails(from: item)
+            } else if let index = result.firstIndex(where: { $0.isSameAddressSpot(as: item) }) {
+                guard !result.contains(where: { $0.holdsAtSameSpot(item) }) else { continue }
+                result[index] = result[index].takingDetailsAtSameSpot(from: item)
+            }
         }
         return result
     }
@@ -259,8 +266,8 @@ final class FavoritesStore {
     /// guest copy whose own name, emoji or colour differs from this list's stays on the guest list.
     /// `skippingNearby` (a guest import) also skips an address this list holds renamed at one spot
     /// (`FavoritePlace.isSameAddressSpot`), never a business under another name: the bank under a
-    /// saved dentist is added. That copy's details are never given to another name: it stays on
-    /// the guest list. Without it (the quarantined list from an earlier version, deleted after the
+    /// saved dentist is added. That copy's details are never given to another name here: it stays
+    /// on the guest list, and is offered as a choice (`SyncCoordinator.conflicting`). Without it (the quarantined list from an earlier version, deleted after the
     /// import) nothing under another name or subtitle is skipped. Roles as in
     /// `SyncSnapshot.collapsingFavorites`, and never lost or handed to another place: a Home or
     /// Work nothing here holds moves from a skipped copy to the copy here only when that one is

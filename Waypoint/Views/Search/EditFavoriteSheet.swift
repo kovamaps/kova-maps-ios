@@ -10,7 +10,7 @@ struct EditFavoriteSheet: View {
     @State private var emoji: String
     @State private var color: Color
     /// Set once the person moves the colour picker. Until then the sheet saves the colour the
-    /// favorite already had (nil for the default tint), never the picker's resolved default.
+    /// favorite already had, unchanged (nil for none), never the picker's resolved default.
     @State private var pickedColor = false
     @State private var role: FavoritePlace.Role?
     @Environment(\.dismiss) private var dismiss
@@ -28,7 +28,7 @@ struct EditFavoriteSheet: View {
         _title = State(initialValue: favorite.displayTitle)
         _role = State(initialValue: favorite.role)
         _emoji = State(initialValue: favorite.emoji ?? "")
-        _color = State(initialValue: Color(hex: favorite.colorHex) ?? PlaceCategoryIcon.icon(for: favorite.title).color)
+        _color = State(initialValue: favorite.tint)
     }
 
     var body: some View {
@@ -58,7 +58,7 @@ struct EditFavoriteSheet: View {
                         ZStack {
                             Circle().fill(color.gradient).frame(width: 44, height: 44)
                             if emoji.isEmpty {
-                                Image(systemName: PlaceCategoryIcon.icon(for: favorite.title).symbol)
+                                Image(systemName: favorite.defaultSymbol)
                                     .foregroundStyle(.white)
                             } else {
                                 Text(emoji).font(.title3)
@@ -114,13 +114,12 @@ struct EditFavoriteSheet: View {
         .presentationDetents([.medium])
     }
 
-    /// The colour to save: the one picked (`picked`), else the one the favorite already had. Nil
-    /// when that is only the title's default tint (`FavoritePlace.customColorHex`): a system
-    /// default resolves to another hex in dark mode, so saving it would read as a custom colour
-    /// that conflicts with the same favorite saved in the other appearance.
-    static func savedColorHex(picked: String?, favorite: FavoritePlace) -> String? {
-        var saved = favorite
-        if let picked { saved.colorHex = picked }
-        return saved.customColorHex
+    /// The colour to save: exactly the one picked (`picked`, set once the person moves the
+    /// picker), else the one the favorite already had, unchanged. A picked colour that happens to
+    /// be some title's default is still the person's choice: Home and Work are drawn blue, and the
+    /// Saved list tints by the shown name, so stripping it here would change what they see. Only
+    /// the sync merge treats a title's default as no colour (`FavoritePlace.customColorHex`).
+    nonisolated static func savedColorHex(picked: String?, favorite: FavoritePlace) -> String? {
+        picked ?? favorite.colorHex
     }
 }

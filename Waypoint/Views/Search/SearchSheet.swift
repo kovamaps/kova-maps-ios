@@ -272,18 +272,22 @@ struct SearchSheet: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .top) {
-            if alreadySavedNotice != nil {
-                Label("Already Saved", systemImage: "star.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 8)
-                    .transition(.opacity)
-                    .accessibilityIdentifier("alreadySavedNotice")
+            // The animation is scoped to the notice: on the sheet it would also animate the
+            // place card and list changing in the same update.
+            ZStack {
+                if alreadySavedNotice != nil {
+                    Label("Already Saved", systemImage: "star.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 8)
+                        .transition(.opacity)
+                        .accessibilityIdentifier("alreadySavedNotice")
+                }
             }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: alreadySavedNotice)
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: alreadySavedNotice)
         .task(id: alreadySavedNotice) {
             guard alreadySavedNotice != nil else { return }
             try? await Task.sleep(for: .seconds(1.5))
@@ -472,8 +476,8 @@ struct SearchSheet: View {
                         PlaceCircle(
                             title: favorite.role?.title ?? favorite.displayTitle,
                             subtitle: distanceText(to: favorite.coordinate),
-                            symbol: favorite.role?.symbol ?? PlaceCategoryIcon.icon(for: favorite.title).symbol,
-                            tint: Color(hex: favorite.colorHex) ?? (favorite.role == nil ? PlaceCategoryIcon.icon(for: favorite.title).color : .blue),
+                            symbol: favorite.defaultSymbol,
+                            tint: favorite.tint,
                             emoji: favorite.emoji,
                             onEdit: { activeSheet = .editFavorite(favorite) }
                         ) {
@@ -1067,7 +1071,8 @@ private struct SavedListSheet: View {
                                 title: favorite.role.map { "\($0.title) · \(favorite.displayTitle)" } ?? favorite.displayTitle,
                                 subtitle: distanceText(favorite.coordinate) ?? favorite.subtitle,
                                 emoji: favorite.emoji,
-                                colorOverride: Color(hex: favorite.colorHex)
+                                symbol: favorite.defaultSymbol,
+                                color: favorite.tint
                             )
                         }
                         .buttonStyle(.plain)
@@ -1116,15 +1121,17 @@ private struct SavedListSheet: View {
         }
     }
 
-    private func row(title: String, subtitle: String, emoji: String? = nil, colorOverride: Color? = nil) -> some View {
+    /// `symbol` and `color` default to `title`'s category look (a recent); a favorite passes its
+    /// own (`FavoritePlace.defaultSymbol`, `tint`), as the home row draws it.
+    private func row(title: String, subtitle: String, emoji: String? = nil, symbol: String? = nil, color: Color? = nil) -> some View {
         let icon = PlaceCategoryIcon.icon(for: title)
         return HStack(spacing: 12) {
             ZStack {
-                Circle().fill((colorOverride ?? icon.color).gradient).frame(width: 34, height: 34)
+                Circle().fill((color ?? icon.color).gradient).frame(width: 34, height: 34)
                 if let emoji, !emoji.isEmpty {
                     Text(emoji).font(.caption)
                 } else {
-                    Image(systemName: icon.symbol).font(.caption).foregroundStyle(.white)
+                    Image(systemName: symbol ?? icon.symbol).font(.caption).foregroundStyle(.white)
                 }
             }
             VStack(alignment: .leading, spacing: 2) {

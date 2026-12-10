@@ -49,19 +49,40 @@ enum PlaceCategoryIcon {
         return ("mappin", Color(red: 0.91, green: 0.28, blue: 0.41))
     }
 
-    /// The default tint for `text` as `#RRGGBB`, in light and in dark mode: a system colour
-    /// (`.blue`, `.brown`) resolves to a different hex in each, so a favorite whose colour was
-    /// saved without the person picking one holds either.
+    /// The default tint for `text` as `#RRGGBB`, in light and in dark mode, each at normal and
+    /// at increased contrast: a system colour (`.blue`, `.brown`) resolves to a different hex in
+    /// each, so a favorite whose colour was saved without the person picking one holds any.
     static func defaultColorHexes(for text: String) -> Set<String> {
         let color = UIColor(icon(for: text).color)
-        return Set([UIUserInterfaceStyle.light, .dark].map {
-            color.resolvedColor(with: UITraitCollection(userInterfaceStyle: $0)).hexString
-        })
+        var hexes = Set<String>()
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for contrast in [UIAccessibilityContrast.normal, .high] {
+                let traits = UITraitCollection(traitsFrom: [
+                    UITraitCollection(userInterfaceStyle: style),
+                    UITraitCollection(accessibilityContrast: contrast),
+                ])
+                hexes.insert(color.resolvedColor(with: traits).hexString)
+            }
+        }
+        return hexes
     }
 
-    /// Whether `hex` is only `text`'s default tint (`defaultColorHexes`), in either appearance.
+    /// Whether `hex` is only `text`'s default tint (`defaultColorHexes`), in any appearance.
     static func isDefaultColor(_ hex: String, for text: String) -> Bool {
         let normalized = "#" + hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")).uppercased()
         return defaultColorHexes(for: text).contains(normalized)
     }
+}
+
+extension FavoritePlace {
+    /// The glyph a favorite with no emoji is drawn with: Home's or Work's, else its shown name's.
+    var defaultSymbol: String { role?.symbol ?? PlaceCategoryIcon.icon(for: displayTitle).symbol }
+
+    /// The tint a favorite with no colour of its own is drawn in: blue for Home and Work, else
+    /// its shown name's default. The home row, the Saved list and the edit sheet all start from
+    /// this, so the sheet opens on the colour the person sees.
+    var defaultTint: Color { role == nil ? PlaceCategoryIcon.icon(for: displayTitle).color : .blue }
+
+    /// The tint a favorite is drawn in: the colour it was given, else `defaultTint`.
+    var tint: Color { Color(hex: colorHex) ?? defaultTint }
 }

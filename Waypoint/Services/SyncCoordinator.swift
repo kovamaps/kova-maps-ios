@@ -328,8 +328,13 @@ final class SyncCoordinator {
     private(set) var pendingGuestImport: GuestImport?
     private var guestToImport: SyncSnapshot?
     /// Guest places imported into an account, taken off the guest list only once the server
-    /// holds them (see `importGuestData`).
-    private var pendingGuestRemoval: (accountID: String, imported: SyncSnapshot)?
+    /// holds them (see `importGuestData`). `afterRead` is `listReads` when they were imported:
+    /// only a pass that read this device's lists after that (`read > afterRead`) holds them. A
+    /// pass already running read the lists before, so what it agrees on lacks them; taking that
+    /// as the answer would leave the guest copies and offer the conflict again.
+    private var pendingGuestRemoval: (accountID: String, imported: SyncSnapshot, afterRead: Int)?
+    /// Counts the times a sync pass read this device's lists to merge them.
+    private var listReads = 0
 
     func offerGuestImport(_ guest: SyncSnapshot) {
         guard !guest.favorites.isEmpty || !guest.recents.isEmpty else {
@@ -355,7 +360,7 @@ final class SyncCoordinator {
         favoritesStore.importFavorites(guest.favorites)
         recentsStore.importRecents(guest.recents)
         if backend.isConfigured {
-            pendingGuestRemoval = (account.id, guest)
+            pendingGuestRemoval = (account.id, guest, listReads)
             Task { await sync() }
         } else {
             finishGuestRemoval(of: guest, favorites: favoritesStore.favorites, recents: recentsStore.recents)
@@ -363,9 +368,11 @@ final class SyncCoordinator {
     }
 
     /// After a pass the server accepted: the imported guest places it now holds come off the
-    /// guest list.
-    private func finishGuestRemoval(for account: Account, agreed: SyncSnapshot) {
-        guard let pending = pendingGuestRemoval, pending.accountID == account.id else { return }
+    /// guest list. Only a pass that read the lists after the import (`read`, see
+    /// `pendingGuestRemoval`) answers; an earlier one leaves it to the follow-up pass the import
+    /// asked for.
+    private func finishGuestRemoval(for account: Account, agreed: SyncSnapshot, read: Int) {
+        guard let pending = pendingGuestRemoval, pending.accountID == account.id, read > pending.afterRead else { return }
         pendingGuestRemoval = nil
         finishGuestRemoval(of: pending.imported, favorites: agreed.favorites, recents: agreed.recents)
     }
@@ -396,16 +403,25 @@ final class SyncCoordinator {
     private(set) var pendingGuestConflict: GuestConflict?
 
     /// The guest favorites `kept` leaves on the guest list only because the account's copy of
-    /// that place (`isSameNamedPlace`) has another name, emoji or colour of its own
-    /// (`FavoritePlace.holdsDetails`). A place the account doesn't hold at all isn't one.
+    /// that place has another name, emoji or colour of its own: the same place by the strict rule
+    /// (`isSameNamedPlace`) whose details differ (`FavoritePlace.holdsDetails`), or an address the
+    /// import skipped as renamed at one spot (`isSameAddressSpot`) that the account shows under
+    /// another name (`FavoritePlace.holdsAtSameSpot`). A place the account doesn't hold at all
+    /// isn't one. Left out, either would stay on the guest list and be offered at every sign-in.
     nonisolated static func conflicting(_ offered: [FavoritePlace], favorites: [FavoritePlace]) -> [FavoritePlace] {
         let held = Set(kept(SyncSnapshot(favorites: offered, recents: [], updatedAt: Date()),
                             favorites: favorites, recents: []).favorites)
-        return offered.filter { o in !held.contains(o) && favorites.contains { $0.isSameNamedPlace(as: o) } }
+        return offered.filter { o in
+            !held.contains(o) && favorites.contains { $0.isSameNamedPlace(as: o) || $0.isSameAddressSpot(as: o) }
+        }
     }
 
-    /// Whether the account's copy of `guest` has another custom name than the guest copy's.
+    /// Whether the account's copy of `guest` has another custom name than the guest copy's, or
+    /// (an address at one spot the strict rule doesn't match) shows another name.
     nonisolated private static func isRenamed(_ guest: FavoritePlace, in favorites: [FavoritePlace]) -> Bool {
+        if !favorites.contains(where: { $0.isSameNamedPlace(as: guest) }) {
+            return favorites.contains { $0.isSameAddressSpot(as: guest) && $0.displayTitle != guest.displayTitle }
+        }
         guard let name = guest.customTitle, !name.isEmpty else { return false }
         return favorites.contains { $0.isSameNamedPlace(as: guest) && $0.customTitle != name }
     }
@@ -429,7 +445,7 @@ final class SyncCoordinator {
         favoritesStore.takeDetails(from: conflict.favorites)
         let imported = SyncSnapshot(favorites: conflict.favorites, recents: [], updatedAt: Date())
         if backend.isConfigured {
-            pendingGuestRemoval = (account.id, imported)
+            pendingGuestRemoval = (account.id, imported, listReads)
             Task { await sync() }
         } else {
             finishGuestRemoval(of: imported, favorites: favoritesStore.favorites, recents: recentsStore.recents)
@@ -457,12 +473,17 @@ final class SyncCoordinator {
     /// the newest ten stays though the account holds the visit 90 m away. Left on the guest list,
     /// a held copy would be offered again at every sign-in. A matching id alone isn't enough. An
     /// address the import skipped as renamed at one spot (`isSameAddressSpot`, whose details
-    /// aren't given to another name), or a place the account dropped (deleted on another device
-    /// meanwhile, or a recent pushed past the newest ten), stays a guest place.
+    /// aren't given to another name) counts only once the account shows it under the guest copy's
+    /// name with all its details (`FavoritePlace.holdsAtSameSpot`, what "Use This Phone's Version"
+    /// gives it); until then it stays and is offered as a choice (`conflicting`). A place the
+    /// account dropped (deleted on another device meanwhile, or a recent pushed past the newest
+    /// ten) stays a guest place.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
         SyncSnapshot(
             favorites: offered.favorites.filter { o in
-                favorites.contains { $0.isExactlyWithSameDetails(o) || ($0.isSameNamedPlace(as: o) && $0.holdsDetails(of: o)) }
+                favorites.contains {
+                    $0.isExactlyWithSameDetails(o) || ($0.isSameNamedPlace(as: o) && $0.holdsDetails(of: o)) || $0.holdsAtSameSpot(o)
+                }
             },
             recents: keptRecents(offered.recents, in: recents),
             updatedAt: Date()
@@ -762,6 +783,8 @@ final class SyncCoordinator {
                 // Only ever the account's own copy: never the guest places, never another account's.
                 let scope = UserDataScope.account(account.id)
                 guard favoritesStore.scope == scope, recentsStore.scope == scope else { return false }
+                listReads += 1
+                let read = listReads
                 let local = SyncSnapshot(
                     favorites: favoritesStore.favorites,
                     recents: recentsStore.recents,
@@ -808,7 +831,7 @@ final class SyncCoordinator {
                 saveBase(merged, for: account)
                 // Places held after a sign-out are on the server now.
                 UserDataVault.releaseHeld(account.id, flags: baseDefaults)
-                finishGuestRemoval(for: account, agreed: merged)
+                finishGuestRemoval(for: account, agreed: merged, read: read)
                 status = .idle
             } catch SyncError.conflict where conflicts < 3 {
                 // Another device pushed between this pass's pull and push: pull its copy and

@@ -115,6 +115,22 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
             && holds(customColorHex, other.customColorHex)
     }
 
+    /// Whether this favorite is `other`, an address at one spot the strict rule doesn't match
+    /// (`isSameAddressSpot`), shown under `other`'s name with every detail it has
+    /// (`holdsDetails`): what lets a guest import clear such a copy (`SyncCoordinator.kept`).
+    func holdsAtSameSpot(_ other: FavoritePlace) -> Bool {
+        isSameAddressSpot(as: other) && displayTitle == other.displayTitle && holdsDetails(of: other)
+    }
+
+    /// `takingDetails(from:)` for `other`, an address at this one's spot under another name
+    /// (`isSameAddressSpot`): also takes the name `other` is shown under, so afterwards it holds
+    /// `other` (`holdsAtSameSpot`). Only when the person chose the guest copy's version.
+    func takingDetailsAtSameSpot(from other: FavoritePlace) -> FavoritePlace {
+        var taken = takingDetails(from: other)
+        if taken.displayTitle != other.displayTitle { taken.customTitle = other.displayTitle }
+        return taken
+    }
+
     /// This exact place: what lets an import clear a guest copy (`PlaceIdentity.isExactly`).
     func isExactly(_ other: FavoritePlace) -> Bool { identity.isExactly(other.identity) }
 

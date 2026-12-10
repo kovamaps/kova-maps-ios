@@ -1,5 +1,6 @@
 import CryptoKit
 import MapKit
+import SwiftUI
 import XCTest
 @testable import Waypoint
 
@@ -714,6 +715,18 @@ extension UserDataScopeTests {
         XCTAssertEqual(FavoritesStore.merging([a1], with: [a2]).map(\.id), [a1.id])
         XCTAssertTrue(SyncCoordinator.kept(SyncSnapshot(favorites: [a2], recents: [], updatedAt: Date()), favorites: [a1], recents: [])
             .favorites.isEmpty, "a renamed copy is not this exact place")
+        // Left on the guest list, it's offered as a choice rather than at every sign-in.
+        XCTAssertEqual(SyncCoordinator.conflicting([a2], favorites: [a1]), [a2])
+        // "Use This Phone's Version": the account's copy is shown under the guest copy's name,
+        // after which it holds it and the guest copy comes off.
+        let taken = FavoritesStore.takingDetails([a1], from: [a2])
+        XCTAssertEqual(taken.map(\.id), [a1.id], "nothing added or removed")
+        XCTAssertEqual(taken.first?.title, "100 Main St")
+        XCTAssertEqual(taken.first?.displayTitle, "100 Main Street")
+        XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: [a2], recents: [], updatedAt: Date()), favorites: taken, recents: [])
+            .favorites, [a2])
+        XCTAssertTrue(SyncCoordinator.conflicting([a2], favorites: taken).isEmpty)
+        XCTAssertEqual(FavoritesStore.takingDetails(taken, from: [a2]), taken, "a second time changes nothing")
         // Full addresses that disagree are two buildings, even at one spot.
         let corner = address("100 Main Street", "2 Oak Ave, Springfield, IL 62701", 40.75362, -73.98381)
         XCTAssertFalse(a1.isSamePlace(as: corner))
@@ -725,6 +738,8 @@ extension UserDataScopeTests {
         XCTAssertEqual(FavoritesStore.merging([f1], with: [f2]).map(\.id), [f1.id, f2.id])
         XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: [f2], recents: [], updatedAt: Date()),
                                             favorites: [f1, f2], recents: []).favorites, [f2])
+        XCTAssertTrue(SyncCoordinator.conflicting([f2], favorites: [f1]).isEmpty, "two businesses are never a choice")
+        XCTAssertEqual(FavoritesStore.takingDetails([f1], from: [f2]), [f1], "nor given each other's details")
         let r1 = RecentSearch(id: UUID(), title: "Bryant Park", subtitle: "New York, NY", latitude: 40.75360, longitude: -73.98380, date: Date())
         let r2 = RecentSearch(id: UUID(), title: "Bryant Park Grill", subtitle: "25 W 40th St", latitude: 40.75362, longitude: -73.98381,
                               date: Date().addingTimeInterval(-60))
@@ -1145,9 +1160,22 @@ extension UserDataScopeTests {
     /// to save one hex in light mode and another in dark: the guest and account copies conflicted
     /// over a colour nobody picked, and the import offer came back at every sign-in.
     func testADefaultTintIsNoColourOfItsOwn() {
+        func brown(_ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast = .normal) -> String {
+            UIColor.systemBrown.resolvedColor(with: UITraitCollection(traitsFrom: [
+                UITraitCollection(userInterfaceStyle: style),
+                UITraitCollection(accessibilityContrast: contrast),
+            ])).hexString
+        }
         let defaults = PlaceCategoryIcon.defaultColorHexes(for: "Joe's Coffee")
-        XCTAssertEqual(defaults.count, 2, "brown is one hex in light mode and another in dark")
-        let (light, dark) = (defaults.sorted()[0], defaults.sorted()[1])
+        let (light, dark) = (brown(.light), brown(.dark))
+        XCTAssertEqual(defaults, [light, dark, brown(.light, .high), brown(.dark, .high)],
+                       "brown in light and dark mode, each at normal and Increase Contrast")
+        XCTAssertEqual(defaults.count, 4)
+        for hex in defaults {
+            var saved = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
+            saved.colorHex = hex
+            XCTAssertNil(saved.customColorHex, "\(hex), saved with Increase Contrast on or off, is no colour of its own")
+        }
         var guestCopy = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
         guestCopy.colorHex = light
         var account = place("Joe's Coffee", "Coffee shop", 40.7002, -73.90)
@@ -1179,22 +1207,42 @@ extension UserDataScopeTests {
         XCTAssertEqual(gym.customColorHex, light)
     }
 
-    /// The edit sheet saves nil for a colour nobody picked: the default it shows resolves to a
-    /// different hex in dark mode. A colour picked, or one the favorite already had, is kept.
-    func testTheEditSheetSavesNoColourForTheDefault() {
+    /// The edit sheet saves exactly the colour picked, even one that is a title's default (a
+    /// Work favorite drawn blue, recoloured the brown its name would give it, stays brown), and
+    /// with the picker untouched keeps whatever the favorite had, unchanged: an old saved default
+    /// isn't cleared, or a Work favorite drawn brown would turn blue. Only the sync merge reads a
+    /// default as no colour (`customColorHex`).
+    func testTheEditSheetSavesThePickedColourExactly() {
         let plain = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
-        XCTAssertNil(EditFavoriteSheet.savedColorHex(picked: nil, favorite: plain), "untouched: nil")
+        XCTAssertNil(EditFavoriteSheet.savedColorHex(picked: nil, favorite: plain), "untouched: still none")
         for hex in PlaceCategoryIcon.defaultColorHexes(for: "Joe's Coffee") {
-            XCTAssertNil(EditFavoriteSheet.savedColorHex(picked: hex, favorite: plain), "the default picked back: nil")
+            XCTAssertEqual(EditFavoriteSheet.savedColorHex(picked: hex, favorite: plain), hex, "a default picked is still picked")
         }
         XCTAssertEqual(EditFavoriteSheet.savedColorHex(picked: "#00FF00", favorite: plain), "#00FF00")
         var coloured = plain
         coloured.colorHex = "#123456"
         XCTAssertEqual(EditFavoriteSheet.savedColorHex(picked: nil, favorite: coloured), "#123456",
                        "untouched keeps the colour it had, not the picker's round trip")
-        var stale = plain
-        stale.colorHex = PlaceCategoryIcon.defaultColorHexes(for: "Joe's Coffee").first
-        XCTAssertNil(EditFavoriteSheet.savedColorHex(picked: nil, favorite: stale), "a saved default is cleared")
+        var work = plain
+        work.role = .work
+        work.colorHex = PlaceCategoryIcon.defaultColorHexes(for: "Joe's Coffee").first
+        XCTAssertEqual(EditFavoriteSheet.savedColorHex(picked: nil, favorite: work), work.colorHex,
+                       "an untouched Work favorite drawn brown stays brown")
+    }
+
+    /// The edit sheet opens on the colour the favorite is drawn in: its own, else blue for Home
+    /// and Work, else the default for the name it's shown under.
+    func testAFavoriteIsDrawnAndEditedInOneTint() {
+        var cafe = place("Joe's Coffee", "Coffee shop", 40.70, -73.90)
+        XCTAssertEqual(cafe.tint, .brown)
+        cafe.customTitle = "Gym"
+        XCTAssertEqual(cafe.tint, .pink, "the shown name's default")
+        XCTAssertEqual(cafe.defaultSymbol, "figure.run")
+        cafe.role = .work
+        XCTAssertEqual(cafe.tint, .blue, "Home and Work are blue")
+        XCTAssertEqual(cafe.defaultSymbol, FavoritePlace.Role.work.symbol)
+        cafe.colorHex = "#00FF00"
+        XCTAssertEqual(cafe.tint, Color(hex: "#00FF00"), "a colour of its own wins")
     }
 
     /// A guest copy whose own name conflicts with the account's is offered as a choice
