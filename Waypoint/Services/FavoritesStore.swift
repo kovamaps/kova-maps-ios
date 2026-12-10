@@ -354,15 +354,16 @@ final class FavoritesStore {
             // carry, and only for the one entry here it can be (`sameSpotMatchIndex`: an
             // ambiguous copy is added as its own, by the strict rule). Its name, emoji and colour
             // stay on its guest copy, never given to another name, and so does its full
-            // address: only an entry here shown under the same name takes one it lacks
-            // (`fillingAddress`), so taking that guest copy off loses nothing. Under another name
-            // it may be the next house, and the entry here changes only by the person's choice.
+            // address: only an entry here shown under the same name, with the same underlying
+            // title, takes one it lacks (`fillingAddress`), so taking that guest copy off loses
+            // nothing. Otherwise (a shared custom name over two streets, say) it may be the next
+            // house, and the entry here changes only by the person's choice.
             // Only this list's own entries pick the match, recorded for what follows the import.
             // A second guest copy whose full address no longer agrees with one filled is another
             // building: it is added.
             if skippingNearby, role == nil, let spot = item.sameSpotMatchIndex(in: existing),
                result[spot].isSameAddressSpot(as: item) {
-                if result[spot].displayTitle == item.displayTitle {
+                if result[spot].displayTitle == item.displayTitle, result[spot].title == item.title {
                     result[spot] = result[spot].fillingAddress(from: item)
                 }
                 spots[item.id] = result[spot].id

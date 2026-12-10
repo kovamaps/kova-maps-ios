@@ -944,6 +944,32 @@ extension UserDataScopeTests {
         }
     }
 
+    /// Round 17 follow-up: one custom name over two streets is not the same name. The account's
+    /// "100 Main St" and a guest "102 Main St" seven metres away, both shown as "Mom's": the plain
+    /// import gives the account's copy no full address; "Use This Phone's Version" does.
+    @MainActor
+    func testASharedCustomNameGivesNoNeighbourItsFullAddress() {
+        let full = "102 Main St, Springfield, IL 62701"
+        var a100 = spot("100 Main St", nil)
+        a100.customTitle = "Mom's"
+        var g102 = spot("102 Main St", full, 7)
+        g102.customTitle = "Mom's"
+        XCTAssertEqual(a100.displayTitle, g102.displayTitle, "the premise: one shown name")
+        XCTAssertEqual(g102.sameSpotMatch(in: [a100]), a100, "the premise: the one candidate")
+        let (merged, spots) = FavoritesStore.mergingRecordingSpots([a100], with: [g102])
+        XCTAssertEqual(merged, [a100], "skipped, and the account's copy unchanged")
+        XCTAssertEqual(spots, [g102.id: a100.id])
+
+        let r = importing([g102], into: [a100])
+        defer { r.signOut() }
+        XCTAssertEqual(r.favorites.favorites, [a100], "the import changes nothing")
+        XCTAssertEqual(r.coordinator.pendingGuestConflict?.favorites, [g102], "offered as a choice")
+        r.coordinator.useGuestVersion()
+        XCTAssertEqual(r.favorites.favorites.map(\.id), [a100.id])
+        XCTAssertEqual(r.favorites.favorites.map(\.address), [full], "the choice gives it")
+        XCTAssertTrue(UserDataVault.guestSnapshot(location: r.location).favorites.isEmpty)
+    }
+
     /// Round 17 L1: the account address a guest copy was skipped for is recorded at the import,
     /// so a guest Home the same import adds three metres away doesn't make it ambiguous after:
     /// "100 Main Street" is offered for "100 Main St" (not left to be added as a third favorite at
