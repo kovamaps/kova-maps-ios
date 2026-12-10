@@ -65,18 +65,4 @@ struct ApplePlacesService {
         return nil
     }
 
-    func fetchPhotoURL(photoName: String, maxWidthPx: Int = 800) async -> URL? {
-        return nil
-    }
-}
-
-/// A stub view since we aren't using Google's direct photo URLs anymore
-struct DetailedPlacePhotoView: View {
-    let photoName: String?
-    var maxWidthPx: Int = 800
-    var contentMode: ContentMode = .fill
-
-    var body: some View {
-        Rectangle().fill(.quaternary).clipped()
-    }
 }

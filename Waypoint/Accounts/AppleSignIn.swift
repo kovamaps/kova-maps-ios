@@ -26,15 +26,6 @@ enum AppleSignIn {
         )
     }
 
-    /// Apple can revoke or a user can remove the app from their Apple ID; this is how you find out
-    /// the stored account is stale rather than trusting it forever.
-    static func isStillAuthorized(_ account: Account) async -> Bool {
-        guard account.provider == .apple else { return true }
-        let provider = ASAuthorizationAppleIDProvider()
-        let state = try? await provider.credentialState(forUserID: account.id)
-        return state == .authorized
-    }
-
     /// Asks Apple to confirm the person once more and hands back a fresh authorization code,
     /// which the `delete-account` server function exchanges to revoke Kova's access with Apple
     /// (Apple asks apps that offer account deletion to revoke their tokens). Codes are single-use

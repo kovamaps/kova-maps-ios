@@ -14,14 +14,6 @@ final class SpeechRecognitionService {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
 
-    func toggleRecording() async {
-        if isRecording {
-            stop()
-        } else {
-            await start()
-        }
-    }
-
     func start() async {
         errorMessage = nil
 
