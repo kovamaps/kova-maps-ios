@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Every address the app uses is https, so plain http is refused for all hosts, including any
+  address that arrives in data (camera images, links). Only the system's certificate
+  authorities are trusted: a CA the person or a device policy added cannot read Kova's
+  traffic in a release build. Debug builds also trust user CAs so a local proxy can be used.
+
+  No certificate pins: Supabase, Google and Kova's CDN rotate certificates and intermediate
+  CAs without notice, and a stale pin would cut the app off for everyone until an update.
+  See docs/security-hardening.md.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>

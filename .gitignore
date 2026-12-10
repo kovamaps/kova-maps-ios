@@ -53,6 +53,18 @@ test_scale.swift
 .vscode/
 .idea/
 Secrets.xcconfig
+
+## Android edition (android/)
+android/local.properties
+android/.gradle/
+android/buildSrc/.gradle/
+android/.kotlin/
+android/.idea/
+android/*.iml
+android/app/*.iml
+android/app/release/
+android/release/
+android/buildSrc/.kotlin/
 __pycache__/
 docs/indoor-audit/apple-diff.json
 *.pyc

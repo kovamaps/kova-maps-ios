@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Android edition joins the Mapbox mainline in `android/` (PR #32, with its security hardening that passed Opus 9.2). `supabase/schema.sql` stays the canonical iOS schema, which already holds the Android standalone file's sync contract and reporter-id masking; `.gitignore` keeps both editions' entries.
 - Removed dead code: 12 functions, 4 views and a private shape nothing called (old Google photo stub, unused NavigationPuck/UserLocationDot/CurrentSpeedReadout, a never-wired map-feature tap path, and others). `NavigationPuck.swift` is renamed `SpeedLimitSign.swift` for the one view still in it. No behavior change.
 - GitHub checks run with read-only permissions, time limits and one run per branch; the Deno job also type-checks every deployed edge function and fails if its tests go missing. SECURITY.md says how to report a problem while the repo is private; CONTRIBUTING.md points to AGENTS.md for the workflow and gives runnable test commands.
 - GitHub setup: issue templates (bug, feature), a pull request template, a Checks workflow that runs the Python data-script and Deno edge-function tests on every PR, CONTRIBUTING.md, SECURITY.md, and AGENTS.md/CLAUDE.md with the issue → PR → merge workflow every agent follows.
