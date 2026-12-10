@@ -234,19 +234,34 @@ final class FavoritesStore {
 
     /// `existing` with the first copy of each `guest` favorite's place (`isSameNamedPlace`)
     /// taking that guest copy's custom details (`FavoritePlace.takingDetails`), unless a copy
-    /// here already holds them all (`holdsDetails`). With no such copy, an address here at the
-    /// guest copy's spot under another name (`isSameAddressSpot`, which the import skipped) takes
-    /// them and the guest copy's shown name (`FavoritePlace.takingDetailsAtSameSpot`), unless one
-    /// already holds it (`holdsAtSameSpot`). Nothing is added or removed, and roles stay.
+    /// here already holds them all (`holdsDetails`). With no such copy, the one address here the
+    /// guest copy is at the spot of (`FavoritePlace.sameSpotMatchIndex`, which the import skipped)
+    /// takes them, the guest copy's shown name and a full address it lacks
+    /// (`FavoritePlace.takingDetailsAtSameSpot`), unless it already holds them (`holdsAtSameSpot`).
+    /// An ambiguous guest copy (more than one address here could be meant) changes nothing. The
+    /// match is resolved against `existing`, so the guest list's order never picks another one.
+    /// Two guest copies at one spot under two shown names can't both be the one address here:
+    /// the first in guest order renames it, and each later one is added as its own favorite
+    /// (without a role this list already holds), so neither stays on the guest list to be offered
+    /// again and nothing is lost. Otherwise nothing is added or removed, and roles stay.
     static func takingDetails(_ existing: [FavoritePlace], from guest: [FavoritePlace]) -> [FavoritePlace] {
         var result = existing
+        var renamedAtSpot = Set<Int>()
         for item in guest {
             if let index = result.firstIndex(where: { $0.isSameNamedPlace(as: item) }) {
                 guard !result.contains(where: { $0.isSameNamedPlace(as: item) && $0.holdsDetails(of: item) }) else { continue }
                 result[index] = result[index].takingDetails(from: item)
-            } else if let index = result.firstIndex(where: { $0.isSameAddressSpot(as: item) }) {
-                guard !result.contains(where: { $0.holdsAtSameSpot(item) }) else { continue }
+            } else if let index = item.sameSpotMatchIndex(in: existing) {
+                if renamedAtSpot.contains(index), result[index].displayTitle != item.displayTitle {
+                    guard !result.contains(where: { $0.isExactlyWithSameDetails(item) }) else { continue }
+                    var added = result.contains(where: { $0.id == item.id }) ? item.withNewID() : item
+                    if let role = added.role, result.contains(where: { $0.role == role }) { added.role = nil }
+                    result.append(added)
+                    continue
+                }
+                guard !result[index].holdsAtSameSpot(item) else { continue }
                 result[index] = result[index].takingDetailsAtSameSpot(from: item)
+                renamedAtSpot.insert(index)
             }
         }
         return result
@@ -265,9 +280,11 @@ final class FavoritesStore {
     /// (`SyncCoordinator.kept`) without losing its details, and the legacy list can be deleted. A
     /// guest copy whose own name, emoji or colour differs from this list's stays on the guest list.
     /// `skippingNearby` (a guest import) also skips an address this list holds renamed at one spot
-    /// (`FavoritePlace.isSameAddressSpot`), never a business under another name: the bank under a
-    /// saved dentist is added. That copy's details are never given to another name here: it stays
-    /// on the guest list, and is offered as a choice (`SyncCoordinator.conflicting`). Without it (the quarantined list from an earlier version, deleted after the
+    /// (`FavoritePlace.sameSpotMatchIndex`: the one address here it can be; an ambiguous one is
+    /// added), never a business under another name: the bank under a saved dentist is added. That
+    /// copy's name, emoji and colour are never given to another name here, only a full address
+    /// the copy here lacks (`FavoritePlace.fillingAddress`): it stays on the guest list, and is
+    /// offered as a choice (`SyncCoordinator.conflicting`). Without it (the quarantined list from an earlier version, deleted after the
     /// import) nothing under another name or subtitle is skipped. Roles as in
     /// `SyncSnapshot.collapsingFavorites`, and never lost or handed to another place: a Home or
     /// Work nothing here holds moves from a skipped copy to the copy here only when that one is
@@ -310,10 +327,18 @@ final class FavoritesStore {
                 result[sameName] = fill(result[sameName])
                 continue
             }
-            // An address renamed at one spot is skipped only by a guest import and with no role
-            // to carry; its details stay on its guest copy, never given to another name. Only
-            // this list's own entries count, so the order of `incoming` doesn't matter.
-            if skippingNearby, role == nil, existing.contains(where: { $0.isSameAddressSpot(as: item) }) { continue }
+            // An address renamed at one spot is skipped only by a guest import, with no role to
+            // carry, and only for the one entry here it can be (`sameSpotMatchIndex`: an
+            // ambiguous copy is added as its own, by the strict rule). Its name, emoji and colour
+            // stay on its guest copy, never given to another name; a full address the entry here
+            // lacks is filled (`fillingAddress`), so taking the guest copy off loses nothing.
+            // Only this list's own entries pick the match. A second guest copy whose full address
+            // no longer agrees with the one filled is another building: it is added.
+            if skippingNearby, role == nil, let spot = item.sameSpotMatchIndex(in: existing),
+               result[spot].isSameAddressSpot(as: item) {
+                result[spot] = result[spot].fillingAddress(from: item)
+                continue
+            }
             result.append(item)
             resultPlace.append(place)
         }

@@ -69,12 +69,20 @@ struct ProfileSheet: View {
         }
     }
 
+    /// Names each favorite the choice concerns and, when the account shows it under another
+    /// name, the name it is saved as there, so the person knows which favorite "Use This Phone's
+    /// Version" changes: "“100 Main Street” is already in your account as “102 Main St”."
     static func guestConflictMessage(_ conflict: SyncCoordinator.GuestConflict?) -> String {
         guard let conflict else { return "" }
-        let count = conflict.favorites.count
-        let subject = count == 1 ? "1 favorite is" : "\(count) favorites are"
-        let how = conflict.renamed ? "under another name" : "with another pin"
-        return "\(subject) already in your account \(how)."
+        func quoted(_ name: String) -> String { "\u{201C}\(name)\u{201D}" }
+        let pairs = zip(conflict.favorites.map(\.displayTitle), conflict.accountNames).map { (guest: $0, account: $1) }
+        if pairs.count == 1, let pair = pairs.first {
+            let how = pair.guest == pair.account ? "with another pin" : "as \(quoted(pair.account))"
+            return "\(quoted(pair.guest)) is already in your account \(how)."
+        }
+        let how = pairs.contains { $0.guest != $0.account } ? "under another name" : "with another pin"
+        let list = pairs.map { $0.guest == $0.account ? quoted($0.guest) : "\(quoted($0.guest)) as \(quoted($0.account))" }
+        return "\(pairs.count) favorites are already in your account \(how): \(list.joined(separator: ", "))."
     }
 
     static func guestImportMessage(_ offer: SyncCoordinator.GuestImport?) -> String {

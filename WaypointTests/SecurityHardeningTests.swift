@@ -746,6 +746,137 @@ extension UserDataScopeTests {
         XCTAssertEqual(RecentSearchesStore.merging([r1], with: [r2]).map(\.id), [r1.id, r2.id])
     }
 
+    // MARK: - Round 16: the same-spot path picks one account address
+
+    /// A saved address whose full address may be unknown (`SearchResult.addressLine` can be nil).
+    private func spot(_ street: String, _ full: String?, _ metresNorth: Double = 0) -> FavoritePlace {
+        FavoritePlace(id: UUID(), title: street, subtitle: "", latitude: 40.75360 + metresNorth / 111_000,
+                      longitude: -73.98380, isAddress: true, address: full)
+    }
+
+    /// M1: a guest address whose unknown full address agrees with two account addresses seven
+    /// metres apart ("100 Main St" and "102 Main St") is ambiguous. It renames neither (the first
+    /// match used to become "100 Main Street"), isn't offered as a choice, and is added as its own
+    /// favorite, after which it comes off the guest list: nothing is lost or offered again.
+    @MainActor
+    func testAnAmbiguousGuestAddressRenamesNoNeighbour() {
+        let a102 = spot("102 Main St", "102 Main St, Springfield, IL 62701", 7)
+        let a100 = spot("100 Main St", "100 Main St, Springfield, IL 62701")
+        let guest = spot("100 Main Street", nil, 0.5)
+        XCTAssertTrue(guest.isSameAddressSpot(as: a102) && guest.isSameAddressSpot(as: a100), "the premise: both agree")
+        let account = [a102, a100]
+        XCTAssertNil(guest.sameSpotMatch(in: account), "ambiguous")
+        XCTAssertNil(SyncCoordinator.accountCopy(of: guest, in: account))
+        XCTAssertTrue(SyncCoordinator.conflicting([guest], favorites: account).isEmpty, "no prompt that names neither")
+        XCTAssertEqual(FavoritesStore.takingDetails(account, from: [guest]), account, "neither is renamed")
+
+        let merged = FavoritesStore.merging(account, with: [guest])
+        XCTAssertEqual(merged.map(\.id), [a102.id, a100.id, guest.id], "added as its own, as the strict rule says")
+        XCTAssertEqual(merged.prefix(2).map(\.displayTitle), ["102 Main St", "100 Main St"])
+        let offered = SyncSnapshot(favorites: [guest], recents: [], updatedAt: Date())
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: merged, recents: []).favorites, [guest], "comes off")
+        XCTAssertTrue(SyncCoordinator.conflicting([guest], favorites: merged).isEmpty, "and isn't offered again")
+
+        // Its full address picks one: only "100 Main St" is offered, named, and renamed.
+        let known = spot("100 Main Street", "100 Main St, Springfield, IL 62701", 0.5)
+        XCTAssertEqual(known.sameSpotMatch(in: account), a100)
+        XCTAssertEqual(FavoritesStore.merging(account, with: [known]), account, "skipped for 100 Main St")
+        XCTAssertEqual(SyncCoordinator.conflicting([known], favorites: account), [known])
+        XCTAssertEqual(SyncCoordinator.accountCopy(of: known, in: account)?.id, a100.id)
+        let taken = FavoritesStore.takingDetails(account, from: [known])
+        XCTAssertEqual(taken.map(\.displayTitle), ["102 Main St", "100 Main Street"], "the neighbour is untouched")
+        XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: [known], recents: [], updatedAt: Date()),
+                                            favorites: taken, recents: []).favorites, [known])
+        XCTAssertTrue(SyncCoordinator.conflicting([known], favorites: taken).isEmpty)
+
+        // So does its shown name: a nil-address "102 Main St" is the account's "102 Main St", held as is.
+        let named = spot("102 Main St", nil, 6)
+        XCTAssertEqual(named.sameSpotMatch(in: account), a102)
+        XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: [named], recents: [], updatedAt: Date()),
+                                            favorites: account, recents: []).favorites, [named])
+
+        // The prompt names the favorite it changes.
+        let conflict = SyncCoordinator.GuestConflict(favorites: [known], renamed: true, accountNames: ["100 Main St"])
+        XCTAssertEqual(ProfileSheet.guestConflictMessage(conflict),
+                       "\u{201C}100 Main Street\u{201D} is already in your account as \u{201C}100 Main St\u{201D}.")
+        var gym = place("Gym", "Oak St", 40.75, -73.90)
+        gym.emoji = "🏋️"
+        let two = SyncCoordinator.GuestConflict(favorites: [known, gym], renamed: true, accountNames: ["100 Main St", "Gym"])
+        XCTAssertEqual(ProfileSheet.guestConflictMessage(two),
+                       "2 favorites are already in your account under another name: "
+                       + "\u{201C}100 Main Street\u{201D} as \u{201C}100 Main St\u{201D}, \u{201C}Gym\u{201D}.")
+    }
+
+    /// L1: a colour taken at one spot is held, though it is the account copy's own default tint.
+    /// "10 Parkway Dr" defaults green ("park"), "10 Pkwy Dr" pink: the guest copy's pink is a
+    /// colour picked for it, and once the account's copy holds it the prompt doesn't come back.
+    func testAColourTakenAtOneSpotIsHeldWhateverTheAccountsDefault() throws {
+        let pinks = PlaceCategoryIcon.defaultColorHexes(for: "10 Pkwy Dr")
+            .subtracting(PlaceCategoryIcon.defaultColorHexes(for: "10 Parkway Dr"))
+        let pink = try XCTUnwrap(pinks.sorted().first)
+        let full = "10 Parkway Dr, Springfield, IL 62701"
+        let account = spot("10 Pkwy Dr", full)
+        var guest = spot("10 Parkway Dr", full, 0.5)
+        guest.colorHex = pink
+        XCTAssertEqual(guest.customColorHex, pink, "picked for the guest copy")
+        XCTAssertEqual(SyncCoordinator.conflicting([guest], favorites: [account]), [guest])
+        let taken = FavoritesStore.takingDetails([account], from: [guest])
+        XCTAssertEqual(taken.map(\.colorHex), [pink])
+        XCTAssertEqual(taken.map(\.displayTitle), ["10 Parkway Dr"])
+        XCTAssertNil(taken[0].customColorHex, "the premise: the account copy's own default")
+        XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: [guest], recents: [], updatedAt: Date()),
+                                            favorites: taken, recents: []).favorites, [guest], "held")
+        XCTAssertTrue(SyncCoordinator.conflicting([guest], favorites: taken).isEmpty, "not offered again")
+        XCTAssertEqual(FavoritesStore.takingDetails(taken, from: [guest]), taken, "a second time changes nothing")
+
+        // The guest copy's own default isn't a colour anyone picked: not taken.
+        var untouched = spot("10 Parkway Dr", full, 0.5)
+        untouched.colorHex = try XCTUnwrap(PlaceCategoryIcon.defaultColorHexes(for: "10 Parkway Dr").sorted().first)
+        XCTAssertNil(FavoritesStore.takingDetails([account], from: [untouched])[0].colorHex)
+    }
+
+    /// L2: a guest address skipped at one spot gives the account's copy the full address it
+    /// lacks before coming off the guest list; without it, it isn't held.
+    func testASkippedGuestAddressGivesItsFullAddress() {
+        let full = "100 Main St, Springfield, IL 62701"
+        let account = spot("100 Main St", nil)
+        let guest = spot("100 Main St", full, 0.5)
+        XCTAssertFalse(guest.isSameNamedPlace(as: account), "the premise: the strict rule fails")
+        let offered = SyncSnapshot(favorites: [guest], recents: [], updatedAt: Date())
+        XCTAssertTrue(SyncCoordinator.kept(offered, favorites: [account], recents: []).favorites.isEmpty,
+                      "the account lacks its full address: not held")
+
+        let merged = FavoritesStore.merging([account], with: [guest])
+        XCTAssertEqual(merged.map(\.id), [account.id], "skipped")
+        XCTAssertEqual(merged.map(\.address), [full], "its full address filled")
+        XCTAssertEqual(SyncCoordinator.kept(offered, favorites: merged, recents: []).favorites, [guest])
+        XCTAssertTrue(SyncCoordinator.conflicting([guest], favorites: merged).isEmpty)
+        XCTAssertEqual(FavoritesStore.takingDetails([account], from: [guest]).map(\.address), [full], "and by the choice")
+
+        // A second guest copy whose full address disagrees with the one filled is another building.
+        let other = spot("100 Main Street", "100A Main St, Springfield, IL 62701", 0.3)
+        XCTAssertEqual(FavoritesStore.merging([account], with: [guest, other]).map(\.id), [account.id, other.id])
+    }
+
+    /// Two guest copies at one spot under two names: "Use This Phone's Version" can't give the one
+    /// account address both names. The first renames it and the second is added as its own, so
+    /// both come off the guest list and neither is offered again, whatever runs twice.
+    func testTwoGuestNamesAtOneSpotBothEndWithTheChoice() {
+        let full = "100 Main St, Springfield, IL 62701"
+        let account = spot("100 Main St", full)
+        let first = spot("100 Main Street", full, 0.5)
+        let second = spot("100 Main Str.", full, 0.8)
+        let guest = [first, second]
+        XCTAssertEqual(SyncCoordinator.conflicting(guest, favorites: [account]), guest)
+        let taken = FavoritesStore.takingDetails([account], from: guest)
+        XCTAssertEqual(taken.map(\.id), [account.id, second.id])
+        XCTAssertEqual(taken.map(\.displayTitle), ["100 Main Street", "100 Main Str."])
+        XCTAssertEqual(SyncCoordinator.kept(SyncSnapshot(favorites: guest, recents: [], updatedAt: Date()),
+                                            favorites: taken, recents: []).favorites, guest)
+        XCTAssertTrue(SyncCoordinator.conflicting(guest, favorites: taken).isEmpty)
+        XCTAssertEqual(FavoritesStore.takingDetails(taken, from: guest), taken, "a second time changes nothing")
+    }
+
     /// Next-door places with different names (50 m apart) are two places; within 100 m only the
     /// same name is the same place.
     func testNeighboursAreTwoPlacesButTheSameNameNearbyIsOne() {

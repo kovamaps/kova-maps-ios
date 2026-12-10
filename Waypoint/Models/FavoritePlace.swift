@@ -67,6 +67,31 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     /// import's skip adds to the strict rule. Never two businesses.
     func isSameAddressSpot(as other: FavoritePlace) -> Bool { identity.isSameAddressSpot(as: other.identity) }
 
+    /// The one entry of `favorites` this guest copy is at the same spot as (`isSameAddressSpot`),
+    /// or nil when there is none or more than one could be meant. The only way the guest import's
+    /// same-spot path (its skip, `SyncCoordinator.kept`, `conflicting` and "Use This Phone's
+    /// Version") picks a favorite, so all of them pick the same one. Among the entries at the
+    /// spot: the one whose full address equals this one's (when this one has one), then the one
+    /// shown under this one's name, then the only one. Anything else is ambiguous: an unknown
+    /// full address agrees with "100 Main St" and "102 Main St" seven metres apart, and renaming
+    /// the wrong one would change a favorite nobody picked. An ambiguous copy falls back to the
+    /// strict rule: the import adds it as its own favorite.
+    func sameSpotMatchIndex(in favorites: [FavoritePlace]) -> Int? {
+        var candidates = favorites.indices.filter { favorites[$0].isSameAddressSpot(as: self) }
+        if let address, !address.isEmpty {
+            let sameAddress = candidates.filter { favorites[$0].address == address }
+            if !sameAddress.isEmpty { candidates = sameAddress }
+        }
+        let sameName = candidates.filter { favorites[$0].displayTitle == displayTitle }
+        if !sameName.isEmpty { candidates = sameName }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+
+    /// The favorite `sameSpotMatchIndex(in:)` picks.
+    func sameSpotMatch(in favorites: [FavoritePlace]) -> FavoritePlace? {
+        sameSpotMatchIndex(in: favorites).map { favorites[$0] }
+    }
+
     /// The same place by the strict rule (`PlaceIdentity.isSameNamedPlace`): what a sync merge
     /// collapses and an import skips. Two names, or an empty subtitle and a filled one, are never
     /// one place here.
@@ -116,17 +141,36 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     }
 
     /// Whether this favorite is `other`, an address at one spot the strict rule doesn't match
-    /// (`isSameAddressSpot`), shown under `other`'s name with every detail it has
-    /// (`holdsDetails`): what lets a guest import clear such a copy (`SyncCoordinator.kept`).
+    /// (`isSameAddressSpot`), shown under `other`'s name with every detail it has: what lets a
+    /// guest import clear such a copy (`SyncCoordinator.kept`). Callers ask it only of `other`'s
+    /// `sameSpotMatch`. The full address `other` has must be this one's, so a copy whose address
+    /// the account lacks isn't cleared before the account has it (`fillingAddress`). The colour is
+    /// compared as stored: the two copies' titles differ, so each one's default tint does too
+    /// ("10 Parkway Dr" green, "10 Pkwy Dr" pink), and judging the colour taken from `other` by
+    /// this one's title (`customColorHex`) would count it as none and never hold it.
     func holdsAtSameSpot(_ other: FavoritePlace) -> Bool {
-        isSameAddressSpot(as: other) && displayTitle == other.displayTitle && holdsDetails(of: other)
+        func holds(_ mine: String?, _ theirs: String?) -> Bool { (theirs?.isEmpty ?? true) || mine == theirs }
+        return isSameAddressSpot(as: other) && displayTitle == other.displayTitle && holds(address, other.address)
+            && holds(customTitle, other.customTitle) && holds(emoji, other.emoji)
+            && holds(colorHex, other.customColorHex)
+    }
+
+    /// This favorite with the full address `other` has when its own is unknown: what a guest
+    /// import gives the account's copy of a guest address it skipped at one spot
+    /// (`FavoritesStore.merging`), so taking the guest copy off loses nothing. Only an address
+    /// whose full address is unknown takes one: two that differ aren't one spot.
+    func fillingAddress(from other: FavoritePlace) -> FavoritePlace {
+        var filled = self
+        if filled.address?.isEmpty ?? true, let address = other.address, !address.isEmpty { filled.address = address }
+        return filled
     }
 
     /// `takingDetails(from:)` for `other`, an address at this one's spot under another name
-    /// (`isSameAddressSpot`): also takes the name `other` is shown under, so afterwards it holds
-    /// `other` (`holdsAtSameSpot`). Only when the person chose the guest copy's version.
+    /// (its `sameSpotMatch`): also takes the name `other` is shown under and a full address this
+    /// one lacks, so afterwards it holds `other` (`holdsAtSameSpot`). Only when the person chose
+    /// the guest copy's version. Its colour is judged by `other`'s own title (`customColorHex`).
     func takingDetailsAtSameSpot(from other: FavoritePlace) -> FavoritePlace {
-        var taken = takingDetails(from: other)
+        var taken = takingDetails(from: other).fillingAddress(from: other)
         if taken.displayTitle != other.displayTitle { taken.customTitle = other.displayTitle }
         return taken
     }

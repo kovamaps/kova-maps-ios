@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 
 /// Infers a category glyph/tint from a place's name text.
 ///
@@ -52,7 +53,23 @@ enum PlaceCategoryIcon {
     /// The default tint for `text` as `#RRGGBB`, in light and in dark mode, each at normal and
     /// at increased contrast: a system colour (`.blue`, `.brown`) resolves to a different hex in
     /// each, so a favorite whose colour was saved without the person picking one holds any.
+    /// Cached per text (`defaultColorHexCache`): the guest import's `kept` and `conflicting` ask
+    /// it for every pair of favorites, and each answer resolves four trait collections.
     static func defaultColorHexes(for text: String) -> Set<String> {
+        if let cached = defaultColorHexCache.withLock({ $0[text] }) { return cached }
+        let hexes = resolvedDefaultColorHexes(for: text)
+        defaultColorHexCache.withLock { cache in
+            // A favorite list's titles: small, but never let it grow without bound.
+            if cache.count >= 512 { cache.removeAll() }
+            cache[text] = hexes
+        }
+        return hexes
+    }
+
+    /// `defaultColorHexes` answers by text, safe from any thread.
+    private static let defaultColorHexCache = Mutex<[String: Set<String>]>([:])
+
+    private static func resolvedDefaultColorHexes(for text: String) -> Set<String> {
         let color = UIColor(icon(for: text).color)
         var hexes = Set<String>()
         for style in [UIUserInterfaceStyle.light, .dark] {

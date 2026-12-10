@@ -386,7 +386,8 @@ final class SyncCoordinator {
         let conflicts = Self.conflicting(imported.favorites, favorites: favorites)
         pendingGuestConflict = conflicts.isEmpty ? nil : GuestConflict(
             favorites: conflicts,
-            renamed: conflicts.contains { Self.isRenamed($0, in: favorites) }
+            renamed: conflicts.contains { Self.isRenamed($0, in: favorites) },
+            accountNames: conflicts.map { Self.accountCopy(of: $0, in: favorites)?.displayTitle ?? $0.displayTitle }
         )
     }
 
@@ -395,9 +396,12 @@ final class SyncCoordinator {
     /// Guest favorites the account already holds as the same place (the strict rule) under
     /// another name, emoji or colour: "Mom's coffee" where the account says "Work coffee".
     /// `renamed` when at least one of them differs by name, for the prompt's wording.
+    /// `accountNames[i]` is the name the account shows its copy of `favorites[i]` under
+    /// (`accountCopy`), so the prompt says which favorite each choice changes.
     struct GuestConflict: Equatable {
         let favorites: [FavoritePlace]
         let renamed: Bool
+        let accountNames: [String]
     }
 
     private(set) var pendingGuestConflict: GuestConflict?
@@ -405,22 +409,29 @@ final class SyncCoordinator {
     /// The guest favorites `kept` leaves on the guest list only because the account's copy of
     /// that place has another name, emoji or colour of its own: the same place by the strict rule
     /// (`isSameNamedPlace`) whose details differ (`FavoritePlace.holdsDetails`), or an address the
-    /// import skipped as renamed at one spot (`isSameAddressSpot`) that the account shows under
-    /// another name (`FavoritePlace.holdsAtSameSpot`). A place the account doesn't hold at all
-    /// isn't one. Left out, either would stay on the guest list and be offered at every sign-in.
+    /// import skipped as renamed at one spot, the one account address it can be
+    /// (`FavoritePlace.sameSpotMatch`), that the account shows under another name or with other
+    /// details (`FavoritePlace.holdsAtSameSpot`). A place the account doesn't hold at all isn't
+    /// one, nor is an ambiguous copy (the import added it as its own). Left out, either would stay
+    /// on the guest list and be offered at every sign-in.
     nonisolated static func conflicting(_ offered: [FavoritePlace], favorites: [FavoritePlace]) -> [FavoritePlace] {
         let held = Set(kept(SyncSnapshot(favorites: offered, recents: [], updatedAt: Date()),
                             favorites: favorites, recents: []).favorites)
-        return offered.filter { o in
-            !held.contains(o) && favorites.contains { $0.isSameNamedPlace(as: o) || $0.isSameAddressSpot(as: o) }
-        }
+        return offered.filter { o in !held.contains(o) && accountCopy(of: o, in: favorites) != nil }
+    }
+
+    /// The account's copy of `guest` that a conflict choice concerns and "Use This Phone's
+    /// Version" changes (`FavoritesStore.takingDetails`): the first of the same place by the strict
+    /// rule, else the one address at its spot (`FavoritePlace.sameSpotMatch`); nil when neither.
+    nonisolated static func accountCopy(of guest: FavoritePlace, in favorites: [FavoritePlace]) -> FavoritePlace? {
+        favorites.first { $0.isSameNamedPlace(as: guest) } ?? guest.sameSpotMatch(in: favorites)
     }
 
     /// Whether the account's copy of `guest` has another custom name than the guest copy's, or
     /// (an address at one spot the strict rule doesn't match) shows another name.
     nonisolated private static func isRenamed(_ guest: FavoritePlace, in favorites: [FavoritePlace]) -> Bool {
         if !favorites.contains(where: { $0.isSameNamedPlace(as: guest) }) {
-            return favorites.contains { $0.isSameAddressSpot(as: guest) && $0.displayTitle != guest.displayTitle }
+            return guest.sameSpotMatch(in: favorites).map { $0.displayTitle != guest.displayTitle } ?? false
         }
         guard let name = guest.customTitle, !name.isEmpty else { return false }
         return favorites.contains { $0.isSameNamedPlace(as: guest) && $0.customTitle != name }
@@ -472,18 +483,18 @@ final class SyncCoordinator {
     /// of visits reaching past 100 m is no group, so a guest visit at one end that was pushed past
     /// the newest ten stays though the account holds the visit 90 m away. Left on the guest list,
     /// a held copy would be offered again at every sign-in. A matching id alone isn't enough. An
-    /// address the import skipped as renamed at one spot (`isSameAddressSpot`, whose details
-    /// aren't given to another name) counts only once the account shows it under the guest copy's
-    /// name with all its details (`FavoritePlace.holdsAtSameSpot`, what "Use This Phone's Version"
-    /// gives it); until then it stays and is offered as a choice (`conflicting`). A place the
+    /// address the import skipped as renamed at one spot (whose details aren't given to another
+    /// name) counts only once the one account address it can be (`FavoritePlace.sameSpotMatch`)
+    /// shows it under the guest copy's name with its full address and all its details
+    /// (`FavoritePlace.holdsAtSameSpot`, what "Use This Phone's Version" gives it); until then it
+    /// stays and is offered as a choice (`conflicting`). An ambiguous copy has no such match. A place the
     /// account dropped (deleted on another device meanwhile, or a recent pushed past the newest
     /// ten) stays a guest place.
     nonisolated static func kept(_ offered: SyncSnapshot, favorites: [FavoritePlace], recents: [RecentSearch]) -> SyncSnapshot {
         SyncSnapshot(
             favorites: offered.favorites.filter { o in
-                favorites.contains {
-                    $0.isExactlyWithSameDetails(o) || ($0.isSameNamedPlace(as: o) && $0.holdsDetails(of: o)) || $0.holdsAtSameSpot(o)
-                }
+                favorites.contains { $0.isExactlyWithSameDetails(o) || ($0.isSameNamedPlace(as: o) && $0.holdsDetails(of: o)) }
+                    || o.sameSpotMatch(in: favorites)?.holdsAtSameSpot(o) == true
             },
             recents: keptRecents(offered.recents, in: recents),
             updatedAt: Date()
