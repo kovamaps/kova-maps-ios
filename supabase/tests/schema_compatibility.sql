@@ -233,8 +233,35 @@ end $$;
 reset role;
 
 set local role service_role;
+-- A stale claim.sub (auth.uid() reads it first) is cleared for the check, and the caller's claims come back
+-- on return. Done in the body: a `set request.jwt.*` clause on the function is refused on hosted Supabase.
+select set_config('request.jwt.claims', '{"role":"service_role"}', true),
+       set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000092', true);
 select public.authorize_account_deletion('00000000-0000-0000-0000-000000000091',
     '00000000-0000-0000-0000-000000000093', 'aal1');
+do $$ begin
+    if current_setting('request.jwt.claims') <> '{"role":"service_role"}'
+       or current_setting('request.jwt.claim.sub') <> '00000000-0000-0000-0000-000000000092' then
+        raise exception 'authorize_account_deletion left the target''s claims in place of the caller''s';
+    end if;
+end $$;
+-- A refused check the caller catches (a session that does not exist): the target's claims go with the aborted
+-- subtransaction, so all three of the caller's are back although the restore at the end never ran.
+select set_config('request.jwt.claim', 'caller-claim', true);
+do $$ begin
+    begin
+        perform public.authorize_account_deletion('00000000-0000-0000-0000-000000000091',
+            '00000000-0000-0000-0000-0000000000ff', 'aal1');
+        raise exception 'authorize_account_deletion accepted a session that does not exist';
+    exception when insufficient_privilege then null;
+    end;
+    if current_setting('request.jwt.claims') <> '{"role":"service_role"}'
+       or current_setting('request.jwt.claim') <> 'caller-claim'
+       or current_setting('request.jwt.claim.sub') <> '00000000-0000-0000-0000-000000000092' then
+        raise exception 'a caught refusal in authorize_account_deletion left the target''s claims behind';
+    end if;
+end $$;
+select set_config('request.jwt.claim.sub', '', true), set_config('request.jwt.claim', '', true);
 reset role;
 
 -- A revoked session is rejected again in the service transaction, even after a successful preflight.
