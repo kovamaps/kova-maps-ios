@@ -703,12 +703,6 @@ final class SpeedCameraService {
         publish()
     }
 
-    func removeReport(id: UUID) {
-        reports.removeAll { $0.id == id }
-        saveReports()
-        publish()
-    }
-
     /// Reports age out while the app is open, not just on the next launch.
     func pruneExpiredReports() {
         let before = reports.count

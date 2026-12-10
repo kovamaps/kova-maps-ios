@@ -798,12 +798,6 @@ final class LaneGuidanceService {
         }.joined(separator: "|")
     }
 
-    func isVisible(distanceToManeuver: Double?, metresPerSecond speed: Double? = nil) -> Bool {
-        // Off in Settings: no arrows on the phone or the car.
-        guard Preferences.laneGuidance(), let distanceToManeuver else { return false }
-        return distanceToManeuver <= Self.showWithinMetres(metresPerSecond: speed)
-    }
-
     private func clearIfShowing() {
         // A disk read still out must not put lanes up after the car left the range.
         activeLoad = nil
@@ -1142,11 +1136,6 @@ final class LaneGuidanceService {
                      approach: [before, point(at: -20), route[nearest]], pivotAlong: pathAlong,
                      exitBearing: distance(route[nearest], point(at: 20)) > 2 ? bearing(route[nearest], point(at: 20)) : bearing(route[nearest], near),
                      nearPoint: near, farPoint: point(at: 120))
-    }
-
-    nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
-                                         pivot: Int? = nil) -> [CLLocationCoordinate2D] {
-        junctionTrace(route, pivot: pivot, around: coordinate)?.path ?? []
     }
 
     nonisolated static func bearing(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {

@@ -119,10 +119,6 @@ final class OfflineMapsService {
         return size + (bounds.widthKilometers > 150 || bounds.heightKilometers > 150 ? " · Limited to part of this area" : "")
     }
 
-    func regionCovering(coordinate: CLLocationCoordinate2D) -> OfflineMapRegion? {
-        regions.first { $0.completedDate != nil && $0.bounds.contains(coordinate) }
-    }
-
     func refresh() async {
         guard !isDownloading else { return }
         let version = revision
