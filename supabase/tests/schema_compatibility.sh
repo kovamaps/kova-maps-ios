@@ -34,6 +34,15 @@ PGDATABASE=ios_standalone run "$ios/supabase/schema.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/schema_compatibility.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/sync_contract.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/traffic_report_limits.sql"
+# Hosted Supabase's postgres is not a superuser: every function SET clause must be one it can declare.
+# The probe is Tower's (supabase/tests/hosted_role_test.sql); this copy may differ only in its comments.
+if [[ ! -f "$tower/supabase/tests/hosted_role_test.sql" ]]; then
+    echo "NOTICE: $tower has no supabase/tests/hosted_role_test.sql (Tower before kova-admin#4); the probe copy is not compared" >&2
+elif ! diff <(grep -v '^--' "$ios/supabase/tests/hosted_role.sql") <(grep -v '^--' "$tower/supabase/tests/hosted_role_test.sql") >/dev/null; then
+    echo "supabase/tests/hosted_role.sql differs from Tower's hosted_role_test.sql (beyond comments); copy it again" >&2
+    exit 1
+fi
+PGDATABASE=ios_standalone run "$ios/supabase/tests/hosted_role.sql"
 echo "iOS schema alone passed"
 
 run "$tower/supabase/tests/fixtures/base_schema.sql"
@@ -118,6 +127,7 @@ awk -v contract="$tower_contract" '
     "$tower/supabase/tests/0027_security_test.sql" > "$work/tower_after_ios.sql"
 run "$work/tower_after_ios.sql"
 run "$ios/supabase/tests/sync_contract.sql"
+run "$ios/supabase/tests/hosted_role.sql"
 echo "Tower 0027 followed by iOS schema passed"
 
 # Tower's RPC is kept only with its lock ahead of the Apple check, not merely somewhere in it: a
