@@ -104,8 +104,8 @@ class LogicTests {
     }
 
     @Test fun geoIntentParsing() {
-        assertEquals(LatLng(40.7, -74.0), com.kovamaps.android.MainActivity.parseLatLng("40.7,-74.0"))
-        assertNull(com.kovamaps.android.MainActivity.parseLatLng("pizza"))
+        assertEquals(LatLng(40.7, -74.0), com.kovamaps.android.IncomingIntent.parseLatLng("40.7,-74.0"))
+        assertNull(com.kovamaps.android.IncomingIntent.parseLatLng("pizza"))
     }
 
     @Test fun aSavedTripsStopsSurviveBeingWrittenDown() {

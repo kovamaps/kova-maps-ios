@@ -2,7 +2,6 @@ package com.kovamaps.android
 
 import android.Manifest
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,12 +12,10 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.ui.map.MapScreen
 import com.kovamaps.android.ui.map.MapViewModel
 import com.kovamaps.android.ui.remote.RemoteControlsHost
 import com.kovamaps.android.ui.theme.KovaTheme
-import io.github.jan.supabase.auth.handleDeeplinks
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -34,8 +31,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val graph = (application as KovaApp).graph
-        graph.backend.client?.handleDeeplinks(intent)
-        handleIntent(intent)
+        intentCaller = launchCaller()
+        // A recreated activity (rotation, process restore) gets its old intent again: handled once.
+        if (savedInstanceState == null) handleIntent(intent)
         setContent {
             KovaTheme {
                 val navigation by viewModel.navigation.collectAsStateWithLifecycle()
@@ -58,10 +56,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * The app that sent the intent being handled, when Android vouches for that intent itself.
+     * Set per intent: this activity is `singleTask`, so who first launched it says nothing about
+     * a later intent delivered to it.
+     */
+    private var intentCaller: String? = null
+
+    /** Who launched this activity with the intent it was created for, as far as Android vouches. */
+    private fun launchCaller(): String? = runCatching {
+        when {
+            Build.VERSION.SDK_INT >= 35 -> initialCaller.`package`
+            Build.VERSION.SDK_INT >= 34 -> launchedFromPackage
+            else -> callingPackage
+        }
+    }.getOrNull()
+
+    /** Android 15+: the caller of this very intent. */
+    @androidx.annotation.RequiresApi(35)
+    override fun onNewIntent(intent: Intent, caller: android.app.ComponentCaller) {
+        newIntentCaller = runCatching { caller.`package` }.getOrNull()
+        newIntentCallerKnown = true
+        super.onNewIntent(intent, caller)
+    }
+    private var newIntentCaller: String? = null
+    private var newIntentCallerKnown = false
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        (application as KovaApp).graph.backend.client?.handleDeeplinks(intent)
+        // Before Android 15 a reused activity is not told who sent a new intent: no name.
+        intentCaller = if (newIntentCallerKnown) newIntentCaller else null
+        newIntentCallerKnown = false
+        newIntentCaller = null
         handleIntent(intent)
     }
 
@@ -82,75 +109,44 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * `geo:lat,lng?q=...`, `google.navigation:q=...`, shared text and the app's own shortcuts.
-     * This is how "navigate to the Met with Kova" from Gemini or Assistant lands in the app.
+     * `geo:lat,lng?q=...`, `google.navigation:q=...`, shared text and the app's own shortcuts
+     * ([IncomingIntent.route]). This is how "navigate to the Met with Kova" from Gemini or
+     * Assistant lands in the app; nothing from another app starts a drive or a billed lookup
+     * without the person's tap.
      */
     private fun handleIntent(intent: Intent?) {
         intent ?: return
-        val data = intent.data
-        when {
-            intent.action == Intent.ACTION_SEND && intent.type == "text/plain" -> {
-                intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { text ->
-                    val parsed = Uri.parse(text.trim())
-                    if (parsed.scheme == "geo" || parsed.scheme == "google.navigation") handleUri(parsed)
-                    else viewModel.handleExternal(text.lineSequence().firstOrNull()?.take(200), null, navigate = false)
-                }
+        when (val route = IncomingIntent.route(intent)) {
+            is IncomingIntent.WidgetDirections -> viewModel.openWidgetDirections(route.id, route.owner)
+            is IncomingIntent.SignInCallback -> {
+                val sync = (application as KovaApp).graph.sync
+                lifecycleScope.launch { sync.completeSignIn(route.link) }
             }
-            data != null -> handleUri(data)
+            is IncomingIntent.Panel -> viewModel.requestedPanel.value = route.name
+            is IncomingIntent.External -> viewModel.handleExternal(
+                route.query,
+                route.coordinate,
+                navigate = route.navigate,
+                requestedBy = callerLabel(),
+                previewDirections = route.previewDirections,
+            )
+            null -> Unit
         }
         // Consumed: a rotation must not replay the deep link.
         intent.data = null
         intent.action = Intent.ACTION_MAIN
     }
 
-    private fun handleUri(uri: Uri) {
-        when (uri.scheme) {
-            "kova" -> when (uri.host) {
-                "directions", "place" -> {
-                    val lat = uri.getQueryParameter("lat")?.toDoubleOrNull()
-                    val lng = uri.getQueryParameter("lng")?.toDoubleOrNull()
-                    if (lat != null && lng != null) viewModel.openCoordinateFromLink(uri.getQueryParameter("name") ?: "Saved place", LatLng(lat, lng), directions = uri.host == "directions")
-                }
-                else -> viewModel.requestedPanel.value = uri.host
-            }
-            "geo" -> {
-                val parsed = parseGeo(uri)
-                viewModel.handleExternal(parsed.first, parsed.second, navigate = false)
-            }
-            "google.navigation" -> {
-                val raw = uri.schemeSpecificPart.removePrefix("//")
-                val params = raw.split('&').mapNotNull { it.split('=', limit = 2).takeIf { p -> p.size == 2 }?.let { p -> p[0] to Uri.decode(p[1]) } }.toMap()
-                val q = params["q"]
-                val coordinate = q?.let { parseLatLng(it) }
-                viewModel.handleExternal(if (coordinate == null) q else null, coordinate, navigate = true)
-            }
-        }
-    }
-
-    companion object {
-        /** `geo:40.7,-74?q=pizza` / `geo:0,0?q=40.7,-74(Label)` / `geo:0,0?q=Empire+State` */
-        fun parseGeo(uri: Uri): Pair<String?, LatLng?> {
-            val ssp = uri.schemeSpecificPart.removePrefix("//")
-            val (coordsPart, queryPart) = ssp.split('?', limit = 2).let { it[0] to it.getOrNull(1) }
-            val q = queryPart?.split('&')?.firstOrNull { it.startsWith("q=") }?.removePrefix("q=")?.let { Uri.decode(it) }
-            var coordinate = parseLatLng(coordsPart.substringBefore(';'))
-            if (coordinate != null && coordinate.latitude == 0.0 && coordinate.longitude == 0.0) coordinate = null
-            var query = q
-            if (q != null) {
-                val label = Regex("""\((.*)\)""").find(q)?.groupValues?.get(1)
-                val qCoordinate = parseLatLng(q.substringBefore('('))
-                if (qCoordinate != null) { coordinate = qCoordinate; query = label }
-            }
-            return query?.takeIf { it.isNotBlank() } to coordinate
-        }
-
-        fun parseLatLng(text: String): LatLng? {
-            val parts = text.trim().split(',')
-            if (parts.size < 2) return null
-            val lat = parts[0].trim().toDoubleOrNull() ?: return null
-            val lng = parts[1].trim().substringBefore('(').trim().toDoubleOrNull() ?: return null
-            if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
-            return LatLng(lat, lng)
-        }
-    }
+    /**
+     * The app that sent the current intent, by its label, only when Android itself vouches for it
+     * (Android 14+, when the sender shares its identity; or a caller waiting for a result). The
+     * referrer is not used: the sender writes it and can claim to be any app. Shown in the
+     * confirmation only; nothing is decided on it.
+     */
+    private fun callerLabel(): String? = runCatching {
+        val pkg = intentCaller ?: return null
+        if (pkg == packageName) return null
+        val info = packageManager.getApplicationInfo(pkg, 0)
+        packageManager.getApplicationLabel(info).toString().takeIf { it.isNotBlank() } ?: pkg
+    }.getOrNull()
 }

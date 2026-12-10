@@ -25,6 +25,10 @@ val kovaVersionCode: Int = versionProps.getProperty("build").toInt().also { requ
 fun secret(name: String): String =
     (localProperties.getProperty(name) ?: System.getenv(name) ?: "").trim()
 
+// Everything below ends up readable in the APK: ClientKeys (buildSrc, with its own tests)
+// stops the build if a server credential is put where a client key goes.
+fun clientSafe(name: String): String = ClientKeys.check(name, secret(name))
+
 android {
     namespace = "com.kovamaps.android"
     compileSdk = 35
@@ -38,13 +42,16 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        manifestPlaceholders["MAPS_API_KEY"] = secret("MAPS_API_KEY")
-        buildConfigField("String", "MAPS_API_KEY", "\"${secret("MAPS_API_KEY")}\"")
-        buildConfigField("String", "GEMINI_API_KEY", "\"${secret("GEMINI_API_KEY")}\"")
-        buildConfigField("String", "SUPABASE_URL", "\"${secret("SUPABASE_URL")}\"")
-        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secret("SUPABASE_ANON_KEY")}\"")
+        // The Maps SDK for Android key, and the only Google key in the app: the manifest's
+        // com.google.android.geo.API_KEY. Anything in an APK can be read, so in Cloud Console it
+        // must be restricted to this package + signing SHA-1s and to Maps SDK for Android only
+        // (docs/android-app-links.md). Places, Routes and Gemini go through the Supabase
+        // `google` function and need no key here.
+        manifestPlaceholders["MAPS_API_KEY"] = clientSafe("MAPS_API_KEY")
+        buildConfigField("String", "SUPABASE_URL", "\"${clientSafe("SUPABASE_URL")}\"")
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"${clientSafe("SUPABASE_ANON_KEY")}\"")
         // Mapbox web services only (lanes and matched speed limits); the map itself is Google's.
-        buildConfigField("String", "MAPBOX_ACCESS_TOKEN", "\"${secret("MAPBOX_ACCESS_TOKEN")}\"")
+        buildConfigField("String", "MAPBOX_ACCESS_TOKEN", "\"${clientSafe("MAPBOX_ACCESS_TOKEN")}\"")
     }
 
     // Release signing reads ~/.kova/keystore.properties (outside the repo) or KOVA_KEYSTORE_PROPERTIES.
@@ -125,7 +132,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.play.services)
 
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.coil.compose)
     implementation(libs.androidx.profileinstaller)
@@ -140,9 +146,53 @@ dependencies {
     testImplementation(libs.androidx.car.app.testing)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.test.core)
+    testImplementation(libs.ktor.client.mock)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
+
+// Every release APK and AAB is scanned for server credentials as it is made, so a build that
+// publishes or installs one cannot skip it (scripts/check_release_secrets.py; see
+// docs/security-hardening.md). Each output directory has one scan, run after every task that
+// writes an archive there (the package* tasks as well as assembleRelease / bundleRelease), and
+// installRelease waits for the APK's. The Maps key it allows is the one this build put in the
+// manifest. A failing scan fails the build and deletes the archive; no archive to scan fails it too.
+val secretScanner = rootProject.layout.projectDirectory.file("scripts/check_release_secrets.py")
+val scannedMapsKey = secret("MAPS_API_KEY")
+/** Scan task name, the directory it scans, and the tasks that write archives into it. */
+data class ReleaseOutput(val scan: String, val directory: Provider<Directory>, val producers: List<String>)
+val releaseOutputs = listOf(
+    ReleaseOutput("scanAssembleReleaseSecrets", layout.buildDirectory.dir("outputs/apk/release"),
+        listOf("packageRelease", "assembleRelease")),
+    ReleaseOutput("scanBundleReleaseSecrets", layout.buildDirectory.dir("outputs/bundle/release"),
+        listOf("signReleaseBundle", "bundleRelease")),
+    // The unsigned bundle packageReleaseBundle writes before signing, which a universal APK is
+    // made from without signReleaseBundle running.
+    ReleaseOutput("scanPackageReleaseBundleSecrets", layout.buildDirectory.dir("intermediates/intermediary_bundle/release"),
+        listOf("packageReleaseBundle")),
+    ReleaseOutput("scanUniversalApkReleaseSecrets", layout.buildDirectory.dir("outputs/apk_from_bundle/release"),
+        listOf("packageReleaseUniversalApk")),
+)
+val checkReleaseScanner = tasks.register<ReleaseSecretScan>("checkReleaseScanner") {
+    group = "verification"
+    description = "Checks that python3 can start before producing a release."
+    releaseOutputs.forEach { archiveDirectories.add(it.directory) }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseScanner) }
+releaseOutputs.forEach { output ->
+    val scan = tasks.register<ReleaseSecretScan>(output.scan) {
+        group = "verification"
+        description = "Fails the build if an archive written by ${output.producers.joinToString()} holds a server credential."
+        scanner.set(secretScanner)
+        mapsKey.set(scannedMapsKey)
+        archiveDirectories.add(output.directory)
+        // Never between two producers of the same archive: only after the last one in the build.
+        mustRunAfter(tasks.matching { it.name in output.producers })
+    }
+    tasks.matching { it.name in output.producers }.configureEach { finalizedBy(scan) }
+}
+// An install pushes the APK to a device: it is scanned first.
+tasks.matching { it.name == "installRelease" }.configureEach { dependsOn("scanAssembleReleaseSecrets") }

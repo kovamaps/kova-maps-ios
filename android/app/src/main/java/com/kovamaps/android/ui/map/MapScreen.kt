@@ -124,6 +124,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     val trafficSignals by viewModel.trafficSignals.collectAsStateWithLifecycle()
     val cameraAlert by viewModel.cameraAlert.collectAsStateWithLifecycle()
     val prefs by viewModel.settingsRepo.settings.collectAsStateWithLifecycle()
+    val externalNavigation by viewModel.externalNavigation.collectAsStateWithLifecycle()
     /** The traffic camera whose live picture is open. */
     var liveCamera by remember { mutableStateOf<com.kovamaps.android.data.cameras.SpeedCamera?>(null) }
     val dark = isSystemInDarkTheme()
@@ -203,6 +204,22 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     }
 
     LaunchedEffect(Unit) { viewModel.toast.collect { snackbar.showSnackbar(it) } }
+
+    val tripWarning by viewModel.tripStorageWarning.collectAsStateWithLifecycle()
+    LaunchedEffect(tripWarning) {
+        tripWarning?.let {
+            snackbar.showSnackbar(it)
+            viewModel.dismissTripStorageWarning(it)
+        }
+    }
+    val unreadablePlaces by viewModel.sync.unreadablePlaces.collectAsStateWithLifecycle()
+    LaunchedEffect(unreadablePlaces > 0) {
+        if (unreadablePlaces > 0 && snackbar.showSnackbar(
+                "Some saved places couldn't be opened.", actionLabel = "Account",
+                duration = androidx.compose.material3.SnackbarDuration.Long,
+            ) == androidx.compose.material3.SnackbarResult.ActionPerformed
+        ) showAccount = true
+    }
 
     // Read the camera inside a snapshotFlow so panning doesn't recompose the whole screen.
     LaunchedEffect(cameraPositionState) {
@@ -288,7 +305,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     is Sheet.PlaceDetail -> PlaceSheet(
                         place = s.place,
                         loading = s.loading,
-                        isFavorite = viewModel.isFavorite(s.place),
+                        favorites = viewModel.store.favorites,
                         photoUrl = photoUrl,
                         onClose = viewModel::closePlace,
                         onDirections = { mode -> if (mode == null) viewModel.directions(s.place) else viewModel.directions(s.place, mode) },
@@ -484,6 +501,82 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
 
     liveCamera?.let { camera ->
         ModalBottomSheet(onDismissRequest = { liveCamera = null }) { TrafficCameraSheet(camera, onDone = { liveCamera = null }) }
+    }
+    // Ask Kova proposed a drive or a favorite: nothing starts or is saved until the person says so.
+    val assistantProposal by viewModel.assistantProposal.collectAsStateWithLifecycle()
+    assistantProposal?.let { proposal ->
+        val (title, name, confirm) = when (proposal) {
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.StartNavigation ->
+                Triple("Start navigation?", proposal.destination.name, "Start")
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.ConfirmFavorite ->
+                Triple("Add to favorites?", proposal.title, "Add")
+            else -> Triple("", "", "")
+        }
+        // Where it really is: a name alone can be made to look like somewhere else.
+        val detail = when (proposal) {
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.StartNavigation -> listOfNotNull(
+                proposal.destination.formattedAddress ?: proposal.destination.shortFormattedAddress,
+                "${com.kovamaps.android.ui.common.Format.distance(proposal.route.distanceMeters.toDouble())} · ${com.kovamaps.android.ui.common.Format.duration(proposal.route.durationSeconds)} by ${proposal.mode.label.lowercase()}",
+            ).joinToString("\n")
+            is com.kovamaps.android.data.gemini.KovaAssistant.Action.ConfirmFavorite -> proposal.subtitle.ifBlank {
+                String.format(java.util.Locale.US, "%.5f, %.5f", proposal.coordinate.latitude, proposal.coordinate.longitude)
+            }
+            else -> ""
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.declineAssistantProposal(proposal) },
+            title = { Text(title) },
+            text = {
+                Column {
+                    Text(name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    if (detail.isNotBlank()) Text(detail, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Suggested by Ask Kova.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmAssistantProposal(proposal) }) { Text(confirm) } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.declineAssistantProposal(proposal) }) { Text("Cancel") } },
+        )
+    }
+    // Another app asked Kova to start a drive: nothing starts until the person says so.
+    // One prompt at a time: another app's request waits while Ask Kova's is answered.
+    externalNavigation?.takeIf { it.lookupOnly && assistantProposal == null }?.let { request ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
+            title = { Text("Look up this place?") },
+            text = {
+                Column {
+                    Text(request.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(request.requestedBy?.let { "Shared by $it." } ?: "Another app shared this with Kova.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.showExternalPlace(request.id) }) { Text("Search") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(id = request.id) }) { Text("Cancel") } },
+        )
+    }
+    externalNavigation?.takeIf { !it.lookupOnly && assistantProposal == null }?.let { request ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.declineExternalNavigation(id = request.id) },
+            title = { Text(if (request.startDrive) "Start navigation?" else "Get directions?") },
+            text = {
+                Column {
+                    Text(request.name, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        request.requestedBy?.let { "Requested by $it." } ?: "Another app sent this destination to Kova.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { viewModel.confirmExternalNavigation(request.id) }) { Text(if (request.startDrive) "Start" else "Directions") } },
+            dismissButton = {
+                Row {
+                    androidx.compose.material3.TextButton(onClick = { viewModel.showExternalPlace(request.id) }) { Text("Show place") }
+                    androidx.compose.material3.TextButton(onClick = { viewModel.declineExternalNavigation(id = request.id) }) { Text("Cancel") }
+                }
+            },
+        )
     }
     if (showAssistant) {
         ModalBottomSheet(onDismissRequest = { showAssistant = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {

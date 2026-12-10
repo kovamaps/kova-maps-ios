@@ -116,6 +116,42 @@ class CarUnavailableScreen(carContext: CarContext, private val home: () -> Scree
 
 private val CarContext.graph get() = (applicationContext as KovaApp).graph
 
+/**
+ * Binds something on the car screen (a route preview, a trip) to the sign-in it began under:
+ * the owner of the lists on screen and [com.kovamaps.android.data.sync.SyncCoordinator.accountEpoch].
+ * Begun before the app knew whose lists it holds, it takes the first settled sign-in as its own.
+ * Another account, a sign-out, or the same person signed in afresh ends it.
+ */
+internal class CarSignIn(private val graph: com.kovamaps.android.data.AppGraph) {
+    private val epoch = graph.sync.accountEpoch.value
+    private var bound = graph.store.snapshot()
+    @Volatile var ended = false
+        private set
+
+    /** Whether the lists on screen still belong to the sign-in this began under (checked now). */
+    fun stillCurrent(): Boolean {
+        if (ended) return false
+        if (graph.sync.accountEpoch.value != epoch) {
+            ended = true
+            return false
+        }
+        val current = graph.store.snapshot()
+        val initial = bound
+        if (initial == null) bound = current
+        else if (current?.owner != initial.owner || current == null) ended = true
+        return !ended
+    }
+
+    /** Calls [onEnd] once, on the main thread, when the sign-in changes while [scope] lives. */
+    fun watch(scope: kotlinx.coroutines.CoroutineScope, onEnd: () -> Unit) {
+        scope.launch {
+            kotlinx.coroutines.flow.combine(graph.store.loaded, graph.store.owner, graph.sync.accountEpoch) { _, _, _ -> Unit }
+                .first { !stillCurrent() }
+            onEnd()
+        }
+    }
+}
+
 /** Draws the route and the car's position on the car display: a simple, legible moving map. */
 class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
     private var container: SurfaceContainer? = null
@@ -216,23 +252,39 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
 /** Favorites, recents and quick categories, plus search. */
 class HomeScreen(carContext: CarContext, private val renderer: CarMapRenderer) : Screen(carContext) {
     init {
-        lifecycleScope.launch { carContext.graph.store.favorites.collect { invalidate() } }
+        val g = carContext.graph
+        lifecycleScope.launch {
+            kotlinx.coroutines.flow.combine(g.store.favorites, g.store.recents, g.store.loaded, g.store.owner, g.sync.accountEpoch) { _, _, _, _, _ -> Unit }
+                .collect { invalidate() }
+        }
         lifecycleScope.launch { carContext.graph.location.current()?.let { renderer.position = it.toLatLng() } }
     }
 
     override fun onGetTemplate(): Template {
         val g = carContext.graph
         val items = ItemList.Builder()
-        g.store.favorites.value.take(4).forEach { f ->
+        // Only the lists of the account the store has settled on: none while a sign-in changes.
+        val epoch = g.sync.accountEpoch.value
+        val lists = g.store.snapshot()
+        fun rowIsCurrent(): Boolean {
+            val current = g.store.snapshot() ?: return false
+            return current.owner == lists?.owner && current.ownership == lists?.ownership &&
+                epoch == g.sync.accountEpoch.value
+        }
+        lists?.favorites?.take(4)?.forEach { f ->
             items.addItem(Row.Builder().setTitle("${f.emoji ?: "❤️"} ${f.displayTitle}").addText(f.subtitle.ifBlank { " " })
-                .setOnClickListener { screenManager.push(PreviewScreen(carContext, renderer, Place.bare(f.displayTitle, f.subtitle, f.coordinate))) }.build())
+                .setOnClickListener {
+                    if (rowIsCurrent()) screenManager.push(PreviewScreen(carContext, renderer, Place.bare(f.displayTitle, f.subtitle, f.coordinate)))
+                }.build())
         }
         listOf("⛽ Gas" to listOf("gas_station"), "☕ Coffee" to listOf("cafe"), "🔌 EV charging" to listOf("electric_vehicle_charging_station"), "🅿️ Parking" to listOf("parking")).forEach { (label, types) ->
             items.addItem(Row.Builder().setTitle(label).setBrowsable(true).setOnClickListener { screenManager.push(ResultsScreen(carContext, renderer, label, types = types)) }.build())
         }
-        g.store.recents.value.take(2).forEach { r ->
+        lists?.recents?.take(2)?.forEach { r ->
             items.addItem(Row.Builder().setTitle("🕘 ${r.title}").addText(r.subtitle.ifBlank { " " })
-                .setOnClickListener { screenManager.push(PreviewScreen(carContext, renderer, Place.bare(r.title, r.subtitle, r.coordinate))) }.build())
+                .setOnClickListener {
+                    if (rowIsCurrent()) screenManager.push(PreviewScreen(carContext, renderer, Place.bare(r.title, r.subtitle, r.coordinate)))
+                }.build())
         }
         return ListTemplate.Builder()
             .setTitle("Kova Maps")
@@ -304,8 +356,11 @@ class PreviewScreen(carContext: CarContext, private val renderer: CarMapRenderer
     private var routes: List<Route>? = null
     private var selected = 0
     private var error: String? = null
+    /** The sign-in this preview is for: another one closes it, route and all. */
+    private val signIn = CarSignIn(carContext.graph)
 
     init {
+        signIn.watch(lifecycleScope) { routes = emptyList(); renderer.route = emptyList(); screenManager.popToRoot() }
         lifecycleScope.launch {
             val here = carContext.graph.location.current()?.toLatLng()
             val dest = destination.coordinate
@@ -313,6 +368,7 @@ class PreviewScreen(carContext: CarContext, private val renderer: CarMapRenderer
             val s = carContext.graph.settings.current
             routes = runCatching { carContext.graph.routes.compute(here, dest, TravelMode.DRIVE, avoidTolls = s.avoidTolls, avoidHighways = s.avoidHighways, avoidFerries = s.avoidFerries) }
                 .onFailure { error = "Couldn't get a route" }.getOrDefault(emptyList())
+            if (!signIn.stillCurrent()) return@launch
             renderer.position = here
             routes?.firstOrNull()?.let { renderer.route = it.coordinates }
             invalidate()
@@ -329,13 +385,20 @@ class PreviewScreen(carContext: CarContext, private val renderer: CarMapRenderer
                 .addText("${Format.distance(route.distanceMeters.toDouble())}${if (route.description.isNotBlank()) " · via ${route.description}" else ""}").build())
         }
         list.setSelectedIndex(selected)
-        list.setOnSelectedListener { i -> selected = i; renderer.route = r[i].coordinates; invalidate() }
+        list.setOnSelectedListener { i ->
+            if (signIn.stillCurrent()) {
+                selected = i
+                renderer.route = r[i].coordinates
+                invalidate()
+            }
+        }
         return RoutePreviewNavigationTemplate.Builder()
             .setTitle(destination.name)
             .setHeaderAction(Action.BACK)
             .setItemList(list.build())
             .setNavigateAction(Action.Builder().setTitle("Go").setOnClickListener {
-                screenManager.push(NavigationScreen(carContext, renderer, destination, r[selected]))
+                if (signIn.stillCurrent()) screenManager.push(NavigationScreen(carContext, renderer, destination, r[selected]))
+                else screenManager.popToRoot()
             }.build())
             .build()
     }
@@ -359,8 +422,12 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     // car has a trip its voice says it, once, and the car's map gets a banner.
     private val cameraAlerts = carContext.graph.cameraAlerts
 
+    /** The sign-in this trip began under: another account, a sign-out or a fresh sign-in ends it. */
+    private val signIn = CarSignIn(carContext.graph)
+
     init {
         lifecycle.addObserver(this)
+        signIn.watch(lifecycleScope) { finishTrip(byDriver = false) }
         cameraAlerts.attach(this, CameraAlertCenter.Surface.CAR, speak = { text, heard -> voice.speak(text, afterCurrent = true, onOutcome = heard) }, onBanner = ::showCameraBanner)
         // Redrawn when the limit changes and when the units setting does.
         lifecycleScope.launch {
@@ -392,6 +459,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         // (by the driver, or on its own ten seconds on), and no later fix (pulling into a car
         // park off the line) moves the trip again.
         if (finished) return
+        if (!signIn.stillCurrent()) { finishTrip(byDriver = false); return }
         if (arrived) { renderer.position = loc.toLatLng(); return }
         val p = engine.update(
             loc.toLatLng(), loc.bearing.toDouble().takeIf { loc.hasBearing() },
@@ -565,6 +633,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     }
 
     internal val finishedForTesting get() = finished
+    internal val endedBySignInForTesting get() = signIn.ended
     internal fun locationForTesting(location: Location) = onLocation(location)
 
     override fun onDestroy(owner: LifecycleOwner) {

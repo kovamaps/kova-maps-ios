@@ -18,16 +18,19 @@ class KovaApp : Application(), ImageLoaderFactory {
         // asks. Fetching waits for something visible: the activity or an Android Auto session.
         graph.remote
         createNotificationChannels()
+        purgeGoogleContentOnce(this)
     }
 
-    /** Coil shares the app's OkHttp client so Google photo requests carry the Android key headers. */
+    /**
+     * Coil shares the app's OkHttp client so photo requests to Kova's proxy carry its headers.
+     * That client has no HTTP cache, so the proxy's redirect to Google's image host is never
+     * stored on the phone. Place photos are requested with both Coil caches disabled.
+     */
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
             .okHttpClient { graph.http.client }
             .crossfade(true)
-            // Place photos never change for a given photo name; ignoring the redirect's no-cache headers
-            // stops every scroll back from re-downloading (and re-billing) the same image.
-            .respectCacheHeaders(false)
+            .respectCacheHeaders(true)
             .build()
 
     private fun createNotificationChannels() {
@@ -43,5 +46,24 @@ class KovaApp : Application(), ImageLoaderFactory {
 
     companion object {
         const val NAV_CHANNEL_ID = "navigation"
+        private const val CACHE_POLICY = "cache-policy-3"
+        /** Coil's default disk cache folder inside the cache dir. */
+        const val IMAGE_CACHE = "image_cache"
+
+        /**
+         * Earlier builds kept Google photos on disk regardless of their cache headers. Once per
+         * install, the image cache is emptied so only what Google's headers allow is kept from
+         * here on. (Places' own old files are purged by PlacesService.)
+         */
+        fun purgeGoogleContentOnce(context: android.content.Context) {
+            val marker = java.io.File(context.noBackupFilesDir, CACHE_POLICY)
+            if (marker.exists()) return
+            // Moved aside before Coil opens it (a rename is instant), deleted off the main thread.
+            val old = java.io.File(context.cacheDir, IMAGE_CACHE)
+            val doomed = java.io.File(context.cacheDir, "$IMAGE_CACHE.purge")
+            runCatching { doomed.deleteRecursively(); if (old.exists()) old.renameTo(doomed) }
+            Thread({ runCatching { doomed.deleteRecursively() } }, "cache-purge").start()
+            runCatching { marker.parentFile?.mkdirs(); marker.createNewFile() }
+        }
     }
 }

@@ -1,5 +1,7 @@
 package com.kovamaps.android
 
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import android.os.Looper
 import androidx.car.app.ScreenManager
 import androidx.car.app.testing.SessionController
@@ -36,7 +38,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
@@ -60,7 +64,20 @@ class RemoteGateTests {
     private val maintenance = RemoteConfig(globalMaintenance = RemoteConfig.Maintenance(enabled = true))
 
     /** A signed-in server that counts what reaches it and can hold a request in the air. */
-    private class FakeBackend : SupabaseBackend(AppConfig("", "", "", "")) {
+    private class FakeBackend : SupabaseBackend(AppConfig("", "")) {
+        @Volatile var deletes = 0
+        override suspend fun deleteAccount(confirmed: AuthSession) {
+            if (held != confirmed) throw StaleSession()
+            deletes++
+        }
+        /** The account the session kept on disk names; by default the one held. */
+        @Volatile var stored: String? = null
+        override suspend fun storedAccountId(): String? = stored ?: held?.account?.id
+        @Volatile var signOuts = 0
+        /** Whether [signOut] ends the session as the SDK would (off by default: most tests end it themselves). */
+        @Volatile var endOnSignOut = false
+        @Volatile var onSignOut: (suspend () -> Unit)? = null
+        override suspend fun signOut() { onSignOut?.invoke(); signOuts++; if (endOnSignOut) { stored = null; endSession() } }
         override val isConfigured: Boolean get() = true
         val session = MutableStateFlow<SessionStatus>(signedIn("t"))
         override val sessionStatus: Flow<SessionStatus> = session
@@ -69,6 +86,11 @@ class RemoteGateTests {
         @Volatile var held: AuthSession? = AuthSession(account, "session-0")
         private var sessions = 0
         override fun currentSession(): AuthSession? = held
+        override suspend fun restoreSession(refused: Set<String>, expect: String?): Restore {
+            if (held != null) return Restore.Restored
+            val id = stored?.takeUnless { it in refused } ?: return Restore.None
+            return Restore.Offline(Account(id, null, null, null))
+        }
 
         /** Another person signs in on the same phone. */
         fun signIn(id: String) {
@@ -107,12 +129,23 @@ class RemoteGateTests {
         fun endSession() { held = null; session.value = SessionStatus.NotAuthenticated(isSignOut = true) }
         var pushStarted = CompletableDeferred<Unit>()
         @Volatile var pushGate: CompletableDeferred<Unit>? = null
-        override suspend fun push(snapshot: SyncSnapshot, accountId: String) {
+        /** Refusals the next pushes get, in order (the server's 40001 / 23514), and what happens as each is given. */
+        val pushRefusals = java.util.concurrent.ConcurrentLinkedQueue<Exception>()
+        @Volatile var onRefusal: (() -> Unit)? = null
+        val pushedSnapshots = java.util.concurrent.CopyOnWriteArrayList<SyncSnapshot>()
+        val expectedVersions = java.util.concurrent.CopyOnWriteArrayList<Long?>()
+        override suspend fun push(snapshot: SyncSnapshot, accountId: String, pulled: SyncSnapshot) {
+            expectedVersions += pulled.version
             pushStarted.complete(Unit)
             pushGate?.await()
+            pushRefusals.poll()?.let { onRefusal?.invoke(); throw it }
+            pushedSnapshots += snapshot
             pushes++
             pushedFor += accountId
+            if (keepPushes) pullResult = snapshot
         }
+        /** Whether the server keeps what is pushed, so the next pull returns it. */
+        @Volatile var keepPushes = false
 
         companion object {
             fun signedIn(token: String) =
@@ -126,9 +159,16 @@ class RemoteGateTests {
             calls += "fetch"
             fetchStarted.complete(Unit)
             fetchGate?.await()
-            return listOf(TrafficReportRow("r-1", "user-1", "Hazard", 40.7, -74.0, "2026-11-22T12:00:00Z"), TrafficReportRow("r-2", "user-2", "Accident", 40.7, -74.0, "2026-11-22T12:00:00Z"))
+            return listOf(TrafficReportRow("r-1", "Hazard", 40.7, -74.0, "2026-11-22T12:00:00Z"), TrafficReportRow("r-2", "Accident", 40.7, -74.0, "2026-11-22T12:00:00Z"))
         }
-        override suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String) { calls += "post" }
+        var postGate: CompletableDeferred<Unit>? = null
+        var postStarted = CompletableDeferred<Unit>()
+        override suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String): String? {
+            calls += "post"
+            postStarted.complete(Unit)
+            postGate?.await()
+            return "r-1"
+        }
         override suspend fun deleteTrafficReport(id: String) { calls += "delete" }
         override suspend fun flagTrafficReport(id: String) { calls += "flag" }
     }
@@ -143,12 +183,23 @@ class RemoteGateTests {
         val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
         val dataStore = HookedStore(androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
         disk = dataStore
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, dataStore)
-        store.loaded.first { it }
-        // A place no earlier test (the store's file outlives a test) has ever synced.
-        store.toggleFavorite("Home ${java.util.UUID.randomUUID()}", "1 Main St", LatLng(40.7, -74.0))
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, dataStore, placesBox = testPlacesBox)
+        // Each account the tests sign in as has a place of its own on this phone that no
+        // earlier test (the store's file outlives a test) has ever synced, so every account's
+        // first pass pushes. The lists on screen are user-1's, as after a launch signed in.
+        for (id in listOf("user-2", "user-3", "user-1")) {
+            store.switchTo(id, removeOtherAccounts = false)
+            store.toggleFavorite("Home $id ${java.util.UUID.randomUUID()}", "1 Main St", LatLng(40.7, -74.0))
+        }
         this@RemoteGateTests.store = store
         return SyncCoordinator(store, backend, backgroundScope)
+    }
+
+    /** [place] is in no list on screen and in nothing saved on this phone, for any account. */
+    private suspend fun assertNeverReached(message: String, place: com.kovamaps.android.data.model.FavoritePlace) {
+        assertFalse(message, store.favorites.value.any { it.id == place.id })
+        val saved = disk.data.first().privateJsonValues()
+        assertFalse("$message (on disk)", saved.contains("\"${place.id}\""))
     }
 
     /** The store behind the last [coordinator]. */
@@ -180,6 +231,170 @@ class RemoteGateTests {
         during()
         backend.pullGate!!.complete(Unit)
         sync.status.first { it !is SyncCoordinator.Status.Syncing }
+    }
+
+    private fun fav(title: String) = com.kovamaps.android.data.model.FavoritePlace(
+        id = "id-$title", title = title, subtitle = "1 St", latitude = 40.7, longitude = -74.0)
+
+    @Test fun aConflictIsPulledMergedAndPushedAgain() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        val pullsBefore = backend.pulls
+        // Another device writes between this pass's pull and its push: the server says 40001.
+        backend.pushRefusals += SupabaseBackend.SyncConflict()
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(listOf(fav("From iPhone")), emptyList(), "2026-12-06T12:00:00.000Z") }
+        val pushesBefore = backend.pushes
+        store.toggleFavorite("From Android", "2 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        eventually("the retried push") { backend.pushes > pushesBefore }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        val sent = backend.pushedSnapshots.last()
+        assertEquals(setOf("From iPhone", "From Android"), sent.favorites.map { it.title }.toSet())
+        assertTrue("pulled again after the conflict", backend.pulls >= pullsBefore + 2)
+        assertTrue(store.favorites.value.any { it.title == "From iPhone" })
+        assertTrue("stamped after the server's copy", sent.updatedAt > "2026-12-06T12:00:00.000Z")
+    }
+
+    @Test fun aPlaceDeletedOnTheServerDuringAConflictStaysDeleted() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        // Another device added R; this phone has an edit of its own waiting.
+        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", version = 1)
+        // The push loses to that device, which has meanwhile deleted R again.
+        backend.pushRefusals += SupabaseBackend.SyncConflict()
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", version = 2) }
+        val pushesBefore = backend.pushes
+        store.toggleFavorite("L", "5 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        eventually("the retried push") { backend.pushes > pushesBefore }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals("R stays deleted; L is kept", setOf("L"), backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
+        assertTrue(store.favorites.value.none { it.title == "R" })
+        assertEquals("the first push was made over the pulled copy", 1L, backend.expectedVersions[backend.expectedVersions.size - 2])
+        assertEquals("the retry over the copy pulled again", 2L, backend.expectedVersions.last())
+    }
+
+    @Test fun aDeletionOnTheServerSurvivesConflictsThatOutlastThePass() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullResult = SyncSnapshot(listOf(fav("R")), emptyList(), "2026-12-06T12:00:00.000Z", version = 1)
+        repeat(SyncCoordinator.CONFLICT_ATTEMPTS) { backend.pushRefusals += SupabaseBackend.SyncConflict() }
+        backend.onRefusal = { backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:01:00.000Z", version = 2) }
+        store.toggleFavorite("L", "5 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        // A later pass (the next launch reads the same base from disk) still knows R came from the server.
+        val again = SyncCoordinator(LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox), backend, backgroundScope)
+        val pushesBefore = backend.pushes
+        again.start()
+        eventually("the next launch's push") { backend.pushes > pushesBefore }
+        assertEquals(setOf("L"), backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
+    }
+
+    @Test fun aFastClockIsRetriedUsingTheServersTime() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullResult = SyncSnapshot(emptyList(), emptyList(), "2026-12-06T12:00:00.000Z")
+        backend.pushRefusals += SupabaseBackend.ClockAhead("2026-12-06T12:02:00.000Z")
+        val pushesBefore = backend.pushes
+        store.toggleFavorite("Clock", "3 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        eventually("the clamped push") { backend.pushes > pushesBefore }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals("2026-12-06T12:02:00.000Z", backend.pushedSnapshots.last().updatedAt)
+    }
+
+    @Test fun aClockStillAheadAfterTheRetrySaysToCheckIt() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pushRefusals += SupabaseBackend.ClockAhead("2026-12-06T12:02:00.000Z")
+        backend.pushRefusals += SupabaseBackend.ClockAhead("2026-12-06T12:02:00.000Z")
+        store.toggleFavorite("Clock", "3 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertTrue(shown, shown.contains("clock"))
+        assertTrue("kept on the phone", store.favorites.value.any { it.title == "Clock" })
+    }
+
+    @Test fun conflictsThatKeepComingStopAfterThreeTries() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        repeat(SyncCoordinator.CONFLICT_ATTEMPTS) { backend.pushRefusals += SupabaseBackend.SyncConflict() }
+        store.toggleFavorite("Busy", "4 St", LatLng(40.7, -74.0))
+        sync.requestSync()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertTrue(shown, shown.contains("another device"))
+        assertTrue(backend.pushRefusals.isEmpty())
+    }
+
+    @Test fun theServersRefusalsAreRecognised() {
+        fun rest(message: String) = io.github.jan.supabase.exceptions.RestException(message, "", 400, message)
+        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("stale snapshot: the stored copy is newer")) is SupabaseBackend.SyncConflict)
+        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("sync_snapshots.updated_at is in the future (check the device clock)")) is SupabaseBackend.SnapshotRejected)
+        assertTrue(com.kovamaps.android.data.sync.syncRefusal(rest("code 40001")) is SupabaseBackend.SyncConflict)
+        assertNull(com.kovamaps.android.data.sync.syncRefusal(rest("permission denied")))
+        assertEquals("2026-12-06T12:00:00.001Z", SyncSnapshot.stamp("2026-12-06T11:00:00.000Z", "2026-12-06T12:00:00+00:00"))
+        assertEquals("2026-12-06T13:00:00.000Z", SyncSnapshot.stamp("2026-12-06T13:00:00.000Z", "2026-12-06T12:00:00.000Z"))
+        assertEquals("1970-01-01T00:00:00.001Z", SyncSnapshot.justAfter("not a time"))
+    }
+
+    @Test fun signingOutRemovesThePlaceIndexAndTheSavedTrip() = runTest {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dir = java.io.File(context.cacheDir, "places-signout").apply { mkdirs(); java.io.File(this, "match-abc.txt").writeText("ChIJ1") }
+        val trip = context.getSharedPreferences(com.kovamaps.android.data.navigation.SavedTrip.PREFS, android.content.Context.MODE_PRIVATE)
+        trip.edit().putString("name", "Clinic").putLong("at", System.currentTimeMillis()).putString("owner", "account:user-1").commit()
+        val offline = object : com.kovamaps.android.data.net.HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = error("GET")
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long) = error("POST")
+        }
+        val places = com.kovamaps.android.data.places.PlacesService(com.kovamaps.android.data.net.Http(context),
+            com.kovamaps.android.data.net.GoogleProxy(offline, "p.supabase.co", "anon"), dir)
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        val forgotten = java.util.concurrent.CopyOnWriteArrayList<String>()
+        // A hook that fails does not keep the others from running.
+        sync.onAccountRemoved { throw IllegalStateException("broken hook") }
+        com.kovamaps.android.data.AccountTraces.install(sync, context, places) { forgotten += it }
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut())
+        assertTrue("the place index is gone", dir.listFiles().isNullOrEmpty())
+        assertEquals("the saved trip is gone", 0L, trip.getLong("at", 0L))
+        assertEquals(listOf("user-1"), forgotten.toList())
+    }
+
+    @Test fun aServerRefusalNeverPutsTheAccessTokenInTheStatus() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        // supabase-kt puts the request's URL and headers in its message.
+        val leak = "URL: https://p.supabase.co/rest/v1/x\nHeaders: [Authorization=[Bearer eyJhbGciOi.eyJzdWIi.c2ln], apikey=[sb_publishable_k]]"
+        backend.pullError = io.github.jan.supabase.exceptions.RestException("invalid_jwt", leak, 500, leak)
+        sync.requestSync()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertFalse(shown, shown.contains("Bearer") || shown.contains("eyJ") || shown.contains("sb_publishable"))
+        assertEquals("Kova's server is having trouble. Try again shortly.", shown)
     }
 
     @Test fun aFullPassPullsAndPushes() = runTest {
@@ -258,7 +473,12 @@ class RemoteGateTests {
         gate.complete(Unit)
         sync.status.first { it is SyncCoordinator.Status.Idle }
         runCurrent()
-        assertEquals(mine, store.favorites.value)
+        assertNeverReached("nothing of the pull reached this phone", theirPlace)
+        assertEquals("the guest's lists are on screen", null, store.owner.value)
+        assertTrue("the account's places are off the screen", store.favorites.value.none { it in mine })
+        // The session ended without the person signing out here (it was revoked, or expired):
+        // its places are hidden, not deleted, so edits not yet pushed survive until it is back.
+        assertTrue("kept on the phone for the same account", mine.all { m -> disk.data.first().privateJson(stringPreferencesKey("favorites@user-1")).orEmpty().contains(m.id) })
         assertEquals(0, backend.pushes)
     }
 
@@ -284,11 +504,18 @@ class RemoteGateTests {
         backend.pullResult = SyncSnapshot.empty
         backend.pullGate = null
         gate.complete(Unit)
-        eventually("the newest account's pass") { backend.pushedFor.contains("user-3") }
+        eventually("the newest account's pass") { backend.pulledFor.contains("user-3") }
         sync.status.first { it is SyncCoordinator.Status.Idle }
+        runCurrent()
         assertEquals(listOf("user-1", "user-3"), backend.pulledFor.toList())
-        assertEquals(listOf("user-3"), backend.pushedFor.toList())
-        assertEquals("the first account's places never reached the lists", mine, store.favorites.value)
+        // Each sign-in removed every other account's lists from the phone, user-3's earlier ones
+        // too (user-2 signed in over them): user-3's pass has nothing of its own to push.
+        assertEquals(emptyList<String>(), backend.pushedFor.toList())
+        val saved = disk.data.first().asMap().keys.map { it.name }
+        assertTrue("no other account's lists are left: $saved", saved.none { it.endsWith("@user-1") || it.endsWith("@user-2") })
+        assertNeverReached("the first account's pulled places never reached the lists", theirPlace)
+        assertEquals("user-3", store.owner.value)
+        assertTrue("user-1's places left the phone when user-1 did", store.favorites.value.none { it in mine })
     }
 
     @Test fun theSameAccountSigningOutAndBackInDuringThePullIsANewSignIn() = runTest {
@@ -308,15 +535,19 @@ class RemoteGateTests {
         eventually("the sign-in to be heard") { sync.account.value?.id == "user-1" }
         assertEquals(1, backend.pulls)
 
-        // The old pull lands and is dropped whole; the new sign-in gets its own pass.
+        // The old pull lands and is dropped whole; the new sign-in gets its own pass. The session
+        // ended by itself (not a sign-out here), so the account's places were only hidden: they
+        // come back with it, and this pass pushes them.
         backend.pullResult = SyncSnapshot.empty
         backend.pullGate = null
         gate.complete(Unit)
         eventually("the new sign-in's pass") { backend.pushes >= 1 }
         sync.status.first { it is SyncCoordinator.Status.Idle }
+        runCurrent()
         assertEquals(listOf("user-1", "user-1"), backend.pulledFor.toList())
         assertEquals(1, backend.pushes)
-        assertEquals("what the ended sign-in pulled never reached the lists", mine, store.favorites.value)
+        assertNeverReached("what the ended sign-in pulled never reached the lists", theirPlace)
+        assertTrue("the hidden places came back with the same account", store.favorites.value.containsAll(mine))
     }
 
     @Test fun aSessionReplacedBeforeItsStatusIsHeardStopsThePassAtItsWrites() = runTest {
@@ -427,6 +658,442 @@ class RemoteGateTests {
         assertEquals(SyncCoordinator.Status.Idle, sync.status.value)
     }
 
+    @Test fun signingOutTakesTheAccountsPlacesOffThePhoneAndLeavesTheGuests() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        store.switchTo(null)
+        store.toggleFavorite("Guest cafe", "1 A St", LatLng(40.7, -74.0))
+        store.switchTo("user-1")
+        val mine = store.favorites.value
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        sync.signOut()
+        assertEquals(null, store.owner.value)
+        assertEquals(listOf("Guest cafe"), store.favorites.value.map { it.title })
+        val saved = disk.data.first().privateJsonValues()
+        assertTrue("the account's places are gone from disk", mine.none { saved.contains(it.id) })
+        assertEquals(SyncSnapshot.empty, store.syncBase("user-1"))
+    }
+
+    @Test fun deletingTheAccountTakesItsPlacesOffThePhone() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        val mine = store.favorites.value
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        sync.deleteAccount(sync.confirmationTarget()!!)
+        assertEquals(1, backend.deletes)
+        assertEquals(null, store.owner.value)
+        val saved = disk.data.first().privateJsonValues()
+        assertTrue(mine.none { saved.contains(it.id) })
+    }
+
+    @Test fun signingOutWithChangesTheServerHasNotGotAsksFirst() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        // Offline from here: the last push before signing out fails.
+        backend.pullError = java.io.IOException("offline")
+        store.toggleFavorite("Unsynced", "7 G St", LatLng(40.7, -74.0))
+        val asked = sync.signOut()
+        assertEquals(1, (asked as SyncCoordinator.SignOutResult.Unsynced).count)
+        assertEquals("still signed in", "user-1", sync.account.value?.id)
+        assertTrue(store.favorites.value.any { it.title == "Unsynced" })
+        // The person has been told and still wants out.
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, confirmed = asked))
+        assertEquals(null, sync.account.value)
+        assertEquals(null, store.owner.value)
+        assertFalse(disk.data.first().privateJsonValues().contains("Unsynced"))
+    }
+
+    @Test fun signingOutWithUnreadableDataSetAsideAsksFirst() = runTest {
+        val backend = FakeBackend().apply {
+            pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00Z", version = 4)
+        }
+        val sync = coordinator(backend)
+        store.guestLists()
+        disk.edit { it[stringPreferencesKey("syncBase.user-1")] = "aesgcm:v1:invalid" }
+        sync.start()
+        eventually("server copy recovered") { store.favorites.value == listOf(theirPlace) }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        suspend fun setAside() = disk.data.first().asMap().keys.count { it.name.startsWith("quarantine.") }
+        assertTrue(setAside() > 0)
+        // Everything readable is synced, but the set-aside copy may hold edits that never were.
+        val asked = sync.signOut() as SyncCoordinator.SignOutResult.Unsynced
+        assertEquals(0, asked.count)
+        assertEquals(1, asked.unreadable)
+        assertEquals("user-1", store.owner.value)
+        assertTrue("nothing deleted without asking", setAside() > 0)
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(asked.target, confirmed = asked))
+        assertEquals(0, setAside())
+    }
+
+    @Test fun anEditAfterTheSignOutQuestionIsAskedAboutAgain() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullError = java.io.IOException("offline")
+        store.toggleFavorite("Unsynced", "7 G St", LatLng(40.7, -74.0))
+        val asked = sync.signOut() as SyncCoordinator.SignOutResult.Unsynced
+        // Asked, not signed out: the lists take edits again while the dialog is up.
+        store.toggleFavorite("Added while asked", "8 H St", LatLng(40.7, -74.0))
+        assertTrue(store.favorites.value.any { it.title == "Added while asked" })
+        val again = sync.signOut(asked.target, confirmed = asked)
+        assertEquals("the confirmation was for fewer changes", 2, (again as SyncCoordinator.SignOutResult.Unsynced).count)
+        assertEquals("user-1", sync.account.value?.id)
+        assertTrue(store.favorites.value.any { it.title == "Added while asked" })
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut(again.target, confirmed = again))
+        assertEquals(null, store.owner.value)
+    }
+
+    @Test fun noEditLandsBetweenTheUnsyncedCheckAndTheDelete() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        var lateResult: LocalStore.FavoriteToggle? = null
+        backend.onSignOut = {
+            // Mid sign-out (the network call): the lists are read-only.
+            lateResult = store.toggleFavorite("Late edit", "9 J St", LatLng(40.7, -74.0))
+            assertFalse(store.favorites.value.any { it.title == "Late edit" })
+        }
+        assertEquals(SyncCoordinator.SignOutResult.Done, sync.signOut())
+        assertEquals(LocalStore.FavoriteToggle.REJECTED, lateResult)
+        assertFalse(disk.data.first().privateJsonValues().contains("Late edit"))
+        // The guest's lists, now on screen, are editable as usual.
+        assertEquals(LocalStore.FavoriteToggle.ADDED, store.toggleFavorite("Guest edit", "", LatLng(40.7, -74.0)))
+    }
+
+    @Test fun discardConfirmationFromAnEarlierSignInCannotSignOutTheNewSession() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        backend.pullError = java.io.IOException("offline")
+        store.toggleFavorite("Unsynced", "7 G St", LatLng(40.7, -74.0))
+        val confirmation = sync.signOut() as SyncCoordinator.SignOutResult.Unsynced
+        backend.signIn("user-1")
+        eventually("the second sign-in") { sync.signOutTarget() != confirmation.target }
+        assertEquals(SyncCoordinator.SignOutResult.Stale, sync.signOut(confirmation.target, confirmed = confirmation))
+        assertEquals(0, backend.signOuts)
+        assertEquals("user-1", sync.account.value?.id)
+    }
+
+    @Test fun aDeletionConfirmedForOneSessionNeverDeletesAnother() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        val confirmed = sync.confirmationTarget()!!
+        // While the dialog is open, a sign-in callback puts someone else's session in place.
+        backend.signIn("user-2")
+        eventually("the new sign-in to be heard") { sync.account.value?.id == "user-2" }
+        val thrown = runCatching { sync.deleteAccount(confirmed) }.exceptionOrNull()
+        assertTrue("refused: $thrown", thrown is SyncCoordinator.StaleConfirmation)
+        assertEquals("nothing was deleted", 0, backend.deletes)
+        assertEquals("user-2", sync.account.value?.id)
+    }
+
+    @Test fun aLaunchWhoseSessionDidNotComeBackShowsNothingOfTheAccount() = runTest {
+        val backend = FakeBackend()
+        coordinator(backend) // user-1's lists were on screen when the app last closed
+        val mine = store.favorites.value
+        store.guestLists() // on disk
+        backend.held = null
+        backend.session.value = SessionStatus.NotAuthenticated(isSignOut = false)
+        // The next launch: a new store over the same file, the session already known to be gone.
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
+        assertTrue("nothing is shown before the session is heard", again.favorites.value.isEmpty())
+        val sync = SyncCoordinator(again, backend, backgroundScope)
+        sync.start()
+        again.loaded.first { it }
+        assertEquals(null, again.owner.value)
+        assertTrue("user-1's places are not on screen", again.favorites.value.none { it in mine })
+    }
+
+    @Test fun anOfflineLaunchShowsTheListsOfTheSessionItKeeps() = runTest {
+        val backend = FakeBackend()
+        coordinator(backend)
+        val mine = store.favorites.value
+        store.guestLists()
+        backend.held = null
+        backend.stored = "user-1" // kept on disk, not refreshed
+        backend.session.value = SessionStatus.RefreshFailure(io.github.jan.supabase.auth.status.RefreshFailureCause.NetworkError(java.io.IOException("offline")))
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
+        SyncCoordinator(again, backend, backgroundScope).start()
+        again.loaded.first { it }
+        assertEquals("user-1", again.owner.value)
+        assertEquals(mine, again.favorites.value)
+    }
+
+    @Test fun theSamePersonSigningInAfreshIsANewSignInForTripsButComingBackOnlineIsNot() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in to be heard") { sync.account.value?.id == "user-1" && store.loaded.value }
+        val first = sync.accountEpoch.value
+        backend.signIn("user-1") // signed out and in again: a new session, same account
+        eventually("the fresh sign-in") { sync.accountEpoch.value != first }
+        assertEquals("user-1", store.owner.value)
+        // Next launch, offline: the kept session shows its lists; then it comes back online.
+        store.guestLists()
+        backend.held = null
+        backend.stored = "user-1"
+        backend.session.value = SessionStatus.RefreshFailure(io.github.jan.supabase.auth.status.RefreshFailureCause.NetworkError(java.io.IOException("offline")))
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
+        val relaunched = SyncCoordinator(again, backend, backgroundScope)
+        relaunched.start()
+        eventually("the kept account shown") { again.owner.value == "user-1" && relaunched.account.value?.id == "user-1" }
+        val kept = relaunched.accountEpoch.value
+        backend.held = AuthSession(Account("user-1", null, null, null), "session-kept")
+        backend.announceSession()
+        eventually("confirmed online") { !relaunched.accountUnconfirmed && relaunched.account.value?.id == "user-1" }
+        assertEquals("the same sign-in, confirmed: a drive under way goes on", kept, relaunched.accountEpoch.value)
+    }
+
+    @Test fun everySessionChangeIsAnnouncedAndARemovedAccountIsNamed() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        var changes = 0
+        val removed = java.util.concurrent.CopyOnWriteArrayList<String>()
+        sync.onSessionChange { changes++ }
+        sync.onAccountRemoved { removed += it.id }
+        sync.start()
+        eventually("the sign-in to be heard") { sync.account.value?.id == "user-1" }
+        backend.signIn("user-2")
+        eventually("the second sign-in") { sync.account.value?.id == "user-2" }
+        sync.signOut().let { if (it is SyncCoordinator.SignOutResult.Unsynced) sync.signOut(it.target, confirmed = it) }
+        assertEquals("in, someone else, out", 3, changes)
+        assertEquals(listOf("user-2"), removed.toList())
+    }
+
+    @Test fun guestPlacesAreAddedOnlyToTheSignedInAccountAndOnlyWhenAsked() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        store.switchTo(null)
+        store.toggleFavorite("Guest cafe", "1 A St", LatLng(40.7, -74.0))
+        store.switchTo("user-1")
+        assertEquals("signed out: nothing to add to", 0, sync.importGuestPlaces(sync.placesTarget(null)))
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertTrue("not added by signing in", store.favorites.value.none { it.title == "Guest cafe" })
+        assertEquals(1, sync.guestPlaces.value)
+        assertEquals(1, sync.importGuestPlaces(sync.placesTarget("user-1")))
+        assertTrue(store.favorites.value.any { it.title == "Guest cafe" })
+        eventually("the import is pushed") { backend.pushes >= 2 }
+        assertEquals(0, sync.guestPlaces.value)
+    }
+
+    @Test fun stalePlacesActionsCannotCrossAnAccountOrEpoch() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        store.switchTo(null)
+        store.toggleFavorite("Guest stays here", "", LatLng(40.7, -74.0))
+        store.switchTo("user-1")
+        disk.edit { it[stringPreferencesKey("earlier.favorites")] = """[{"id":"legacy","title":"Earlier stays here","subtitle":"","latitude":40.7,"longitude":-74.0}]""" }
+        sync.start()
+        eventually("first sign-in") { sync.account.value?.id == "user-1" }
+        val first = checkNotNull(sync.placesTarget("user-1"))
+        sync.signedInAfreshForTesting()
+        assertEquals(0, sync.importGuestPlaces(first))
+        assertEquals(0, sync.recoverEarlierPlaces(first))
+        assertFalse("Delete them from a stale sheet deletes nothing", sync.discardEarlierPlaces(first))
+        assertEquals(0, sync.retryUnreadablePlaces(first))
+
+        val second = checkNotNull(sync.placesTarget("user-1"))
+        backend.signIn("user-2")
+        eventually("second sign-in") { sync.account.value?.id == "user-2" }
+        assertEquals(0, sync.importGuestPlaces(second))
+        assertEquals(0, sync.recoverEarlierPlaces(second))
+        assertFalse(sync.discardEarlierPlaces(second))
+        assertTrue(store.favorites.value.none { it.title.endsWith("stays here") })
+        assertEquals(1, sync.guestPlaces.value)
+        assertEquals(1, sync.earlierPlaces.value)
+        // Offered to the account now on screen, it works.
+        assertTrue(sync.discardEarlierPlaces(checkNotNull(sync.placesTarget("user-2"))))
+        assertEquals(0, sync.earlierPlaces.value)
+    }
+
+    @Test fun aSessionChangeWhileTheGuestListIsReadAbortsImport() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        store.switchTo(null)
+        store.toggleFavorite("Guest stays here", "", LatLng(40.7, -74.0))
+        store.switchTo("user-1")
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        val target = checkNotNull(sync.placesTarget("user-1"))
+        disk.beforeRead = { backend.replaceSessionUnheard("user-2") }
+        assertEquals(0, sync.importGuestPlaces(target))
+        assertTrue(store.favorites.value.none { it.title == "Guest stays here" })
+        assertEquals(listOf("Guest stays here"), store.guestLists().first.map { it.title })
+    }
+
+    @Test fun anUnreadableBaseRestoresTheAccountFromTheServerWithoutPushingLocalData() = runTest {
+        val backend = FakeBackend().apply {
+            pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00Z", version = 4)
+        }
+        val sync = coordinator(backend)
+        store.guestLists()
+        disk.edit { it[stringPreferencesKey("syncBase.user-1")] = "aesgcm:v1:invalid" }
+        sync.start()
+        eventually("server copy recovered") { store.favorites.value == listOf(theirPlace) }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(0, backend.pushes)
+        assertEquals(listOf(theirPlace), store.syncBase("user-1").favorites)
+        assertFalse(store.syncInput("user-1").recovering)
+        assertTrue(sync.unreadablePlaces.value > 0)
+    }
+
+    @Test fun tryAgainBeforeTheFirstPullStillMergesAsARecoveryAndKeepsRemoteDeletions() = runTest {
+        val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
+        val ds = HookedStore(androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
+        disk = ds
+        val here = LatLng(40.7, -74.0)
+        val kept = fav("Kept")
+        val gone = fav("Gone")
+        // Synced: Kept and Gone. Then, on this phone only, Gone re-saved under a new id and a new place.
+        val first = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
+        first.switchTo("user-1")
+        first.applySynced("user-1", first.snapshot()!!.revision, listOf(kept, gone), emptyList(),
+            base = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-01T00:00:00.000Z", 3))
+        first.removeFavorite(gone.id)
+        first.toggleFavorite(gone.title, gone.subtitle, here)
+        first.toggleFavorite("Unsynced", "2 St", here)
+        first.guestLists()
+        assertTrue("re-saved under a new id", first.favorites.value.any { it.title == "Gone" && it.id != gone.id })
+        val bad = ds.data.first().asMap().filterKeys { it.name.endsWith("user-1") }.values.filterIsInstance<String>()
+            .map { it.removePrefix("aesgcm:v1:") }.toSet()
+        // The account's lists will not open at the next launch, until they do.
+        var unreadable = true
+        val box = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun open(sealed: ByteArray, label: String): ByteArray {
+                if (unreadable && java.util.Base64.getEncoder().encodeToString(sealed) in bad) throw javax.crypto.AEADBadTagException("tag")
+                return testPlacesBox.open(sealed, label)
+            }
+        }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        this@RemoteGateTests.store = store
+        store.switchTo("user-1")
+        assertTrue(store.syncInput("user-1").recovering)
+
+        // Try again succeeds before the first pull: the own copy and its base come back.
+        unreadable = false
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertTrue(store.syncInput("user-1").restoredCopy)
+
+        // Meanwhile another device deleted Gone and added a place.
+        val other = fav("From another phone")
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(kept, other), emptyList(), "2026-12-02T00:00:00.000Z", 4) }
+        val sync = SyncCoordinator(store, backend, backgroundScope)
+        sync.start()
+        eventually("the first pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+
+        assertEquals(setOf("Kept", "From another phone", "Unsynced"), store.favorites.value.map { it.title }.toSet())
+        assertEquals("the deletion was not undone under the new id", setOf("Kept", "From another phone", "Unsynced"),
+            backend.pushedSnapshots.last().favorites.map { it.title }.toSet())
+        assertFalse("cleared once a pull has landed", store.syncInput("user-1").restoredCopy)
+    }
+
+    /**
+     * The account's own copy, put back by Try again before any pull: synced Kept and Gone, then on
+     * this phone Gone re-saved under a new id and Unsynced added. Returns the store and the two
+     * synced places.
+     */
+    private suspend fun TestScope.restoredCopyBeforeAnyPull(): Triple<LocalStore, com.kovamaps.android.data.model.FavoritePlace, com.kovamaps.android.data.model.FavoritePlace> {
+        val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
+        val ds = HookedStore(androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
+        disk = ds
+        val here = LatLng(40.7, -74.0)
+        val kept = fav("Kept")
+        val gone = fav("Gone")
+        val first = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = testPlacesBox)
+        first.switchTo("user-1")
+        first.applySynced("user-1", first.snapshot()!!.revision, listOf(kept, gone), emptyList(),
+            base = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-01T00:00:00.000Z", 3))
+        first.removeFavorite(gone.id)
+        first.toggleFavorite(gone.title, gone.subtitle, here)
+        first.toggleFavorite("Unsynced", "2 St", here)
+        first.guestLists()
+        val bad = ds.data.first().asMap().filterKeys { it.name.endsWith("user-1") }.values.filterIsInstance<String>()
+            .map { it.removePrefix("aesgcm:v1:") }.toSet()
+        var unreadable = true
+        val box = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun open(sealed: ByteArray, label: String): ByteArray {
+                if (unreadable && java.util.Base64.getEncoder().encodeToString(sealed) in bad) throw javax.crypto.AEADBadTagException("tag")
+                return testPlacesBox.open(sealed, label)
+            }
+        }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, ds, placesBox = box)
+        this@RemoteGateTests.store = store
+        store.switchTo("user-1")
+        unreadable = false
+        assertEquals(1, store.retryUnreadablePlaces())
+        assertTrue(store.syncInput("user-1").restoredCopy)
+        return Triple(store, kept, gone)
+    }
+
+    @Test fun aRestoredCopyStaysMarkedThroughAConflictAndADeletionBetweenPullAndPushHolds() = runTest {
+        val (store, kept, gone) = restoredCopyBeforeAnyPull()
+        // The first pull still has Gone; another device deletes it before this phone's push lands.
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-02T00:00:00.000Z", 4) }
+        backend.pushRefusals += SupabaseBackend.SyncConflict()
+        val secondPull = CompletableDeferred<Unit>()
+        backend.onRefusal = {
+            backend.pullResult = SyncSnapshot(listOf(kept), emptyList(), "2026-12-02T00:01:00.000Z", 5)
+            backend.pullGate = secondPull
+            backend.pullStarted = CompletableDeferred()
+        }
+        val sync = SyncCoordinator(store, backend, backgroundScope)
+        sync.start()
+        eventually("the refused push") { backend.pullGate === secondPull }
+        backend.pullStarted.await()
+        // Between the refused push and the retry's pull: the merge was saved with its pulled base,
+        // but the server never took it, so the copy is still merged as a recovery.
+        assertTrue("still marked after the 40001", store.syncInput("user-1").restoredCopy)
+        secondPull.complete(Unit)
+        eventually("the retried push") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+
+        assertEquals(setOf("Kept", "Unsynced"), backend.pushedSnapshots.single().favorites.map { it.title }.toSet())
+        assertEquals("the deletion made between pull and push holds", setOf("Kept", "Unsynced"), store.favorites.value.map { it.title }.toSet())
+        assertFalse("unmarked once the merge is pushed and its base saved", store.syncInput("user-1").restoredCopy)
+        assertEquals(setOf("Kept", "Unsynced"), store.syncBase("user-1").favorites.map { it.title }.toSet())
+    }
+
+    @Test fun aRestoredCopyStaysMarkedWhenThePushFails() = runTest {
+        val (store, kept, gone) = restoredCopyBeforeAnyPull()
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(kept, gone), emptyList(), "2026-12-02T00:00:00.000Z", 4) }
+        backend.pushRefusals += java.io.IOException("offline")
+        val sync = SyncCoordinator(store, backend, backgroundScope)
+        sync.start()
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        assertEquals(0, backend.pushes)
+        assertTrue("the server never took the merge", store.syncInput("user-1").restoredCopy)
+    }
+
+    @Test fun aCheckViolationWithoutServerTimeDoesNotRetryTheWrite() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        backend.pushRefusals += SupabaseBackend.SnapshotRejected()
+        sync.start()
+        val shown = (sync.status.first { it is SyncCoordinator.Status.Error } as SyncCoordinator.Status.Error).message
+        assertTrue(shown.contains("too large"))
+        assertEquals(1, backend.expectedVersions.size)
+        assertEquals(0, backend.pushes)
+    }
+
     @Test fun someoneElseSigningInWhileTheBaseIsReadGetsNoneOfTheFirstOnesData() = runTest {
         val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00.000Z") }
         val sync = coordinator(backend)
@@ -446,7 +1113,9 @@ class RemoteGateTests {
         eventually("the second account's pass") { backend.pushedFor.contains("user-2") }
         sync.status.first { it is SyncCoordinator.Status.Idle }
         assertEquals(listOf("user-2"), backend.pushedFor.toList())
-        assertEquals(mine, store.favorites.value)
+        assertNeverReached("the first account's pull never reached the lists", theirPlace)
+        assertEquals("user-2", store.owner.value)
+        assertTrue("user-1's places left with user-1", store.favorites.value.none { it in mine })
     }
 
     @Test fun syncSwitchedOffWhileTheBaseIsReadWritesNothing() = runTest {
@@ -700,7 +1369,114 @@ class RemoteGateTests {
         assertEquals(1, backend.pushes)
     }
 
+    @Test fun aSignOutCutShortIsFinishedAtTheNextLaunch() = runTest {
+        val backend = FakeBackend().apply { endOnSignOut = true }
+        coordinator(backend)
+        val mine = store.favorites.value
+        // The app died after the sign-out was noted and before anything else happened.
+        store.markForRemoval("user-1")
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
+        val sync = SyncCoordinator(again, backend, backgroundScope)
+        val removed = java.util.concurrent.CopyOnWriteArrayList<String>()
+        sync.onAccountRemoved { removed += it.id }
+        sync.start()
+        again.loaded.first { it }
+        eventually("the session to be heard gone") { sync.account.value == null }
+        assertEquals("the kept session left", 1, backend.signOuts)
+        assertEquals(null, again.owner.value)
+        val saved = disk.data.first().privateJsonValues()
+        assertTrue("the account's places are gone from disk", mine.none { saved.contains(it.id) })
+        assertTrue(again.pendingRemovals().isEmpty())
+        assertEquals(listOf("user-1"), removed.toList())
+        // The same person signing in again later is a new sign-in, not the one that was leaving.
+        backend.signIn("user-1")
+        eventually("the new sign-in") { sync.account.value?.id == "user-1" }
+        assertEquals(1, backend.signOuts)
+    }
+
+    @Test fun launchRetriesRemovalEvenIfTheFirstFailedWriteHidesTheSessionInMemory() = runTest {
+        val backend = FakeBackend().apply { endOnSignOut = true }
+        coordinator(backend)
+        store.markForRemoval("user-1")
+        var attempts = 0
+        backend.onSignOut = {
+            attempts++
+            if (attempts == 1) {
+                backend.endSession()
+                throw SupabaseBackend.CredentialsKept()
+            }
+        }
+        val again = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, disk, placesBox = testPlacesBox)
+        val sync = SyncCoordinator(again, backend, backgroundScope)
+        sync.start()
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        assertEquals(1, attempts)
+        assertFalse(again.loaded.value)
+        assertEquals(setOf("user-1"), again.pendingRemovals())
+        testScheduler.advanceTimeBy(1_001)
+        again.loaded.first { it }
+        assertEquals(2, attempts)
+        assertTrue(again.pendingRemovals().isEmpty())
+        assertNull(again.owner.value)
+    }
+
+    @Test fun aSignOutNotesTheRemovalBeforeTheSessionLeaves() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        var notedFirst = false
+        backend.onSignOut = { notedFirst = "user-1" in store.pendingRemovals() }
+        sync.signOut().let { if (it is SyncCoordinator.SignOutResult.Unsynced) sync.signOut(it.target, confirmed = it) }
+        assertTrue("noted before the session left", notedFirst)
+        assertTrue("and taken off once done", store.pendingRemovals().isEmpty())
+    }
+
+    @Test fun anEditMadeWhileAPassReadsItsBaseIsKeptAndPushed() = runTest {
+        val backend = FakeBackend().apply { keepPushes = true }
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        // The next pass's base is read; an edit lands right then, after the pass took its look.
+        disk.beforeRead = { store.toggleFavorite("Added mid-merge", "9 Z St", LatLng(40.7, -74.0)) }
+        sync.requestSync()
+        eventually("the edit is pushed") { backend.pushes >= 2 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertTrue("still on screen: ${store.favorites.value.map { it.title }}", store.favorites.value.any { it.title == "Added mid-merge" })
+        assertTrue("and on disk", disk.data.first().privateJson(stringPreferencesKey("favorites@user-1")).orEmpty().contains("Added mid-merge"))
+        assertTrue("and on the server", backend.pullResult.favorites.any { it.title == "Added mid-merge" })
+    }
+
+    @Test fun aDeletionWhoseSessionChangedInsideTheBackendDeletesNothing() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        val confirmed = sync.confirmationTarget()!!
+        // Replaced in the SDK, not heard by the coordinator yet: the backend's own check refuses.
+        backend.replaceSessionUnheard("user-1")
+        val thrown = runCatching { sync.deleteAccount(confirmed) }.exceptionOrNull()
+        assertTrue("refused: $thrown", thrown is SyncCoordinator.StaleConfirmation)
+        assertEquals(0, backend.deletes)
+    }
+
     // MARK: - Traffic reports
+
+    @Test fun aReportThatLandsAfterSignOutLeavesNoRecordBehind() = runTest {
+        val backend = FakeBackend().apply { postGate = CompletableDeferred() }
+        val filed = com.kovamaps.android.data.reports.FiledReports.InMemory()
+        val reports = TrafficReportsRepository(backend, filed)
+        val sent = async { reports.report(IncidentKind.HAZARD, here) }
+        backend.postStarted.await()
+        // Signed out while the report is in the air.
+        backend.endSession()
+        reports.forget("user-1")
+        backend.postGate!!.complete(Unit)
+        sent.await()
+        assertTrue("nothing written back for the account that left", filed.ids("user-1").isEmpty())
+    }
 
     private val here = LatLng(40.7, -74.0)
 
@@ -708,11 +1484,12 @@ class RemoteGateTests {
         val backend = FakeBackend()
         val reports = TrafficReportsRepository(backend)
         assertEquals(listOf("r-1", "r-2"), reports.recent(here).map { it.id })
-        assertEquals(listOf(true, false), reports.recent(here).map { it.isMine })
+        assertEquals("nothing filed yet", listOf(false, false), reports.recent(here).map { it.isMine })
         reports.report(IncidentKind.HAZARD, here)
+        assertEquals("known as mine from the id it was filed under", listOf(true, false), reports.recent(here).map { it.isMine })
         reports.delete("r-1")
         reports.flag("r-2")
-        assertEquals(listOf("fetch", "fetch", "post", "delete", "flag"), backend.calls)
+        assertEquals(listOf("fetch", "fetch", "post", "fetch", "delete", "flag"), backend.calls)
 
         for (paused in listOf(off("traffic_reports"), maintenance)) {
             RemoteFlags.set(paused)

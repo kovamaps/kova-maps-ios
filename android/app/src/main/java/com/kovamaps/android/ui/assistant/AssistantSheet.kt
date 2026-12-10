@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -59,6 +63,8 @@ import kotlinx.coroutines.launch
 fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
     val messages by assistant.messages.collectAsStateWithLifecycle()
     val busy by assistant.busy.collectAsStateWithLifecycle()
+    val confirmations by assistant.confirmations.collectAsStateWithLifecycle()
+    val useLocation by assistant.useLocation.collectAsStateWithLifecycle()
     var draft by rememberSaveable { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -79,14 +85,14 @@ fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text("Ask Kova", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("Powered by Gemini · knows what's around you", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Powered by Gemini", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (messages.isNotEmpty()) TextButton(onClick = assistant::reset) { Text("New chat") }
         }
         Spacer(Modifier.height(8.dp))
         if (messages.isEmpty()) {
             Text(
-                "Try asking for a kind of place, how long it takes to get somewhere, or to save a spot. I'll use live Google data and show results on the map.",
+                "Try asking for a kind of place, how long it takes to get somewhere, or to save a spot. I'll use live Google data and show results on the map. Ask Kova uses no location unless you turn on Use my location below, and then only your area (about 11 km). A route starts from your exact location only after you tap Start on its card.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
@@ -112,6 +118,33 @@ fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
                 items(messages, key = { it.id }) { message -> MessageBubble(message, onOpenPlace) }
             }
         }
+        // What Kova was not allowed to do unasked, named by the app, one card per destination:
+        // only Start runs it.
+        confirmations.forEach { offer ->
+            androidx.compose.runtime.key(offer.id) {
+                ConfirmationCard(offer, busy, onConfirm = { scope.launch { assistant.accept(offer) } }, onCancel = { assistant.dismiss(offer) })
+            }
+        }
+        // Off until the person turns it on; while on it says so, filled and with a pin.
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.FilterChip(
+                selected = useLocation,
+                onClick = { assistant.setUseLocation(!useLocation) },
+                label = { Text(if (useLocation) "Using my location" else "Use my location") },
+                leadingIcon = {
+                    Icon(
+                        if (useLocation) Icons.Filled.LocationOn else Icons.Outlined.LocationOn,
+                        contentDescription = null,
+                        modifier = Modifier.size(androidx.compose.material3.FilterChipDefaults.IconSize),
+                    )
+                },
+                modifier = Modifier.semantics { stateDescription = if (useLocation) "On: nearby searches use your approximate area" else "Off: no location is shared" },
+            )
+            if (useLocation) {
+                Spacer(Modifier.width(8.dp))
+                Text("Area only, about 11 km", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextField(
                 value = draft,
@@ -133,6 +166,27 @@ fun AssistantSheet(assistant: KovaAssistant, onOpenPlace: (Place) -> Unit) {
             IconButton(onClick = { send(draft) }, enabled = draft.isNotBlank() && !busy, modifier = Modifier.size(48.dp).background(MaterialTheme.colorScheme.primary, CircleShape)) {
                 if (busy) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                 else Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = Color.White)
+            }
+        }
+    }
+}
+
+/** The app's own card for an action Kova may not take unasked: [KovaAssistant.Confirmation.question], Cancel and Start. */
+@Composable
+private fun ConfirmationCard(offer: KovaAssistant.Confirmation, busy: Boolean, onConfirm: () -> Unit, onCancel: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Text(offer.question, style = MaterialTheme.typography.bodyLarge)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                Spacer(Modifier.width(8.dp))
+                androidx.compose.material3.Button(onClick = onConfirm, enabled = !busy) { Text(offer.confirm) }
             }
         }
     }

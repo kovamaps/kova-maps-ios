@@ -2,32 +2,26 @@ package com.kovamaps.android.data.places
 
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Place
+import com.kovamaps.android.data.net.GoogleProxy
 import com.kovamaps.android.data.net.Http
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-class PlacesNotConfigured : Exception("Google Places is not configured (MAPS_API_KEY).")
+class PlacesNotConfigured : Exception("Google Places is not configured (SUPABASE_URL / SUPABASE_ANON_KEY)."), com.kovamaps.android.data.net.ShownToPerson
 
 /**
- * Google Places API (New) over REST. Mirrors `GooglePlacesService.swift`: autocomplete while
- * typing, Text Search for a query, Nearby Search for the discovery shelves, Details for the
- * place card. Field masks are kept tight because Google bills by field tier.
+ * Google Places API (New), through Kova's Google proxy ([GoogleProxy]; no key in the app).
+ * Mirrors `GooglePlacesService.swift`: autocomplete while typing, Text Search for a query,
+ * Nearby Search for the discovery shelves, Details for the place card. Field masks are kept
+ * tight because Google bills by field tier, and every field is on the proxy's allowlist.
  */
-class PlacesService(private val http: Http, private val apiKey: String, private val cacheDir: java.io.File? = null) {
-    val isConfigured: Boolean get() = apiKey.isNotBlank()
-
-    private val detailsCache = ConcurrentHashMap<String, Pair<Long, Place>>()
-    private val searchCache = ConcurrentHashMap<String, Pair<Long, List<Place>>>()
-
-    private fun headers(fieldMask: String) = mapOf(
-        "X-Goog-Api-Key" to apiKey,
-        "X-Goog-FieldMask" to fieldMask,
-    )
+class PlacesService(private val http: Http, private val proxy: GoogleProxy, private val cacheDir: java.io.File? = null) {
+    val isConfigured: Boolean get() = proxy.isConfigured
 
     @Serializable
     data class Suggestion(
@@ -42,7 +36,7 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         if (!isConfigured) throw PlacesNotConfigured()
         if (input.isBlank()) return emptyList()
         val body = buildJsonObject {
-            put("input", input)
+            put("input", input.trim().take(200))
             near?.let {
                 putJsonObject("locationBias") {
                     putJsonObject("circle") {
@@ -52,13 +46,10 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
                 putJsonObject("origin") { put("latitude", it.latitude); put("longitude", it.longitude) }
             }
-            sessionToken?.let { put("sessionToken", it) }
+            sessionToken?.takeIf { SESSION_TOKEN.matches(it) }?.let { put("sessionToken", it) }
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
         }
-        val text = http.postJson(
-            "https://places.googleapis.com/v1/places:autocomplete",
-            body.toString(),
-            mapOf("X-Goog-Api-Key" to apiKey),
-        )
+        val text = proxy.post("places/autocomplete", body)
         val response = http.json.decodeFromString<AutocompleteResponse>(text)
         return response.suggestions.orEmpty().mapNotNull { s ->
             val p = s.placePrediction ?: return@mapNotNull null
@@ -74,11 +65,11 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
 
     suspend fun searchText(query: String, near: LatLng?, radiusMeters: Double = 20_000.0, maxResults: Int = 12): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
-        val key = "text|${query.lowercase().trim()}|${near?.rounded(2)}|$maxResults"
-        cached(searchCache, key, TWO_HOURS)?.let { return it }
         val body = buildJsonObject {
-            put("textQuery", query)
+            put("textQuery", query.trim().take(300))
+            put("fieldMask", LIST_FIELDS)
             put("maxResultCount", maxResults.coerceIn(1, 20))
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
             near?.let {
                 putJsonObject("locationBias") {
                     putJsonObject("circle") {
@@ -88,13 +79,8 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
             }
         }
-        val text = http.postJson(
-            "https://places.googleapis.com/v1/places:searchText",
-            body.toString(),
-            headers(LIST_FIELDS),
-        )
+        val text = proxy.post("places/textsearch", body)
         val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        searchCache[key] = System.currentTimeMillis() to places
         return places
     }
 
@@ -106,11 +92,11 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         primaryTypesOnly: Boolean = false,
     ): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
-        val key = "nearby|${includedTypes.joinToString(",")}|${near.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$primaryTypesOnly"
-        cached(searchCache, key, TWO_HOURS)?.let { return it }
         val body = buildJsonObject {
-            put(if (primaryTypesOnly) "includedPrimaryTypes" else "includedTypes", buildJsonArray { includedTypes.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put(if (primaryTypesOnly) "includedPrimaryTypes" else "includedTypes", buildJsonArray { includedTypes.take(10).forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put("fieldMask", LIST_FIELDS)
             put("maxResultCount", maxResults.coerceIn(1, 20))
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
             put("rankPreference", "POPULARITY")
             putJsonObject("locationRestriction") {
                 putJsonObject("circle") {
@@ -119,75 +105,73 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
             }
         }
-        val text = http.postJson(
-            "https://places.googleapis.com/v1/places:searchNearby",
-            body.toString(),
-            headers(LIST_FIELDS),
-        )
+        val text = proxy.post("places/nearbysearch", body)
         val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        searchCache[key] = System.currentTimeMillis() to places
         return places
     }
 
-    suspend fun details(placeId: String): Place {
+    /**
+     * The response belongs to the active place card. Only the place-ID index is retained.
+     * The session token closes the autocomplete session that led here.
+     */
+    suspend fun details(placeId: String, sessionToken: String? = null): Place {
         if (!isConfigured) throw PlacesNotConfigured()
-        cached(detailsCache, placeId, SIX_HOURS)?.let { return it }
-        val disk = cacheDir?.let { java.io.File(it, "place-" + placeId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json") }
-        // A fresh disk copy saves a billed call; a stale one is still better than nothing offline.
-        disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < SIX_HOURS }?.let { f ->
-            runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
-        }
-        val text = try {
-            http.get("https://places.googleapis.com/v1/places/$placeId", headers(DETAIL_FIELDS))
-        } catch (e: java.io.IOException) {
-            disk?.takeIf { it.exists() }?.let { f -> runCatching { return http.json.decodeFromString<Place>(f.readText()) } }
-            throw e
-        }
+        val text = proxy.post("places/details", buildJsonObject {
+            put("placeId", placeId)
+            put("fieldMask", DETAIL_FIELDS)
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
+            sessionToken?.takeIf { SESSION_TOKEN.matches(it) }?.let { put("sessionToken", it) }
+        })
         val place = http.json.decodeFromString<Place>(text)
-        detailsCache[placeId] = System.currentTimeMillis() to place
-        disk?.let { runCatching { it.parentFile?.mkdirs(); it.writeText(text) } }
         index(place)
         return place
     }
 
-    /** A previously opened place matching a saved name and pin, read from disk. Works offline. */
-    fun cachedMatch(name: String, near: LatLng): Place? {
+    /** The place id last matched to a saved name and pin, from disk; works offline. */
+    suspend fun cachedPlaceId(name: String, near: LatLng): String? {
         val dir = cacheDir ?: return null
-        val id = runCatching { java.io.File(dir, matchKey(name, near)).readText() }.getOrNull() ?: return null
-        val f = java.io.File(dir, "place-" + id.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json")
-        return runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()
+        return withContext(Dispatchers.IO) {
+            purgeOnce(dir)
+            runCatching { java.io.File(dir, matchKey(name, near)).readText().trim() }.getOrNull()?.takeIf { PLACE_ID.matches(it) }
+        }
     }
 
-    private fun index(place: Place) {
+    private suspend fun index(place: Place) {
         val c = place.coordinate ?: return
         val dir = cacheDir ?: return
-        runCatching { dir.mkdirs(); java.io.File(dir, matchKey(place.name, c)).writeText(place.id) }
+        if (!PLACE_ID.matches(place.id)) return
+        withContext(Dispatchers.IO) {
+            purgeOnce(dir)
+            runCatching { dir.mkdirs(); java.io.File(dir, matchKey(place.name, c)).writeText(place.id) }
+        }
     }
 
+    /** Removes the on-disk place index (an account leaving the phone takes its traces with it). */
+    suspend fun forgetDisk() {
+        val dir = cacheDir ?: return
+        withContext(Dispatchers.IO) { runCatching { dir.listFiles()?.forEach { it.deleteRecursively() } } }
+    }
+
+    /** `match-<sha-256 of the name and a ~200 m grid cell>`: neither the name nor the pin is on disk. */
     private fun matchKey(name: String, c: LatLng): String {
         val n = name.lowercase().filter { it.isLetterOrDigit() }.take(60)
-        return "match-$n-${Math.round(c.latitude * 500)}-${Math.round(c.longitude * 500)}.txt"
+        val cell = "$n|${Math.round(c.latitude * 500)}|${Math.round(c.longitude * 500)}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(cell.toByteArray())
+        return INDEX_PREFIX + digest.joinToString("") { "%02x".format(it) } + ".txt"
     }
 
-    /** Photo address; the Android key headers are added by the shared OkHttp client at fetch time. */
-    fun photoUrl(photoName: String, maxWidthPx: Int = 800): String? {
-        if (!isConfigured) return null
-        return "https://places.googleapis.com/v1/$photoName/media?maxWidthPx=$maxWidthPx&key=$apiKey"
+    /**
+     * Earlier builds kept every opened place's full record on disk (`place-<id>.json`) and an
+     * index named after the place (`match-<name>-<lat>-<lng>.txt`); both go, once.
+     */
+    private fun purgeOnce(dir: java.io.File) {
+        if (!purged.compareAndSet(false, true)) return
+        runCatching { dir.listFiles()?.forEach { if (!it.name.startsWith(INDEX_PREFIX)) it.deleteRecursively() } }
     }
+    private val purged = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private fun <T> cached(cache: ConcurrentHashMap<String, Pair<Long, T>>, key: String, ttl: Long): T? {
-        val entry = cache[key] ?: return null
-        if (System.currentTimeMillis() - entry.first > ttl) {
-            cache.remove(key)
-            return null
-        }
-        return entry.second
-    }
-
-    private fun LatLng.rounded(digits: Int): String {
-        val f = Math.pow(10.0, digits.toDouble())
-        return "${Math.round(latitude * f) / f},${Math.round(longitude * f) / f}"
-    }
+    /** The proxy's photo address; its headers are added by the shared OkHttp client at fetch time. */
+    fun photoUrl(photoName: String, maxWidthPx: Int = 800): String? = proxy.photoUrl(photoName, maxWidthPx)
 
     @Serializable
     private data class AutocompleteResponse(val suggestions: List<SuggestionWrapper>? = null)
@@ -210,12 +194,11 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
     @Serializable
     private data class PlacesResponse(val places: List<Place>? = null)
 
-    @Suppress("unused")
-    private fun JsonObject.noop() = Unit
-
     companion object {
-        private const val TWO_HOURS = 2 * 3_600_000L
-        private const val SIX_HOURS = 6 * 3_600_000L
+        private val SESSION_TOKEN = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private val PLACE_ID = Regex("^[A-Za-z0-9_-]{1,300}$")
+        /** Version 2 of the index (hashed names); anything else in the folder is from before. */
+        private const val INDEX_PREFIX = "match2-"
 
         private val LIST_FIELDS = listOf(
             "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",

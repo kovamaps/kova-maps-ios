@@ -27,9 +27,12 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
 | Key | Used for |
 |---|---|
-| `MAPS_API_KEY` | Maps SDK for Android, Places (New), Routes. Restrict it to package `com.kovamaps.android` plus your signing SHA-1. |
-| `GEMINI_API_KEY` | Ask Kova. Restrict to the Generative Language API. |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Accounts and sync. |
+| `MAPS_API_KEY` | Maps SDK for Android (the map itself) only. Restrict it to package `com.kovamaps.android` plus every signing SHA-1, and to the Maps SDK for Android API. |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Accounts and sync, and places, routes and Ask Kova: those go through the project's `google` edge function (kova-web `docs/google-proxy.md`), which holds the Google key. No Places, Routes or Gemini key ships in the app. |
+
+Sign-in, session storage, backups and the App Link are described in `docs/android-app-links.md`.
+Apply the shared `sync_snapshots.version` migration before shipping this Android build. Release
+builds require `python3` for the archive scanner. [Release prerequisites](docs/security-hardening.md)
 
 ## Versions and releases
 

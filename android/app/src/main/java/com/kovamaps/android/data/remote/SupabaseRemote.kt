@@ -1,6 +1,8 @@
 package com.kovamaps.android.data.remote
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.kovamaps.android.data.secure.SecureStore
 import com.kovamaps.android.data.AppConfig
 import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.net.HttpFetcher
@@ -151,12 +153,33 @@ class SupabaseRemoteTransport(
     }
 }
 
-class PrefsRemoteStorage(context: Context) : RemoteStorage {
-    private val prefs = context.applicationContext.getSharedPreferences("kova_remote", Context.MODE_PRIVATE)
+/**
+ * Tower state and the install id, sealed by the Keystore ([SecureStore]). Earlier builds kept
+ * them in plain `kova_remote` SharedPreferences; what is found there is moved over once and the
+ * old file emptied.
+ */
+class SecureRemoteStorage(private val store: SecureStore, legacy: SharedPreferences?) : RemoteStorage {
+    init {
+        val old = legacy?.all.orEmpty()
+        if (old.isNotEmpty()) {
+            old.forEach { (k, v) -> if (v is String && store.get(PREFIX + k) == null) store.put(PREFIX + k, v) }
+            legacy?.edit()?.clear()?.apply()
+        }
+    }
 
-    override fun get(key: String): String? = prefs.getString(key, null)
+    override fun get(key: String): String? = store.get(PREFIX + key)
 
     override fun put(key: String, value: String?) {
-        prefs.edit().apply { if (value == null) remove(key) else putString(key, value) }.apply()
+        store.put(PREFIX + key, value)
+    }
+
+    companion object {
+        const val LEGACY_FILE = "kova_remote"
+        private const val PREFIX = "remote."
+
+        fun of(context: Context): SecureRemoteStorage = SecureRemoteStorage(
+            SecureStore.of(context),
+            context.applicationContext.getSharedPreferences(LEGACY_FILE, Context.MODE_PRIVATE),
+        )
     }
 }

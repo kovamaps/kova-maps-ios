@@ -120,8 +120,21 @@ class RemoteConfigTests {
 
     @Test fun onlyWebLinksAreAccepted() {
         assertEquals("https://kovamaps.com/a?b=1", RemoteConfig.webUrl("https://kovamaps.com/a?b=1"))
-        assertEquals("HTTP://kovamaps.com", RemoteConfig.webUrl("HTTP://kovamaps.com"))
-        for (bad in listOf("", "kovamaps.com", "javascript:alert(1)", "intent://x#Intent;end", "market://details?id=x", "file:///etc/hosts", "https://", "https:kovamaps.com", "ht tp://x.com")) {
+        assertEquals("HTTPS://kovamaps.com", RemoteConfig.webUrl("HTTPS://kovamaps.com"))
+        assertEquals("https://status.kovamaps.com/", RemoteConfig.webUrl("https://status.kovamaps.com/"))
+        assertEquals("https://play.google.com/store/apps/details?id=com.kovamaps.android", RemoteConfig.webUrl("https://play.google.com/store/apps/details?id=com.kovamaps.android"))
+        for (bad in listOf(
+            "", "kovamaps.com", "javascript:alert(1)", "intent://x#Intent;end", "market://details?id=x", "file:///etc/hosts",
+            "https://", "https:kovamaps.com", "ht tp://x.com",
+            // Plain http, other sites and look-alikes.
+            "http://kovamaps.com", "https://x.com", "https://evilkovamaps.com", "https://kovamaps.com.evil.com",
+            // The Play Store, but another app's listing or another page.
+            "https://play.google.com/store/apps/details?id=com.evil.app", "https://play.google.com/store/apps/details?id=com.kovamaps.android&id=com.evil",
+            "https://play.google.com/store/search?q=kova", "https://play.google.com/store/apps/details?id=com.kovamaps.androidx",
+            "https://google.com", "https://docs.google.com/x",
+            // User info and odd ports.
+            "https://kovamaps.com@evil.com", "https://user@kovamaps.com", "https://kovamaps.com:8443/",
+        )) {
             assertNull(bad, RemoteConfig.webUrl(bad))
         }
     }
@@ -165,7 +178,7 @@ class RemoteConfigTests {
     @Test fun aWronglyTypedLinkKeepsTheLastGoodRow() {
         val good = config(
             """
-            [{"key":"latest_version","value":{"android":"1.2.0","message":"New!","store_urls":{"android":"https://play.google.com/store/apps/details?id=good"}}},
+            [{"key":"latest_version","value":{"android":"1.2.0","message":"New!","store_urls":{"android":"https://play.google.com/store/apps/details?id=com.kovamaps.android&hl=good"}}},
              {"key":"announcement","value":{"enabled":true,"title":"Old","body":"B","url":"https://kovamaps.com/old"}},
              {"key":"platform_overrides","value":{"android":{"announcement":{"enabled":true,"title":"Ours","url":"https://kovamaps.com/ours"}}}}]
             """,
@@ -177,7 +190,7 @@ class RemoteConfigTests {
         for (bad in listOf("7", "true", """{"href":"https://x.com"}""", """["https://x.com"]""", "\"market://details?id=x\"", "\"javascript:alert(1)\"", "\"https://\"", "\"not a link\"")) {
             val l = latest(""","store_urls":{"android":$bad}""")
             assertEquals("store url $bad", good.latestVersion, l.config.latestVersion)
-            assertEquals("https://play.google.com/store/apps/details?id=good", l.config.storeUrl)
+            assertEquals("https://play.google.com/store/apps/details?id=com.kovamaps.android&hl=good", l.config.storeUrl)
             assertEquals("the row was not read whole", 0, l.parsedKeys)
             val b = banner(""","url":$bad""")
             assertEquals("announcement url $bad", good.globalAnnouncement, b.config.globalAnnouncement)
@@ -207,7 +220,7 @@ class RemoteConfigTests {
         }
         // A good new link replaces the old one.
         assertEquals("https://kovamaps.com/new", banner(""","url":"https://kovamaps.com/new"""").config.globalAnnouncement.url)
-        assertEquals("https://x.com/app", latest(""","store_urls":{"android":"https://x.com/app"}""").config.storeUrl)
+        assertEquals("https://kovamaps.com/app", latest(""","store_urls":{"android":"https://kovamaps.com/app"}""").config.storeUrl)
         // What is cached is what is in force, and it reads back the same.
         assertEquals(good, config(RemoteConfig.encode(good)))
     }
@@ -216,12 +229,12 @@ class RemoteConfigTests {
         val c = config(
             """
             [{"key":"min_version","value":{"ios":"2.0","android":"1.0","web":"0.1"}},
-             {"key":"latest_version","value":{"ios":"9.9","android":"1.2.0","message":"New!","store_urls":{"ios":"https://apps.apple.com/app/id42","android":"https://play.google.com/store/apps/details?id=x"}}}]
+             {"key":"latest_version","value":{"ios":"9.9","android":"1.2.0","message":"New!","store_urls":{"ios":"https://apps.apple.com/app/id42","android":"https://play.google.com/store/apps/details?id=com.kovamaps.android"}}}]
             """,
         )
         assertEquals("1.2.0", c.latestVersion.android)
         assertEquals("New!", c.latestVersion.message)
-        assertEquals("https://play.google.com/store/apps/details?id=x", c.storeUrl)
+        assertEquals("https://play.google.com/store/apps/details?id=com.kovamaps.android", c.storeUrl)
         assertTrue(c.updateAvailable("1.1"))
         assertFalse(c.updateAvailable("1.2"))
         assertFalse(c.updateAvailable("1.3"))
@@ -428,7 +441,7 @@ class RemoteConfigTests {
 
     private val messagesJson = """
         [{"id":"0E1C2B3A-0000-4000-8000-000000000002","title":"Second","body":"b","level":"critical","url":null,"created_at":"2026-11-09T10:00:00+00:00"},
-         {"id":"0e1c2b3a-0000-4000-8000-000000000001","title":"First","body":"a","level":"info","url":"https://x.com","created_at":"2026-11-08T10:00:00.123+00:00"},
+         {"id":"0e1c2b3a-0000-4000-8000-000000000001","title":"First","body":"a","level":"info","url":"https://kovamaps.com/news","created_at":"2026-11-08T10:00:00.123+00:00"},
          {"id":"0e1c2b3a-0000-4000-8000-000000000003","title":"Third","body":"c","level":"shouty","url":"ftp://x.com","created_at":"2026-11-10T10:00:00Z"},
          {"id":"bad","title":"x","body":"y"},
          {"id":"0e1c2b3a-0000-4000-8000-000000000004","title":"No body"},
@@ -441,7 +454,7 @@ class RemoteConfigTests {
         assertEquals(listOf("First", "Second", "Third"), messages.map { it.title })
         assertEquals("0e1c2b3a-0000-4000-8000-000000000002", messages[1].id)
         assertEquals(RemoteConfig.Level.CRITICAL, messages[1].level)
-        assertEquals("https://x.com", messages[0].url)
+        assertEquals("https://kovamaps.com/news", messages[0].url)
         assertEquals("an unknown level is info", RemoteConfig.Level.INFO, messages[2].level)
         assertNull("only http(s) links", messages[2].url)
         for (notRows in listOf("not json", "", "{}", "null")) assertTrue(RemoteMessage.parse(notRows).isEmpty())
@@ -881,7 +894,7 @@ class RemoteConfigTests {
     private val good = """
         [{"key":"maintenance","value":{"enabled":true,"message":"Down"}},
          {"key":"min_version","value":{"android":"2.0","message":"Old"}},
-         {"key":"latest_version","value":{"android":"3.0","message":"New","store_urls":{"android":"https://play.google.com/store/apps/details?id=x"}}},
+         {"key":"latest_version","value":{"android":"3.0","message":"New","store_urls":{"android":"https://play.google.com/store/apps/details?id=com.kovamaps.android"}}},
          {"key":"features","value":{"sync":false,"transit":false}},
          {"key":"announcement","value":{"enabled":true,"title":"Hi","body":"There","level":"critical","url":"https://kovamaps.com","starts_at":"2026-11-09T10:00:00.250Z","ends_at":null}},
          {"key":"platform_overrides","value":{"android":{"features":{"android_auto":false},"maintenance":{"enabled":true,"message":"Android"},"announcement":{"enabled":true,"title":"Droid","body":""}}}}]

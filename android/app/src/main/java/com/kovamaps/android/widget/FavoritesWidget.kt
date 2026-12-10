@@ -36,19 +36,28 @@ import androidx.glance.unit.ColorProvider
 import com.kovamaps.android.KovaApp
 import com.kovamaps.android.MainActivity
 import com.kovamaps.android.data.model.FavoritePlace
-import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 
 /** Home-screen widget: up to four favorites (tap for directions) and an Ask Kova button. */
 class FavoritesWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val store = (context.applicationContext as KovaApp).graph.store
-        store.loaded.first { it }
-        val favorites = store.favorites.value.take(4)
-        provideContent { GlanceTheme { Content(context, favorites) } }
+        // Read inside the composition, not captured once: Glance keeps a running session and
+        // recomposes it rather than calling this again, so a list captured here would stay on
+        // the home screen after its account signed out. Until the app knows whose session it
+        // holds, nothing is shown.
+        provideContent {
+            val loaded by store.loaded.collectAsState()
+            val favorites by store.favorites.collectAsState()
+            val owner by store.owner.collectAsState()
+            val snapshot = store.snapshot()?.takeIf { loaded && it.owner == owner && it.favorites == favorites }
+            GlanceTheme { Content(context, snapshot?.favorites.orEmpty().take(4), snapshot?.owner) }
+        }
     }
 
     @Composable
-    private fun Content(context: Context, favorites: List<FavoritePlace>) {
+    private fun Content(context: Context, favorites: List<FavoritePlace>, owner: String?) {
         val blue = ColorProvider(Color(0xFF0A84FF))
         Column(
             GlanceModifier.fillMaxSize().background(GlanceTheme.colors.widgetBackground).cornerRadius(24.dp).padding(14.dp),
@@ -69,7 +78,7 @@ class FavoritesWidget : GlanceAppWidget() {
                         if (i > 0) Spacer(GlanceModifier.width(8.dp))
                         Column(
                             GlanceModifier.defaultWeight().background(GlanceTheme.colors.secondaryContainer).cornerRadius(16.dp).padding(8.dp)
-                                .clickable(actionStartActivity(link(context, "kova://directions?lat=${f.latitude}&lng=${f.longitude}&name=${Uri.encode(f.displayTitle)}"))),
+                                .clickable(actionStartActivity(WidgetDirectionsActivity.intent(context, f.id, owner))),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(f.emoji ?: "❤️", style = TextStyle(fontSize = 20.sp))

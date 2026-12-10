@@ -10,3 +10,11 @@
 -dontwarn okhttp3.**
 -dontwarn org.slf4j.**
 -dontwarn io.ktor.**
+
+# Release builds drop verbose, debug and info logging (R8 removes the calls and their argument
+# building). Warnings and errors stay, so crashes and real failures still reach logcat.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

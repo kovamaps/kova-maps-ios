@@ -330,7 +330,7 @@ data class RemoteConfig(
 
         /**
          * No `store_urls`, or none for Android, is "use the known listing". One that is there
-         * and is not an object holding an `http(s)` string does not parse: the update button
+         * and is not an object holding an allowed `https` link ([webUrl]) does not parse: the update button
          * keeps the last good link instead of quietly falling back to another page.
          */
         private fun storeUrl(raw: JsonElement?): Read<String?>? {
@@ -340,7 +340,7 @@ data class RemoteConfig(
 
         /**
          * A missing, null or empty link is "none", which is how Tower clears one. Anything else
-         * must be a string holding a well-formed `http` or `https` URL, or it does not parse.
+         * must be a string holding an allowed `https` link ([webUrl]), or it does not parse.
          */
         private fun link(raw: JsonElement?): Read<String?>? {
             if (raw == null || raw is JsonNull) return Read(null)
@@ -522,15 +522,37 @@ data class RemoteConfig(
             runCatching { OffsetDateTime.parse(raw.trim()).toInstant() }.getOrNull()
                 ?: runCatching { Instant.parse(raw.trim()) }.getOrNull()
 
-        /** The link as given when it is a well-formed `http` or `https` URL, otherwise null. */
+        /**
+         * The link as given when it is a well-formed `https` URL to a host Kova trusts
+         * ([LINK_HOSTS]), otherwise null. A Tower row is the only thing between an admin
+         * account and a button on every phone, so a link there can only lead to Kova's own
+         * pages or its store listing: no plain http, no other sites, no user info or odd ports.
+         */
         fun webUrl(raw: String): String? {
             val s = raw.trim()
             val uri = runCatching { URI(s) }.getOrNull() ?: return null
-            val scheme = uri.scheme?.lowercase() ?: return null
-            if (scheme != "http" && scheme != "https") return null
-            if (uri.host.isNullOrEmpty()) return null
+            if (uri.scheme?.lowercase() != "https") return null
+            val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+            if (uri.rawUserInfo != null || (uri.port != -1 && uri.port != 443)) return null
+            if (!linkHostAllowed(host)) return null
+            // On the Play Store, only Kova's own listing: not another app's page.
+            if (host == "play.google.com" && !isKovaListing(uri)) return null
             return s
         }
+
+        private fun isKovaListing(uri: URI): Boolean {
+            if (uri.rawPath != "/store/apps/details") return false
+            val ids = uri.rawQuery.orEmpty().split('&').filter { it.startsWith("id=") }
+            return ids.size == 1 && ids[0] == "id=$PACKAGE"
+        }
+
+        private const val PACKAGE = "com.kovamaps.android"
+
+        /** Kova's own domain (and its subdomains) and the Play Store. */
+        val LINK_HOSTS = listOf("kovamaps.com", "play.google.com")
+
+        fun linkHostAllowed(host: String): Boolean =
+            host == "kovamaps.com" || host.endsWith(".kovamaps.com") || host == "play.google.com"
     }
 }
 

@@ -10,6 +10,8 @@ import com.kovamaps.android.data.model.RouteLeg
 import com.kovamaps.android.data.model.RouteStep
 import com.kovamaps.android.data.model.TransitDetails
 import com.kovamaps.android.data.model.TravelMode
+import com.kovamaps.android.data.net.GoogleProxy
+import com.kovamaps.android.data.net.GoogleProxyException
 import com.kovamaps.android.data.net.Http
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
@@ -23,15 +25,16 @@ import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 
-class RoutesNotConfigured : Exception("Google Routes is not configured (MAPS_API_KEY).")
+class RoutesNotConfigured : Exception("Google Routes is not configured (SUPABASE_URL / SUPABASE_ANON_KEY)."), com.kovamaps.android.data.net.ShownToPerson
 
 /**
  * Google Routes API v2 for every mode. iOS splits this between MapKit (drive/walk) and Google
  * (transit/bike); on Android Google is the natural choice for all four and the traffic-on-
- * polyline data gives the route line the same coloured congestion stretches.
+ * polyline data gives the route line the same coloured congestion stretches. Called through
+ * Kova's Google proxy ([GoogleProxy]); the app holds no Routes key.
  */
-class RoutesService(private val http: Http, private val apiKey: String) {
-    val isConfigured: Boolean get() = apiKey.isNotBlank()
+class RoutesService(private val http: Http, private val proxy: GoogleProxy) {
+    val isConfigured: Boolean get() = proxy.isConfigured
 
     suspend fun compute(
         origin: LatLng,
@@ -46,7 +49,8 @@ class RoutesService(private val http: Http, private val apiKey: String) {
         avoidFerries: Boolean = false,
     ): List<Route> {
         if (!isConfigured) throw RoutesNotConfigured()
-        val body = buildJsonObject {
+        require(intermediates.size <= MAX_STOPS) { "A route can have at most $MAX_STOPS stops." }
+        fun body(liveTraffic: Boolean) = buildJsonObject {
             putJsonObject("origin") { putLatLng(origin) }
             putJsonObject("destination") { putLatLng(destination) }
             if (intermediates.isNotEmpty()) {
@@ -55,8 +59,9 @@ class RoutesService(private val http: Http, private val apiKey: String) {
                 }
             }
             put("travelMode", mode.apiValue)
+            put("fieldMask", FIELD_MASK)
             put("computeAlternativeRoutes", alternatives && intermediates.isEmpty())
-            put("languageCode", Locale.getDefault().toLanguageTag())
+            GoogleProxy.languageCode()?.let { put("languageCode", it) }
             put("units", if (com.kovamaps.android.ui.common.Format.usesMetric()) "METRIC" else "IMPERIAL")
             if ((mode == TravelMode.DRIVE) && (avoidTolls || avoidHighways || avoidFerries)) {
                 putJsonObject("routeModifiers") {
@@ -65,23 +70,37 @@ class RoutesService(private val http: Http, private val apiKey: String) {
             }
             when (mode) {
                 TravelMode.DRIVE -> {
-                    put("routingPreference", "TRAFFIC_AWARE_OPTIMAL")
-                    put("extraComputations", buildJsonArray { add(JsonPrimitive("TRAFFIC_ON_POLYLINE")) })
+                    if (liveTraffic) {
+                        put("routingPreference", "TRAFFIC_AWARE_OPTIMAL")
+                        put("extraComputations", buildJsonArray { add(JsonPrimitive("TRAFFIC_ON_POLYLINE")) })
+                    } else {
+                        put("routingPreference", "TRAFFIC_UNAWARE")
+                    }
                     departureTime?.let { put("departureTime", it.toString()) }
                 }
                 TravelMode.TRANSIT -> {
-                    departureTime?.let { put("departureTime", it.toString()) }
-                    arrivalTime?.let { put("arrivalTime", it.toString()) }
+                    // One or the other: an arrival time wins.
+                    if (arrivalTime != null) put("arrivalTime", arrivalTime.toString())
+                    else departureTime?.let { put("departureTime", it.toString()) }
                     putJsonObject("transitPreferences") { put("routingPreference", "FEWER_TRANSFERS") }
                 }
                 else -> {}
             }
         }
-        val text = http.postJson(
-            "https://routes.googleapis.com/directions/v2:computeRoutes",
-            body.toString(),
-            mapOf("X-Goog-Api-Key" to apiKey, "X-Goog-FieldMask" to FIELD_MASK),
-        )
+        val text = try {
+            proxy.post("routes", body(liveTraffic = true))
+        } catch (e: GoogleProxyException) {
+            // Signed out, and this network's share of live-traffic routes is spent for today:
+            // a route without live traffic is not on that allowance, and a driver off route
+            // still gets one.
+            if (mode != TravelMode.DRIVE || e.limit != "anonx") throw e
+            // Avoiding tolls, highways or ferries is billed on the same spent allowance, so a
+            // retry would fail too; the setting is not dropped behind the driver's back.
+            if (avoidTolls || avoidHighways || avoidFerries) {
+                throw GoogleProxyException(e.code, e.body, AVOIDANCE_UNAVAILABLE, e.limit, e.signInRequired)
+            }
+            proxy.post("routes", body(liveTraffic = false))
+        }
         val built = parse(text, mode)
         // Google lists transit by its own preference; riders want the soonest arrival first.
         return if (mode == TravelMode.TRANSIT) built.sortedBy { it.durationSeconds } else built
@@ -311,6 +330,9 @@ class RoutesService(private val http: Http, private val apiKey: String) {
     @Serializable private data class ApiMoney(val currencyCode: String? = null, val units: String? = null, val nanos: Int? = null)
 
     companion object {
+        const val AVOIDANCE_UNAVAILABLE = "Routes that avoid tolls, highways or ferries need an account once today's free lookups are used. Sign in, or turn the avoid settings off."
+        /** The proxy takes at most 10 intermediate stops. */
+        const val MAX_STOPS = 10
         private val FIELD_MASK = listOf(
             "routes.duration", "routes.staticDuration", "routes.distanceMeters", "routes.description",
             "routes.routeLabels", "routes.warnings", "routes.polyline.encodedPolyline",

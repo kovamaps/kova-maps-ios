@@ -1,8 +1,6 @@
 package com.kovamaps.android.data.net
 
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -16,18 +14,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class HttpException(val code: Int, val body: String) : IOException("HTTP $code: ${body.take(300)}")
+open class HttpException(val code: Int, val body: String) : IOException("HTTP $code: ${body.take(300)}")
 
-/**
- * One OkHttp client for the whole app. Google's REST APIs are called with a key restricted to
- * this Android package, which they verify through the `X-Android-Package` / `X-Android-Cert`
- * headers — so those go on every googleapis.com request here, in one place.
- */
 /**
  * The slice of [Http] the lookup services need, so tests can answer for the network. Both throw
  * [HttpException] for a non-2xx reply and [IOException] when the request could not be made.
@@ -37,9 +29,16 @@ interface HttpFetcher {
     suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): String
 }
 
-class Http(context: Context, photoGate: GooglePhotoGate? = null) : HttpFetcher {
-    private val packageName = context.packageName
-    private val certSha1: String = signingSha1(context)
+/**
+ * One OkHttp client for the whole app. No request carries a Google key: Places, Routes and
+ * Gemini go through Kova's Google proxy ([GoogleProxy]), whose headers [proxy] puts on the
+ * photo requests the image loader makes.
+ */
+class Http(
+    @Suppress("UNUSED_PARAMETER") context: Context,
+    photoGate: GooglePhotoGate? = null,
+    proxy: () -> GoogleProxy? = { null },
+) : HttpFetcher {
 
     val json = Json {
         ignoreUnknownKeys = true
@@ -52,7 +51,10 @@ class Http(context: Context, photoGate: GooglePhotoGate? = null) : HttpFetcher {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor(GoogleHeadersInterceptor(packageName, certSha1))
+        // The proxy's headers on its photo route (the image loader can't set them itself).
+        .addInterceptor(Interceptor { chain -> proxy()?.interceptor?.intercept(chain) ?: chain.proceed(chain.request()) })
+        // ...and keeps them off every hop to another origin (the photo redirect).
+        .addNetworkInterceptor(Interceptor { chain -> proxy()?.networkInterceptor?.intercept(chain) ?: chain.proceed(chain.request()) })
         // Place photos are billed one by one: each asks the gate before it goes out.
         .apply { photoGate?.let { addInterceptor(it.interceptor) } }
         .build()
@@ -107,35 +109,5 @@ class Http(context: Context, photoGate: GooglePhotoGate? = null) : HttpFetcher {
                 }
             })
         }
-    }
-
-    private class GoogleHeadersInterceptor(private val pkg: String, private val cert: String) : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val request = chain.request()
-            if (!request.url.host.endsWith("googleapis.com")) return chain.proceed(request)
-            return chain.proceed(
-                request.newBuilder()
-                    .header("X-Android-Package", pkg)
-                    .header("X-Android-Cert", cert)
-                    .build(),
-            )
-        }
-    }
-
-    companion object {
-        /** Upper-case hex SHA-1 of the signing certificate, the form Google's key restriction expects. */
-        fun signingSha1(context: Context): String = runCatching {
-            val pm = context.packageManager
-            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                info.signingInfo?.apkContentsSigners
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
-            }
-            val first = signatures?.firstOrNull() ?: return@runCatching ""
-            MessageDigest.getInstance("SHA-1").digest(first.toByteArray())
-                .joinToString("") { "%02X".format(it) }
-        }.getOrDefault("")
     }
 }

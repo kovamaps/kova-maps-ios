@@ -43,13 +43,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
+import com.kovamaps.android.ui.common.PlacePhoto
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.getValue
@@ -179,7 +178,7 @@ fun PlaceRow(place: Place, photoUrl: (Place.Photo, Int) -> String?, here: com.ko
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         val photo = place.photos?.firstOrNull()?.let { photoUrl(it, 200) }
         Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-            if (photo != null) AsyncImage(photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp))
+            if (photo != null) PlacePhoto(photo, modifier = Modifier.size(64.dp))
             else Icon(Icons.Default.Place, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(14.dp))
@@ -269,7 +268,7 @@ private fun HomeContent(
                         Column(Modifier.width(150.dp).clickable { viewModel.open(p) }) {
                             val photo = p.photos?.firstOrNull()?.let { photoUrl(it, 480) }
                             Box(Modifier.size(150.dp, 110.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                if (photo != null) AsyncImage(photo, null, contentScale = ContentScale.Crop, modifier = Modifier.size(150.dp, 110.dp))
+                                if (photo != null) PlacePhoto(photo, modifier = Modifier.size(150.dp, 110.dp))
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)

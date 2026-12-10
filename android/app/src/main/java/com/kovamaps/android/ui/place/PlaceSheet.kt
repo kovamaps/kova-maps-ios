@@ -39,6 +39,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -48,12 +49,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import com.kovamaps.android.ui.common.PlacePhoto
+import com.kovamaps.android.data.model.FavoritePlace
 import com.kovamaps.android.data.model.Place
 import com.kovamaps.android.data.model.TravelMode
 import com.kovamaps.android.ui.common.MetaLine
@@ -66,18 +67,40 @@ const val CARD_PHOTO_COUNT = 10
 /** The photos a place card shows, each once: a repeated name would be asked for (and keyed) twice. */
 fun cardPhotos(place: Place): List<Place.Photo> = place.photos.orEmpty().distinctBy { it.name }.take(CARD_PHOTO_COUNT)
 
+/** Whether [place] is among [favorites]: the same title and address, as the store saves it. */
+fun isFavoritePlace(place: Place, favorites: List<FavoritePlace>): Boolean {
+    val subtitle = place.formattedAddress ?: place.shortFormattedAddress ?: ""
+    return favorites.any { it.title == place.name && it.subtitle == subtitle }
+}
+
+/**
+ * Whether [place] shows as saved: what a tap on the heart answered, until [favorites] itself
+ * changes, and then the list. Observed, not read once, so the heart follows a deletion pulled
+ * from another device while the card is open.
+ */
+@Composable
+fun rememberFavorite(place: Place, favorites: kotlinx.coroutines.flow.StateFlow<List<FavoritePlace>>): androidx.compose.runtime.MutableState<Boolean> {
+    val saved by favorites.collectAsState()
+    val listed = isFavoritePlace(place, saved)
+    return remember(place.id, listed) { mutableStateOf(listed) }
+}
+
+/**
+ * The place card. Its heart follows [favorites] while it is open: a place removed on another
+ * device (or anywhere else) shows as no longer saved as soon as the list changes.
+ */
 @Composable
 fun PlaceSheet(
     place: Place,
     loading: Boolean,
-    isFavorite: Boolean,
+    favorites: kotlinx.coroutines.flow.StateFlow<List<FavoritePlace>>,
     photoUrl: (Place.Photo, Int) -> String?,
     onClose: () -> Unit,
     onDirections: (TravelMode?) -> Unit,
     onToggleFavorite: () -> Boolean,
 ) {
     val context = LocalContext.current
-    var favorite by remember(place.id, isFavorite) { mutableStateOf(isFavorite) }
+    var favorite by rememberFavorite(place, favorites)
     LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp), verticalAlignment = Alignment.Top) {
@@ -129,7 +152,7 @@ fun PlaceSheet(
                         key(photo.name) {
                             val url = photoUrl(photo, 660)
                             Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
+                                if (url != null) PlacePhoto(url, modifier = Modifier.size(220.dp, 160.dp))
                             }
                         }
                     }
@@ -170,7 +193,7 @@ fun PlaceSheet(
             items(reviews.take(5), key = { it.name }) { review ->
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        review.authorAttribution?.photoUri?.let { AsyncImage(it, null, modifier = Modifier.size(28.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp)) }
+                        review.authorAttribution?.photoUri?.let { PlacePhoto(it, modifier = Modifier.size(28.dp).clip(CircleShape)); Spacer(Modifier.width(8.dp)) }
                         Text(review.authorAttribution?.displayName ?: "Google user", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                         review.rating?.let { r -> repeat(r.toInt().coerceIn(0, 5)) { Icon(Icons.Default.Star, null, tint = KovaYellow, modifier = Modifier.size(14.dp)) } }
                     }

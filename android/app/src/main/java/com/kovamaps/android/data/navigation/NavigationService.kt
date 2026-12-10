@@ -31,7 +31,7 @@ class NavigationService : Service() {
             // a new trip starts nothing puts the notification back, and the saved trip goes
             // here too, so it is not resumed if no screen was alive to hear.
             endRequested = true
-            getSharedPreferences(SavedTrip.PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+            SavedTrip.clear(this)
             _endRequests.tryEmit(Unit)
         }
         if (intent?.action == ACTION_STOP || intent?.action == ACTION_END) {

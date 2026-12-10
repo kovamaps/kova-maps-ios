@@ -26,6 +26,7 @@ import kotlinx.coroutines.Job
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -56,7 +57,7 @@ class GuidanceIntegrationTests {
         ]}]}]}"""
 
     private fun route(): Route =
-        RoutesService(Http(ApplicationProvider.getApplicationContext()), "key").parse(reply(), TravelMode.DRIVE).single()
+        RoutesService(Http(ApplicationProvider.getApplicationContext()), com.kovamaps.android.data.net.GoogleProxy(NoHttp, "", "")).parse(reply(), TravelMode.DRIVE).single()
 
     @Test fun aStepStartsAtTheCornerItTurnsAtNotThePointAfter() {
         val route = route()
@@ -297,18 +298,83 @@ class GuidanceIntegrationTests {
         val stops = listOf(LatLng(28.5, -81.3), LatLng(28.6, -81.4))
         prefs.edit().putString("name", "Work").putString("address", "1 Main St").putFloat("lat", 28.7f).putFloat("lng", -81.5f)
             .putString("mode", "DRIVE").putString("stops", SavedTrip.encodeStops(stops)).putLong("at", now - 60_000).commit()
-        val saved = SavedTrip.snapshot(prefs, now)!!
+        val storage = SavedTrip.Storage(prefs, testPlacesBox)
+        val saved = storage.snapshot(now)!!
+        assertEquals(setOf("sealed_trip"), prefs.all.keys)
+        assertTrue(prefs.getString("sealed_trip", "")!!.startsWith("aesgcm:v1:"))
+        assertEquals(saved, SavedTrip.Storage(prefs, testPlacesBox).snapshot(now))
         // Another trip starts and writes its own stops: the snapshot still holds the first trip's, with its destination.
-        prefs.edit().putString("name", "Gym").putString("stops", SavedTrip.encodeStops(listOf(LatLng(1.0, 2.0)))).commit()
+        storage.save(saved.copy(name = "Gym", stops = listOf(LatLng(1.0, 2.0))))
+        assertEquals("Gym", storage.snapshot(now)?.name)
         assertEquals("Work", saved.name)
         assertEquals(stops, saved.stops)
         assertEquals(28.7, saved.destination.latitude, 1e-5)
         assertEquals("DRIVE", saved.mode)
         // Over three hours old, stamped in the future, or not there at all: nothing to resume.
-        assertNull(SavedTrip.snapshot(prefs, now + 4 * 3_600_000L))
-        assertNull(SavedTrip.snapshot(prefs, now - 3_600_000L))
+        assertNull(storage.snapshot(now + 4 * 3_600_000L))
+        assertNull(storage.snapshot(now - 3_600_000L))
         prefs.edit().clear().commit()
-        assertNull(SavedTrip.snapshot(prefs, now))
+        assertNull(storage.snapshot(now))
+    }
+
+    @Test fun aSavedTripThatCannotBeReadIsClearedNotKept() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("unreadable-trip", 0)
+        prefs.edit().putString("sealed_trip", "aesgcm:v1:invalid").commit()
+        val storage = SavedTrip.Storage(prefs, testPlacesBox)
+        try {
+            storage.snapshot(System.currentTimeMillis())
+            org.junit.Assert.fail("the caller is told")
+        } catch (_: IllegalArgumentException) {}
+        assertTrue("cleared, not tried again on every launch", prefs.all.isEmpty())
+        assertNull(storage.snapshot(System.currentTimeMillis()))
+    }
+
+    @Test fun aPlaintextTripThatCannotBeSealedIsRemoved() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("plaintext-trip", 0)
+        prefs.edit().putString("name", "Work").putString("address", "1 Main St").putFloat("lat", 28.7f).putFloat("lng", -81.5f)
+            .putString("mode", "DRIVE").putString(SavedTrip.OWNER, "guest").putLong("at", System.currentTimeMillis() - 60_000).commit()
+        val noKeystore = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            override fun seal(plain: ByteArray, label: String): ByteArray = throw java.security.KeyStoreException("unavailable")
+        }
+        try {
+            SavedTrip.Storage(prefs, noKeystore).snapshot(System.currentTimeMillis())
+            org.junit.Assert.fail("the caller is told")
+        } catch (_: java.security.KeyStoreException) {}
+        assertTrue("no plaintext destination is left behind", prefs.all.isEmpty())
+    }
+
+    @Test fun updatingStopsWithNoSavedRecordReportsFailure() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("no-trip-record", 0)
+        prefs.edit().clear().commit()
+        val storage = SavedTrip.Storage(prefs, testPlacesBox)
+        val stop = LatLng(1.0, 2.0)
+        assertFalse("nothing to update: the trip will not resume", storage.saveStops(listOf(stop), System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        assertTrue(storage.save(SavedTrip.Snapshot("Work", null, stop, "DRIVE", listOf(stop), "guest", now)))
+        assertTrue(storage.saveStops(emptyList(), now))
+        assertEquals(emptyList<LatLng>(), storage.snapshot(now)?.stops)
+        // Expired since: no record left to update.
+        assertFalse(storage.saveStops(emptyList(), now + SavedTrip.RESUME_WITHIN_MS + 1))
+    }
+
+    @Test fun aFailedStopWriteDropsTheOldTripRatherThanResumingStaleStops() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("failed-trip-write", 0)
+        val now = System.currentTimeMillis()
+        val box = object : com.kovamaps.android.data.secure.SecretBox by testPlacesBox {
+            var blocked = false
+            override fun seal(plain: ByteArray, label: String): ByteArray {
+                if (blocked) throw java.security.KeyStoreException("unavailable")
+                return testPlacesBox.seal(plain, label)
+            }
+        }
+        val storage = SavedTrip.Storage(prefs, box)
+        val stop = LatLng(1.0, 2.0)
+        val trip = SavedTrip.Snapshot("Work", null, stop, "DRIVE", listOf(stop), "guest", now)
+        assertTrue(storage.save(trip))
+        box.blocked = true
+        assertFalse(storage.saveStops(emptyList(), now))
+        assertTrue(prefs.all.isEmpty())
+        assertNull(SavedTrip.Storage(prefs, testPlacesBox).snapshot(now))
     }
 
     @Test fun endInTheNotificationAsksTheTripToEndAndNoLateTickPutsItBack() {

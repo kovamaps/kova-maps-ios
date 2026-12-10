@@ -48,4 +48,4 @@ object RemoteFlags {
 }
 
 /** Thrown where a feature Tower has paused is asked to do its network work. */
-class FeaturePaused(message: String) : Exception(message)
+class FeaturePaused(message: String) : Exception(message), com.kovamaps.android.data.net.ShownToPerson

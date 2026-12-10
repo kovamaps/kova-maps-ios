@@ -31,6 +31,7 @@ class CarScreensTest {
     private lateinit var renderer: CarMapRenderer
 
     @Before fun setUp() {
+        app.graph.privatePlacesBox = testPlacesBox
         car = TestCarContext.createCarContext(ApplicationProvider.getApplicationContext())
         renderer = CarMapRenderer(car)
     }
@@ -72,6 +73,10 @@ class CarScreensTest {
         )
         val route = Route("r", TravelMode.DRIVE, pts, 120, 120, 800, "Atlantic Ave", steps, emptyList(), emptyList())
         val screens = car.getCarService(androidx.car.app.ScreenManager::class.java)
+        // A running car session: screens are created when pushed, so popping one can destroy it.
+        // Left INITIALIZED, the pop at the end throws on the main thread and the exception leaks
+        // into whichever coroutine test runs next.
+        car.lifecycleOwner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
         val home = HomeScreen(car, renderer)
         val screen = NavigationScreen(car, renderer, Place.bare("Barclays Center", null, pts.last()), route)
         screens.push(home)
@@ -99,5 +104,110 @@ class CarScreensTest {
         looper.idleFor(java.time.Duration.ofSeconds(30))
         assertTrue(screens.top === home)
         assertTrue(renderer.route.isEmpty())
+    }
+
+    // MARK: - The car's trip and preview belong to the sign-in they began under
+
+    private val app get() = ApplicationProvider.getApplicationContext<KovaApp>()
+
+    /** The app's sign-in has settled (signed out, in tests), then [owner]'s lists are on screen. */
+    private fun listsOf(owner: String?) {
+        app.graph.sync.start()
+        settle { app.graph.store.loaded.value }
+        kotlinx.coroutines.runBlocking { app.graph.store.switchTo(owner) }
+    }
+
+    private fun running(): androidx.car.app.ScreenManager {
+        car.lifecycleOwner.registry.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+        return car.getCarService(androidx.car.app.ScreenManager::class.java)
+    }
+
+    private fun trip(): Pair<NavigationScreen, HomeScreen> {
+        listsOf("acct-1")
+        val pts = (0..10).map { LatLng(40.68, -73.98 + it * 0.001) }
+        val route = Route("r", TravelMode.DRIVE, pts, 120, 120, 800, "Atlantic Ave",
+            listOf(RouteStep("Head east", "DEPART", 800, 120, pts, TravelMode.DRIVE, 0)), emptyList(), emptyList())
+        val screens = running()
+        val home = HomeScreen(car, renderer)
+        val screen = NavigationScreen(car, renderer, Place.bare("Barclays Center", null, pts.last()), route)
+        screens.push(home)
+        screens.push(screen)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        return screen to home
+    }
+
+    private fun settle(until: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!until() && System.currentTimeMillis() < deadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+    }
+
+    @Test fun anotherAccountEndsTheCarsTrip() {
+        val (screen, home) = trip()
+        val screens = car.getCarService(androidx.car.app.ScreenManager::class.java)
+        kotlinx.coroutines.runBlocking { app.graph.store.switchTo("acct-2") }
+        settle { screen.finishedForTesting }
+        assertTrue(screen.finishedForTesting)
+        assertTrue(screen.endedBySignInForTesting)
+        assertTrue(screens.top === home)
+        assertTrue(renderer.route.isEmpty())
+    }
+
+    @Test fun theSamePersonSigningInAfreshEndsTheCarsTrip() {
+        val (screen, _) = trip()
+        app.graph.sync.signedInAfreshForTesting()
+        settle { screen.finishedForTesting }
+        assertTrue(screen.finishedForTesting)
+    }
+
+    @Test fun aRoutePreviewClosesWhenTheAccountChanges() {
+        listsOf("acct-1")
+        val screens = running()
+        val home = HomeScreen(car, renderer)
+        val preview = PreviewScreen(car, renderer, Place.bare("Barclays Center", null, LatLng(40.6826, -73.9754)))
+        screens.push(home)
+        screens.push(preview)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        kotlinx.coroutines.runBlocking { app.graph.store.switchTo(null) }
+        settle { screens.top === home }
+        assertTrue(screens.top === home)
+    }
+
+    @Test fun staleFavoriteRowsCannotOpenAPreview() {
+        listsOf("acct-1")
+        app.graph.store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
+        val screens = running()
+        val home = HomeScreen(car, renderer)
+        screens.push(home)
+        fun favoriteRow() = (home.onGetTemplate() as ListTemplate).singleList!!.items
+            .filterIsInstance<androidx.car.app.model.Row>().first { it.title.toString().contains("Secret Spot") }
+        fun click(row: androidx.car.app.model.Row) {
+            row.onClickDelegate!!.sendClick(object : androidx.car.app.OnDoneCallback {})
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+
+        val beforeEpochChange = favoriteRow()
+        app.graph.sync.signedInAfreshForTesting()
+        click(beforeEpochChange)
+        assertTrue(screens.top === home)
+
+        val beforeOwnerChange = favoriteRow()
+        listsOf("acct-2")
+        click(beforeOwnerChange)
+        assertTrue(screens.top === home)
+    }
+
+    @Test fun homeShowsNoListsWhileTheyAreHidden() {
+        listsOf("acct-1")
+        kotlinx.coroutines.runBlocking {
+            app.graph.store.toggleFavorite("Secret Spot", "1 Hidden Ln", LatLng(40.71, -74.01))
+        }
+        val home = HomeScreen(car, renderer)
+        fun titles() = (home.onGetTemplate() as ListTemplate).singleList!!.items.map { (it as androidx.car.app.model.Row).title.toString() }
+        assertTrue(titles().any { it.contains("Secret Spot") })
+        app.graph.store.hide()
+        assertTrue(titles().none { it.contains("Secret Spot") })
     }
 }

@@ -5,6 +5,7 @@ import android.app.Application
 import android.location.Location
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.kovamaps.android.data.store.LocalStore
 import com.kovamaps.android.KovaApp
 import com.kovamaps.android.data.gemini.KovaAssistant
 import com.kovamaps.android.data.geo.Geo
@@ -44,7 +45,8 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import java.util.UUID
 
 /** Which bottom sheet is showing. One state machine so the map and the sheet never disagree. */
@@ -125,6 +127,9 @@ sealed interface CameraRequest {
 
 enum class MapStyle(val label: String) { STANDARD("Standard map"), TRANSIT("Transit map"), SATELLITE("Satellite"), TERRAIN("Terrain") }
 
+/** No owner known yet: the app has not settled on whose session it holds. Never an account id. */
+private const val UNSETTLED = "\u0000unsettled"
+
 class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as KovaApp).graph
     val config = graph.config
@@ -178,6 +183,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toast: SharedFlow<String> = _toast
+    private val _tripStorageWarning = MutableStateFlow<String?>(null)
+    val tripStorageWarning = _tripStorageWarning.asStateFlow()
+    fun dismissTripStorageWarning(warning: String) { _tripStorageWarning.compareAndSet(warning, null) }
 
     /** Set by the activity when launched for the assistant or favorites. */
     val requestedPanel = MutableStateFlow<String?>(null)
@@ -185,7 +193,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private var locationJob: Job? = null
     private var searchJob: Job? = null
     private var directionsJob: Job? = null
+    private var discoverJob: Job? = null
     private var sessionToken: String? = null
+    private val autocomplete = MutableStateFlow<AutocompleteRequest?>(null)
     private var voice: VoiceGuidance? = null
     private var spoken = HashSet<String>()
     private var engine: NavigationEngine? = null
@@ -199,6 +209,15 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val trafficSignals get() = graph.trafficSignals.nearby
     /** Which route reply may still act on the trip: see [TripLedger]. */
     private val trips = TripLedger()
+    /**
+     * Whose trip is running or saved: the owner of the lists on screen when it began (null for
+     * signed out). [UNSETTLED] until the app knows whose session it holds.
+     */
+    // Seeded at construction, so a change before the watcher first runs is still seen as one.
+    private var tripOwner: String? = if (store.loaded.value) store.owner.value else UNSETTLED
+    /** The sign-in ([SyncCoordinator.accountEpoch]) [tripOwner] was seen under: the same person signed in afresh is a change too. */
+    private var tripEpoch: Long = sync.accountEpoch.value
+
     private val _speedometer = MutableStateFlow<Speedometer?>(null)
     /** The car's speed in the rider's units and the posted limit as the local sign writes it, during a driving trip. */
     val speedometer: StateFlow<Speedometer?> = _speedometer.asStateFlow()
@@ -214,8 +233,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val searchCenter: LatLng? get() = userLatLng ?: mapCenter
 
     init {
-        // Keep the home-screen widget in step with favorites.
-        viewModelScope.launch { store.favorites.drop(1).debounce(1_000).collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(getApplication()) } } }
+        // The home-screen widget follows favorites from the app's own scope (AppGraph.sync).
         viewModelScope.launch {
             settingsRepo.settings.collect {
                 com.kovamaps.android.data.store.SettingsRepository.units = it.units; _trafficLayer.value = it.showTraffic
@@ -224,6 +242,23 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         sync.start()
+        viewModelScope.launch {
+            sync.sessionGeneration.drop(1).collect {
+                clearSearch()
+                placeLookups.begin()
+                discoverJob?.cancel()
+                discoverCenter = null
+                _discover.value = emptyList()
+                if (_sheet.value is Sheet.PlaceDetail) _sheet.value = Sheet.Search
+            }
+        }
+        // A trip, a route on its way and a pending prompt belong to the account they began under.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(store.loaded, store.owner, sync.accountEpoch) { loaded, owner, epoch -> Triple(loaded, owner, epoch) }
+                // The values as they are now, not as emitted: an emission can arrive after a
+                // later change was already acted on.
+                .collect { checkTripSignIn() }
+        }
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
         observeQuery()
@@ -276,6 +311,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @androidx.annotation.VisibleForTesting internal fun locationForTest(location: Location) = onLocation(location)
+
     private fun onLocation(location: Location, cached: Boolean = false) {
         _location.value = location
         val here = location.toLatLng()
@@ -287,6 +324,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch { _weather.value = runCatching { graph.weather.current(here) }.getOrNull() }
         }
         if (cached && !location.isFresh()) return
+        checkTripSignIn()
         _navigation.value?.let { tick(it, location) }
     }
 
@@ -324,22 +362,39 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     @OptIn(FlowPreview::class)
+    private class AutocompleteRequest(val text: String)
+
     private fun observeQuery() {
         viewModelScope.launch {
-            _query.debounce(220).distinctUntilChanged().collectLatest { text ->
-                if (text.length < 2) { _suggestions.value = emptyList(); return@collectLatest }
-                if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
-                runCatching { places.autocomplete(text, searchCenter, sessionToken) }
-                    .onSuccess { _suggestions.value = it }
-                    .onFailure { _suggestions.value = emptyList() }
+            autocomplete.collectLatest { request ->
+                if (request == null) return@collectLatest
+                delay(220)
+                val token = sessionToken ?: UUID.randomUUID().toString().also { sessionToken = it }
+                val found = try {
+                    places.autocomplete(request.text, searchCenter, token)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (autocomplete.value === request) _suggestions.value = found
             }
         }
     }
 
+    private fun resetAutocomplete() {
+        autocomplete.value = null
+        sessionToken = null
+        _suggestions.value = emptyList()
+    }
+
     fun setQuery(text: String) {
+        if (_query.value == text) return
         _query.value = text
+        _suggestions.value = emptyList()
+        autocomplete.value = text.takeIf { it.trim().length >= 2 }?.let(::AutocompleteRequest)
         if (text.isBlank()) {
-            _suggestions.value = emptyList()
+            resetAutocomplete()
             if (_activeCategory.value == null) { _results.value = emptyList(); _searchError.value = null }
         }
     }
@@ -348,7 +403,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val q = text.trim()
         if (q.isEmpty()) return
         _query.value = q
-        _suggestions.value = emptyList()
+        resetAutocomplete()
         _activeCategory.value = null
         runSearch { places.searchText(q, searchCenter) }
     }
@@ -357,7 +412,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val here = searchCenter
         _activeCategory.value = category
         _query.value = ""
-        _suggestions.value = emptyList()
+        resetAutocomplete()
         runSearch {
             if (here != null) places.searchNearby(category.types, here, radiusMeters = 3_000.0, maxResults = 15, primaryTypesOnly = true)
             else places.searchText(category.title, null)
@@ -371,10 +426,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             _searchError.value = null
             try {
                 val found = block()
+                ensureActive()
                 _results.value = found
                 if (found.isEmpty()) _searchError.value = "No places found"
                 else found.mapNotNull { it.coordinate }.takeIf { it.size > 1 }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
                     ?: found.firstOrNull()?.coordinate?.let { _camera.tryEmit(CameraRequest.Center(it)) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _searchError.value = friendly(e)
             } finally {
@@ -386,7 +444,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSearch() {
         searchJob?.cancel()
         _query.value = ""
-        _suggestions.value = emptyList()
+        resetAutocomplete()
         _results.value = emptyList()
         _activeCategory.value = null
         _searchError.value = null
@@ -400,7 +458,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val previous = discoverCenter
         if (previous != null && Geo.distance(previous, center) < 1_500) return
         discoverCenter = center
-        viewModelScope.launch {
+        discoverJob?.cancel()
+        discoverJob = viewModelScope.launch {
             val shelves = listOf(
                 "Top rated nearby" to listOf("restaurant"),
                 "Coffee & cafés" to listOf("cafe", "coffee_shop"),
@@ -418,11 +477,15 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Places
 
+    /**
+     * The autocomplete session's token goes with the details call, which closes the session (so
+     * Google bills the typing and the pick as one lookup).
+     */
     fun open(suggestion: PlacesService.Suggestion) {
-        sessionToken = null
-        _suggestions.value = emptyList()
+        val session = sessionToken
+        resetAutocomplete()
         _query.value = suggestion.primaryText
-        openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText))
+        openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText), sessionToken = session)
     }
 
     fun open(place: Place) {
@@ -436,13 +499,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** A reply that comes back after the person has moved on is dropped; see [PlaceLookupGuard]. */
     private val placeLookups = PlaceLookupGuard()
 
-    fun openPlaceId(placeId: String, placeholder: Place? = null, moveCamera: Boolean = true) {
+    fun openPlaceId(placeId: String, placeholder: Place? = null, moveCamera: Boolean = true, sessionToken: String? = null) {
         val token = placeLookups.begin()
         val atStart = _sheet.value
         placeholder?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true); if (moveCamera) it.coordinate?.let { c -> _camera.tryEmit(CameraRequest.Center(c, 16f)) } }
         viewModelScope.launch {
             try {
-                val full = places.details(placeId)
+                val full = places.details(placeId, sessionToken)
                 if (placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) showPlace(full, moveCamera = moveCamera)
             } catch (e: Exception) {
                 if (!placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) return@launch
@@ -473,22 +536,25 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val bare = Place.bare(title, subtitle, coordinate)
         _sheet.value = Sheet.PlaceDetail(bare, loading = true)
         if (moveCamera) _camera.tryEmit(CameraRequest.Center(coordinate, 16f))
-        val shown = places.cachedMatch(title, coordinate)?.also { _sheet.value = Sheet.PlaceDetail(it, loading = true) } ?: bare
         viewModelScope.launch {
-            val matched = runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
-                .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
-            val full = matched?.let { runCatching { places.details(it.id) }.getOrNull() } ?: places.cachedMatch(title, coordinate)
-            if (placeLookups.accepts(token, shown.id, atStart, _sheet.value)) _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
+            // A place matched before is opened by its id (kept on disk; nothing else of Google's is).
+            val known = places.cachedPlaceId(title, coordinate)
+            val shown = bare.id
+            val full = known?.let { id -> runCatching { places.details(id) }.getOrNull() }
+                ?: runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
+                    .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
+                    ?.let { runCatching { places.details(it.id) }.getOrNull() }
+            if (placeLookups.accepts(token, shown, atStart, _sheet.value)) _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
         }
     }
 
-    /** From the widget: a saved place by name and pin, optionally straight into directions. */
-    fun openCoordinateFromLink(name: String, at: LatLng, directions: Boolean) {
-        val place = Place.bare(name, null, at)
-        if (!directions) { openCoordinate(name, "", at); return }
+    /** A launcher widget may still hold a tap from the previous owner. Resolve the id locally. */
+    fun openWidgetDirections(favoriteId: String, owner: String?) {
         viewModelScope.launch {
+            if (!store.loaded.value) store.loaded.first { it }
             if (userLatLng == null) kotlinx.coroutines.withTimeoutOrNull(8_000) { _location.first { it != null } }
-            directions(place)
+            val saved = store.snapshot()?.takeIf { it.owner == owner }?.favorites?.firstOrNull { it.id == favoriteId } ?: return@launch
+            directions(Place.bare(saved.displayTitle, saved.subtitle, saved.coordinate))
         }
     }
 
@@ -528,18 +594,39 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (_results.value.isNotEmpty()) _results.value.mapNotNull { it.coordinate }.takeIf { it.size > 1 }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
     }
 
+    /** Returns whether the place is a favorite afterwards: the stored state, also when the toggle is refused. */
     fun toggleFavorite(place: Place): Boolean {
-        val coordinate = place.coordinate ?: return false
-        val saved = store.toggleFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", coordinate)
-        _toast.tryEmit(if (saved) "Saved to Favorites" else "Removed from Favorites")
-        return saved
+        val coordinate = place.coordinate ?: return isFavorite(place)
+        val result = store.toggleFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", coordinate)
+        _toast.tryEmit(when (result) {
+            LocalStore.FavoriteToggle.ADDED -> "Saved to Favorites"
+            LocalStore.FavoriteToggle.REMOVED -> "Removed from Favorites"
+            LocalStore.FavoriteToggle.REJECTED -> "Can't change favorites while signing out"
+            LocalStore.FavoriteToggle.UNAVAILABLE -> "Favorites aren't available yet"
+        })
+        return when (result) {
+            LocalStore.FavoriteToggle.ADDED -> true
+            LocalStore.FavoriteToggle.REMOVED -> false
+            // Refused: nothing changed, so the heart keeps showing what is stored.
+            LocalStore.FavoriteToggle.REJECTED, LocalStore.FavoriteToggle.UNAVAILABLE -> isFavorite(place)
+        }
     }
 
-    fun isFavorite(place: Place): Boolean = store.isFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "")
+    fun isFavorite(place: Place): Boolean = com.kovamaps.android.ui.place.isFavoritePlace(place, store.favorites.value)
 
     // MARK: - Directions
 
     fun directions(to: Place, mode: TravelMode = defaultMode(), stops: List<Place> = emptyList(), timing: Timing = (_sheet.value as? Sheet.Directions)?.timing ?: Timing.Now) {
+        requestDirections(to, mode, stops, timing)
+    }
+
+    private fun requestDirections(
+        to: Place,
+        mode: TravelMode,
+        stops: List<Place>,
+        timing: Timing,
+        onRoute: ((Route) -> Unit)? = null,
+    ) {
         val destination = to.coordinate ?: run { _toast.tryEmit("That place has no location"); return }
         val origin = userLatLng
         if (origin == null) {
@@ -548,18 +635,29 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
         directionsJob?.cancel()
         val current = _sheet.value as? Sheet.Directions
-        _sheet.value = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops, timing = timing)
+        val loading = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops, timing = timing)
+        _sheet.value = loading
         directionsJob = viewModelScope.launch {
-            try {
-                val found = routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate },
+            val found = try {
+                routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate },
                     departureTime = (timing as? Timing.LeaveAt)?.at,
                     arrivalTime = (timing as? Timing.ArriveBy)?.at?.takeIf { mode == TravelMode.TRANSIT },
                     avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries)
-                _sheet.value = Sheet.Directions(to, mode, found, found.firstOrNull()?.id, loading = false,
-                    error = if (found.isEmpty()) "No ${mode.label.lowercase()} route found" else null, stops = stops, timing = timing)
-                found.firstOrNull()?.let { _camera.tryEmit(CameraRequest.Fit(it.coordinates + origin, 160)) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _sheet.value = Sheet.Directions(to, mode, emptyList(), null, loading = false, error = friendly(e), stops = stops, timing = timing)
+                ensureActive()
+                if (_sheet.value == loading) _sheet.value = loading.copy(routes = emptyList(), loading = false, error = friendly(e))
+                return@launch
+            }
+            ensureActive()
+            if (_sheet.value != loading) return@launch
+            val first = found.firstOrNull()
+            _sheet.value = loading.copy(routes = found, selectedId = first?.id, loading = false,
+                error = if (first == null) "No ${mode.label.lowercase()} route found" else null)
+            first?.let { route ->
+                _camera.tryEmit(CameraRequest.Fit(route.coordinates + origin, 160))
+                onRoute?.invoke(route)
             }
         }
     }
@@ -585,6 +683,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addStop(place: Place) {
         val d = _sheet.value as? Sheet.Directions ?: return
+        if (d.stops.size >= com.kovamaps.android.data.routes.RoutesService.MAX_STOPS) {
+            _toast.tryEmit("A route can have up to ${com.kovamaps.android.data.routes.RoutesService.MAX_STOPS} stops.")
+            return
+        }
         directions(d.destination, d.mode, d.stops + place)
     }
 
@@ -612,44 +714,99 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Active trip persistence (a trip survives the app being killed, as on iOS)
 
-    private val tripPrefs: android.content.SharedPreferences get() = getApplication<Application>().getSharedPreferences(SavedTrip.PREFS, android.content.Context.MODE_PRIVATE)
+    /** Epoch changes end the trip even while the next account's lists are loading. */
+    private fun checkTripSignIn() {
+        val epoch = sync.accountEpoch.value
+        val owner = currentOwner()
+        if (tripOwner == UNSETTLED) {
+            // Account restoration can advance the epoch before the first trip can begin.
+            tripOwner = owner
+            tripEpoch = epoch
+            return
+        }
+        if (tripEpoch == epoch && (owner == UNSETTLED || tripOwner == owner)) return
+        tripOwner = owner
+        tripEpoch = epoch
+        // Someone else, or nobody: what the last account had going stops here.
+        trips.endRequested()
+        directionsJob?.cancel()
+        externalJob?.cancel()
+        _externalNavigation.value = null
+        _assistantProposal.value = null
+        if (_navigation.value != null) endNavigation() else clearTrip()
+        if (_sheet.value is Sheet.Directions || _sheet.value is Sheet.PlaceDetail || _sheet.value == Sheet.Navigating) _sheet.value = Sheet.Search
+    }
 
     private fun saveTrip(destination: Place, mode: TravelMode) {
-        val c = destination.coordinate ?: return
-        tripPrefs.edit().putString("name", destination.name).putString("address", destination.formattedAddress)
-            .putFloat("lat", c.latitude.toFloat()).putFloat("lng", c.longitude.toFloat())
-            .putString("mode", mode.name).putLong("at", System.currentTimeMillis()).apply()
+        val coordinate = destination.coordinate ?: return
+        val saved = graph.savedTrip.save(SavedTrip.Snapshot(
+            destination.name, destination.formattedAddress, coordinate, mode.name,
+            engine?.remainingStops().orEmpty(), SavedTrip.ownerKey(currentOwner()), System.currentTimeMillis(),
+        ))
+        if (!saved) warnTripNotSaved("This trip couldn't be saved. It won't resume after you close Kova.")
     }
 
     /** Keeps the saved trip's stops in step with the trip: the ones still ahead, in order. */
     private fun saveStops() {
-        if (tripPrefs.getLong("at", 0L) == 0L) return
-        tripPrefs.edit().putString("stops", com.kovamaps.android.data.navigation.SavedTrip.encodeStops(engine?.remainingStops().orEmpty())).apply()
+        // False also when no saved record is left to update: the trip will not resume either way.
+        if (!graph.savedTrip.saveStops(engine?.remainingStops().orEmpty(), System.currentTimeMillis())) {
+            warnTripNotSaved("The updated stops couldn't be saved. This trip won't resume after you close Kova.")
+        }
     }
 
-    private fun clearTrip() = tripPrefs.edit().clear().apply()
+    /** The trip [warnTripNotSaved] last warned about: each reroute after a failure is not another warning. */
+    private var tripWarned: Int? = null
+
+    private fun warnTripNotSaved(message: String) {
+        if (tripWarned == trips.trip) return
+        tripWarned = trips.trip
+        _tripStorageWarning.value = message
+    }
+
+    private fun clearTrip() = SavedTrip.clear(getApplication<Application>())
+
+    /** The owner of the lists on screen, or [UNSETTLED] before the app knows. */
+    private fun currentOwner(): String? = if (store.loaded.value) store.owner.value else UNSETTLED
 
     private fun resumeSavedTrip() {
-        if (tripPrefs.getLong("at", 0L) == 0L) return
         // Read once, here: the destination and the stops still ahead when the app was closed
         // belong together. Read later, the stops could be those of a trip started meanwhile.
-        val saved = SavedTrip.snapshot(tripPrefs, System.currentTimeMillis()) ?: run { clearTrip(); return }
+        val saved = try {
+            graph.savedTrip.snapshot(System.currentTimeMillis())
+        } catch (_: Exception) {
+            _tripStorageWarning.value = "The saved trip couldn't be opened or resumed."
+            return
+        } ?: return
         val dest = Place.bare(saved.name, saved.address, saved.destination)
         val mode = TravelMode.entries.firstOrNull { it.name == saved.mode } ?: TravelMode.DRIVE
         val token = trips.trip
         viewModelScope.launch {
+            // Only the account that saved it picks it up: wait until the app knows whose
+            // session it holds, then compare. A trip from before owners were saved is dropped.
+            val settled = kotlinx.coroutines.withTimeoutOrNull(com.kovamaps.android.data.navigation.TripResume.FIX_TIMEOUT_MS) { store.loaded.first { it } }
+            if (settled == null || !trips.isCurrent(token)) return@launch
+            val owner = store.owner.value
+            if (saved.owner == null || saved.owner != SavedTrip.ownerKey(owner)) { clearTrip(); return@launch }
+            val epoch = sync.accountEpoch.value
             // From a fresh fix only: what `_location` holds as the app opens is the provider's
             // cached fix, which may be minutes old and from somewhere else. And not once the
             // driver has started a trip, ended one, or pressed End while this waited: see [TripResume].
             val route = com.kovamaps.android.data.navigation.TripResume.route(trips, token, _location, isFresh = { it.isFresh() }) { here ->
                 runCatching { routes.compute(here.toLatLng(), saved.destination, mode, intermediates = saved.stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull()
             } ?: return@launch
+            // Still that account's lists on screen once the route is in.
+            // Still that sign-in, too: the same person signed out and in meanwhile ended this.
+            if (!store.loaded.value || store.owner.value != owner || sync.accountEpoch.value != epoch || !trips.isCurrent(token)) return@launch
             _toast.tryEmit("Resuming your trip to ${dest.name}")
             begin(dest, mode, route, saved.stops.size)
         }
     }
 
     private fun begin(destination: Place, mode: TravelMode, route: Route, stops: Int) {
+        // No trip while the lists are hidden for a session change: whose would it be?
+        if (!store.loaded.value) return
+        tripOwner = store.owner.value
+        tripEpoch = sync.accountEpoch.value
         if (mode == TravelMode.TRANSIT) {
             _toast.tryEmit("Transit trips show the itinerary; turn-by-turn is for drive, walk and bike")
             return
@@ -658,7 +815,6 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         trips.tripChanged()
         spoken = HashSet()
         saveTrip(destination, mode)
-        saveStops()
         voice = voice ?: VoiceGuidance(getApplication())
         voice?.muted = !settingsRepo.current.voiceGuidance
         _navigation.value = NavigationState(destination, mode, route, progress = null, stopsRemaining = stops, muted = !settingsRepo.current.voiceGuidance)
@@ -751,7 +907,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
                 return@launch
             }
-            val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList())
+            val asked = runCatching { routes.compute(location.toLatLng(), destination, state.mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }
+            val found = asked.getOrDefault(emptyList())
             val fresh = found.firstOrNull()
             // The trip this was asked for has ended (or another has started): not its route.
             if (!trips.isCurrent(request.trip)) return@launch
@@ -768,6 +925,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 // A stop was reached meanwhile: this route would go back to it. The next fix asks afresh.
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
             } else {
+                // Said, not left silent: the driver is off route with no new one yet.
+                _toast.tryEmit((asked.exceptionOrNull() as? com.kovamaps.android.data.net.GoogleProxyException)?.let { com.kovamaps.android.data.net.SafeErrors.text(it, "Couldn't find a new route yet.") } ?: "Couldn't find a new route yet. Trying again shortly.")
                 // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.
                 delay(10_000)
                 if (trips.release(request)) _navigation.update { it?.copy(rerouting = false) }
@@ -811,6 +970,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun addStopDuringNavigation(stop: Place) {
         val nav = _navigation.value ?: return
         val here = userLatLng ?: return
+        if ((engine?.remainingStops()?.size ?: 0) >= com.kovamaps.android.data.routes.RoutesService.MAX_STOPS) {
+            _toast.tryEmit("A route can have up to ${com.kovamaps.android.data.routes.RoutesService.MAX_STOPS} stops.")
+            return
+        }
         val stopC = stop.coordinate ?: return
         val dest = nav.destination.coordinate ?: return
         _alongRoute.value = emptyList()
@@ -895,7 +1058,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Assistant and intents
 
-    private fun handleAssistantAction(action: KovaAssistant.Action) {
+    @androidx.annotation.VisibleForTesting
+    internal fun handleAssistantAction(action: KovaAssistant.Action) {
+        // From a conversation that has since ended (signed out, someone else, cleared): ignored.
+        if (!assistant.isCurrent(action.conversation)) return
         when (action) {
             is KovaAssistant.Action.ShowPlaces -> {
                 _activeCategory.value = null
@@ -903,44 +1069,138 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 _searchError.value = null
                 action.places.mapNotNull { it.coordinate }.takeIf { it.isNotEmpty() }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
             }
-            is KovaAssistant.Action.ShowPlace -> showPlace(action.place)
+            // Opened by the model, not the person: not a recent search of theirs.
+            is KovaAssistant.Action.ShowPlace -> showPlace(action.place, remember = false)
             is KovaAssistant.Action.ShowRoute -> {
                 _sheet.value = Sheet.Directions(action.destination, action.mode, action.routes, action.routes.firstOrNull()?.id, loading = false)
                 action.routes.firstOrNull()?.let { r -> _camera.tryEmit(CameraRequest.Fit(r.coordinates + listOfNotNull(userLatLng), 160)) }
             }
-            is KovaAssistant.Action.StartNavigation -> begin(action.destination, action.mode, action.route, 0)
+            // The model read third-party text on the way here: the person decides, not it.
+            is KovaAssistant.Action.StartNavigation, is KovaAssistant.Action.ConfirmFavorite -> _assistantProposal.value = action
         }
     }
 
-    /** `geo:` and `google.navigation:` URIs from Gemini, Assistant, other apps and shared text. */
-    fun handleExternal(query: String?, coordinate: LatLng?, navigate: Boolean) {
-        viewModelScope.launch {
-            if (!store.loaded.value) store.loaded.first { it }
-            val place: Place? = when {
-                !query.isNullOrBlank() -> runCatching { places.searchText(query, coordinate ?: userLatLng, maxResults = 1).firstOrNull() }.getOrNull()
-                    ?: coordinate?.let { Place.bare(query, null, it) }
-                coordinate != null -> Place.bare("Dropped pin", String.format(java.util.Locale.US, "%.5f, %.5f", coordinate.latitude, coordinate.longitude), coordinate)
-                else -> null
+    /** A drive or favorite Ask Kova proposed, waiting for the person's tap. */
+    private val _assistantProposal = MutableStateFlow<KovaAssistant.Action?>(null)
+    val assistantProposal: StateFlow<KovaAssistant.Action?> = _assistantProposal
+
+    fun confirmAssistantProposal(proposal: KovaAssistant.Action) {
+        if (_assistantProposal.value !== proposal) return
+        _assistantProposal.value = null
+        // Signed out, someone else, or the conversation cleared since: nothing happens.
+        if (!assistant.isCurrent(proposal.conversation)) return
+        when (proposal) {
+            is KovaAssistant.Action.StartNavigation -> if (_navigation.value == null) begin(proposal.destination, proposal.mode, proposal.route, 0)
+            is KovaAssistant.Action.ConfirmFavorite ->
+                _toast.tryEmit(if (assistant.saveConfirmed(proposal)) "Added ${proposal.title} to favorites" else "Couldn't add ${proposal.title}")
+            else -> Unit
+        }
+    }
+
+    fun declineAssistantProposal(proposal: KovaAssistant.Action) {
+        if (_assistantProposal.value === proposal) _assistantProposal.value = null
+    }
+
+    /** An incoming destination, displayed before any location-bearing lookup or route request. */
+    data class ExternalNavigation(
+        val name: String,
+        val coordinate: LatLng?,
+        val requestedBy: String?,
+        val startDrive: Boolean,
+        val id: Long,
+        /** Only a name to look up (shared text, `geo:` with a query): searched after a tap. */
+        val lookupOnly: Boolean = false,
+    )
+
+    private val _externalNavigation = MutableStateFlow<ExternalNavigation?>(null)
+    val externalNavigation: StateFlow<ExternalNavigation?> = _externalNavigation
+    private var externalRequests = 0L
+    private var externalJob: Job? = null
+
+    fun confirmExternalNavigation(id: Long) {
+        val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
+        _externalNavigation.value = null
+        externalJob = viewModelScope.launch {
+            val account = sync.sessionGeneration.value
+            // Whose lists were on screen when the person tapped: the drive is theirs or nobody's.
+            val owner = currentOwner()
+            val atStart = _sheet.value
+            val place = resolveExternal(request.name, request.coordinate, request.name, near = userLatLng)
+            if (place == null) {
+                _toast.tryEmit("Couldn't find “${request.name}”")
+                return@launch
             }
-            if (place == null) { _toast.tryEmit("Couldn't find “${query.orEmpty()}”"); return@launch }
-            val full = if (place.id.startsWith("local:")) place else runCatching { places.details(place.id) }.getOrDefault(place)
-            if (navigate) {
-                if (userLatLng == null) { _location.first { it != null } }
-                directions(full, TravelMode.DRIVE)
-                val d = _sheet.first { (it as? Sheet.Directions)?.loading == false } as? Sheet.Directions
-                d?.selected?.let { begin(full, TravelMode.DRIVE, it, 0) }
-            } else {
-                showPlace(full)
+            if (userLatLng == null) kotlinx.coroutines.withTimeoutOrNull(8_000) { _location.first { it != null } }
+            if (id != externalRequests || sync.sessionGeneration.value != account ||
+                _sheet.value != atStart || _navigation.value != null) return@launch
+            requestDirections(place, TravelMode.DRIVE, emptyList(), Timing.Now) { route ->
+                if (request.startDrive && id == externalRequests && sync.sessionGeneration.value == account && _navigation.value == null &&
+                    owner != UNSETTLED && currentOwner() == owner) {
+                    begin(place, TravelMode.DRIVE, route, 0)
+                }
             }
+        }
+    }
+
+    fun declineExternalNavigation(id: Long = _externalNavigation.value?.id ?: -1) {
+        if (_externalNavigation.value?.id == id) _externalNavigation.value = null
+    }
+
+    /** Opens a place shared by another app without using the user's location as search bias. */
+    fun showExternalPlace(id: Long) {
+        val request = _externalNavigation.value?.takeIf { it.id == id } ?: return
+        _externalNavigation.value = null
+        handleExternal(request.name, request.coordinate, navigate = false, confirmed = true)
+    }
+
+    fun handleExternal(
+        query: String?,
+        coordinate: LatLng?,
+        navigate: Boolean,
+        requestedBy: String? = null,
+        previewDirections: Boolean = false,
+        confirmed: Boolean = false,
+    ) {
+        val generation = ++externalRequests
+        externalJob?.cancel()
+        _externalNavigation.value = null
+        val name = query?.trim()?.take(200)?.takeIf { it.isNotBlank() }
+            ?: coordinate?.let { String.format(java.util.Locale.US, "%.5f, %.5f", it.latitude, it.longitude) }
+            ?: return
+        if (navigate || previewDirections) {
+            _externalNavigation.value = ExternalNavigation(name, coordinate, requestedBy, startDrive = navigate, id = generation)
+            return
+        }
+        // Text from another app is a billed place search: shown first, looked up only on a tap.
+        if (coordinate == null && !confirmed) {
+            _externalNavigation.value = ExternalNavigation(name, null, requestedBy, startDrive = false, id = generation, lookupOnly = true)
+            return
+        }
+        externalJob = viewModelScope.launch {
+            val place = resolveExternal(query, coordinate, name)
+            if (generation != externalRequests) return@launch
+            if (place == null) _toast.tryEmit("Couldn't find “$name”")
+            else showPlace(place, remember = false)
+        }
+    }
+
+    private suspend fun resolveExternal(query: String?, coordinate: LatLng?, name: String, near: LatLng? = null): Place? {
+        if (coordinate != null) return Place.bare(name, null, coordinate)
+        if (query.isNullOrBlank()) return null
+        return try {
+            places.searchText(query, near, maxResults = 1).firstOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
     }
 
     private fun friendly(e: Throwable): String = when {
-        e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured -> "Add MAPS_API_KEY to android/local.properties to enable Google data"
-        e is com.kovamaps.android.data.net.HttpException && e.code == 403 -> "Google rejected the API key (403). Check the key's app and API restrictions."
-        e is com.kovamaps.android.data.net.HttpException -> "Request failed (${e.code})"
-        e is java.io.IOException -> "You're offline"
-        else -> e.message ?: "Something went wrong"
+        e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured ||
+            e is com.kovamaps.android.data.net.GoogleNotConfigured -> "Add SUPABASE_URL and SUPABASE_ANON_KEY to android/local.properties to enable Google data"
+        // The proxy's reason, already in words to show (a daily limit, sign in for more, busy).
+        else -> com.kovamaps.android.data.net.SafeErrors.text(e, "Something went wrong")
     }
 
     override fun onCleared() {
