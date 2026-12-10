@@ -1,9 +1,6 @@
 # Contributing
 
-Kova Maps is a personal project, but every change is tracked here on GitHub. The workflow every contributor and agent follows is in [AGENTS.md](AGENTS.md).
-
-## Workflow
-The workflow (issues, pull requests, changelog lines, branch names) is in [AGENTS.md](AGENTS.md); this file only covers building and testing.
+Kova Maps is a personal project, but every change is tracked here on GitHub. The workflow every contributor and agent follows (issues, pull requests, changelog lines, branch names) is in [AGENTS.md](AGENTS.md); this file only covers building and testing.
 
 ## Building
 ```bash
