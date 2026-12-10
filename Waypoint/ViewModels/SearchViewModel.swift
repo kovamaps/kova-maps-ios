@@ -6,10 +6,29 @@ import SwiftUI
 @MainActor
 final class SearchViewModel {
     var queryText: String = "" {
-        didSet { completerService.updateQuery(queryText) }
+        didSet {
+            completerService.updateQuery(queryText)
+            // Typing a search outdates a building's address still on its way: landing, it would
+            // open over the search and replace what was typed. (A card's own title, set as it
+            // opens, comes after its lookup has finished.)
+            if queryText != oldValue, buildingLookup != nil, queryText != selectedResult?.title { cancelBuildingLookup() }
+        }
     }
 
-    private(set) var selectedResult: SearchResult?
+    private(set) var selectedResult: SearchResult? {
+        // Chosen on the phone with the car connected: the car offers the trip there too.
+        didSet {
+            // Any selection or dismiss outdates a building's address still being looked up.
+            cancelBuildingLookup()
+            if let selectedResult { CarHandoff.shared.post(name: selectedResult.title, coordinate: selectedResult.coordinate) }
+        }
+    }
+
+    /// Finds a tapped building's address (`selectBuilding(at:)`).
+    var buildingGeocoder: any BuildingGeocoder = AppleBuildingGeocoder()
+    /// Bumped by every newer selection, dismiss or map teardown, so an address that lands after
+    /// one is dropped instead of opening a card over it.
+    private var buildingToken = 0
     private(set) var isSearching = false
     private(set) var errorMessage: String?
     
@@ -73,8 +92,9 @@ final class SearchViewModel {
     private let categorySearch: @MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace]
 
     func photoURL(forCategoryResult place: DetailedPlace, maxWidthPx: Int = 200) -> URL? {
-        guard let photo = place.photos?.first else { return nil }
-        return placesService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
+        // Category results mostly come from Apple, with no Google photo: `PlacePhoto` matches
+        // them to their Google place, so the row shows its photo without being tapped.
+        PlacePhoto.url(for: place, maxWidthPx: maxWidthPx)
     }
 
     /// The next few photos after the thumbnail, for the strip under each result — Google Maps'
@@ -102,6 +122,8 @@ final class SearchViewModel {
             return
         }
         categoryTask?.cancel()
+        // A building's address still on its way would replace this search when it lands.
+        cancelBuildingLookup()
         activeCategory = title
         activeCategoryTypes = includedTypes
         categorySymbol = symbol
@@ -164,6 +186,14 @@ final class SearchViewModel {
     // their own (default-valued) initializers have already run.
     init(categorySearch: (@MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace])? = nil) {
         self.categorySearch = categorySearch ?? { types, coordinate in
+            // Category chips are a list of names and pins, so Apple answers them for free.
+            // Opening one still builds the full Google card (photos, rating, reviews, hours)
+            // through `PlaceDetailViewModel.load`. Google's Pro Nearby Search only steps in
+            // when Apple finds nothing — rural areas, odd categories.
+            let apple = (try? await ApplePlacesService().searchNearby(
+                includedTypes: types, coordinate: coordinate, radius: 5000, maxResults: 20
+            )) ?? []
+            if !apple.isEmpty || Task.isCancelled { return apple }
             let service = GooglePlacesService()
             let places = try await service.searchNearby(
                 includedTypes: types, coordinate: coordinate, radius: 5000, maxResults: 20
@@ -244,6 +274,7 @@ final class SearchViewModel {
 
     func searchInCurrentRegion(center: CLLocationCoordinate2D) {
         showSearchHereButton = false
+        cancelBuildingLookup()
         if activeCategory != nil {
             // The one case with an actual query to rerun: browsing a category, re-centred.
             // A single selected place has nothing to search again — it's already the one result.
@@ -260,6 +291,8 @@ final class SearchViewModel {
     /// `fallback` is for callers with no map behind them (the Discover tab): the map's own centre
     /// wins when there is one, so the shelves match what Explore is showing.
     func loadDiscover(fallback: CLLocationCoordinate2D? = nil) {
+        // A unit-test run hosts the whole app: its map's first settle mustn't search for shelves.
+        guard ClientCheckIn.channel != "test" else { return }
         guard let center = lastRegionCenter ?? fallback else { return }
         Task { await discover.loadIfNeeded(around: center) }
         Task { await guides.loadIfNeeded(around: center) }
@@ -276,6 +309,7 @@ final class SearchViewModel {
     }
 
     func select(_ completion: MKLocalSearchCompletion) async {
+        cancelBuildingLookup()
         isSearching = true
         errorMessage = nil
         defer { isSearching = false }
@@ -303,21 +337,58 @@ final class SearchViewModel {
     }
 
     func selectRecent(_ recent: RecentSearch) {
-        selectedResult = syntheticResult(title: recent.title, coordinate: recent.coordinate)
+        selectedResult = Self.reopened(recent)
         queryText = recent.title
     }
 
     func selectFavorite(_ favorite: FavoritePlace) {
-        // Deliberately searches by `favorite.title` (the real place name), not `displayTitle` —
-        // a custom nickname like "Mom's House" would go straight into Google's text search and
-        // fail to resolve. The nickname is a label for browsing the Favorites list, not a query.
-        selectedResult = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
+        selectedResult = Self.reopened(favorite)
         queryText = favorite.title
+    }
+
+    /// A recent as a result again, under the subtitle it was saved with, so a saved place
+    /// reopened from Recents shows its star lit (`SearchResult.savedSubtitle`).
+    nonisolated static func reopened(_ recent: RecentSearch) -> SearchResult {
+        var result = syntheticResult(title: recent.title, coordinate: recent.coordinate)
+        result.savedSubtitle = recent.subtitle
+        return result
+    }
+
+    /// A favorite as a result again: the subtitle and full address it was saved with, so its star
+    /// shows lit and unsaves it rather than saving a second copy.
+    ///
+    /// Deliberately by `favorite.title` (the real place name), not `displayTitle`: a custom
+    /// nickname like "Mom's House" would go straight into Google's text search and fail to
+    /// resolve. The nickname is a label for browsing the Favorites list, not a query.
+    nonisolated static func reopened(_ favorite: FavoritePlace) -> SearchResult {
+        if favorite.isAddress == true {
+            // A saved building address opens as one again, street line and all: Apple's answer,
+            // no Google lookup.
+            return SearchResult(mapItem: addressItem(title: favorite.title, address: favorite.address,
+                                                     coordinate: favorite.coordinate),
+                                isAddress: true)
+        }
+        var result = favorite.address == nil
+            ? syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
+            : SearchResult(mapItem: addressItem(title: favorite.title, address: favorite.address,
+                                                coordinate: favorite.coordinate))
+        result.savedSubtitle = favorite.subtitle
+        return result
+    }
+
+    /// A saved address's map item: its short address as the name, its full address under it.
+    nonisolated static func addressItem(title: String, address: String?, coordinate: CLLocationCoordinate2D) -> MKMapItem {
+        let full = address?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mkAddress = full.flatMap { $0.isEmpty ? nil : MKAddress(fullAddress: $0, shortAddress: title) }
+        let item = MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude),
+                             address: mkAddress)
+        item.name = title
+        return item
     }
 
     /// The parked-car pin is a place like any other once selected: a card, directions, walking.
     func selectParkedCar(_ car: ParkedCar) {
-        selectedResult = syntheticResult(title: "Parked Car", coordinate: car.coordinate)
+        selectedResult = Self.syntheticResult(title: "Parked Car", coordinate: car.coordinate)
         queryText = "Parked Car"
     }
 
@@ -334,7 +405,7 @@ final class SearchViewModel {
 
     func selectDiscover(_ place: DetailedPlace) {
         guard let coordinate = place.coordinate, let name = place.displayName?.text else { return }
-        let result = syntheticResult(title: name, coordinate: coordinate)
+        let result = Self.syntheticResult(title: name, coordinate: coordinate)
         selectedResult = result
         recentsStore.add(result)
         queryText = name
@@ -345,16 +416,115 @@ final class SearchViewModel {
     ///
     /// The map hands back the `MKMapItem` the marker was built from, which already carries the
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
-    func selectMapItem(_ item: MKMapItem) {
+    func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false) {
         guard !justClosedACard else { return }
-        let result = SearchResult(mapItem: item)
+        // The pin of the card already up: selected again as what it is (raising a minimised
+        // card), so a building's address card doesn't turn into a billed Google lookup.
+        if let current = selectedResult, current.mapItem === item {
+            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true))
+            return
+        }
+        show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
+    }
+
+    /// Nothing to call it: no card, rather than "Unknown Place" in the card, Recents and the
+    /// search field. (MapKit calls an item it has no name for "Unknown Location".)
+    nonisolated static func isNameless(_ item: MKMapItem) -> Bool {
+        guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return true }
+        return name.isEmpty || isPlaceholderName(name)
+    }
+
+    /// What MapKit (and this app) call something with no name.
+    nonisolated static func isPlaceholderName(_ name: String) -> Bool {
+        name == "Unknown Location" || name == "Unknown Place"
+    }
+
+    /// Every map tap's card goes through here, a building's address included.
+    private func show(_ result: SearchResult) {
+        guard !Self.isNameless(result.mapItem) else { return }
         selectedResult = result
         lastSearchCenter = result.coordinate
         showSearchHereButton = false
-        // A tap on a bare stretch of map comes back as "Unknown Location"; that's not a place
-        // anyone searched for, so it stays out of Recents.
-        if result.title != "Unknown Location" { recentsStore.add(result) }
+        // An address reopened from Recents would go through Google's lookup: kept out.
+        if !result.isAddress { recentsStore.add(result) }
         queryText = result.title
+    }
+
+    /// A building on the map was tapped: its card is its address, once the address is found.
+    /// Nothing opens when none is (a warning haptic says the tap was heard but found nothing):
+    /// a nameless card would
+    /// be "Unknown Place", and its Google lookup a billed request for nothing.
+    func selectBuilding(at coordinate: CLLocationCoordinate2D) {
+        // At tap time: the touch that closed a card can land on the building under its X.
+        guard !justClosedACard, allowsBuildingSelection() else { return }
+        cancelBuildingLookup()
+        let token = buildingToken
+        let geocoder = buildingGeocoder
+        let deadline = buildingLookupDeadline
+        buildingLookup = Task { [weak self] in
+            let found = await Self.lookUp(coordinate, with: geocoder, deadline: deadline)
+            // Still this tap's to answer: no newer selection, dismiss or gesture, no card just
+            // closed, and not since a route preview or a trip began.
+            guard let self, !Task.isCancelled, self.buildingToken == token,
+                  !self.justClosedACard, self.allowsBuildingSelection() else { return }
+            guard let item = MapboxTapSelection.buildingItem(at: coordinate, found: found),
+                  !Self.isNameless(item) else {
+                Haptics.warning()
+                return
+            }
+            self.show(SearchResult(mapItem: item, isAddress: true, keepsCamera: true))
+        }
+    }
+
+    /// Whether a building's card may open now: not on a route preview or a trip. Set by the map.
+    var allowsBuildingSelection: @MainActor () -> Bool = { true }
+
+    /// The building lookup on its way, if any (tests wait on it).
+    private(set) var buildingLookup: Task<Void, Never>?
+
+    /// How long a building's address may take before the tap is given up on.
+    nonisolated static let buildingLookupTimeout: Duration = .seconds(3)
+    /// Returns when the lookup's time is up (tests end it when they say, not on a clock).
+    /// Cancelled once the lookup is answered.
+    var buildingLookupDeadline: @Sendable () async -> Void = { try? await Task.sleep(for: SearchViewModel.buildingLookupTimeout) }
+
+    /// The geocoder's answer, or nil at the deadline. The answer comes at the deadline itself, not
+    /// once the lookup has wound down: the lookup is cancelled, and whatever it says later is
+    /// dropped. Cancelling the caller ends it the same way.
+    nonisolated static func lookUp(_ coordinate: CLLocationCoordinate2D, with geocoder: any BuildingGeocoder,
+                                   deadline: @escaping @Sendable () async -> Void) async -> BuildingAddress? {
+        let race = FirstAnswer<BuildingAddress?>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                race.install(continuation)
+                let work = Task {
+                    let found = await geocoder.address(at: coordinate)
+                    race.answer(found)
+                }
+                let timer = Task {
+                    await deadline()
+                    // Cancelled: answered already, or the caller gave up (also answered).
+                    guard !Task.isCancelled else { return }
+                    work.cancel()
+                    race.answer(nil)
+                }
+                race.onAnswer { work.cancel(); timer.cancel() }
+            }
+        } onCancel: {
+            race.answer(nil)
+        }
+    }
+
+    /// Drops a building lookup on its way: a newer selection, a dismiss, the map going away.
+    func cancelBuildingLookup() {
+        buildingToken += 1
+        buildingLookup?.cancel()
+        buildingLookup = nil
+    }
+
+    /// A route preview or a trip began: a building's card shouldn't open over it.
+    func routeDidStart() {
+        cancelBuildingLookup()
     }
 
     /// Opens the place card for a POI the user tapped directly on the map, exactly as if they
@@ -362,7 +532,7 @@ final class SearchViewModel {
     func selectMapFeature(_ feature: MapFeature) {
         guard !justClosedACard else { return }
         let title = feature.title ?? "Dropped Pin"
-        let result = syntheticResult(title: title, coordinate: feature.coordinate)
+        let result = Self.syntheticResult(title: title, coordinate: feature.coordinate)
         selectedResult = result
         if feature.title != nil { recentsStore.add(result) }
         queryText = title
@@ -391,7 +561,7 @@ final class SearchViewModel {
         clearCategory()
     }
 
-    private func syntheticResult(title: String, coordinate: CLLocationCoordinate2D) -> SearchResult {
+    nonisolated private static func syntheticResult(title: String, coordinate: CLLocationCoordinate2D) -> SearchResult {
         let placemark = MKPlacemark(coordinate: coordinate)
         let mapItem = MKMapItem(placemark: placemark)
         mapItem.name = title
@@ -418,5 +588,45 @@ struct CategoryPin: Identifiable {
         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         item.name = place.displayName?.text ?? "Place"
         self.mapItem = item
+    }
+}
+
+/// The first of several answers, delivered once; later ones are dropped.
+final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+    private var early: Value??
+    private var done = false
+    private var cleanup: (@Sendable () -> Void)?
+
+    func install(_ continuation: CheckedContinuation<Value, Never>) {
+        let pending: Value?? = lock.withLock {
+            if let early { done = true; return early }
+            self.continuation = continuation
+            return nil
+        }
+        if let pending { continuation.resume(returning: pending!) }
+    }
+
+    func onAnswer(_ cleanup: @escaping @Sendable () -> Void) {
+        let run = lock.withLock { () -> Bool in
+            if done { return true }
+            self.cleanup = cleanup
+            return false
+        }
+        if run { cleanup() }
+    }
+
+    func answer(_ value: Value) {
+        let (waiting, cleanup) = lock.withLock { () -> (CheckedContinuation<Value, Never>?, (@Sendable () -> Void)?) in
+            guard !done, early == nil else { return (nil, nil) }
+            guard let continuation else { early = .some(value); return (nil, nil) }
+            done = true
+            self.continuation = nil
+            defer { self.cleanup = nil }
+            return (continuation, self.cleanup)
+        }
+        waiting?.resume(returning: value)
+        cleanup?()
     }
 }

@@ -9,6 +9,9 @@ struct EditFavoriteSheet: View {
     @State private var title: String
     @State private var emoji: String
     @State private var color: Color
+    /// Set once the person moves the colour picker. Until then the sheet saves the colour the
+    /// favorite already had, unchanged (nil for none), never the picker's resolved default.
+    @State private var pickedColor = false
     @State private var role: FavoritePlace.Role?
     @Environment(\.dismiss) private var dismiss
 
@@ -25,7 +28,7 @@ struct EditFavoriteSheet: View {
         _title = State(initialValue: favorite.displayTitle)
         _role = State(initialValue: favorite.role)
         _emoji = State(initialValue: favorite.emoji ?? "")
-        _color = State(initialValue: Color(hex: favorite.colorHex) ?? PlaceCategoryIcon.icon(for: favorite.title).color)
+        _color = State(initialValue: favorite.tint)
     }
 
     var body: some View {
@@ -55,7 +58,7 @@ struct EditFavoriteSheet: View {
                         ZStack {
                             Circle().fill(color.gradient).frame(width: 44, height: 44)
                             if emoji.isEmpty {
-                                Image(systemName: PlaceCategoryIcon.icon(for: favorite.title).symbol)
+                                Image(systemName: favorite.defaultSymbol)
                                     .foregroundStyle(.white)
                             } else {
                                 Text(emoji).font(.title3)
@@ -67,7 +70,8 @@ struct EditFavoriteSheet: View {
                                 if let last = newValue.last { emoji = String(last) } else { emoji = "" }
                             }
                         Spacer()
-                        ColorPicker("", selection: $color, supportsOpacity: false)
+                        ColorPicker("", selection: Binding(get: { color }, set: { color = $0; pickedColor = true }),
+                                    supportsOpacity: false)
                             .labelsHidden()
                     }
                     LazyVGrid(columns: Self.columns, spacing: 10) {
@@ -100,12 +104,22 @@ struct EditFavoriteSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        onSave(title, emoji.isEmpty ? nil : emoji, color.hexString, role)
+                        let colorHex = Self.savedColorHex(picked: pickedColor ? color.hexString : nil, favorite: favorite)
+                        onSave(title, emoji.isEmpty ? nil : emoji, colorHex, role)
                         dismiss()
                     }
                 }
             }
         }
         .presentationDetents([.medium])
+    }
+
+    /// The colour to save: exactly the one picked (`picked`, set once the person moves the
+    /// picker), else the one the favorite already had, unchanged. A picked colour that happens to
+    /// be some title's default is still the person's choice: Home and Work are drawn blue, and the
+    /// Saved list tints by the shown name, so stripping it here would change what they see. Only
+    /// the sync merge treats a title's default as no colour (`FavoritePlace.customColorHex`).
+    nonisolated static func savedColorHex(picked: String?, favorite: FavoritePlace) -> String? {
+        picked ?? favorite.colorHex
     }
 }

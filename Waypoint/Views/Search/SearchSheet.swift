@@ -120,6 +120,9 @@ struct SearchSheet: View {
     @State private var activeSheet: ActiveSheet?
 
     @State private var isAddingFavorite = false
+    /// Briefly shows "Already Saved" over the place card when "Search to Add Favorite" picks a
+    /// place that is already a favorite; the id restarts the timer for a second pick.
+    @State private var alreadySavedNotice: UUID?
     private let parkedCar = ParkedCarStore.shared
     /// Which "see all" list the user opened from a section header chevron.
     /// The favorite currently open in the rename/emoji/color editor, from either the home row
@@ -268,6 +271,29 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .top) {
+            // The animation is scoped to the notice: on the sheet it would also animate the
+            // place card and list changing in the same update.
+            ZStack {
+                if alreadySavedNotice != nil {
+                    Label("Already Saved", systemImage: "star.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.top, 8)
+                        .transition(.opacity)
+                        .accessibilityIdentifier("alreadySavedNotice")
+                }
+            }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: alreadySavedNotice)
+        }
+        .task(id: alreadySavedNotice) {
+            guard alreadySavedNotice != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            alreadySavedNotice = nil
+        }
         // The sheet is its own presentation, so it asks for the horizontal status bar itself.
         .horizontalStatusBarOnDuo(true)
         .task {
@@ -450,8 +476,8 @@ struct SearchSheet: View {
                         PlaceCircle(
                             title: favorite.role?.title ?? favorite.displayTitle,
                             subtitle: distanceText(to: favorite.coordinate),
-                            symbol: favorite.role?.symbol ?? PlaceCategoryIcon.icon(for: favorite.title).symbol,
-                            tint: Color(hex: favorite.colorHex) ?? (favorite.role == nil ? PlaceCategoryIcon.icon(for: favorite.title).color : .blue),
+                            symbol: favorite.defaultSymbol,
+                            tint: favorite.tint,
                             emoji: favorite.emoji,
                             onEdit: { activeSheet = .editFavorite(favorite) }
                         ) {
@@ -515,8 +541,9 @@ struct SearchSheet: View {
                 .foregroundStyle(.secondary)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(aroundMe.results) { place in
+                // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                LazyHStack(spacing: 12) {
+                    ForEach(Array(aroundMe.results.enumerated()), id: \.element.id) { index, place in
                         AroundMeResultCard(
                             place: place,
                             imageURL: aroundMe.photoURL(for: place),
@@ -524,6 +551,11 @@ struct SearchSheet: View {
                         ) {
                             Haptics.select()
                             selectDiscover(place)
+                        }
+                        .task {
+                            try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                            guard !Task.isCancelled else { return }
+                            GooglePhotoLoader.prefetch(aroundMe.results, after: index) { aroundMe.photoURL(for: $0) }
                         }
                     }
                 }
@@ -617,7 +649,8 @@ struct SearchSheet: View {
             }
         } else {
             Section {
-                ForEach(viewModel.categoryResults) { place in
+                let results = viewModel.categoryResults
+                ForEach(Array(results.enumerated()), id: \.element.id) { index, place in
                     SuggestedRow(
                         place: place,
                         imageURL: viewModel.photoURL(forCategoryResult: place),
@@ -625,6 +658,14 @@ struct SearchSheet: View {
                     ) {
                         Haptics.select()
                         selectDiscover(place)
+                    }
+                    // The rows just below get their photos started as this one shows, so a
+                    // scroll lands on photos rather than placeholders. Never the whole list.
+                    .task {
+                        // Only once this row has stayed on screen: a fling cancels it first.
+                        try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                        guard !Task.isCancelled else { return }
+                        GooglePhotoLoader.prefetch(results, after: index) { viewModel.photoURL(forCategoryResult: $0) }
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
                     .listRowSeparator(.hidden)
@@ -831,8 +872,16 @@ struct SearchSheet: View {
 
     private func handleSelectionForFavorites() {
         if isAddingFavorite, let result = viewModel.selectedResult {
-            viewModel.favoritesStore.toggle(result)
             isAddingFavorite = false
+            // Adding a place that is already saved keeps it saved: nothing to do, nothing to ask,
+            // only a word that it's there already.
+            guard !viewModel.favoritesStore.isFavorite(result) else {
+                Haptics.tap()
+                alreadySavedNotice = UUID()
+                AccessibilityNotification.Announcement("Already saved").post()
+                return
+            }
+            viewModel.favoritesStore.toggle(result)
             Haptics.commit()
         }
     }
@@ -1022,7 +1071,8 @@ private struct SavedListSheet: View {
                                 title: favorite.role.map { "\($0.title) · \(favorite.displayTitle)" } ?? favorite.displayTitle,
                                 subtitle: distanceText(favorite.coordinate) ?? favorite.subtitle,
                                 emoji: favorite.emoji,
-                                colorOverride: Color(hex: favorite.colorHex)
+                                symbol: favorite.defaultSymbol,
+                                color: favorite.tint
                             )
                         }
                         .buttonStyle(.plain)
@@ -1071,15 +1121,17 @@ private struct SavedListSheet: View {
         }
     }
 
-    private func row(title: String, subtitle: String, emoji: String? = nil, colorOverride: Color? = nil) -> some View {
+    /// `symbol` and `color` default to `title`'s category look (a recent); a favorite passes its
+    /// own (`FavoritePlace.defaultSymbol`, `tint`), as the home row draws it.
+    private func row(title: String, subtitle: String, emoji: String? = nil, symbol: String? = nil, color: Color? = nil) -> some View {
         let icon = PlaceCategoryIcon.icon(for: title)
         return HStack(spacing: 12) {
             ZStack {
-                Circle().fill((colorOverride ?? icon.color).gradient).frame(width: 34, height: 34)
+                Circle().fill((color ?? icon.color).gradient).frame(width: 34, height: 34)
                 if let emoji, !emoji.isEmpty {
                     Text(emoji).font(.caption)
                 } else {
-                    Image(systemName: icon.symbol).font(.caption).foregroundStyle(.white)
+                    Image(systemName: symbol ?? icon.symbol).font(.caption).foregroundStyle(.white)
                 }
             }
             VStack(alignment: .leading, spacing: 2) {

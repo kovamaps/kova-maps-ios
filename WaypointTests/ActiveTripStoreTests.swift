@@ -141,6 +141,28 @@ final class ActiveTripStoreTests: XCTestCase {
         XCTAssertEqual(restored.route.stopIndices, [7], "The index kept must be the one still ahead")
     }
 
+    /// A trip is offered only to whoever saved it: another account, or the guest, gets nothing
+    /// and the copy is deleted.
+    func testOnlyTheTripsOwnerIsOfferedIt() throws {
+        store.save(route: drivingRoute(), destinationName: "Alice's office",
+                   destinationCoordinate: CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9),
+                   stops: [], force: true, owner: "account.alice")
+        XCTAssertNotNil(store.resumableTrip(for: "account.alice"))
+        XCTAssertNil(store.resumableTrip(for: "account.bob"))
+        XCTAssertNil(store.resumableTrip(for: "account.alice"), "deleted, not just hidden")
+    }
+
+    /// The Resume button answers only in the account session the offer was made in.
+    func testAResumeOfferLapsesWithTheAccountSession() throws {
+        store.save(route: drivingRoute(), destinationName: "Home",
+                   destinationCoordinate: CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9),
+                   stops: [], force: true, owner: "guest")
+        let trip = try XCTUnwrap(store.resumableTrip(for: "guest"))
+        let offer = ActiveTripStore.ResumeOffer(trip: trip, session: 3)
+        XCTAssertNotNil(offer.tripIfCurrent(session: 3))
+        XCTAssertNil(offer.tripIfCurrent(session: 4), "signed in, out or switched since: nothing to resume")
+    }
+
     /// Trips written before stop positions were saved still have to open.
     func testATripSavedWithoutStopPositionsStillDecodes() throws {
         store.save(

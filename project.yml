@@ -14,13 +14,13 @@ packages:
     exactVersion: 2.55.6
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS
-    exactVersion: 7.1.0
+    exactVersion: 9.0.0
 
 settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "79"
+    CURRENT_PROJECT_VERSION: "84"
     SWIFT_STRICT_CONCURRENCY: complete
 
 targets:
@@ -83,9 +83,12 @@ targets:
       # duplicated on disk, just compiled into both targets.
       - path: Waypoint/Models/NavigationActivityAttributes.swift
       - path: Waypoint/Services/NavigationWidgetDataStore.swift
+      - path: Waypoint/Models/TripDuration.swift
+      - path: Waypoint/Services/DriveHomeIntent.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.mapbox.widgets
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
         CODE_SIGN_ENTITLEMENTS: WaypointWidgets/WaypointWidgets.entitlements
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: Q9AGJR7SC5
@@ -109,9 +112,15 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: WaypointTests
+      # Every indoor cell (the app bundles only the core; the rest is on R2), so the venue tests
+      # check the whole set. Ships in the test bundle only.
+      - path: IndoorCells
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        # Installs the live-Google guard before any test runs (see GoogleNetworkGuard.swift).
+        INFOPLIST_KEY_NSPrincipalClass: GoogleNetworkGuard
     dependencies:
       - target: Waypoint
 

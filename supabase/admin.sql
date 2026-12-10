@@ -1,5 +1,12 @@
 -- Apply after schema.sql, as the database owner in Supabase SQL Editor.
 -- Existing iOS read/write policies remain in place. No service key is used by the web app.
+--
+-- traffic_reports: schema.sql (like Tower's migration 0027) moves the table to
+-- kova_private.traffic_reports and leaves public.traffic_reports as a masking view, which
+-- can't take row-level security or policies. So the admin policies below skip any name that's
+-- a view, and the admin overview and stats count reports from the private table (the view
+-- would show an admin only the last two hours, with other reporters masked). Where Tower's
+-- 0027 owns these objects, Tower's own admin access applies.
 begin;
 
 create table if not exists public.admin_users (
@@ -37,6 +44,10 @@ grant insert, update on public.venues, public.incident_feeds to authenticated;
 
 do $$ declare t text; begin
     foreach t in array array['feedback', 'traffic_reports', 'sync_snapshots', 'venues', 'incident_feeds'] loop
+        -- A view (the masked traffic_reports) takes no row-level security or policies.
+        if (select relkind from pg_class where oid = to_regclass('public.' || t)) not in ('r', 'p') then
+            continue;
+        end if;
         execute format('alter table public.%I enable row level security', t);
         execute format('drop policy if exists "Admins read" on public.%I', t);
         execute format('create policy "Admins read" on public.%I for select to authenticated using ((select public.is_admin()))', t);
@@ -68,7 +79,7 @@ as $$ begin
             u.raw_app_meta_data->>'provider', coalesce(r.n, 0::bigint),
             s.user_id is not null, s.updated_at
         from auth.users u
-        left join (select t.user_id, count(*) n from public.traffic_reports t group by t.user_id) r on r.user_id = u.id
+        left join (select t.user_id, count(*) n from kova_private.traffic_reports t group by t.user_id) r on r.user_id = u.id
         left join public.sync_snapshots s on s.user_id = u.id;
 end $$;
 
@@ -83,8 +94,8 @@ as $$ begin
         'users_signed_in_7d', (select count(*) from auth.users where last_sign_in_at >= now() - interval '7 days'),
         'feedback_by_kind', (select coalesce(json_object_agg(kind, n), '{}'::json) from (select kind, count(*) n from public.feedback group by kind) x),
         'feedback_by_status', (select coalesce(json_object_agg(status, n), '{}'::json) from (select status, count(*) n from public.feedback group by status) x),
-        'reports_24h_by_kind', (select coalesce(json_object_agg(kind, n), '{}'::json) from (select kind, count(*) n from public.traffic_reports where created_at >= now() - interval '24 hours' group by kind) x),
-        'reports_7d_by_kind', (select coalesce(json_object_agg(kind, n), '{}'::json) from (select kind, count(*) n from public.traffic_reports where created_at >= now() - interval '7 days' group by kind) x),
+        'reports_24h_by_kind', (select coalesce(json_object_agg(kind, n), '{}'::json) from (select kind, count(*) n from kova_private.traffic_reports where created_at >= now() - interval '24 hours' group by kind) x),
+        'reports_7d_by_kind', (select coalesce(json_object_agg(kind, n), '{}'::json) from (select kind, count(*) n from kova_private.traffic_reports where created_at >= now() - interval '7 days' group by kind) x),
         'venues_count', (select count(*) from public.venues),
         'feeds_count', (select count(*) from public.incident_feeds)
     );

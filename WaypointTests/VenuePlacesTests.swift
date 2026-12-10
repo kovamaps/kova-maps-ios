@@ -27,11 +27,15 @@ final class VenuePlacesTests: XCTestCase {
             poi("Universal Store", .shop, lat: 28.4754), poi("ATM", .service, lat: 28.4764),
             poi("Restroom", .restroom, lat: 28.4774),
         ]
-        let far = IndoorViewModel.venueLabels(places, cameraDistance: 600)
-        XCTAssertEqual(Set((far.badges + far.dots).map(\.name)), ["Antojitos", "Rip Ride Rockit", "Universal Store"])
-        XCTAssertTrue(far.badges.contains { $0.name == "Rip Ride Rockit" })
-        let close = IndoorViewModel.venueLabels(places, cameraDistance: 200)
-        XCTAssertEqual((close.badges + close.dots).count, 5)
+        // The layers hold services back by zoom tier: what people come for from 15.5, restrooms
+        // from 17, services from 18.2 (`IndoorPlanLayers.Tier`).
+        let tiers = Dictionary(uniqueKeysWithValues: places.map { ($0.name, IndoorPlanLayers.Tier.of($0)) })
+        XCTAssertEqual(Set(tiers.filter { $0.value == .wanted }.keys), ["Antojitos", "Rip Ride Rockit", "Universal Store"])
+        XCTAssertEqual(tiers["Restroom"], .amenities)
+        XCTAssertEqual(tiers["ATM"], .services)
+        let content = IndoorPlanLayers.content(features: [], pois: places, isAirport: false, isDark: false,
+                                               key: "v", prefix: "kova-venue", everyFloor: true)
+        XCTAssertEqual(content.places.count, 5, "every place is in the layers; zoom decides which show")
     }
 
     func testSearchesTheVenueItselfBetweenAPlazaAndAPark() {

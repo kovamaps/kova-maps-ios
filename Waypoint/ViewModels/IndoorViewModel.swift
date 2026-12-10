@@ -12,31 +12,98 @@ final class IndoorViewModel {
     /// A venue must have this much mapped nearby to be worth switching the map into indoor mode.
     nonisolated static let minimumFeatures = 8
 
-    private(set) var features: [IndoorFeature] = []
+    private(set) var features: [IndoorFeature] = [] {
+        didSet { planRevision &+= 1 }
+    }
     private(set) var levels: [IndoorLevel] = []
-    var selectedLevel: Double?
+    var selectedLevel: Double? {
+        didSet {
+            guard selectedLevel != oldValue else { return }
+            // A new venue starts on its floor with nothing fading out; within one, the floor
+            // just left cross-fades into the new one.
+            if oldValue == nil || selectedLevel == nil { planPhase = IndoorPlanLayers.Phase(current: selectedLevel) }
+            else { planPhase.show(selectedLevel) }
+        }
+    }
+    /// Which of the plan's two layer sets shows the selected floor (`IndoorPlanLayers.Phase`).
+    private(set) var planPhase = IndoorPlanLayers.Phase()
     /// Every place in the venue: Apple's (no floor) merged with OpenStreetMap's (with floors).
-    private(set) var pois: [IndoorPOI] = []
+    private(set) var pois: [IndoorPOI] = [] {
+        didSet { planRevision &+= 1 }
+    }
+    /// Bumped whenever the plan's shapes or places change, so `planContent` is built once per
+    /// change and not on every SwiftUI pass. Observed: a view reading the cached plan must still
+    /// redraw when Apple's places arrive after it.
+    private(set) var planRevision = 0
+    /// The same for the places around an airport.
+    private(set) var groundRevision = 0
+
+    nonisolated static let planPrefix = "kova-indoor"
+    nonisolated static let venuePrefix = "kova-venue"
+    nonisolated static let groundPrefix = "kova-ground"
+    @ObservationIgnored private var planCache: (revision: Int, content: IndoorPlanLayers.Content)?
+    @ObservationIgnored private var venuePlacesCache: (revision: Int, content: IndoorPlanLayers.Content)?
+    @ObservationIgnored private var groundCache: (revision: Int, content: IndoorPlanLayers.Content)?
     /// What the "Browse" button calls the venue — "Grand Central Terminal", "Terminal 4".
     private(set) var venueName: String?
     private(set) var venueCenter: CLLocationCoordinate2D?
     private var applePlaces: [IndoorPOI] = []
-    /// Not observed: it changes every frame of a pinch. `zoomStep` is the observed, coarse copy.
+    /// Not observed: it changes every frame of a pinch. Nothing drawn depends on it (the plan's
+    /// layers thin their own labels by zoom), so a zoom doesn't redraw SwiftUI.
     @ObservationIgnored private var cameraDistance = Double.greatestFiniteMagnitude
-    /// Camera distance rounded to steps of 1.4x, so labels re-declutter as you zoom without
-    /// redrawing the whole floor on every frame.
-    private(set) var zoomStep = 0
     /// The floor most of the venue is on — where places Apple gives no floor for are shown.
     private var mainLevel: Double?
     /// Mapped places with a floor inside a listed venue that has no outline of its own (a mall).
     private var looseFeatures: [IndoorFeature] = []
     private var applePlacesCenter: CLLocation?
     private var placesTask: Task<Void, Never>?
+    /// When Apple's places were last redrawn while still arriving.
+    @ObservationIgnored private var lastApplePlacesShown = Date.distantPast
 
     private let service: IndoorMapService
 
     init(service: IndoorMapService = IndoorMapService()) {
         self.service = service
+        // Each cell is drawn as it lands (a neighbour from R2 while the camera's own cell is still
+        // stalled on Overpass), not when the whole batch is done.
+        Task { [weak self] in
+            await service.onChange { [weak self] in
+                Task { @MainActor [weak self] in self?.cellsChanged() }
+            }
+            // R2's refreshed list answers a cell around the camera differently: load it again.
+            await service.onRetry { [weak self] cells in
+                Task { @MainActor [weak self] in self?.retry(cells) }
+            }
+        }
+    }
+
+    private func retry(_ cells: Set<IndoorMapService.Cell>) {
+        guard let cell = lastCell, let center = latestCenter,
+              !cells.isDisjoint(with: [cell] + IndoorMapService.neighbours(of: cell)) else { return }
+        loadTask?.cancel()
+        loadTask = nil
+        cameraChanged(center: center, distance: cameraDistance)
+    }
+
+    @ObservationIgnored private var redrawScheduled = false
+    /// A same-cell settle's check for a copy gone stale; cancelled when the camera moves on.
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+
+    /// Coalesced: a burst of arrivals is one redraw, of the cells around the camera at that point,
+    /// dropped if the camera moves to another cell (or zooms out) while it is worked out.
+    private func cellsChanged() {
+        guard !redrawScheduled else { return }
+        redrawScheduled = true
+        Task { [weak self, service] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard let self else { return }
+            self.redrawScheduled = false
+            guard let cell = self.lastCell else { return }
+            let generation = self.loadGeneration
+            let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
+            guard generation == self.loadGeneration, cell == self.lastCell, let center = self.latestCenter else { return }
+            self.apply(hood, around: center, distance: self.cameraDistance)
+        }
     }
     private var loadTask: Task<Void, Never>?
     private var lastCell: IndoorMapService.Cell?
@@ -46,6 +113,60 @@ final class IndoorViewModel {
     private var loadGeneration = 0
     private var venueID: Int64?
     private var venueBoundary: [CLLocationCoordinate2D] = []
+
+    /// The outline of the floor plan on screen, for the venues' tap targets
+    /// (`VenueTapTargets.planShown`); nil with no plan of ours drawn.
+    var shownPlanOutline: [CLLocationCoordinate2D]? {
+        venueID != nil && drawsOwnFloorPlan && venueBoundary.count >= 4 ? venueBoundary : nil
+    }
+
+    /// Whether the floor plan on screen holds `point` at `zoom`: inside any of its outlines (every
+    /// wing, not only the largest), from where its floors take taps. A building tapped there is
+    /// the plan's, between its rooms, and opens nothing.
+    func planHolds(_ point: CLLocationCoordinate2D, zoom: Double) -> Bool {
+        guard zoom >= IndoorPlanLayers.takesTapsFrom, shownPlanOutline != nil else { return false }
+        return Self.holds(point, outlines: Self.planOutlines(features: features, level: selectedLevel, boundary: venueBoundary))
+    }
+
+    /// The outlines a building tap counts as the plan's on `level`: the footprints mapped on it
+    /// (or on every floor), as the footprint's tap layer has them; the venue's boundary only
+    /// when the plan has no footprints at all. Pure, for tests.
+    nonisolated static func planOutlines(features: [IndoorFeature], level: Double?,
+                                         boundary: [CLLocationCoordinate2D]) -> [[CLLocationCoordinate2D]] {
+        let footprints = features.filter { $0.kind == .footprint && $0.coordinates.count >= 3 }
+        guard !footprints.isEmpty else { return boundary.count >= 3 ? [boundary] : [] }
+        guard let level else { return [] }
+        return footprints.filter { $0.levels.isEmpty || $0.levels.contains(level) }.map(\.coordinates)
+    }
+
+    /// The venue's outline and the other outlines that are part of its plan: those overlapping
+    /// it (a wing, a concourse building), not a separate building nearby. Pure, for tests.
+    nonisolated static func planFootprints(of venue: IndoorFeature, among all: [IndoorFeature]) -> [IndoorFeature] {
+        let ring = venue.coordinates
+        let wings = all.filter { other in
+            other.kind == .footprint && other.id != venue.id && other.coordinates.count >= 3
+                // Never one bigger than the venue (a mall's copy of itself): the slab stays the venue's.
+                && area(of: other.coordinates) < area(of: ring)
+                // A point surely inside it lies in the venue: a neighbour sharing a wall has
+                // corners on the venue's edge, where a corner test could go either way.
+                && MapboxTapSelection.interiorPoint(of: [other.coordinates]).map { contains(ring, $0) } == true
+        }
+        return [venue] + wings
+    }
+
+    /// Whether any of `outlines` (with at least a triangle) holds `point`. Pure, for tests.
+    nonisolated static func holds(_ point: CLLocationCoordinate2D, outlines: [[CLLocationCoordinate2D]]) -> Bool {
+        outlines.contains { $0.count >= 3 && contains($0, point) }
+    }
+
+    /// A venue's outline from what is stored for its cell and the ones around it (bundled or
+    /// already on disk; never the network), for its tap target (`VenueTapTargets`).
+    func storedOutline(for venue: KnownVenue) async -> [CLLocationCoordinate2D]? {
+        let cell = IndoorMapService.Cell(venue.center)
+        let cells = [cell] + IndoorMapService.neighbours(of: cell)
+        let features = await service.storedFeatures(in: cells)
+        return await Task.detached(priority: .utility) { VenueTapTargets.outline(for: venue, in: features) }.value
+    }
     private var latestCenter: CLLocationCoordinate2D?
 
     /// True while there's a venue under the camera worth drawing.
@@ -281,8 +402,10 @@ final class IndoorViewModel {
 
     /// Outside the terminals: garages and lots, rental cars, AirTrain and rail stations, bus
     /// stations, taxi ranks and pick-up curbs, from every loaded cell. Only airports show them
-    /// (`groundPlaceLabels`); a taxi rank on a city street isn't a venue's.
-    private(set) var groundPlaces: [IndoorPOI] = []
+    /// (`groundContent`, while `isNearAirport`); a taxi rank on a city street isn't a venue's.
+    private(set) var groundPlaces: [IndoorPOI] = [] {
+        didSet { groundRevision &+= 1 }
+    }
 
     /// Whether the camera is at an airport: listed, or found from Mapbox's terminal names.
     var isAtAirport: Bool { knownVenue?.isAirport ?? false }
@@ -296,15 +419,6 @@ final class IndoorViewModel {
     /// radius plus `groundReach` covers the camera centre.
     private(set) var nearbyAirport: KnownVenue?
     var isNearAirport: Bool { nearbyAirport != nil }
-
-    /// The airport's ground places, thinned like any other labels. Shown with or without a floor
-    /// plan: they're outside it, and they're what you look for arriving by car or train.
-    /// Stations included: while these draw, the style's own transit labels are off
-    /// (`MapboxMapSurface.hidesStyleTransitLabels`), so each stop is named once.
-    var groundPlaceLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        guard isNearAirport else { return ([], []) }
-        return Self.declutter(groundPlaces, cameraDistance: zoomDistance)
-    }
 
     /// The directory: the terminal's places, plus how to get in and out at an airport.
     var directoryPOIs: [IndoorPOI] {
@@ -332,98 +446,48 @@ final class IndoorViewModel {
         return gates + others + ground.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
     }
 
-    var visibleFeatures: [IndoorFeature] {
-        guard let selectedLevel else { return [] }
-        return features.filter {
-            $0.kind != .landside && ($0.kind == .footprint || $0.levels.contains(selectedLevel)) && $0.coordinates.count > 1
-        }
+    /// The venue's plan, every floor of it, as the map's layers draw it: built once per change of
+    /// shapes or places, then only filtered by floor (`IndoorPlanLayers`).
+    func planContent(isDark: Bool) -> IndoorPlanLayers.Content {
+        // An airport tints and names rooms differently, and can be recognised after the plan is set.
+        let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
+        if let planCache, planCache.revision == revision { return planCache.content }
+        let content = IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAtAirport, isDark: isDark,
+                                               key: "\(venueID ?? 0)-\(revision)", prefix: Self.planPrefix)
+        planCache = (revision, content)
+        return content
     }
 
-    private var zoomDistance: Double { 100 * pow(1.4, Double(zoomStep)) }
+    /// A listed venue with no plan: its places on the map, with no floor to filter by.
+    func venuePlacesContent(isDark: Bool) -> IndoorPlanLayers.Content {
+        let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
+        if let venuePlacesCache, venuePlacesCache.revision == revision { return venuePlacesCache.content }
+        let content = IndoorPlanLayers.content(features: [], pois: pois, isAirport: isAtAirport,
+                                               isDark: isDark, key: "venue-\(revision)", prefix: Self.venuePrefix,
+                                               everyFloor: true)
+        venuePlacesCache = (revision, content)
+        return content
+    }
 
-    /// Places on the selected floor.
-    var visiblePOIs: [IndoorPOI] {
-        guard let selectedLevel else { return [] }
-        // Escalators, check-in desks and the like only appear once you're close, as in Apple
-        // Maps; from further out they're a grey speckle over the shops people are looking for.
-        let showsServices = zoomDistance < 320
-        return pois.filter {
-            // A gate mapped with no floor is still at its stand: its tag shows on every floor
-            // rather than vanishing from the plan.
-            ($0.floors.contains(selectedLevel) || ($0.category == .gate && $0.floors.isEmpty))
-                && (showsServices || !$0.category.isMinor)
-        }
+    /// Garages, stations, curbs and rental cars around an airport.
+    func groundContent(isDark: Bool) -> IndoorPlanLayers.Content {
+        let revision = groundRevision &* 2 &+ (isDark ? 1 : 0)
+        if let groundCache, groundCache.revision == revision { return groundCache.content }
+        let content = IndoorPlanLayers.content(features: [], pois: groundPlaces, isAirport: true, isDark: isDark,
+                                               key: "ground-\(revision)", prefix: Self.groundPrefix, everyFloor: true)
+        groundCache = (revision, content)
+        return content
+    }
+
+    /// The place a tap on the map's indoor layers picked, by its id.
+    func place(withID id: String) -> IndoorPOI? {
+        pois.first { $0.id == id } ?? groundPlaces.first { $0.id == id } ?? nearbyGates.first { $0.id == id }
     }
 
     /// A listed venue with no floor plan to draw (a mall, an outdoor district, a theme park, an
     /// airport Mapbox doesn't map): its shops, restaurants and rides go straight on the map, the
     /// way Apple Maps and Google Maps name every storefront once you're close.
     var drawsVenuePlaces: Bool { knownVenue != nil && !isShowing && !pois.isEmpty }
-
-    /// The same thinning as a floor plan's labels, with no floor to filter by.
-    var venuePlaceLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        guard drawsVenuePlaces else { return ([], []) }
-        return Self.venueLabels(pois, cameraDistance: zoomDistance)
-    }
-
-    /// Names for what people come for; plain dots for services until you're close.
-    static func venueLabels(_ pois: [IndoorPOI], cameraDistance: Double) -> (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        let showsServices = cameraDistance < 320
-        let shown = pois.filter { showsServices || !$0.category.isMinor }
-        return declutter(shown, cameraDistance: cameraDistance)
-    }
-
-    /// Which places get an icon and a name, and which are just a dot, at the current zoom.
-    var visibleLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        Self.declutter(visiblePOIs, cameraDistance: zoomDistance)
-    }
-
-    /// Apple Maps shows every shop's name once you're close enough and thins them out as you pull
-    /// back, so names never pile on top of each other. Same here: the floor is cut into cells
-    /// about one label wide at this zoom, and each cell names one place — the rest become dots.
-    static func declutter(_ pois: [IndoorPOI], cameraDistance: Double) -> (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        // A label is ~90pt wide; on a phone the screen spans roughly the camera distance in metres.
-        let cellWidth = max(6, cameraDistance * 0.2)
-        let cellHeight = cellWidth * 0.4
-        var taken = Set<String>()
-        var badges: [IndoorPOI] = [], dots: [IndoorPOI] = []
-        // The same name twice within about a screen is one label: two "Self-Service Check-in"
-        // kiosks a concourse apart name the second with a dot, not a repeat.
-        var named: [String: [MKMapPoint]] = [:]
-        let repeatReach = max(60, cameraDistance * 0.6)
-        // Shops and food first: they're what people browse a terminal for.
-        let ordered = pois.enumerated().sorted { a, b in
-            let pa = priority(a.element), pb = priority(b.element)
-            return pa == pb ? a.offset < b.offset : pa < pb
-        }.map(\.element)
-        for poi in ordered {
-            guard poi.category != .gate else { badges.append(poi); continue }
-            let point = MKMapPoint(poi.coordinate)
-            let metres = MKMapPointsPerMeterAtLatitude(poi.coordinate.latitude)
-            let column = Int((point.x / metres / cellWidth).rounded(.down))
-            let row = Int((point.y / metres / cellHeight).rounded(.down))
-            let nameKey = "\(poi.category.rawValue)|\(poi.mapLabel.lowercased())"
-            let repeated = named[nameKey, default: []].contains { $0.distance(to: point) < repeatReach }
-            if poi.isProminent || cameraDistance < 160, !repeated, taken.insert("\(row),\(column)").inserted {
-                badges.append(poi)
-                named[nameKey, default: []].append(point)
-            } else {
-                dots.append(poi)
-            }
-        }
-        return (badges, dots)
-    }
-
-    private static func priority(_ poi: IndoorPOI) -> Int {
-        let rank = switch poi.category {
-        case .food, .shop, .attraction, .lounge: poi.isProminent ? 0 : 2
-        case .transit, .security, .baggage, .checkIn, .ground, .parking: 1
-        case .restroom, .info: 3
-        default: 4
-        }
-        // Within a rank, a place known to be on this floor is named before one only guessed to be.
-        return rank * 2 + (poi.floorIsGuess ? 1 : 0)
-    }
 
     var currentLevel: IndoorLevel? { selectedLevel.map(IndoorLevel.init(value:)) }
 
@@ -446,16 +510,39 @@ final class IndoorViewModel {
         if airport != nearbyAirport { nearbyAirport = airport }
     }
 
+    @ObservationIgnored private var lastLiveUpdate = Date.distantPast
+    @ObservationIgnored private var lastLiveWasClose: Bool?
+    /// When the camera last moved under a gesture or animation: a partial redraw of Apple's
+    /// places waits for it to settle, so a plan rebuild never lands mid-pinch.
+    @ObservationIgnored private var lastCameraMotion = Date.distantPast
+
+    /// The camera mid-move (`MapboxMapSurface.onLiveCamera`): passed on a few times a second, and
+    /// at once when it crosses into or out of indoor range, so a venue comes up while you are
+    /// still zooming in, as Apple Maps does, and goes when you zoom out.
+    func cameraMoving(center: CLLocationCoordinate2D, distance: Double, now: Date = Date()) {
+        lastCameraMotion = now
+        let isClose = distance <= Self.maxCameraDistance
+        let crossed = isClose != lastLiveWasClose
+        // Far out there is nothing to load or draw: only the crossing back in matters.
+        guard crossed || (isClose && now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval) else { return }
+        lastLiveWasClose = isClose
+        lastLiveUpdate = now
+        cameraChanged(center: center, distance: distance)
+    }
+
+    nonisolated static let liveCameraInterval: TimeInterval = 0.3
+
     func cameraChanged(center: CLLocationCoordinate2D, distance: Double) {
+        // The settled camera counts too: a route preview sends no live camera.
+        lastCameraMotion = Date()
         cameraDistance = distance
         updateKnownVenue(center: center, distance: distance)
-        let step = Int((log(max(distance, 1) / 100) / log(1.4)).rounded())
-        if step != zoomStep { zoomStep = step }
         latestCenter = center
         guard distance <= Self.maxCameraDistance else {
             loadGeneration += 1
             loadTask?.cancel()
             loadTask = nil
+            refreshTask?.cancel()
             lastCell = nil
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
@@ -473,12 +560,17 @@ final class IndoorViewModel {
             loadGeneration += 1
             let generation = loadGeneration
             loadTask?.cancel()
+            refreshTask?.cancel()
             loadTask = Task { [service] in
                 let neighbours = IndoorMapService.neighbours(of: cell)
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
                 // shows straight away, while the network or the airport's surroundings load.
                 await service.loadStoredOnly(cell)
                 for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
+                // Off the bundled core, a venue's other cells come from the CDN (Overpass is asked
+                // for the camera's cell only), a few at a time, alongside the camera's own cell; each
+                // is drawn as it lands (`cellsChanged`).
+                async let cdnNeighbours: Void = service.loadNeighboursFromCDN(neighbours)
                 // Draws whatever is on hand for the cell and its neighbours: over an airport road
                 // whose own cell has nothing (or failed), the bundled terminal next door still shows;
                 // and over open water nothing is on hand, which clears the terminal just left (the
@@ -512,15 +604,29 @@ final class IndoorViewModel {
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 if !loaded { self.loadTask = nil }
                 await show()
+                await cdnNeighbours
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
+                await show()
             }
         } else {
             let generation = loadGeneration
-            Task { [service] in
+            refreshTask?.cancel()
+            refreshTask = Task { [service] in
                 // The same cells as last time: the service hands back the neighbourhood it already
                 // worked out, and only the venue under the camera is picked again.
                 let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
                 guard generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
                 self.apply(hood, around: currentCenter, distance: self.cameraDistance)
+                // Settled in the same cell: a copy that has gone stale, or a recheck that has come
+                // due, is fetched now, for the cell and its neighbours alike (a neighbour can go
+                // stale while the centre is current). `load` joins one already running, so this
+                // never doubles up; a cell that just failed answers at once until its back-off
+                // ends, so a drag (a camera every 0.3 s) asks nothing new meanwhile.
+                if await !service.hasLoaded(cell, includesLandside: landside) {
+                    _ = await service.load(cell, includesLandside: landside)
+                }
+                guard !Task.isCancelled else { return }
+                await service.loadNeighboursFromCDN(IndoorMapService.neighbours(of: cell))
             }
         }
     }
@@ -817,7 +923,9 @@ final class IndoorViewModel {
             venueProbePoints = Self.probePoints(in: venue.footprint.coordinates)
         }
         let pierGates = hood.pierGates[venue.footprint.id] ?? []
-        let scoped = [venue.footprint] + venue.contents + pierGates
+        // Every outline of the plan (its wings too), so a building tapped between rooms in any of
+        // them is the plan's (`planHolds`, the footprint's tap layer).
+        let scoped = Self.planFootprints(of: venue.footprint, among: unique) + venue.contents + pierGates
         let values = Self.floorValues(in: venue.contents + pierGates)
         let newLevels = values.map(IndoorLevel.init(value:))
         let previous = selectedLevel
@@ -1176,6 +1284,11 @@ final class IndoorViewModel {
     }
 
     private func loadApplePlacesIfNeeded(around center: CLLocationCoordinate2D) {
+        #if DEBUG
+        // `-WaypointNoApplePlaces YES`: only the bundled places, as on a first visit before
+        // Apple's search answers (screenshots of what the bundle alone names).
+        if UserDefaults.standard.bool(forKey: "WaypointNoApplePlaces") { return }
+        #endif
         let here = CLLocation(latitude: center.latitude, longitude: center.longitude)
         if let previous = applePlacesCenter, previous.distance(from: here) < 150 { return }
         applePlacesCenter = here
@@ -1184,12 +1297,44 @@ final class IndoorViewModel {
         let requestedVenue = venueID
         let boundary = venueBoundary
         placesTask = Task {
-            let places = await AppleIndoorPlacesService.places(covering: boundary, around: center)
+            // A venue the camera only passes over (a pinch through one mall to the next) spends
+            // none of MapKit's allowance: the search starts once it has stayed a moment.
+            // A venue already answered this session draws at once.
+            if await AppleIndoorPlacesService.cachedPlaces(covering: boundary, around: center) == nil {
+                try? await Task.sleep(for: .seconds(Self.applePlacesDelay))
+            }
+            guard !Task.isCancelled else { return }
+            // Places found so far are drawn as the searches come in, nearest first, at most
+            // every `applePlacesProgressInterval` and only with the camera still, so the whole
+            // plan (every floor's shapes, tinted by these places) isn't rebuilt per answer or
+            // mid-pinch. The last answer is always drawn, below.
+            self.lastApplePlacesShown = .distantPast
+            let places = await AppleIndoorPlacesService.places(covering: boundary, around: center, progress: { [weak self] found in
+                guard let self, !Task.isCancelled, self.venueID == requestedVenue,
+                      Self.showsPartialPlaces(now: Date(), lastShown: self.lastApplePlacesShown,
+                                              lastCameraMotion: self.lastCameraMotion) else { return }
+                self.lastApplePlacesShown = Date()
+                self.applePlaces = found.filter { Self.contains(self.venueBoundary, $0.coordinate) }
+                self.rebuildPOIs()
+            })
             guard !Task.isCancelled, self.venueID == requestedVenue else { return }
             self.applePlaces = places.filter { Self.contains(self.venueBoundary, $0.coordinate) }
             self.applePlacesLoaded = true
             self.rebuildPOIs()
         }
+    }
+
+    /// How long the camera stays on a venue before its places are searched (`loadApplePlacesIfNeeded`).
+    nonisolated static let applePlacesDelay: TimeInterval = 0.35
+    /// The shortest gap between two partial redraws of Apple's places as they arrive.
+    nonisolated static let applePlacesProgressInterval: TimeInterval = 2.5
+    /// How long the camera must have been still before a partial redraw.
+    nonisolated static let applePlacesSettle: TimeInterval = 0.6
+
+    /// Whether places still arriving are drawn now (`loadApplePlacesIfNeeded`).
+    nonisolated static func showsPartialPlaces(now: Date, lastShown: Date, lastCameraMotion: Date) -> Bool {
+        now.timeIntervalSince(lastShown) >= applePlacesProgressInterval
+            && now.timeIntervalSince(lastCameraMotion) >= applePlacesSettle
     }
 
     /// OSM points carry floors; Apple's carry better names and coverage. An Apple place takes the

@@ -99,11 +99,15 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
                 }
             }
         }
+        // A button made for one account does nothing once another is open (the buttons are
+        // rebuilt right after, from the new account's places).
+        let session = AccountSession.generation
         if let home = favorites.favorite(with: .home) {
             buttons.append(CPDashboardButton(titleVariants: ["Home"], subtitleVariants: ["Directions"],
                                              image: UIImage(systemName: "house.fill") ?? UIImage()) { _ in
                 Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard").notice("Dashboard Home tapped")
                 MainActor.assumeIsolated {
+                    guard AccountSession.generation == session else { return }
                     CarDashboardShortcut.post(.place(home.coordinate, name: "Home"))
                     openKova()
                 }
@@ -122,24 +126,34 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
 }
 
 /// A shortcut tapped on the dashboard card, for the car's main screen to act on once it opens.
-/// Held until it is taken: the main screen may connect after the tap.
+/// Held until it is taken: the main screen may connect after the tap. Bound to the account
+/// session it was tapped in: one taken after a sign-in or sign-out is dropped.
 @MainActor
 enum CarDashboardShortcut {
     enum Action { case place(CLLocationCoordinate2D, name: String), favorites }
     static let notification = Notification.Name("waypoint.carDashboard.shortcut")
     private(set) static var pending: Action?
     private static var postedAt = Date.distantPast
+    private static var postedIn = 0
 
-    static func post(_ action: Action) {
+    static func post(_ action: Action, now: Date = Date()) {
         pending = action
-        postedAt = Date()
+        postedAt = now
+        postedIn = AccountSession.generation
         NotificationCenter.default.post(name: notification, object: nil)
     }
 
-    /// The tap still waiting, if it was made in the last 30 seconds; older ones are dropped.
-    static func take() -> Action? {
+    /// The tap still waiting, if it was made in the last 30 seconds and the same account is
+    /// open; anything else is dropped.
+    static func take(now: Date = Date()) -> Action? {
         defer { pending = nil }
-        return Date().timeIntervalSince(postedAt) < 30 ? pending : nil
+        guard postedIn == AccountSession.generation else { return nil }
+        return now.timeIntervalSince(postedAt) < 30 ? pending : nil
+    }
+
+    /// Drops a waiting tap (the account changed).
+    static func cancel() {
+        pending = nil
     }
 }
 

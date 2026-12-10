@@ -31,6 +31,7 @@ last report; `TEST_RUNNER_INDOOR_AUDIT_DEPTH` sets how often a full answer is sp
 |---|---|---|---|
 | OpenStreetMap indoor tagging (bundled cells, CDN, Overpass) | Outlines, rooms, gates, stores with `level` | Yes | ODbL, credited in the directory footer |
 | Mapbox `indoor-v3` tiles | The drawn plan at airports Mapbox maps (JFK, LGA, EWR, MCO, ATL, LAX, ORD, MIA, DFW, TPA, and seen at SFO, BOS) | Yes | Mapbox terms (the app's Mapbox account) |
+| Overture Maps Places (bundle and CDN, via `Scripts/indoor_enrich.py`) | Names for unnamed OSM shop units; in malls and stations, store points on a floor the address or the units under them state (section 11) | **No** field | Per record: CDLA-Permissive-2.0, Apache-2.0 (Foursquare OS Places) or CC0-1.0 (AllThePlaces); others skipped (section 8) |
 | Apple MapKit points-of-interest search (at run time, on the phone) | Names and positions of places in the directory | **No** (only when an address says "Level 2") | MapKit terms: shown in the app, not stored |
 
 So Apple Maps is the reference for **which places exist and where they stand**, not for floors:
@@ -43,8 +44,9 @@ few example names per venue, for a person to act on in OSM.
 
 ## 2. Inventory
 
-43 venues, 341 bundled cells, 14.3 MB (was 39 venues, 282 cells, 14.3 MB: older raw cells were
-rebuilt in the compact form, which paid for the new ones).
+47 venues, 420 bundled cells, 18 MB after section 8 (43 venues, 341 cells, 14.3 MB at the audit;
+39 venues, 282 cells, 14.3 MB before it: older raw cells were rebuilt in the compact form, which
+paid for the new ones). "N from neighbours" counts gates floored by `indoor_enrich.py` (section 8).
 
 Floors are those a floor button would list (`IndoorViewModel.floorValues`: not stairs, lifts or
 shafts), **pooled over every outline in the venue's area**. The button itself shows one
@@ -57,17 +59,21 @@ building's floors: the selected terminal's, station's or mall's.
 | LGA | airport | 18/18 | 9 | 1, 2, 3, 4 | 79 (0) | 6 | 14 | 1 | 1 | 0 | 72 | 0 | 1, 3, 4 |
 | EWR | airport | 16/16 | 10 | 0, 1, 2 | 80 (4) | 0 | 3 | 0 | 0 | 1 | 152 | 0 | — |
 | MCO | airport | 42/42 | 8 | 2, 3, 6 | 110 (0) | 0 | 2 | 1 | 0 | 5 | 106 | 0 | — |
-| ATL | airport | 18/18 | 13 | 0, 1 | 201 (182) | 10 | 17 | 3 | 1 | 1 | 36 | 0 | — |
-| LAX | airport | 12/12 | 17 | 0–6 | 118 (10) | 43 | 41 | 18 | 28 | 15 | 119 | 0 | 0, 1, 2, 3, 5, 6 |
-| ORD | airport | 18/18 | 22 | B2, B1, 0–5 | 204 (195) | 117 | 91 | 184 | 65 | 802 | 229 | 0 | — |
-| SFO | airport | 12/12 | 11 | B1, 0, 0.5, 1, 2, 3 | 121 (75) | 69 | 75 | 97 | 113 | 454 | 246 | 0 | — |
+| ATL | airport | 18/18 | 13 | 0, 1 | 201 (187, 5 from neighbours) | 10 | 17 | 3 | 1 | 1 | 36 | 0 | — |
+| LAX | airport | 12/12 | 17 | 0–6 | 118 (10) | 44 | 41 | 18 | 28 | 14 | 119 | 0 | 0, 1, 2, 3, 5, 6 |
+| ORD | airport | 18/18 | 22 | B2, B1, 0–5 | 204 (199, 4 from neighbours) | 119 | 98 | 184 | 65 | 793 | 229 | 0 | — |
+| SFO | airport | 12/12 | 11 | B1, 0, 0.5, 1, 2, 3 | 121 (88, 13 from neighbours) | 69 | 75 | 97 | 113 | 454 | 246 | 0 | — |
 | MIA | airport | 15/15 | 8 | 1, 2 | 129 (0) | 37 | 34 | 9 | 8 | 3 | 40 | 0 | 1 |
-| DFW | airport | 20/20 | 11 | 0, 1 | 151 (20) | 47 | 66 | 14 | 10 | 0 | 235 | 2 | 0, 1 |
-| BOS | airport | 16/16 | 6 | B1, 0–4 | 113 (102) | 60 | 68 | 47 | 60 | 52 | 115 | 1 | — |
+| DFW | airport | 20/20 | 11 | 0, 1 | 151 (24, 4 from neighbours) | 47 | 66 | 14 | 10 | 0 | 235 | 2 | 0, 1 |
+| BOS | airport | 16/16 | 6 | B1, 0–4 | 113 (105, 3 from neighbours) | 60 | 68 | 47 | 60 | 52 | 115 | 1 | — |
 | TPA *(new)* | airport | 16/16 | 6 | 0, 1, 2, 3, 8 | 60 (0) | 1 | 8 | 4 | 2 | 11 | 90 | 0 | — |
+| DEN *(new, §8)* | airport | 25/25 | 12 | 0–6 | 177 (176, 4 from neighbours) | 63 | 65 | 23 | 15 | 27 | 231 | 0 | 6 |
+| SEA *(new, §8)* | airport | 9/9 | 12 | B1, 0–6 | 103 (33, 3 from neighbours) | 37 | 53 | 43 | 33 | 97 | 183 | 1 | 3, 4 |
+| MSP *(new, §8)* | airport | 35/35 | 14 | B1, 0, 1, 2 | 121 (121, 3 from neighbours) | 10 | 28 | 10 | 2 | 2 | 121 | 1 | 1 |
+| IAH *(new, §8)* | airport | 10/10 | 8 | 1, 2 | 149 (26) | 13 | 18 | 6 | 6 | 0 | 101 | 0 | 1, 2 |
 | FLL | airport | 12/12 *(was 9)* | 5 | 0, 1 | 67 (0) | 0 | 0 | 17 | 16 | 0 | 47 | 0 | 0, 1 |
 | JAX | airport | 9/9 *(was 6)* | 4 | 1, 2 | 20 (2) | 8 | 10 | 14 | 13 | 0 | 7 | 0 | 1, 2 |
-| PBI | airport | 6/6 *(was 4)* | 4 | 0, 1 | 36 (32) | 0 | 0 | 0 | 0 | 0 | 35 | 0 | — |
+| PBI | airport | 6/6 *(was 4)* | 4 | 0, 1 | 36 (36, 4 from neighbours) | 0 | 0 | 0 | 0 | 0 | 35 | 0 | — |
 | RSW | airport | 12/12 *(was 9)* | 5 | 0, 1 | 28 (28) | 25 | 18 | 13 | 8 | 0 | 22 | 0 | 0, 1 |
 | SFB | airport | 6/6 *(was 4)* | 4 | — | 16 (0) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | — |
 | SRQ | airport | 9/9 *(was 4)* | 1 | 0, 1 | 18 (13) | 2 | 8 | 10 | 0 | 10 | 12 | 0 | — |
@@ -84,12 +90,12 @@ building's floors: the selected terminal's, station's or mall's.
 | Westfield WTC / Oculus | mall | 1/1 | 3 | B2, B1, 3 | — | 25 | 1 | 1 | 0 | 6 | 9 | 0 | — |
 | Brookfield Place | mall | 1/1 | 0 | 2 | — | 0 | 14 | 0 | 0 | 0 | 0 | 0 | 2 |
 | Hudson Yards | mall | 1/1 | 1 *(was 0)* | 0–4, 8 | — | 9 | 6 | 0 | 2 | 0 | 1 | 0 | 0, 1, 2, 4 |
-| Staten Island Mall | mall | 1/1 | 4 *(was 0)* | 0, 1, 2 | — | 172 (+13 named rooms) | 35 | 3 | 21 | 33 | 12 | 0 | — |
+| Staten Island Mall | mall | 1/1 | 4 *(was 0)* | 0, 1, 2 | — | 172 (+13 named rooms) | 36 | 3 | 21 | 32 | 12 | 0 | — |
 | Roosevelt Field | mall | 1/1 | 1 *(was 0)* | B1, 0, 1 | — | 185 | 35 | 7 | 4 | 1 | 0 | 0 | 0, 1 |
 | Newport Centre | mall | 1/1 | 1 | 0, 1, 2 | — | 7 | 3 | 0 | 1 | 1 | 0 | 0 | 1 |
 | Columbus Circle *(cell new)* | mall | 1/1 | 1 | B3–4 | — | 28 | 6 | 4 | 2 | 7 | 17 | 1 | 0, 1, 2 |
 | Macy's Herald Square | mall | 1/1 | 0 | 0 | — | 1 | 0 | 0 | 0 | 0 | 0 | 0 | — |
-| Grand Central | station | 1/1 | 1 | B2, B1, B0.5, 0, 1 | — | 6 | 8 | 1 | 11 | 79 | 36 | 0 | — |
+| Grand Central | station | 1/1 | 1 | B2, B1, B0.5, 0, 1 | — | 6 | 9 | 1 | 11 | 78 | 36 | 0 | — |
 | Penn Station | station | 1/1 | 1 *(was 0)* | B2, B1, 0, 1 | — | 6 | 22 | 0 | 5 | 4 | 18 | 0 | 0, 1 |
 | Moynihan Train Hall | station | 1/1 | 0 | B1, 0, 1 | — | 3 | 16 | 1 | 3 | 1 | 0 | 0 | 0 |
 | Fulton Center | station | 1/1 | 2 | B2, B1, 0, 2 | — | 0 | 4 | 0 | 3 | 4 | 20 | 0 | 0 |
@@ -116,7 +122,8 @@ Probed in OpenStreetMap on 2026-11-23 (`api.openstreetmap.org`, counts inside ea
 | Sawgrass Mills, Florida Mall, Mall at Millenia, Town Center Boca, Westfield Brandon, Wellington Green, Galleria FTL | Florida | 0–1 floored shops each (outline only) | Not added (no data); they are in the `venues` table for the directory-only treatment |
 | Bal Harbour Shops | Florida | 6 floored shops | Not added: too thin |
 | HPN, ISP, PNS, TLH, MLB | NY / FL | No indoor data | Not added |
-| DEN (601 indoor, 54/59 gates floored), SEA (747 indoor), MSP (103/106 gates floored), IAH, SAN, IAD, PHL, BWI, LAS, PHX, DTW, DCA, CLT, SLC | Top-30 US, outside NY/FL | Good to fair | **Not added**: outside the covered regions; each is ~0.3–1 MB. Recommended next, through the `venues` table and the CDN job rather than the bundle (section 6) |
+| DEN, SEA, MSP, IAH | Top-30 US, outside NY/FL | Good to fair | **Added** after the audit (section 8): cells, listed venues and `venues` rows |
+| SAN, IAD, PHL, BWI, LAS, PHX, DTW, DCA, CLT, SLC | Top-30 US, outside NY/FL | Good to fair | Not added; each is ~0.3–1 MB. Next through the `venues` table and the CDN job (section 8) rather than the bundle |
 | BNA, AUS | Top-30 US | Gates only | Not added |
 
 ## 3. Apple Maps diff
@@ -700,7 +707,9 @@ capacity all day), never by hand:
   `level`, Dadeland 84, the Oculus 20. Taking the floor of the room a store stands in was tried
   and rejected: at Aventura every one stands inside rooms of several stacked floors (57
   ambiguous, 0 single-floor), so it would guess. They stay Apple's places with no stated floor.
-- **Gates without a floor**: MCO 110/110, LGA 79/79, MIA 129/129, FLL 67/67, TPA 60/60. Mapbox
+- **Gates without a floor**: MCO 110/110, LGA 79/79, MIA 129/129, FLL 67/67, TPA 60/60, IAH
+  123/149, SEA 70/103. No floored gate or single-floor room stands near them, so section 8's
+  neighbour rule has nothing to go on and nothing else is reliable enough to state. Mapbox
   draws MCO, LGA, MIA and TPA, so the plan is right there; the directory can't switch to a gate's
   floor. FLL draws ours: its gates show on every floor as outlined tags (the existing rule).
 - **Gate positions** at JFK Terminal 4 (B30–B41) sit ~38 m from Apple's consistently: OSM's
@@ -714,11 +723,11 @@ capacity all day), never by hand:
   Square: directory only, no plan (`indoor_inventory.py --check` lists them as known gaps).
 - **Bare floors** (places but no room outlines) at LGA, LAX, DFW, FLL, RSW, several malls: labels
   on an empty plan. Needs mapping in OSM.
-- **The CDN cells** (`kovamaps.com/indoor`) come from the `indoor-plans.yml` job in the
-  `waypoint-site` repo, which still runs the old query (no landside, `repeat_on`, lift or
+- **The CDN cells** (`kovamaps.com/indoor`): fixed on the `indoor/refresh-job` branch of
+  `waypoint-site` (section 8), not merged yet. Until then the job runs the old query (no landside, `repeat_on`, lift or
   `shop=mall` clauses). Bundled cells win over the CDN, so the venues above are fine; any venue
   only on the CDN has no mall outline until that job is updated (not in this repo).
-- **Airports outside NY/FL** with good OSM data (DEN, SEA, MSP, IAH…) are not bundled (section 2).
+- **Airports outside NY/FL**: DEN, SEA, MSP and IAH are bundled now (section 8); the rest are not (section 2).
 - **CarPlay** shows no indoor maps (driving); nothing to change there.
 - **Floors stated in words** ("Upper Level", "Ground floor") vote in the floor calibration like
   "Level 2" does; a UK-style "First floor" can split a vote. No bundled venue is affected today.
@@ -741,9 +750,9 @@ no venue visit history. Only what the venue is and what the app showed.
 | **Coverage check**: `indoor_inventory.py --check` fails on a venue missing cells or its outline, a cell not rebuilt with the airport query, or an orphan cell. | **Done** (script). Wiring it into CI (`ci_scripts/`, Xcode Cloud) is left to the owner. |
 | **Coverage metrics**: `indoor_inventory.py --json` per venue (floors, places by category, gates with floor, duplicates, bare floors) and `--apple-diff` for the Apple comparison. Run monthly and diff against `docs/indoor-audit/inventory.json` to see what moved. | **Done** (script); scheduling is not. |
 | **Scheduled refresh**: a monthly job running `fetch_indoor_venues.py --refresh --osm-api`, then `--check`, opening a PR with the changed cells and the inventory diff, so a person reviews OSM changes (vandalism, a terminal deleted) before they ship. | **Proposed.** Needs a runner with network (GitHub Actions in this repo, or the `waypoint-site` job) and the owner's decision on cadence. |
-| **CDN job parity**: update `indoor-plans.yml` in `waypoint-site` to `IndoorMapService.overpassQuery` (landside, `repeat_on`, lifts, `shop=mall`) and to `fetch_indoor_venues.py`'s trimming. | **Proposed** (other repo). |
+| **CDN job parity**: update `indoor-plans.yml` in `waypoint-site` to `IndoorMapService.overpassQuery` (landside, `repeat_on`, lifts, `shop=mall`) and to `fetch_indoor_venues.py`'s trimming. | **Done on a branch** (`waypoint-site` `indoor/refresh-job`, section 8); not merged. |
 | **Report → OSM loop**: a weekly look at `[indoor]` reports; fixes go into OpenStreetMap (with an account that follows OSM's organised-editing guidelines), and the next refresh brings them back. Aggregate counts per venue (reports per 1,000 directory opens) as a quality metric would need a count of directory opens, which is analytics the app doesn't collect today. | **Proposed**; the metric is flagged rather than built. |
-| **Overture Maps places** (CDLA-Permissive-2.0) as a second name source where Apple's search is thin: it has no floors either, so it would only help Android and web, which have no Apple search. | **Proposed** for the ports only. |
+| **Overture Maps places** as a second name source | **Done, narrowly** (section 8): only to name OSM units that already have a floor. Overture has no floor field, so its own places stay out of the bundle; Apple covers them on iOS. |
 
 ## 7. Verify on the phone
 
@@ -770,3 +779,769 @@ Simulator-only so far. On the phone (Mapbox build):
 10. **DFW Terminal**: one "Texas Rodeo Bar" in the directory, not two.
 11. **O'Hare** directory: a place whose address says "Level 1" sits on the floor button's 1 and
     its row reads "Level 1" (it read "Level 2" before the calibration).
+
+## 8. Gaps closed after the audit (2026-11-23, branch `indoor/gaps`)
+
+All of it through the scripts, never by hand: `fetch_indoor_venues.py` (now runs
+`indoor_enrich.py` on every area it writes), `indoor_enrich.py` (new, tests in
+`Scripts/test_indoor_enrich.py`), `indoor_inventory.py --check` (now 47 venues, 0 problems).
+Nothing from Apple was used or committed.
+
+### Overture licence review
+
+The earlier check (section 6) said "CDLA-Permissive-2.0". Checked again per record, over every
+Overture place in the bundled venues' boxes (release `2026-10-21.0`, 87,371 places, each with
+one or more `sources`): the licences are **CDLA-Permissive-2.0** (232,173 source records: Meta,
+Microsoft, Overture, Overture-signals, PinMeTo, Uberall, Birdeye), **Apache-2.0** (6,262:
+Foursquare Open Source Places) and **CC0-1.0** (654: AllThePlaces). So the earlier check missed
+two licences, though both are permissive too. None is share-alike, so the values can go into
+the ODbL cells. CDLA-Permissive-2.0 and Apache-2.0 ask for the licence and credit to go with the
+data: the credits screen gains an "Overture Maps Places" line naming all three
+(`Attribution.swift`). `indoor_enrich.LICENCES` is an allow-list: a record with any other
+licence, or none, is skipped, so a new source with different terms in a later release is left
+out until someone reviews it.
+
+### What Overture can and can't fill
+
+Overture places have no floor, and among the ~50,000 open ones with confidence ≥ 0.6 in these
+boxes one address states a floor (an office tower's). The app drops shops with no floor
+(left to Apple, which on iOS lists 22,257 places here against Overture's ~14,000), so adding
+Overture's places as places of their own would add nothing on iOS and would put places on a
+guessed floor in the CDN cells. So Overture is used only to **name a unit OSM already put on a
+floor**. Rules (`indoor_enrich.py` docstring): open, confidence ≥ 0.8, a shop or food
+category, alone inside one unnamed public non-vacant unit, no unit of another floor under it,
+no same-named OSM place within 40 m. Looser rules were tried and named units wrongly
+("Chicago Ohare International Airport" in a BOS room, a beach, a dentist in a private room).
+The unit gets `name`, a `shop`/`amenity` if it had neither, `name:source=overture` and
+`ref:overture=<GERS id>`. It keeps its OSM id and floor.
+
+### Gate floors
+
+A gate with no `level` takes the floor that at least 3 gates with OSM levels within 120 m all
+share. Leave-one-out over the 848 floored gates of 24 airports: 844 right, 4 wrong. Those 4 disagree
+with every neighbour and look like OSM mistakes; they are reported, not changed: ORD L28 (node
+13522893199, level 0, neighbours 1), SFO node 10040598869 (2 vs 1), RSW D9 (node 616942847, 0 vs 1),
+DEN C31 (node 2412802669, 2 vs 1). Rejected: the floor of the rooms around a gate (139 of 152 right at
+ORD). Added tags: `level` and `level:inferred=gates`.
+
+### Grand Central B2
+
+Supported by the source, and listed already: the lower-level track platforms 102–115 (10
+`railway=platform` areas) and the 42nd Street subway platforms are `level=-2`, reached by three
+stairs from B1 about 30 m from the concourse. `indoor_inventory.py --check` now fails if B2 stops
+being listed (`REQUIRED_FLOORS`). Grand Central Madison's levels (B4 mezzanine, B2 concourse) lie
+250–400 m east, outside the venue's 230 m, and don't add floors.
+
+### New airports
+
+Fetched with `--osm-api` (Overpass was down): 79 cells, 3.3 MB, all with the landside flag. They
+are listed in `KnownVenue.bundled` with `hasMapboxPlan: false`, so our plan draws. That is
+unchecked on a device (see the list below). Rows are in the `venues` seed in `supabase/schema.sql`.
+They reach the live table, and so the CDN job, only when someone applies it.
+Centre and radius cover every terminal outline and gate (farthest: DEN 1,125 m, SEA 650, MSP 1,780,
+IAH 1,019) and every garage within radius + `groundReach`.
+
+Every listed floor holds named places, not just stairs or lifts:
+
+| Airport | Floors (button) | What is on them | Floors only stairs or lifts reach (no button) |
+|---|---|---|---|
+| DEN | 0–6 | 0: ground-loading gates C68–C71 · 1–3: concourse gates (gates on 1 and 2), shops and food · 4: United Club East · 5–6: Jeppesen Terminal (Great Hall, ticketing, 20 airline counters on 6) | 7 |
+| SEA | B1, 0–6 | 0–1: gates, the main food court and shops · 2: lounges, food · 3–4: prayer room, chargers · 5–6: the Central Terminal mezzanine (restaurants, shops, Alaska Lounge) | — |
+| MSP | B1, 0, 1, 2 | 1–2: concourse gates (35 and 83), shops, food · B1 and 0: a bar, restrooms, a café | B3, B2, 3, 4, 5 |
+| IAH | 1, 2 | 2: gates, most shops and food · 1: Centurion Lounge, a few shops | B1, 1.5, 3–7 |
+
+Open: SEA has 70 and IAH 123 gates with no floor and nothing near them to floor them from. IAH has
+no room outlines ("bare floors"). Two duplicates the app merges: SEA's "All Gender Restroom" mapped
+twice 1 m apart, and MSP's "Uptop".
+
+### Per-venue changes
+
+| Venue | Gates floored from neighbours | Units named from Overture | Other |
+|---|---|---|---|
+| ATL | 5 | — | |
+| LAX | — | 1: DFS | |
+| ORD | 6 (4 inside the inventory's box) | 9: MAC Cosmetics, Vosges Haut Chocolat, Chicago Style Hot Dogs, America's Dog & Burger, Reggio's Pizza Express, Berghoff Cafe, The Great American Bagel Bakery, InMotion, La Tapenade Mediterranean Café | |
+| SFO | 13 | — | |
+| DFW | 4 | — | |
+| BOS | 3 | — | |
+| PBI | 4 | — | |
+| DEN | 4 | — | new |
+| SEA | 3 | 1: Fireworks Gallery | new |
+| MSP | 3 | — | new |
+| IAH | — | — | new |
+| Grand Central | — | 1: Doughnut Plant | B2 confirmed, now checked |
+| Staten Island Mall | — | 1: Lobo Loco | |
+
+Everything else is unchanged; `indoor_enrich.py` run twice in a row changes nothing.
+
+### The refresh job (`waypoint-site`, branch `indoor/refresh-job`)
+
+`indoor-plans.yml` / `scripts/build_indoor_plans.py` now builds the CDN cells in the bundle's
+format. It asks Overpass the app's query (`fetch_indoor_venues.query`, with the landside, `repeat_on`,
+lift and `shop=mall` clauses), trims each answer the bundle's way, and writes `landside: true`.
+It then runs both `indoor_enrich.py` passes per venue and publishes through the existing commit and
+Pages steps. Cells from the old query count as stale and are rebuilt as the nightly time budget
+allows. The three scripts are copied verbatim into `scripts/kova_indoor/`: copy them again when
+they change here. Overture answers are cached per venue and release in `_data/overture_places.json`. The file is committed but not served by Pages. Set the workflow's `OVERTURE_RELEASE` once Overture withdraws the pinned release.
+Without duckdb, or with S3 down, the job warns and publishes without new names. It doesn't rebuild
+this repo's bundle; that is still `fetch_indoor_venues.py --refresh`. Kova web reads only tags the
+trimmed cells keep (`name`, `ref`, `level`, `shop`, `amenity`, `aeroway`, `indoor`, `building`,
+`highway`).
+
+### Verify on the phone (in addition to section 7)
+
+12. **DEN, SEA, MSP, IAH**: "Browse DEN" and so on appear; our plan draws with the floors above. If
+    Mapbox draws its own plan too, set `hasMapboxPlan` to true for that airport. A gate floored from its
+    neighbours (SFO, ORD) switches the floor from its directory row.
+13. **ORD Terminal 3 / LAX TBIT**: a unit named from Overture ("Berghoff Cafe", "DFS") shows in the
+    directory on its floor.
+
+## 9. Indoor experience (2026-11-24, branch `indoor/experience`)
+
+Data through the scripts again, never by hand, and nothing from Apple: Apple Maps was only looked
+at. Sources used: OpenStreetMap (its own API: Overpass was at capacity) and Overture Maps Places
+under CDLA-Permissive-2.0, Apache-2.0 or CC0 (section 8's rules, unchanged). Airport-published
+directories and Wikidata were looked at for floors and give none under a licence that allows
+bundling, so they are not used.
+
+### Gate floors from the gate's own ways
+
+Many airports map a gate as a vertex of the indoor corridor or footway it opens onto, or of its
+jet bridge, and those ways carry a `level`. The fetch now records those floors on unfloored gates
+(`level:ways`, `level:jet_bridge`; `fetch_indoor_venues.record_gate_ways`) and
+`indoor_enrich.way_floors` gives the gate the indoor ways' floor when they all agree, no jet bridge
+of it disagrees, and the venue already has that floor from OSM's own places (`level:inferred=ways`).
+Gates floored this way vote in the neighbour rule as well, but a unanimous vote of OSM's own
+gate levels around one overrules its way-floor (ORD's L gates), and only OSM's own levels are
+reported as suspects.
+
+Checked against the gates of 12 airports (ORD, SFO, BOS, DEN, SEA, DFW, LAX, ATL, MSP, JFK, EWR,
+JAX) whose own `level` is known and whose indoor ways give one: **683 agree, 16 don't**. The 16
+are at ORD (8: L and M gates; at L28 the neighbouring gates side with the corridor), BOS (5,
+Terminal E), SFO, DEN (C31, already a suspect in section 8) and JFK (1 each): there OSM's gate and
+its corridor disagree. Outside ORD and BOS, 425 of 427 agree. Rejected:
+
+- **A jet bridge alone.** At BOS its floor matched the gate's; at JFK Terminal 4, 21 of 22 bridges
+  are a floor above the gate, even when every shop within 150 m is on the bridge's floor. That
+  ruled out flooring MIA's 124 gates, whose only evidence is their jet bridges (all level 1).
+- **A floor nothing else is on.** One DFW gate on a footbridge tagged 2 and one tagged 3 gave the
+  terminal two floor buttons for a gate each; the "venue has that floor" check drops them.
+
+Still unfloored, and why: **LGA** (79: the jet bridges and corridors disagree at 38 gates, the rest
+have neither), **MIA** (129: jet bridges only), **FLL** (67: gates stand alone), **IAH** (123 of
+149: gates stand alone, and the 26 floored ones are too far apart to vote), **TPA** (58 of 60:
+bridges a floor above the concourse). **SEA**, **MCO**, **DFW** and **LAX** are now fully or
+nearly fully floored.
+
+New suspects (OSM gate tag against every neighbour's, not changed): SNA 22 A,B,C (node 5647854921)
+and 1 A,B,C (node 10559411162), both 0 where the neighbours say 1.
+
+### New venues
+
+Probed in OSM on 2026-11-23 (gates with floors, shops with floors, indoor ways), then fetched with
+`--osm-api`. Cut: airports with gates only or no indoor data (PHL had no floored places, CLT 3,
+STL, MDW, MSY, PIT, HOU, DAL thin), malls without a `shop=mall` outline or with under ~40 floored
+stores (The Galleria Houston, Woodfield, Lenox, Water Tower Place, The Grove, Sawgrass Mills,
+American Dream, Garden State Plaza, Cherry Creek, Natick, Topanga, Glendale Galleria, UTC, Galleria
+Dallas, Fashion Valley, Westfield San Francisco Centre), and stations with no outline (Salesforce
+Transit Center, Chicago Union Station, South Station).
+
+- **18 airports**: SAN, IAD, LAS, SLC, DCA, HNL, DTW, BWI, SJC, SNA, SMF, PHX, AUS, BNA, PDX, RDU,
+  MCI, CLE. Boxes and radii from their passenger terminal outlines (not cargo, FBOs or hangars).
+  Listed with `hasMapboxPlan: false`; where Mapbox does draw a plan (seen at SEA and DEN), the
+  runtime check gives it the floor and ours stays off.
+- **12 malls**: South Coast Plaza, Tysons Corner Center, Del Amo, Ala Moana, Fashion Show, NorthPark,
+  Westfield Valley Fair, Westfield Century City, Prudential Center (with Copley Place), Fashion
+  Centre at Pentagon City, Somerset Collection, Bellevue Square.
+- **4 stations**: Denver Union Station, Washington Union Station, Los Angeles Union Station, Ogilvie
+  Transportation Center (`STATIONS` in the fetch script, kind `station` in the inventory).
+
+All are in `KnownVenue.bundled` and the `venues` seed in `supabase/schema.sql`; the live table
+gets them only when someone applies the seed. The bundle is now 741 cells, 31 MB (420, 18 MB
+before). Every airport was also refreshed from OSM, so the other numbers move with upstream edits:
+JFK's own floored gates went from 15 to 70 (mappers tagged them), SFO gained floors 1.5, 4 and 5
+(newly mapped rooms and areas), Terminal 5 at JFK is now mapped on one floor.
+
+### Before and after
+
+Gates "with floor" counts OSM's own and both inferred kinds. Floors are the inventory's (section 2).
+
+| Venue | Kind | Gates (with floor) | Shops + food | Floors |
+|---|---|---|---|---|
+| JFK | airport | 132 (15) → 132 (91) | 75 → 74 | 0, 1, 2, 3 |
+| LGA | airport | 79 (0) → 79 (0) | 20 → 20 | 1, 2, 3, 4 |
+| EWR | airport | 80 (4) → 80 (4) | 3 → 3 | 0, 1, 2 |
+| MCO | airport | 110 (0) → 110 (110) | 2 → 2 | 2, 3, 6 |
+| ATL | airport | 201 (187) → 201 (187) | 27 → 26 | 0, 1 |
+| LAX | airport | 118 (10) → 118 (97) | 85 → 83 | 0, 1, 2, 3, 4, 5, 6 |
+| ORD | airport | 204 (199) → 204 (203) | 217 → 217 | B2, B1, 0, 1, 2, 3, 4, 5 |
+| SFO | airport | 121 (88) → 121 (108) | 144 → 154 | B1, 0, 0.5, 1, 2, 3 → B1, 0, 0.5, 1, 1.5, 2, 3, 4, 5 |
+| MIA | airport | 129 (0) → 129 (0) | 71 → 71 | 1, 2 |
+| DFW | airport | 151 (24) → 151 (151) | 113 → 110 | 0, 1 |
+| BOS | airport | 113 (105) → 113 (109) | 128 → 128 | B1, 0, 1, 2, 3, 4 |
+| FLL | airport | 67 (0) → 67 (0) | 0 → 0 | 0, 1 |
+| JAX | airport | 20 (2) → 20 (20) | 18 → 18 | 1, 2 |
+| PBI | airport | 36 (36) → 36 (36) | 0 → 0 | 0, 1 |
+| RSW | airport | 28 (28) → 28 (28) | 43 → 43 | 0, 1 |
+| SFB | airport | 16 (0) → 16 (0) | 0 → 0 | — |
+| SRQ | airport | 18 (13) → 18 (13) | 10 → 10 | 0, 1 |
+| PIE | airport | 12 (12) → 12 (12) | 6 → 6 | 0, 1, 1.5 |
+| DAB | airport | 7 (0) → 7 (0) | 0 → 0 | — |
+| TPA | airport | 60 (0) → 60 (2) | 9 → 9 | 0, 1, 2, 3, 8 |
+| DEN | airport | 177 (176) → 177 (177) | 128 → 128 | 0, 1, 2, 3, 4, 5, 6 |
+| SEA | airport | 103 (33) → 103 (100) | 90 → 90 | B1, 0, 1, 2, 3, 4, 5, 6 |
+| MSP | airport | 121 (121) → 121 (121) | 38 → 38 | B1, 0, 1, 2 |
+| IAH | airport | 149 (26) → 149 (26) | 31 → 31 | 1, 2 |
+| SAN *(new)* | airport | 54 (54) | 68 | 0, 1, 2 |
+| IAD *(new)* | airport | 146 (131) | 88 | 0, 1, 2 |
+| LAS *(new)* | airport | 110 (94) | 47 | B1, 0, 1, 2 |
+| SLC *(new)* | airport | 87 (87) | 71 | 1, 3 |
+| DCA *(new)* | airport | 59 (33) | 2 | 0, 1, 2 |
+| HNL *(new)* | airport | 59 (59) | 33 | 0, 1, 2 |
+| DTW *(new)* | airport | 133 (31) | 38 | 1, 2 |
+| BWI *(new)* | airport | 77 (18) | 31 | 1, 2 |
+| SJC *(new)* | airport | 37 (31) | 26 | 0, 1, 2, 3, 4 |
+| SNA *(new)* | airport | 22 (22) | 1 | 0, 1 |
+| SMF *(new)* | airport | 34 (30) | 35 | 0, 1, 2 |
+| PHX *(new)* | airport | 111 (0) | 24 | 1, 2 |
+| AUS *(new)* | airport | 37 (4) | 42 | 1 |
+| BNA *(new)* | airport | 51 (40) | 24 | 1, 2 |
+| PDX *(new)* | airport | 53 (48) | 26 | 0, 2 |
+| RDU *(new)* | airport | 45 (45) | 10 | 1, 2 |
+| MCI *(new)* | airport | 40 (35) | 41 | 0, 1, 2 |
+| CLE *(new)* | airport | 49 (49) | 0 | 1 |
+| Dolphin Mall | mall | — | 194 → 194 | 0, 1 |
+| Dadeland Mall | mall | — | 53 → 53 | 0, 1, 2 |
+| Brickell City Centre | mall | — | 53 → 53 | 0, 1, 2, 3 |
+| International Plaza | mall | — | 40 → 40 | 1, 2 |
+| Altamonte Mall | mall | — | 48 → 48 | 0 |
+| Aventura Mall | mall | — | 4 → 4 | 0, 1, 2, 3 |
+| Mall of America | mall | — | 262 → 262 | B1, 0, 1, 2, 4 |
+| King of Prussia | mall | — | 79 → 79 | 0, 1, 2 |
+| South Coast Plaza *(new)* | mall | — | 220 | B1, 0, 1, 2, 3 |
+| Tysons Corner Center *(new)* | mall | — | 223 | 0, 1, 2, 3 |
+| Del Amo Fashion Center *(new)* | mall | — | 97 | B1, 0, 1, 2 |
+| Ala Moana Center *(new)* | mall | — | 146 | 0, 1, 2, 3, 4 |
+| Fashion Show *(new)* | mall | — | 233 | 0, 1, 2 |
+| NorthPark Center *(new)* | mall | — | 194 | 0, 1, 2 |
+| Westfield Valley Fair *(new)* | mall | — | 278 | B1, 0, 1, 2 |
+| Westfield Century City *(new)* | mall | — | 213 | B1, 0, 1, 2, 4 |
+| Prudential Center *(new)* | mall | — | 58 | B2, B1, 0, 1, 2, 3 |
+| Fashion Centre at Pentagon City *(new)* | mall | — | 102 | B1, 0, 1, 2 |
+| Somerset Collection *(new)* | mall | — | 153 | 0, 1, 2 |
+| Bellevue Square *(new)* | mall | — | 209 | B1, 0, 1, 2, 20, 22, 30 |
+| Denver Union Station *(new)* | station | — | 33 | B1, 0, 1 |
+| Washington Union Station *(new)* | station | — | 17 | B1, 0, 1 |
+| Los Angeles Union Station *(new)* | station | — | 9 | B2, B1, 0, 1 |
+| Ogilvie Transportation Center *(new)* | station | — | 64 | 0, 1, 2 |
+| Grand Central | station | — | 15 → 15 | B2, B1, B0.5, 0, 1 |
+| Oculus | mall | — | 26 → 26 | B2, B1, 3 |
+| Brookfield Place | mall | — | 14 → 14 | 2 |
+| Fulton Center | station | — | 4 → 4 | B2, B1, 0, 2 |
+| Penn Station | station | — | 28 → 28 | B2, B1, 0, 1 |
+| Moynihan Train Hall | station | — | 19 → 19 | B1, 0, 1 |
+| Port Authority | station | — | 6 → 6 | B3, B1, 0, 1, 2 |
+| Hudson Yards | mall | — | 15 → 15 | 0, 1, 2, 3, 4, 8 |
+| Staten Island Mall | mall | — | 208 → 208 | 0, 1, 2 |
+| Roosevelt Field | mall | — | 220 → 220 | B1, 0, 1 |
+| Newport Centre | mall | — | 10 → 10 | 0, 1, 2 |
+| Jamaica Station | station | — | 1 → 1 | 0 |
+| Atlantic Terminal | station | — | 3 → 3 | B2, B1, 0, 1 |
+| Macy's Herald Square | mall | — | 1 → 1 | 0 |
+| Columbus Circle | mall | — | 34 → 34 | B3, B2, B1, 0, 1, 2, 3, 4 |
+
+**Totals:** 47 → 81 venues; gates 2252 → 3456, with a floor 1079 → 2406; shops and food 2595 → 5454.
+
+
+### Licences screen
+
+Profile → About → Acknowledgements gains **Map Data Licences**: OpenStreetMap (ODbL notice),
+Foursquare Open Source Places via Overture (notice plus the full **Apache-2.0** text), Overture Maps
+Places (notice plus the full **CDLA-Permissive-2.0** text) and AllThePlaces (CC0). The texts ship
+in `Waypoint/Resources/Licences` (Apache-2.0 as published by apache.org, sha256 `cfc7749b…`), so
+they show offline. `DataLicenceTests` checks they are in the bundle.
+
+### Rendering (see INDOOR.md 5 and 5b)
+
+Our plan is now native style layers (`IndoorPlanLayers`) instead of SwiftUI annotations: one source
+per venue with every floor in it, the floor a filter, a 0.22 s cross-fade between floors, rooms
+tinted by category, labels in three zoom tiers collided by Mapbox, gate tags on a yellow plate.
+The floor button also steps by swipe. A camera following the dot now enters and leaves venues
+too (it never settles, so the model only heard about it at idle before).
+
+Profiled in the simulator (Time Profiler via `agent-device perf cpu`, Grand Central, 17 s of
+pinching, panning and five floor changes): 3.4 s of main-thread samples, of which the app's indoor
+code is ~13 ms; the rest is Mapbox rendering and the run loop. No hangs were recorded; the longest
+busy run on the main thread was ~54 ms. Frame-rate sampling is only available on a device, so
+the frame rate itself is still to be checked on the phone.
+
+### Verify on the phone (in addition to sections 7 and 8)
+
+14. **Grand Central or Mall of America**: zoom in while the map follows you; the plan and floor
+    button appear during the pinch, and go when you zoom out. Swipe up on the floor button: the
+    next floor cross-fades in, with no stall.
+15. **JAX or FLL**: gate tags are yellow plates, readable at a glance; an unfloored gate's plate is
+    dark with a yellow edge.
+16. **SEA, MCO, DFW**: a gate's directory row switches to its floor (gates newly floored from
+    their corridors).
+17. **One of the new airports, malls or stations** (Tysons Corner, SAN, Denver Union Station): "Browse …"
+    appears and the plan draws, or Mapbox's does where it has one.
+18. **Profile → About → Acknowledgements → Map Data Licences**: the Apache-2.0 text is complete.
+
+## 10. More venues (2026-11-24, branch `indoor/more-venues`)
+
+Every remaining large and medium US hub airport whose terminals OSM maps inside (plus BOI, TUS,
+TUL, BHM, MHT), the biggest US malls with 20+ named stores on floors inside a `shop=mall` outline,
+and five stations whose outline holds shops or services on floors. Fetched with
+`fetch_indoor_venues.py --osm-api --no-overture`, then `indoor_enrich.py` with Overture for store
+names (12 units named). OSM and Overture only: nothing from Apple Maps is stored.
+
+- **24 airports**: PHL, CLT, MDW, STL, PIT, IND, SJU, CMH, HOU, SDF, ABQ, BOI, TUS, TUL, DAL, BHM,
+  MHT, OAK, SAT, MSY, MKE, CVG, ONT, BDL. Listed with `hasMapboxPlan: false`, like section 9's.
+  Several are mostly gates and terminal outlines with almost no shops mapped (PHL, TUL, DAL,
+  OAK, MSY, BDL, SAT, MKE, CVG), and at MDW, STL, PIT, OAK, SAT, MSY, MKE, CVG and ONT no gate
+  has a floor yet. ABQ's and SJU's boxes take in
+  an FBO tagged `aeroway=terminal`, so their radii are a little wide.
+- **54 malls**, from Westfield Southcenter and Gurnee Mills to Dayton Mall (`MALLS` in the fetch
+  script), including Galleria Dallas, now that it has 90+ floored stores.
+- **5 stations**: Salesforce Transit Center, Chicago Union Station, South Station, North Station,
+  Back Bay Station.
+
+Royal Hawaiian Center and International Market Place sit 260 m apart: both are centred on their
+own `shop=mall` outline with radii that keep each outline resolving to its own venue
+(`KnownVenueTests`). Their shop counts below are per fetch box, which overlap, so both include
+some of the other's (and Waikiki Shopping Plaza's) stores. Back Bay Station's circle (140 m) overlaps
+Prudential Center's, so the Dartmouth Street side of Copley Place (about 14%) now resolves to
+Back Bay; both venues' own outlines still resolve to themselves. Before applying the seed, check the
+live `venues` table for admin-added rows with the same generic short names (Mayfair, Washington
+Square, Eastridge, Back Bay): `on conflict (short_name)` overwrites them.
+
+All are in `KnownVenue.bundled` and the `venues` seed. The bundle is now 1,245 cells, 43 MB
+(741 cells, 31 MB before); 26 of the new cells hold no elements.
+
+Floors struck through were taken off in section 11 (no named place on them).
+
+| Venue | Kind | Gates (with floor) | Shops + food | Floors |
+|---|---|---|---|---|
+| PHL | airport | 127 (43) | 0 | 1, 2 |
+| CLT | airport | 124 (90) | 8 | 1, 2 |
+| MDW | airport | 43 (0) | 32 | 0, 1, 2 |
+| STL | airport | 54 (0) | 25 | ~~0~~, 1 |
+| PIT | airport | 56 (0) | 18 | 1, 2, 3 |
+| IND | airport | 40 (40) | 5 | 0, 1, 2 |
+| SJU | airport | 35 (29) | 32 | 2, 3 |
+| CMH | airport | 34 (34) | 7 | 1 |
+| HOU | airport | 30 (30) | 18 | 1, 2 |
+| SDF | airport | 23 (23) | 51 | 0, 1, 2, 3 |
+| ABQ | airport | 24 (2) | 21 | ~~B1, 0, 1~~, 2, ~~3~~ |
+| BOI | airport | 23 (2) | 10 | 0, 1, 2 |
+| TUS | airport | 21 (1) | 14 | 0, 1 |
+| TUL | airport | 22 (11) | 0 | 1 |
+| DAL | airport | 20 (20) | 1 | 1 |
+| BHM | airport | 19 (19) | 15 | 0, 1 |
+| MHT | airport | 14 (14) | 15 | 2 |
+| OAK | airport | 29 (0) | 0 | ~~0, 1~~ (none) |
+| SAT | airport | 28 (0) | 0 | ~~B1, 0, 1, 2~~ (none) |
+| MSY | airport | 35 (0) | 1 | 0 |
+| MKE | airport | 48 (0) | 0 | 2 |
+| CVG | airport | 47 (0) | 0 | ~~0, 1, 2~~ (none) |
+| ONT | airport | 27 (0) | 5 | 1 |
+| BDL | airport | 22 (22) | 1 | 1 |
+| Westfield Southcenter | mall | — | 171 | B1, 0, 1, 2 |
+| Gurnee Mills | mall | — | 163 | 0 |
+| The Shops at Santa Anita | mall | — | 172 | 0, 1 |
+| Easton Town Center | mall | — | 157 | 0, 1, 2, 3 |
+| Westfield Galleria at Roseville | mall | — | 138 | 0, 1, 2 |
+| Fashion Outlets of Chicago | mall | — | 128 | 0, 1, 2 |
+| Twelve Oaks Mall | mall | — | 159 | 0, 1, 2 |
+| The Mall at Green Hills | mall | — | 121 | 0, 1 |
+| Chandler Fashion Center | mall | — | 118 | 1, 2 |
+| Perimeter Mall | mall | — | 115 | 0, 1 |
+| Memorial City Mall | mall | — | 115 | 0, 1 |
+| Mayfair | mall | — | 111 | B1, 0, 1 |
+| Jordan Creek Town Center | mall | — | 113 | 1, 2 |
+| Washington Square | mall | — | 134 | 0, 1 |
+| Galleria Dallas | mall | — | 104 | 1, 2, 3 |
+| Montclair Place | mall | — | 87 | 0, 1 |
+| Clackamas Town Center | mall | — | 98 | 0, 1 |
+| Rosedale Center | mall | — | 87 | 0, 1 |
+| Eastridge | mall | — | 84 | 0, 1 |
+| Springfield Town Center | mall | — | 90 | 0, 1, 2 |
+| The Mall in Columbia | mall | — | 120 | 0, 1 |
+| Short Pump Town Center | mall | — | 96 | 0, 1 |
+| City Creek Center | mall | — | 87 | B1, 0, 1, 2, 9 |
+| Arden Fair | mall | — | 69 | 0, 1 |
+| Ross Park Mall | mall | — | 63 | 0, 1 |
+| Stonestown Galleria | mall | — | 56 | B1, 0, 1, 2 |
+| Hillsdale Shopping Center | mall | — | 61 | 0, 1 |
+| Danbury Fair | mall | — | 57 | 0, 1, 2 |
+| Fashion Island | mall | — | 45 | B1, 0, 1 |
+| Westfield Plaza Bonita | mall | — | 46 | 0, 1 |
+| San Francisco Ferry Building | mall | — | 53 | 0, 1, 2 |
+| Westfield Oakridge | mall | — | 37 | 0, 1 |
+| Westfield Culver City | mall | — | 38 | 0, 1, 2 |
+| Crabtree Valley Mall | mall | — | 38 | 0, 1 |
+| Willow Grove Park | mall | — | 37 | 1, 2 |
+| Scottsdale Fashion Square | mall | — | 43 | 0, 1, 2 |
+| CambridgeSide | mall | — | 32 | 0, 1 |
+| Beverly Center | mall | — | 33 | 0, 2, 6, 7 |
+| International Market Place | mall | — | 132 | B1, 0, 1, 2, 4 |
+| Santa Monica Place | mall | — | 31 | 0, 1, 2 |
+| The Forum Shops at Caesars | mall | — | 40 | 0, 2, 3 |
+| Providence Place | mall | — | 24 | B2, 1, 2, 3, 4 |
+| Walden Galleria | mall | — | 23 | 1, 2 |
+| The Shops at Crystals | mall | — | 47 | 0, 1, 2, 3 |
+| CoolSprings Galleria | mall | — | 26 | 0, 1 |
+| Flatiron Crossing | mall | — | 23 | 0, 1 |
+| Royal Hawaiian Center | mall | — | 113 | B1, 0, 1, 2, 3, 4 |
+| Coronado Center | mall | — | 129 | 0, 1 |
+| Woodland Hills Mall | mall | — | 120 | 0, 1 |
+| Park City Center | mall | — | 106 | 0, 1, 2 |
+| The Mall at Fairfield Commons | mall | — | 100 | 0, 1 |
+| Boise Towne Square | mall | — | 98 | 0, 1, 2 |
+| Pheasant Lane Mall | mall | — | 119 | 0, 1 |
+| Dayton Mall | mall | — | 95 | 0, 1 |
+| Salesforce Transit Center | station | — | 48 | 0, 1, 2, 3, 7 |
+| Chicago Union Station | station | — | 19 | B2, B1, 0 |
+| South Station | station | — | 9 | B3, B2, ~~B1~~, 0, 1, 2, ~~3~~, 4 |
+| North Station | station | — | 19 | B3, ~~B2~~, B1, 0, 1 |
+| Back Bay Station | station | — | 13 | B1, 0 (1, 2 were Copley Place's) |
+
+## 11. Floor buttons only for floors with named places (2026-11-24, branch `indoor/prune-floors`)
+
+The rule: a floor gets a floor-picker button only when at least one named place is on it. A floor
+that only stairs, lifts or escalators reach, or that holds only unnamed rooms, corridors and walls,
+showed a button for an empty plan. `Scripts/indoor_prune.py` (tests in
+`Scripts/test_indoor_prune.py`) takes such floors off the bundled cells, and
+`fetch_indoor_venues.py` runs it after `indoor_enrich.py` on every refresh, over every venue.
+`indoor_inventory.py --check` now fails on any floor a venue, or one of its outlines, lists with
+no named place ("... (run indoor_prune.py)"): 69 venues or outlines (132 floors, 81 `--check`
+lines) before, 0 after.
+
+- **Where floors are judged: as the app does.** The app's venue is one outline at a time, a
+  terminal, station or mall ring with at least 8 things inside, not counting lifts (a mall needs
+  3 stores too). Its button lists the floors of what's inside plus the gates on its piers (a gate
+  outside every outline, nearest a venue's wall within 150 m) (`IndoorViewModel.venueOutlines`,
+  `makeNeighbourhood`, `floorValues`). So an element inside venue outlines keeps only the floors
+  every one of them has named places on: the camera may pick any of them (SFO's Boarding Area C
+  lies inside Harvey Milk Terminal 1), and each outline is checked on exactly what it lists. The
+  cost: such an element no longer draws on the outer outline's floor either (SFO areas
+  1340856379–81 on Harvey Milk Terminal 1's 0; at DAL and MSY three lift nodes), though that floor
+  keeps its button. With
+  no outline under the camera the app offers no floors at all, so an element inside none is
+  judged by its inventory venue area instead: a stricter stand-in, matching how the list of known
+  bad floors was drawn up, that also catches a floor nothing in the whole venue names.
+- **Named place**: a gate (named or not; the app labels it by its `ref`), a restroom (an
+  `amenity=toilets`, or a `room=toilets` that is an `indoor` room; an unnamed one is "Restroom"),
+  or a shop, amenity, room, area or corridor with a `name` or `ref`, on at most 4 floors (more is a
+  shaft). A room or area named only for a way up or down ("Escalator", "Emergency Stairs West")
+  counts as stairs. A station, bus station, taxi or rental desk with a `level` is an amenity on
+  that floor, as in the app (`isIndoorLandside`).
+- **What changes**: rooms, corridors, areas, walls and amenities lose the floors they may not keep
+  (`level`/`repeat_on` rewritten, removed floors in `level:pruned`); one left on no floor is
+  dropped. Stairs, lifts and shafts list no floor while anything else does, so they stay whole,
+  except in a venue that keeps no floor at all, where they'd be all it lists. Gates, outlines,
+  ground places and every named place (a named shop or room on more than 4 floors too) are
+  untouched; an unnamed station loses its floor but stays, as a ground place. 447 elements dropped (264 stairs,
+  73 lifts, 49 rooms, 26 corridors, 17 amenities such as drinking water and binoculars, 12 areas,
+  5 walls, 1 shop) and 93 rewritten, in 140 cells. The only named ones are ABQ's four "Escalator"
+  areas (three dropped, one cut from 1–2 to 2); no gate, no restroom. Run again, or followed by
+  `indoor_enrich.py`, nothing changes.
+- **Overlapping areas**: an element inside no outline but two venue areas keeps the floors either
+  area keeps, and its floor counts toward an area only when that area keeps it, or neither does.
+  Back Bay Station's 1 and 2 came only from two Copley Place corridors (ways 841958341,
+  842508170) inside its circle and Prudential Center's box, outside the station's outline (and in
+  no outline the app makes a venue), on floors Prudential Center names. They stay, and Back Bay
+  lists B1, 0, as the app does for the station's outline.
+- **Inventory Floors column**: besides the floors taken off (below) and Back Bay's 1 and 2, it now
+  counts named, floored stations as the app does, so ten venues show floors they already had in the
+  app: MCO 0, DFW 2, Fashion Centre at Pentagon City B2, Grand Central B4, Oculus B4, Port
+  Authority B2, Newport Centre B2, Jamaica Station B3, B2 and 2, Atlantic Terminal B3, Macy's
+  Herald Square B1 (subway, PATH, LIRR and people-mover stations).
+
+Taken off, by venue area (the inventory's Floors column), then by outline:
+
+| Venue | Floors taken off | Floors left | On the removed floors |
+|---|---|---|---|
+| STL | 0 | 1 | one unnamed electronics shop; its gates have no floor |
+| ABQ | B1, 0, 1, 3 | 2 | B1–1: "Escalator" areas, stairs and lifts · 3: the top of an unnamed area from 2 |
+| OAK | 0, 1 | none | stairs and lifts only; its 29 gates have no floor |
+| SAT | B1, 0, 1, 2 | none | stairs and lifts only; its 28 gates have no floor |
+| CVG | 0, 1, 2 | none | stairs, a lift and 3 unnamed rooms; its 47 gates have no floor |
+| MCO | 3 | 0, 2, 6 | 44 stairs, 19 lifts, one unnamed room (0 is Terminal B's Magical Express desk, listed by the app all along) |
+| SFO | 1.5 | B1, 0, 0.5, 1–5 | 7 unnamed rooms, shafts and lifts |
+| BOS | B1 | 0–4 | one unnamed corridor, stairs, lifts |
+| TPA | 3, 8 | 0, 1, 2 | 3: one unnamed room, stairs, lifts · 8: 4 unnamed corridors, lift shafts |
+| SEA | 4 | B1, 0–3, 5, 6 | 3 unnamed charging stations (section 8's "chargers"), stairs, lifts |
+| MCI | 0 | 1, 2 | one unnamed room, stairs, lifts |
+| Dadeland Mall | 2 | 0, 1 | one unnamed car wash |
+| South Coast Plaza | B1 | 0–3 | one unnamed loading dock |
+| Washington Union Station | 1 | B1, 0 | 14 unnamed rooms, a corridor, stairs, an unnamed bus station (kept, unfloored) |
+| Los Angeles Union Station | B1, 1 | B2, 0 | unnamed rooms and corridors, stairs, lifts |
+| South Station | B1, 3 | B3, B2, 0, 1, 2, 4 | an unnamed room or two, stairs, shafts (B3 keeps its platforms, which have refs; B2 the Silver Line Busway) |
+| North Station | B2 | B3, B1, 0, 1 | two unnamed rooms tagged `-1;-2`, stairs, a shaft |
+
+Outlines that list a floor with nothing named inside them on it (stairs, lifts, unnamed rooms):
+MIA Concourse J 2 · TPA Airside F 3, 4, and an unnamed TPA outline (way 804328899) 2, 3, 8 · MCO
+Terminal A B1, 1, 2, 3 (stairs and lifts only), Terminal B 3 · SAT Terminal A B1, 0, 1 and
+Terminal B B1–2 · IAH Terminal A B1, 1–3 · MSY Concourse C 0, 1 · TUS main terminal 0 · DAL way
+25661629 0, 1 · PHX Gates D11–D18 2 · ABQ Sunport B1, 0, 1, 3 · LAS Terminal 3 1 · SFO Harvey Milk
+Terminal 1 B1, Boarding Area C 0, Terminal 2 0, International Terminal Main Hall 0, Terminal 3 B1 and 2, way
+221663595 1, 3 · OAK Terminal 2 0, 1 · STL Concourse E 0 · CVG Main Terminal 0–2 · MCI way
+1148573810 0 · PHL Terminal D/E Ticketing 0–2, Terminal A West Ticketing 0, 1, 3, Baggage Claim D/E
+and A East 0, 1, way 145467699 0, 1 · JFK Terminal 7 0–3 (stairs and lifts only) · EWR Terminal B
+1, 2, 2.5, 3 · CLE Main Terminal B1–2 (stairs and lifts only) · ORD Terminal 1 B1, 3, Terminal 2
+B1, 3, Terminal 3 2, 3, Concourse B B1, Concourse C B1, 0, Concourse H/K Hall of Flags 0, 2 and
+Link 0, relation 9375355 B1 · DTW McNamara Terminal 0–3 (stairs and lifts only), Evans Terminal 1 ·
+MKE Main Terminal 0, 1 · MSP Terminal 2 2 · Chicago Union Station B2 · LA Union Station's outline
+B1 · Washington Union Station's outline 1 · Jamaica 1, 2 · San Francisco Ferry Building 1 ·
+Montgomery Street Station B0.5 and Powell Street Station B1 (in the Salesforce Transit Center's
+cells) · an unnamed Copley Place outline (way 840929005) B1, 0.
+
+Outlines that no longer make a venue (fewer than 8 things inside once their stairs and lifts went):
+MCO Terminal A, IAH Terminal A, DAL way 25661629, CVG Main Terminal, PHL Terminal D/E Ticketing,
+Terminal A West Ticketing, Baggage Claim D/E, Baggage Claim A East and way 145467699, Jamaica, CLE
+Main Terminal, DTW McNamara and Evans Terminals, MKE Main Terminal, and Copley's way 840929005.
+The camera there picks a neighbouring outline or none (no floors; Apple's places alone). Outlines
+still venues but now listing no floor: TPA Airside F, SAT Terminals A and B, MSY Concourse C, PHX
+Gates D11–D18, OAK Terminal 2, JFK Terminal 7 and EWR Terminal B. CVG, OAK and SAT stay listed
+venues with no indoor floors: their terminal outlines and gates stay (for the outline, Browse and
+the gate directory).
+
+Against the list of known bad floors: ABQ B1–1, OAK, SAT and North Station B2, and the outlines
+above, are caught by the same rule. Kept, though listed: SEA B1, whose satellite train stations
+("A Gates" to "S Gates") stand inside the terminals and are named; ORD B2 and LA Union B2 at venue
+level, where the Blue Line's "O'Hare" and the Metro's "Union Station" are named, floored stations
+(amenities on B2 to the app), outside every terminal and the station's outline. No outline lists
+B2 at either, so the app offers B2 nowhere there: what the list asked for. BOS B1's "Underground Walkway to Satellite
+Terminal" is an `indoor=level` outline, which the app doesn't draw.
+
+Checked: no floor is kept only by gates with neither a name nor a ref. Section 8's DEN, MSP and IAH
+venue-level floors are unchanged (MSP Terminal 2 loses 2 and IAH Terminal A its floors at outline
+level). Not modelled: the app's merging of mall outlines that copy a station's (Fulton Center),
+and Apple's places, which never add a floor button.
+
+Still to do outside this repo: copy `indoor_prune.py` into `waypoint-site`'s `scripts/kova_indoor/`
+and run it after both `indoor_enrich.py` passes in `build_indoor_plans.py`; until then a CDN cell the
+refresh job rebuilds brings these floors back for the app's downloaded cells.
+
+Verify on the phone: DTW McNamara, JFK Terminal 7, CLE: no floor buttons, and Apple's places
+still listed. SEA: B1 is offered in the Main Terminal and the satellites. ORD Terminal 1: B1 and 3
+are gone. SFO Boarding Area C: no 0.
+
+| South Station | station | — | 9 | B3, B2, B1, 0, 1, 2, 3, 4 |
+| North Station | station | — | 19 | B3, B2, B1, 0, 1 |
+| Back Bay Station | station | — | 13 | B1, 0, 1, 2 |
+
+## 12. Mall names without waiting for Apple (2026-11-24, branch `indoor/mall-names`)
+
+Build 81 on a device: at Aventura Mall (z17.3) only Macy's was named for the first 12 s, because
+every other name came from Apple's search; Hudson Yards showed a grey floor with Fendi and
+Louis Vuitton. Sources looked at, and what each could give (nothing from Apple stored):
+
+| Source | Licence | Store outlines | Store floors |
+|---|---|---|---|
+| OSM (refetched Hudson Yards, Altamonte, Gurnee Mills on 2026-11-24) | ODbL | Aventura: 257 unnamed rooms; Hudson Yards: none | Aventura: 75 named stores have no `level` |
+| Overture places (`2026-10-21.0`, section 8's licence allow-list) | CDLA-P-2.0 / Apache-2.0 / CC0 | none (points) | none as a field; some addresses state one ("Upper Level", "2nd Floor") |
+| Overture building parts | ODbL (all from OSM) | 3D massing only: 39 parts at Hudson Yards, 3 at Aventura, no shop units | none |
+| OSM `indoor=area` | ODbL | none at Hudson Yards | — |
+| The Shops at Hudson Yards' directory | Terms: "personal non-commercial purposes", all other rights reserved | — | has "Level N", but can't be used |
+| Aventura Mall's directory | no terms published (`/terms-of-use` is a 404); no floors listed | — | — |
+
+### What changed
+
+- **`indoor_enrich.py` pass 4, store points** (malls and stations, not airports): Overture's shops
+  and eateries (same licence, status, confidence and category rules as pass 3) become points, only
+  on a floor something real states. One source is the **address**, read in the venue's own
+  numbering. That numbering is settled by Overture–OSM twins or OSM's own `level:ref` inside the
+  venue's circle. Where it isn't settled and the venue has a floor 0, the stated floor must pick
+  one of the floors of the units under it. The place must also stand inside the venue's outline or
+  a mapped unit, since a circle takes in the buildings next door. "Upper/Lower Level" picks
+  between the venue's two lowest floors when the units stacked under the spot are on exactly those
+  (Aventura: floor 1 over floor 0), and every higher floor mapped within 50 m (a shape's edge or a
+  shop's point) is mapped at the spot as corridor or open area, or between a two-floor venue's two
+  floors; never in a building whose `building:levels`, when tagged, isn't 2. Otherwise it says
+  nothing, and an address that says both says nothing too. A unit number after the word ("Lower
+  Level #2") is not a floor, and "Second Floor" reads like "2nd Floor". An address the units under
+  it contradict leaves the place out; the unit rule doesn't overrule it. The other source is **the
+  unit** the place stands in, when every other floor mapped within 50 m is mapped at that spot as
+  corridor or open area. A venue mapped on one floor counts only if its outline says
+  `building:levels=1`; Altamonte (2) and Gurnee Mills (3) don't, so a store over a ground-floor
+  unit there could be upstairs and is left out. Everything else is left out, with no guessed
+  floors. So is a store OSM already names within 40 m (any floor, any venue) or anywhere in the
+  venue on the same floor: Overture's position would put a second label in the wrong spot. Added
+  as nodes with a stable negative id, `level:source`, `name:source=overture`, `ref:overture`.
+  Place reports call them "Overture store point". `enrich()` widens any run to every venue sharing
+  a cell with it. It strips pass 3's names and pass 4's points once, runs passes 1–3 for every
+  venue, then pass 4, and writes the points together. A place two venues find goes to the first by
+  name; if their numberings floor it differently, it is left out. A subset run (the fetch's)
+  therefore writes the same cells as a full run, and a second run changes nothing (both checked).
+  One label per name and floor: a chain's second store on a floor is left to Apple. The committed
+  cells are this code's output: two full runs over every mall and station (Overture
+  `2026-10-21.0`) after the last change changed 0 cells.
+- **Pass 3 fix**: Aventura's `shop=mall` outline carries `level=0;1;2`, and was counted as a unit,
+  so every spot in the mall looked three floors deep and no unit was ever named. Mall outlines
+  and buildings without `indoor` are no longer units: Aventura gains 5 named units (Zumiez,
+  Valentino, Mia Jewels, Genuine Pizza, Apple Store), nowhere else. One name went: South
+  Station's Auntie Anne's unit now holds a second Overture place (Chick-fil-A), so pass 3's
+  one-place-per-unit rule leaves it unnamed.
+- **`level:ref` and `building:levels`** are now kept in the cells (for the numbering and the
+  one-storey check). Cells pick them up as they are refreshed; Hudson Yards, Altamonte Mall and
+  Gurnee Mills were refreshed now. Hudson Yards' numbering is settled by The Shed's `level:ref`
+  tags inside the venue's circle (2 and 8, on levels 2 and 8): levels match the signs. This is a
+  neighbouring building's tagging, so it's thin evidence. The stores agree with it: OSM has
+  Fendi, Louis Vuitton and Kenzo on 1 (Plaza Level, "Level 1" on the signs) and Mercado Little
+  Spain on 0.
+- **Guessed floors stay off the plan** (`IndoorPlanLayers.content`): an Apple place nothing
+  floors (the main-floor fallback, `floorIsGuess`) is in the directory with no floor but no
+  longer drawn on the main floor or tinting a unit there. At Hudson Yards these were most of
+  floor 1 (Madewell, whose address says "2nd Floor", among them).
+- **Names join by unit size** (`IndoorPlanLayers.Tier`): anchors from z15, stores in units of
+  400 m² and up (or with no unit, as at Hudson Yards) from 15.9, shopfronts from 16.6, kiosks from
+  17.2; restrooms 17, services 18. Only shops and eateries step by size: an airport's checkpoint,
+  lounge or baggage hall in a small room still joins at 15.9.
+- `-WaypointNoApplePlaces YES` (debug builds): no Apple search, to see what the bundle alone names.
+
+### Before and after
+
+Stores the plan names from the bundle alone (named shops, eateries and tenant rooms with a floor,
+every floor), for the 10 largest bundled malls by published leasable area, and Hudson Yards:
+
+| Mall | Before | After | Added from |
+|---|---|---|---|
+| King of Prussia | 74 | 74 | — |
+| Mall of America | 252 | 252 | — |
+| Aventura Mall | 8 | 23 | 5 units named, 9 points by unit, 1 by address |
+| South Coast Plaza | 216 | 216 | — |
+| Del Amo Fashion Center | 92 | 92 | — |
+| Roosevelt Field | 218 | 218 | — |
+| Tysons Corner Center | 210 | 210 | — |
+| Ala Moana Center | 140 | 140 | — |
+| Westfield Valley Fair | 272 | 273 | 1 by address |
+| Gurnee Mills | 167 | 167 | — (one floor mapped, 3-storey outline) |
+| Hudson Yards | 15 | 18 | 3 by address: Madewell 2, PIQ 2, Moschino 1 |
+
+All venues: +32 stores. Others that gained: Boise Towne Square +3, Chandler Fashion Center,
+Walden Galleria and Woodland Hills +2, Bellevue Square, Ross Park, Staten Island Mall and
+Chicago Union Station +1. The other big malls already name most of their stores from OSM, and
+Overture's extra stores there stand over stacked units or unmapped floors.
+
+**What this does not fix.** Aventura still names only 23 of its ~300 stores before Apple
+answers: its stores stand over a floor-0 unit and a floor-1 unit, and nothing licensable says
+which. Overture has 356 shops and eateries there; 132 stand over units of two floors, 164 over
+none. Ways to close it, none done here: map the stores' `level` in OSM (Aventura's 75 named but
+unfloored stores are the quickest win); or, at run time, give an Apple place the floor of the
+unit it stands in only when no unit of another floor holds the spot. That was tried and taken
+back: it left Aventura's upper floor with two names after 15 s, as nearly every pin there
+stands over two units. Apple's room and neighbour rules are unchanged, so an Apple place over
+stacked units still takes the smallest unit's floor, and at Hudson Yards the nearest store's
+within 25 m (H&M, mapped on 3 and 4 in OSM, can show on 2).
+
+**Follow-up in the app (not changed here).** At run time `StatedFloor.floor` still reads an
+Apple place's "Upper Level" as 2 and "Lower Level" as 1 in any venue, which the bundle's reading
+no longer does. In a mall with three floors that is a guess.
+
+**Before copying these scripts into `waypoint-site`** (its `indoor/refresh-job` branch, not
+changed here): its `build_indoor_plans.py` unpacks 3 values from `enrich_cells`, which returned 4
+before this branch and 5 now, so a verbatim copy would make every venue's enrichment fail into its
+warning. Call `enrich()` per batch instead (it widens to overlapping venues and writes points
+together). Calling `enrich_cells` per venue is not safe for points: its points are 8-tuples (the
+venue is last), and venues run one at a time can strip each other's. Its Overture cache
+key (release and box) also needs a schema version: cached rows have no address column, so no
+address-based points would appear until the release changes.
+
+## 12. More mapping (2026-11-24, branch `indoor/more-mapping`)
+
+OSM and Overture only (section 8's licence allow-list); nothing from Apple Maps was looked up or
+stored. Airport-published terminal maps were not used: none of the ones checked earlier
+(sections 9 and 11) publishes terms that allow bundling.
+
+### Gate floors: two more rules
+
+Pass 2 of `indoor_enrich.py` gains two fallbacks, used only when the strict vote (3 gates within
+120 m) says nothing, and both read only OSM's own gate levels. Every rule was tested
+leave-one-out against every OSM-floored gate in the 66 bundled airports:
+
+| Rule | Right | Wrong | Used |
+|---|---|---|---|
+| 2 gates within 200 m, every OSM-floored gate there on one floor | 1,646 | 6 (99.6%) | yes, `level:inferred=gates` |
+| A terminal outline (`aeroway=terminal` way) holding 3+ OSM-floored gates, with every OSM-floored gate in every outline over the gate on one floor | 740 | 3 (99.6%) | yes, `level:inferred=outline` |
+| The named, floored shops/rooms within 60 m (3+, one floor) | 542 | 34 (94.1%) | no |
+| Same, stricter (4+ within 40 m, no other floor within 200 m) | 97 | 4 (96.0%) | no |
+
+The shops rule fails where gates sit a floor below the concourse shops (HOU, MSP, JFK), so it isn't
+used. The wrong answers of the used rules are the known suspects (DEN C31, RSW D9, SNA, SFO).
+
+Gates with a floor, all airports: 2,786 → 2,885 (of 4,401). Changed: IAH 26 → 63, PHL 43 → 55,
+JFK 91 → 101, AUS 4 → 11, BWI 18 → 22, SFO 108 → 112, PDX 48 → 53, MCI 35 → 40, SMF 30 → 34,
+BNA 40 → 43, ATL, BOS, LAS +2, ORD, SJU +1.
+
+**Still zero**: LGA, MIA, FLL, MDW, PIT, MSY, CVG, OAK, SAT, STL, MKE, ONT. No gate there has an
+OSM level, so no gate-based rule can start, and the shops rule isn't accurate enough. The fix is
+upstream: tag a few gates' `level` in OSM and both rules fill the rest.
+
+### CVG, OAK, SAT
+
+Queried again: at OAK the only named things with a floor are the jet bridges ("Jetway"), at SAT
+nothing, at CVG only unnamed rooms and corridors (pruned, section 9's rule). Overture places have no
+floor. No licensable source gives these three floors with named places; they stay without floor
+buttons.
+
+### Aventura
+
+Refetched from OSM: no upstream edits, the same 23 stores (5 units named, 10 points). Nothing new
+is licensable; mapping the 75 named, unfloored stores' `level` in OSM remains the way.
+
+### Stadiums, arenas, convention centres
+
+Roofed stadium and convention-centre outlines (`building=stadium`, or `leisure=stadium` /
+`amenity=conference_centre|exhibition_centre` with a `building` tag) are now venue outlines, drawn
+like a mall (`IndoorMapParsing.isHall`, `fetch_indoor_venues.is_hall`; the fetch, the app's
+Overpass query, the inventory, the prune and pass 4 all read it; `leisure` is kept in the cells).
+An open-air `leisure=stadium` (a school's field) is not one, so the app's live query can't turn
+one into a "mall" next to a real venue. Probed ~70 stadiums, arenas, convention centres and
+remaining big malls. Added (`HALLS`, kind `other`, in `KnownVenue.bundled` and the `venues` seed):
+
+| Venue | Shops + food | Floors |
+|---|---|---|
+| Capital One Arena | 5 | B3, B2, B1, 0, 1 |
+
+Fetched and dropped: Fenway Park (5 stores on B1–5, but its outline is open-air, with no
+`building`), Allegiant Stadium, Lumen Field, U.S. Bank Stadium, Ball Arena and Climate Pledge
+Arena (no named place on a floor after the bundle's filter: the probe's counts were seat sections
+and suites). Left out: Madison Square Garden, Barclays Center and TD Garden, built over Penn
+Station, Atlantic Terminal and North Station. Nothing on floors at SoFi, AT&T, MetLife, Lincoln
+Financial, Hard Rock, Superdome, Lucas Oil, NRG, State Farm, Citi Field, Dodger Stadium, T-Mobile
+Park. Convention centres: the ones with floored places (Moscone, Seattle, San Diego) have
+`building=yes` outlines only. No remaining mall passed section 10's bar. Venues 164 → 165.
+
+**On the next refetch**, existing venues next to a roofed stadium or convention centre gain it as
+an outline (the query asks for them everywhere). Diff the existing venues' counts then; none of
+the cells refetched here changed another venue's places.
+
+## 13. Rhode Island and Massachusetts (2026-11-25, branch `data/ri-ma`)
+
+Every candidate was probed in Geofabrik's 2026-11-24 RI and MA extracts (Overpass was down)
+for elements with a `level`, named places on floors and their outlines. Only venues with real
+floors qualify (section 11), so none of these was added:
+
+| Candidate | Elements with `level` | Named places on floors | Verdict |
+|---|---|---|---|
+| Providence Station | 0 | 0 | No indoor data |
+| T.F. Green / PVD | 0 | 0 (21 shops with no floor) | No indoor data |
+| RI Convention Center | 2 | 1 | Too little |
+| Amica Mutual Pavilion | 0 | 0 | No indoor data |
+| Copley Place | 192 | 14 (0: 11, 1: 1, B1: 2) | Already inside Prudential Center's box and circle (410 m), so its cells are bundled and shown there; a separate circle would split the venue |
+| Natick Mall | 1 | 1 (35 shops with no floor) | Too little |
+| Burlington Mall | 8 | 8, all on `0` of a 2-storey outline | One floor only, under the 20-store bar |
+| Square One Mall | 0 | 0 | No indoor data |
+| Northshore Mall | 0 | 0 | No indoor data |
+| Worcester (ORH) | 0 | 0 | No indoor data |
+| Gillette Stadium | 0 | 0 | No stadium outline with floors |
+
+The listed venues were refreshed (`--refresh`, enrich, prune; `indoor_inventory --check`: 165
+venues, 0 problems). Changes: Providence Place and North Station gained an outline (1 → 2);
+South Station food 7 → 8 (1 unit named from Overture), rooms 17 → 16; BOS rooms 52 → 51; Back Bay
+rooms 24 → 23. Prune dropped B1 at BOS, B1 and 3 at South Station, B2 at North Station and B1/0 on
+one Prudential outline (no named place). BOS (and, outside RI/MA, SFO, Mall of America and King of Prussia) were listed in the app
+but missing from `public.venues`; they are now in `schema.sql`.

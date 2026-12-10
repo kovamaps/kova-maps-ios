@@ -74,13 +74,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         connectionOptions.urlContexts.forEach { Self.handle($0.url) }
     }
 
-    /// `kovamaps://home` from the widget's "Drive Home": the trip home, as the Dashboard card's
-    /// Home button gives. `kovamaps://carplay` only brings this screen up.
+    /// `kovamaps://carplay` only brings this screen up. No link starts a trip on the car: there
+    /// is no confirming on a car screen, and any app can open a `kovamaps://` link. The widget's
+    /// Drive Home is an App Intent (`DriveHomeIntent`).
     @MainActor
     static func handle(_ url: URL) {
-        guard url.scheme == "kovamaps", url.host == "home",
-              let home = FavoritesStore().favorite(with: .home) else { return }
-        CarDashboardShortcut.post(.place(home.coordinate, name: "Home"))
+        Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard")
+            .notice("Car link ignored unless it only opens the screen: \(url.host() ?? "", privacy: .public)")
     }
 
     // On show and off: only one Kova map draws on the car at a time.

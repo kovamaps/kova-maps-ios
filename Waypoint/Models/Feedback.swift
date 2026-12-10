@@ -159,5 +159,16 @@ struct FeedbackReport: Codable, Equatable, Identifiable, Sendable {
     var diagnostics: FeedbackDiagnostics?
     /// JPEG bytes, kept only until upload; the row stores the Storage path instead.
     var screenshot: Data?
+    /// Random and stable across retries. Older queued reports decode this as nil.
+    var screenshotProof: UUID? = UUID()
     var attempts: Int = 0
+    /// Who wrote it: the account open when it was submitted, nil signed out. A report written
+    /// by an account is sent as that account and only while it's the one open: never as
+    /// another account and never anonymously. Its queued copy (screenshot included) is deleted
+    /// when that account signs out or is deleted (`FeedbackQueue.purge`).
+    var accountID: String? = nil
+    /// Whether `accountID` was recorded when the report was written. Reports queued by builds
+    /// before that decode it as nil: their writer isn't known, so they are never sent and are
+    /// deleted at the next flush or sign-out.
+    var writerRecorded: Bool? = true
 }

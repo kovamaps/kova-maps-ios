@@ -46,11 +46,27 @@ actor LaneTileService {
         self.root = root.appendingPathComponent("lanes/v1")
     }
 
+    /// The zoom-14 tile holding a coordinate.
+    private static func tile(for coordinate: CLLocationCoordinate2D) -> (x: Int, y: Int) {
+        let latitude = min(max(coordinate.latitude, -85.05112878), 85.05112878) * .pi / 180
+        let x = min(Int(scale) - 1, Int(floor((coordinate.longitude + 180) / 360 * scale)))
+        let y = min(Int(scale) - 1, max(0, Int(floor((1 - asinh(tan(latitude)) / .pi) / 2 * scale))))
+        return (x, y)
+    }
+
+    /// Whether the last manifest read names a tile with lane paint here, without fetching it:
+    /// `ways(near:)` gives nil both where no tile covers a spot and where the CDN failed for one
+    /// that does, and only the second should keep Overpass rows off the disk. False when no
+    /// manifest has been read yet (nothing known to be covered).
+    func covers(_ coordinate: CLLocationCoordinate2D) -> Bool {
+        guard CLLocationCoordinate2DIsValid(coordinate), let manifest, manifest.value.freshUntil > Date() else { return false }
+        let (x, y) = Self.tile(for: coordinate)
+        return manifest.value.contains(x, y)
+    }
+
     func ways(near coordinate: CLLocationCoordinate2D) async -> [LaneGuidanceService.OverpassResponse.Element]? {
         guard CLLocationCoordinate2DIsValid(coordinate) else { return nil }
-        let latitude = min(max(coordinate.latitude, -85.05112878), 85.05112878) * .pi / 180
-        let x = min(Int(Self.scale) - 1, Int(floor((coordinate.longitude + 180) / 360 * Self.scale)))
-        let y = min(Int(Self.scale) - 1, max(0, Int(floor((1 - asinh(tan(latitude)) / .pi) / 2 * Self.scale))))
+        let (x, y) = Self.tile(for: coordinate)
         for refresh in [false, true] {
             guard !Task.isCancelled, let manifest = await currentManifest(refresh: refresh),
                   manifest.contains(x, y) else { return nil }

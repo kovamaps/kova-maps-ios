@@ -23,13 +23,15 @@ private func makeResult(title: String, latitude: Double = 37.0, longitude: Doubl
     return SearchResult(mapItem: mapItem)
 }
 
+/// Each distinct place gets its own spot, so the fixtures don't lean on how the star tells
+/// places apart (`PlaceIdentity.starMatch`, tested in `UserDataScopeTests`).
 struct FavoritesStoreTests {
     @Test func homeAndWorkAreExclusiveAndLeadTheList() {
         let backing = InMemoryKeyValueStore()
         let store = FavoritesStore(store: backing)
-        store.toggle(makeResult(title: "Gym"))
-        store.toggle(makeResult(title: "Apartment"))
-        store.toggle(makeResult(title: "Office"))
+        store.toggle(makeResult(title: "Gym", latitude: 37.00))
+        store.toggle(makeResult(title: "Apartment", latitude: 37.01))
+        store.toggle(makeResult(title: "Office", latitude: 37.02))
         let apartment = store.favorites[1]
         let office = store.favorites[2]
 
@@ -55,8 +57,8 @@ struct FavoritesStoreTests {
 
     @Test func editSheetSaveCanAssignRole() {
         let store = FavoritesStore(store: InMemoryKeyValueStore())
-        store.toggle(makeResult(title: "Apartment"))
-        store.toggle(makeResult(title: "Parents"))
+        store.toggle(makeResult(title: "Apartment", latitude: 37.01))
+        store.toggle(makeResult(title: "Parents", latitude: 37.03))
         store.setRole(.home, for: store.favorites[0])
         store.update(store.favorites[1], title: "Mom & Dad", emoji: nil, colorHex: nil, role: .home)
         #expect(store.favorite(with: .home)?.displayTitle == "Mom & Dad")
@@ -126,6 +128,43 @@ struct FavoritesStoreTests {
     }
 }
 
+extension FavoritesStoreTests {
+    /// A lit star unsaves a plain favorite at once, but one holding Home or Work or a custom name
+    /// waits on a confirmation: nothing changes until the favorite asked about is removed.
+    @Test func unsavingHomeOrACustomNameNeedsAConfirmation() throws {
+        let store = FavoritesStore(store: InMemoryKeyValueStore())
+        let gym = makeResult(title: "Gym", latitude: 37.00)
+        let apartment = makeResult(title: "Apartment", latitude: 37.01)
+        let cafe = makeResult(title: "Cafe", latitude: 37.02)
+        for result in [gym, apartment, cafe] { #expect(store.toggleUnlessConfirming(result) == nil, "saving never asks") }
+        store.setRole(.home, for: store.favorites[1])
+        store.update(store.favorites[2], title: "Gate 40", emoji: nil, colorHex: nil)
+
+        #expect(store.toggleUnlessConfirming(gym) == nil)
+        #expect(!store.isFavorite(gym), "a plain favorite unsaves at once")
+
+        let home = try #require(store.toggleUnlessConfirming(apartment))
+        #expect(home.role == .home)
+        #expect(store.isFavorite(apartment), "not unsaved before the confirmation")
+        let named = try #require(store.toggleUnlessConfirming(cafe))
+        #expect(named.customTitle == "Gate 40")
+        #expect(store.favorites.count == 2)
+
+        // Confirmed: exactly that one goes.
+        store.remove(home)
+        #expect(!store.isFavorite(apartment))
+        #expect(store.favorite(with: .home) == nil)
+        #expect(store.isFavorite(cafe))
+
+        var plain = try #require(store.favorites.first)
+        #expect(FavoritesStore.unsavingNeedsConfirmation(plain))
+        plain.customTitle = "  "
+        #expect(!FavoritesStore.unsavingNeedsConfirmation(plain), "a blank name is no name")
+        plain.role = .work
+        #expect(FavoritesStore.unsavingNeedsConfirmation(plain))
+    }
+}
+
 struct RecentSearchesStoreTests {
     @Test func addPersistsAcrossInstances() {
         let backing = InMemoryKeyValueStore()
@@ -134,6 +173,19 @@ struct RecentSearchesStoreTests {
 
         let reloaded = RecentSearchesStore(store: backing)
         #expect(reloaded.recents.map(\.title) == ["Golden Gate Park"])
+    }
+
+    /// The phone's search and the car's Recents each hold a store: a place searched on the
+    /// phone shows in the car's list without reconnecting.
+    @Test func liveInstanceSeesAnotherInstancesAdd() {
+        let backing = InMemoryKeyValueStore()
+        let car = RecentSearchesStore(store: backing)
+        let phone = RecentSearchesStore(store: backing)
+        phone.add(makeResult(title: "Work"))
+        #expect(car.recents.map(\.title) == ["Work"])
+        // A store on other storage is left alone.
+        let other = RecentSearchesStore(store: InMemoryKeyValueStore())
+        #expect(other.recents.isEmpty)
     }
 
     @Test func capsAtTenMostRecentFirst() {

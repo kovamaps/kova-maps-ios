@@ -106,6 +106,6 @@ final class VenueDirectory {
 
     private static func store(_ data: Data) {
         guard let url = storeURL else { return }
-        try? data.write(to: url, options: .atomic)
+        try? FileProtection.write(data, to: url)
     }
 }

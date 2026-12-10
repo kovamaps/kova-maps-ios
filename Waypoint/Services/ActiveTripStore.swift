@@ -37,7 +37,8 @@ final class ActiveTripStore {
             url = nil
             return
         }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtection.level])
         url = directory.appendingPathComponent("active-trip.json")
     }
 
@@ -83,6 +84,9 @@ final class ActiveTripStore {
         /// reroute after a relaunch routes back through a stop visited since. Optional so trips
         /// saved before this existed still decode.
         var stopIndices: [Int]? = nil
+        /// Whose trip it is (`UserDataScope.widgetOwner`: the guest or one account). Only that
+        /// owner is offered it; a trip saved before this was recorded is offered to nobody.
+        var owner: String? = nil
 
         var isResumable: Bool {
             Date().timeIntervalSince(savedAt) < ActiveTripStore.resumeWindow && coordinates.count > 1
@@ -119,7 +123,8 @@ final class ActiveTripStore {
         destinationCoordinate: CLLocationCoordinate2D,
         stops: [CLLocationCoordinate2D],
         force: Bool = false,
-        travelMode: String = "automobile"
+        travelMode: String = "automobile",
+        owner: String = UserDataScope.current.widgetOwner
     ) {
         guard route.transitSegments.isEmpty, route.transitSteps.isEmpty else { return }
         guard force || Date().timeIntervalSince(lastSave) >= Self.saveInterval else { return }
@@ -148,23 +153,43 @@ final class ActiveTripStore {
             // up: the last N indices belong to the last N stops. Handing over the whole list would
             // be worse than saving nothing, because on resume the first index would sit behind the
             // driver, and the stop still ahead would be marked as already visited.
-            stopIndices: Array(route.stopIndices.suffix(stops.count))
+            stopIndices: Array(route.stopIndices.suffix(stops.count)),
+            owner: owner
         )
         write(trip)
     }
 
-    /// The saved trip, if there is one and it's recent enough to still be the one being driven.
-    func resumableTrip() -> SavedTrip? {
+    /// The saved trip, if there is one, it's recent enough to still be the one being driven, and
+    /// `owner` (the guest or the account open now) saved it. Anyone else's is deleted.
+    func resumableTrip(for owner: String = UserDataScope.current.widgetOwner) -> SavedTrip? {
         guard let url, let data = try? Data(contentsOf: url) else { return nil }
         guard let trip = try? JSONDecoder().decode(SavedTrip.self, from: data) else {
             clear()
             return nil
         }
-        guard trip.isResumable else {
+        guard trip.isResumable, trip.owner == owner else {
             clear()
             return nil
         }
         return trip
+    }
+
+    /// A saved trip offered for resuming, bound to the account session it was read under
+    /// (`AccountSession.generation`): after a sign-in, sign-out or switch, the offer answers
+    /// nothing, so the Resume button can't start the outgoing person's trip.
+    struct ResumeOffer {
+        let trip: SavedTrip
+        let session: Int
+
+        init(trip: SavedTrip, session: Int = AccountSession.generation) {
+            self.trip = trip
+            self.session = session
+        }
+
+        /// The trip, only while the session it was offered in is still the one open.
+        func tripIfCurrent(session now: Int = AccountSession.generation) -> SavedTrip? {
+            now == session ? trip : nil
+        }
     }
 
     func clear() {
@@ -176,7 +201,7 @@ final class ActiveTripStore {
     private func write(_ trip: SavedTrip) {
         guard let url, let data = try? JSONEncoder().encode(trip) else { return }
         do {
-            try data.write(to: url, options: .atomic)
+            try FileProtection.write(data, to: url)
         } catch {
             Logger.navigation.error("Couldn't save the active trip: \(error.localizedDescription)")
         }

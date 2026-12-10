@@ -4,6 +4,15 @@ import MapKit
 struct SearchResult: Identifiable, Equatable {
     let id = UUID()
     let mapItem: MKMapItem
+    /// A building's address from Apple's reverse lookup, not a business: its card shows the
+    /// address as it is, with no Google lookup to pay for.
+    var isAddress = false
+    /// Tapped where the map already shows it (a building, the venue): the camera stays put.
+    var keepsCamera = false
+    /// The subtitle a favorite or recent was saved with, for one reopened from its list: its map
+    /// item is built from the saved position alone, so without this the subtitle would be empty
+    /// and the star couldn't tell it is the saved place (`PlaceIdentity`).
+    var savedSubtitle: String? = nil
 
     static func == (lhs: SearchResult, rhs: SearchResult) -> Bool {
         lhs.id == rhs.id
@@ -14,6 +23,7 @@ struct SearchResult: Identifiable, Equatable {
     }
 
     var subtitle: String {
+        if let savedSubtitle, !savedSubtitle.isEmpty { return savedSubtitle }
         let placemark = mapItem.placemark
         var components: [String] = []
         if let subThoroughfare = placemark.subThoroughfare, let thoroughfare = placemark.thoroughfare {
@@ -29,5 +39,12 @@ struct SearchResult: Identifiable, Equatable {
 
     var coordinate: CLLocationCoordinate2D {
         mapItem.placemark.coordinate
+    }
+
+    /// The full address the item carries (a tapped building's, a saved address's), if any.
+    var addressLine: String? {
+        guard let line = mapItem.address?.fullAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+              !line.isEmpty else { return nil }
+        return line
     }
 }

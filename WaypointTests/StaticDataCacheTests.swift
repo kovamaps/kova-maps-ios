@@ -31,7 +31,7 @@ final class StaticDataCacheTests: XCTestCase {
 
     private func service() -> SpeedLimitService {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [CountingURLProtocol.self]
+        configuration.protocolClasses = [CountingURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         // No Mapbox token: this test is about the Overpass tile cache, and a real token in the build
         // would add a Map Matching request the stubbed Overpass reply can't answer.
         return SpeedLimitService(session: URLSession(configuration: configuration), matchingToken: "")

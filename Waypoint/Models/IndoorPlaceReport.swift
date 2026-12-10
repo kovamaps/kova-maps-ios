@@ -41,7 +41,9 @@ enum IndoorPlaceReport {
             lines.append("place: \(place.name)")
             lines.append("category: \(place.category.rawValue)")
             lines.append("floor shown: \(floorLabel ?? "none")" + (place.floorIsGuess ? " (guessed)" : ""))
-            lines.append("source: \(place.id)")
+            // A negative OSM id is no OSM node: a store point the bundle added from Overture
+            // (`indoor_enrich.py` pass 4), whose cell carries its `ref:overture`.
+            lines.append("source: \(place.id)" + (place.id.hasPrefix("osm:-") ? " (Overture store point)" : ""))
             // A place's own position (~1 m), never the reporter's.
             lines.append(String(format: "at: %.5f,%.5f", place.coordinate.latitude, place.coordinate.longitude))
         }

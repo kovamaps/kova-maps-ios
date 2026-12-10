@@ -20,7 +20,7 @@ final class LocationButtonDriveTests: XCTestCase {
     }
 
     func testTheButtonCyclesFollowAndHeadingTheWayApplesDoes() {
-        let app = XCUIApplication()
+        let app = XCUIApplication.underTest()
         app.launch()
 
         let button = app.buttons["locationButton"]

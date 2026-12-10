@@ -21,6 +21,7 @@ Kova Maps is built for trips that don’t end at the curb. Compare routes, check
 
 - **Drive with more context.** Compare routes and stops, follow spoken turn-by-turn guidance, and see traffic, lane guidance, speed limits, and road alerts where supported.
 - **Catch the next ride.** Check live NYC subway and bus arrivals when the feeds are available. Compare transit options by travel time, walking, or transfers. Connection Lab simulates a missed transfer; it doesn’t predict one.
+- **Hand off to a ride.** From the Ride tab, open Uber or Lyft with pickup and drop-off filled in; the installed app shows its own prices.
 - **Find your way inside.** Switch floors and browse gates, shops, and other points of interest at supported airports and venues, including Orlando International, Penn Station, and Grand Central. This is floor-plan browsing, not indoor turn-by-turn navigation.
 - **Find and save places.** Search by name, category, or voice. Browse photos and hours where available, save favorites, or find your parked car after a trip.
 - **Take the map offline.** Download the map around a route. New routes and live information still need a connection.
@@ -41,7 +42,7 @@ xcodegen generate
 open Waypoint.xcodeproj
 ```
 
-Run the `Waypoint` scheme on an iOS simulator. The project and scheme still use the original Waypoint name. The [example configuration](./Secrets.xcconfig.example) documents additional keys for places, live bus arrivals, sync, and sign-in. Never commit real keys. For device signing and beta distribution, see [the TestFlight guide](./TESTFLIGHT.md).
+Run the `Waypoint` scheme on an iOS simulator. The project and scheme still use the original Waypoint name. The [example configuration](./Secrets.xcconfig.example) documents the optional keys for sync and sign-in: `SUPABASE_URL` (bare host), `SUPABASE_ANON_KEY` (publishable/anon only), `GOOGLE_IOS_CLIENT_ID` and `GOOGLE_IOS_URL_SCHEME`. The app carries no Google or MTA key: places, photos, routes and live bus arrivals go through Kova's server, and `Scripts/check-release-secrets.sh` refuses a build that carries one. Never commit real keys. For device signing and beta distribution, see [the TestFlight guide](./TESTFLIGHT.md).
 
 ```sh
 xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint \
@@ -49,6 +50,15 @@ xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint \
 ```
 
 Live endpoint tests are opt-in (`TEST_RUNNER_WAYPOINT_LIVE_TESTS=1`). UI tests need simulator location permission and a simulated location.
+
+## Server setup and rollout (build 85)
+
+- **Database before the app.** Before build 85 ships, the database needs the full iOS schema (`supabase/schema.sql`), or kova-web's `20261205140000` together with its after-mobile `20261205150000` (which drops Tower's `sync_snapshots_touch` clamp). The version-only migration is not enough: without the `version` column, build 85 stops syncing places. Steps and checks: [TESTFLIGHT.md](TESTFLIGHT.md) step 3b.
+- For accounts, apply [supabase/schema.sql](supabase/schema.sql) and configure Apple/Google sign-in. WeatherKit needs the capability and paid Apple Developer membership.
+- On a Tower-managed database, apply the iOS schema after Tower migration 0027. Keep `supabase/admin.sql` for standalone installs. The iOS schema preserves Tower's screenshot upload gate, report policies, speed-limit filters and snapshot size cap. Its venue and incident-feed rows are seeds only: re-applying it never changes a row that already exists, so an edit made in Tower (a feed turned off, a venue's radius) stays.
+- The newest-wins trigger replaces Tower's snapshot timestamp clamp and the web's earlier version-only trigger. It commits the validated timestamp and rejects writes more than five minutes ahead. The web's after-mobile migration (`supabase/after-mobile/20261205150000_sync_snapshots_newest_wins.sql` in kova-web) uses the same acceptance rules and also drops Tower's `sync_snapshots_touch` clamp. Coordinate the trigger rollout before enabling newest-wins on a shared project.
+- The standalone schema limits each traffic reporter to 3 inserts per UTC hour during their first 24 hours and 10 per hour afterward. Withdrawing a report keeps the count for that hour. The [SQL test](supabase/tests/traffic_report_limits.sql) exercises the limits on a disposable database.
+- Run `supabase/tests/schema_compatibility.sh /path/to/kova-admin /path/to/kova-web` on local PostgreSQL to check the standalone schema and the Tower overlay. The web checkout is optional.
 
 ## Technical notes
 

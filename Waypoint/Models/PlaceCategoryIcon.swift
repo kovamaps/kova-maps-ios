@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 
 /// Infers a category glyph/tint from a place's name text.
 ///
@@ -48,4 +49,57 @@ enum PlaceCategoryIcon {
         // actually rendered as — a row of identical placeholders.
         return ("mappin", Color(red: 0.91, green: 0.28, blue: 0.41))
     }
+
+    /// The default tint for `text` as `#RRGGBB`, in light and in dark mode, each at normal and
+    /// at increased contrast: a system colour (`.blue`, `.brown`) resolves to a different hex in
+    /// each, so a favorite whose colour was saved without the person picking one holds any.
+    /// Cached per text (`defaultColorHexCache`): the guest import's `kept` and `conflicting` ask
+    /// it for every pair of favorites, and each answer resolves four trait collections.
+    static func defaultColorHexes(for text: String) -> Set<String> {
+        if let cached = defaultColorHexCache.withLock({ $0[text] }) { return cached }
+        let hexes = resolvedDefaultColorHexes(for: text)
+        defaultColorHexCache.withLock { cache in
+            // A favorite list's titles: small, but never let it grow without bound.
+            if cache.count >= 512 { cache.removeAll() }
+            cache[text] = hexes
+        }
+        return hexes
+    }
+
+    /// `defaultColorHexes` answers by text, safe from any thread.
+    private static let defaultColorHexCache = Mutex<[String: Set<String>]>([:])
+
+    private static func resolvedDefaultColorHexes(for text: String) -> Set<String> {
+        let color = UIColor(icon(for: text).color)
+        var hexes = Set<String>()
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            for contrast in [UIAccessibilityContrast.normal, .high] {
+                let traits = UITraitCollection(traitsFrom: [
+                    UITraitCollection(userInterfaceStyle: style),
+                    UITraitCollection(accessibilityContrast: contrast),
+                ])
+                hexes.insert(color.resolvedColor(with: traits).hexString)
+            }
+        }
+        return hexes
+    }
+
+    /// Whether `hex` is only `text`'s default tint (`defaultColorHexes`), in any appearance.
+    static func isDefaultColor(_ hex: String, for text: String) -> Bool {
+        let normalized = "#" + hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")).uppercased()
+        return defaultColorHexes(for: text).contains(normalized)
+    }
+}
+
+extension FavoritePlace {
+    /// The glyph a favorite with no emoji is drawn with: Home's or Work's, else its shown name's.
+    var defaultSymbol: String { role?.symbol ?? PlaceCategoryIcon.icon(for: displayTitle).symbol }
+
+    /// The tint a favorite with no colour of its own is drawn in: blue for Home and Work, else
+    /// its shown name's default. The home row, the Saved list and the edit sheet all start from
+    /// this, so the sheet opens on the colour the person sees.
+    var defaultTint: Color { role == nil ? PlaceCategoryIcon.icon(for: displayTitle).color : .blue }
+
+    /// The tint a favorite is drawn in: the colour it was given, else `defaultTint`.
+    var tint: Color { Color(hex: colorHex) ?? defaultTint }
 }

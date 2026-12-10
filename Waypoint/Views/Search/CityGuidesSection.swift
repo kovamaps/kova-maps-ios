@@ -15,7 +15,8 @@ struct CityGuidesSection: View {
             Section {
                 SectionHeader(title: "City Guides", showsChevron: false)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
+                    // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                    LazyHStack(spacing: 12) {
                         ForEach(cityGuides.cityGuides) { city in
                             CityCard(
                                 city: city,

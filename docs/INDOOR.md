@@ -8,7 +8,7 @@ file, with the numbers that matter. Where something is a guess or untested, it s
 | What | Where it applies | Data | iOS code |
 |---|---|---|---|
 | Mapbox airport floor plans | Airports in Mapbox's indoor tileset (JFK, LGA, EWR, MCO, ATL, LAX, ORD, DFW, MIA, TPA, LHR seen so far; no FLL, BOS, SFO) | Vector tileset `mapbox://mapbox.indoor-v3` | `Models/MapboxIndoor.swift`, `Views/Map/MapboxIndoorLayers.swift` |
-| Our own floor plan | Stations, malls with a `shop=mall` outline, anything not an airport | OpenStreetMap indoor tagging, as "cell" JSON | `Services/IndoorMapService.swift`, `Models/IndoorMap.swift`, `ViewModels/IndoorViewModel.swift`, `Views/Map/IndoorMapLayers.swift` |
+| Our own floor plan | Stations, malls with a `shop=mall` outline, anything not an airport | OpenStreetMap indoor tagging, as "cell" JSON | `Services/IndoorMapService.swift`, `Models/IndoorMap.swift`, `ViewModels/IndoorViewModel.swift`, `Views/Map/IndoorPlanLayers.swift` |
 
 Rule that picks between them (`IndoorViewModel.drawsOwnFloorPlan`): our own plan draws only when
 a venue is showing and the listed venue under the camera is not an airport. Airports always use
@@ -115,14 +115,164 @@ The world is cut into cells of 0.006 degrees (about 660 m):
 Where a cell comes from, in order:
 
 1. Memory.
-2. Disk cache, if younger than 14 days.
-3. Bundled in the app: `Resources/IndoorVenues/indoor_<row>_<column>.json`.
-4. CDN: `https://kovamaps.com/indoor/indoor_<row>_<column>.json` (10 s timeout). Built nightly
-   by the `indoor-plans.yml` job in the `waypoint-site` repo for every venue in the table.
-5. Public Overpass servers, as a last resort (they time out under load).
+2. The cell's saved snapshot (`Caches/IndoorMaps/<row>_<column>.snapshot`), if current: one file
+   per cell, a metadata line (`{"v":1,"landside":…,"expires":…,"build":…,"provisional":…}`) then
+   the Overpass JSON, written atomically, so a relaunch reads exactly what was last drawn. A
+   snapshot from another build is stale. `provisional` marks a stand-in (Pages' copy of an R2 cell, or
+   Overpass's raw answer while the CDN was down), so after a relaunch an upgrade of it still owes
+   the CDN's copy. A temporary Pages copy keeps the airport surroundings from the Overpass copy
+   it replaces. If the temporary copy is dropped, the app restores the displaced Overpass copy.
+   Airport surroundings also carry over when a CDN plan replaces a stand-in. An Overpass
+   stand-in for a cell neither CDN has (and R2's list doesn't name) becomes final without asking
+   Overpass again, for the rest of 14 days from when it was fetched; neighbours do the same. The
+   metadata line also records `fetched`, when the plan was fetched (kept through a landside
+   upgrade of a built base, which adds surroundings, not a fresher plan; an upgrade of a raw base
+   takes Overpass's plan and starts afresh; snapshots without it use the file's date, which for
+   a stand-in upgraded before `fetched` existed may make it look younger, once). A raw Overpass stand-in whose plan is 14 days old is never made final as it is: with
+   the CDN still out of reach it is refreshed from Overpass, and if that fails too it stays and
+   Overpass is asked again after 15 minutes, not every minute. A list that arrives while a cell is
+   asked and says it's empty is the answer: the cell is drawn empty. Files from before snapshots
+   (`<row>_<column>[_L].json`) are read only as a stale fallback: the `_L` copy when it is at
+   least as new as the plain one, else the plain copy with what only the `_L` copy had (its
+   garages and stations) added. Both are deleted once the cell's snapshot is written.
+3. Bundled in the app: `Resources/IndoorVenues/indoor_<row>_<column>.json`, the core only
+   (New York metro and MCO, picked by `Scripts/indoor_bundle_core.py`). Cells the build found
+   empty are not files: they are listed in `Resources/IndoorEmptyCells.json`
+   (`{"built": "YYYY-MM-DD", "cells": ["row_column", "row_column/i", ...]}`). A plain entry
+   answers as an empty airport-query cell; `/i` means only the indoor query was asked (outside
+   the core), so at an airport Overpass is still asked for the surroundings.
+4. A stale snapshot (past its 14 days, or saved by another build). It is drawn, offline too,
+   while a fresh copy is fetched; each failed refresh is one round of requests, after which the
+   copy stays and is tried again after 60 s (or after the 10-minute cooldown when neither CDN
+   has it).
+5. R2: `https://tiles.kovamaps.com/indoor/v1/indoor_<row>_<column>.json`, every cell in
+   `IndoorCells/`, published by `supabase/imports/publish_indoor.py` (uploads only changed files,
+   never deletes). A 404 means R2 doesn't carry the cell (not asked again for 10 minutes); Pages
+   is asked next.
+6. Pages: `https://kovamaps.com/indoor/indoor_<row>_<column>.json`, built nightly by the
+   `indoor-plans.yml` job in the `waypoint-site` repo for every venue in the `venues` table, with
+   the app's query (landside included) and the same `indoor_enrich.py` and `indoor_prune.py` as
+   `IndoorCells/` (`indoor-audit.md` sections 11 and 12). It carries venues R2 doesn't (844 cells
+   on 2026-11-28, 370 of them non-empty). Builds up to 4 read only this one; keep it.
+   - For a cell R2 doesn't carry (not in R2's list, or R2's 404) Pages' copy is final: saved
+     fresh, as R2's would be, and marked as Pages' (`pages` in the snapshot). Once R2's list names
+     the cell (published since), it is fetched again, once per list (R2's edge may 404 for a
+     while), and R2's copy replaces it, rather than the Pages copy being kept for its 14 days. A
+     404 there too means no CDN has the cell (not asked again for 6 h), and Overpass is asked.
+   - For a cell R2 carries, Pages is a hedge, asked 1.5 s after R2, or at once if R2 fails or has
+     been slow in the last minute. Its copy is drawn straight away but is a stand-in: if R2 answers
+     within the deadline, R2's copy replaces it in memory and on disk; if R2 says 404, the copy is
+     final after all; if R2 doesn't answer, it is saved already stale and marked provisional (a
+     landside upgrade of it too), so R2 is asked again after 60 s and on the next launch. While a
+     stand-in, the cell doesn't count as loaded: other callers join its operation. A stand-in
+     never replaces a real stale copy already on screen. One whose operation was abandoned (drawn,
+     never saved) is asked again by the next load of the cell, a neighbour load included.
+7. Public Overpass servers, as a last resort (they time out under load). When neither CDN
+   answered (rather than both saying 404), Overpass's raw answer never replaces a built copy or a
+   saved stand-in already on screen (a failed refresh: the copy stays, retried after 60 s, and
+   Overpass isn't asked again; an older raw Overpass copy is refreshed from Overpass), a Pages
+   stand-in left on screen is saved as one instead of Overpass being asked, a cell R2's list says
+   is empty is drawn empty, and any other Overpass answer is saved as a stand-in (stale, the CDN
+   asked again after 60 s and next launch) rather than as a final 14-day copy: with no list on
+   hand yet, the cell may well be on R2. A cell R2's list names that both CDNs still answer 404
+   for (R2's edge lags its list) is the same, asked again once the 404 is 10 minutes old (a
+   built copy or stand-in on screen waits as long). A cell R2's list says is empty is drawn
+   empty without asking either CDN.
 
-The centre cell may hit the network; its eight neighbours load from memory, disk or bundle only.
-A failed load is not cached, and is retried up to 3 times with a growing pause.
+R2 and Pages share one 6 s deadline on a monotonic clock that cancels both requests (a
+trickling response can't outlast it). If both fail, Overpass is asked at once. A neighbour takes
+one of the three neighbour slots for its whole CDN work (R2, then its Pages hedge, one request at
+a time), and its deadline starts once it has it. A neighbour doesn't hold its slot for a slow R2:
+once Pages answers it takes the stand-in, and while R2 has been slow (failed, or beaten by the
+hedge, in the last minute) it asks Pages alone. So with R2 down, eight neighbours are drawn from
+Pages in about one hedge delay, not one wave of three per 6 s deadline. An R2 answer (a copy or a
+404) clears the slow mark only when its request started after the mark was set, so answers that
+overlap a failure leave the same mark whatever order they land in. When the camera settles on a
+neighbour still queued for a slot, it goes ahead at once (over the limit). A neighbour's CDN
+back-off doesn't apply to the camera's own cell: its full load asks the CDN itself. A cell R2's
+list has as empty is recorded as an empty copy, not started again on every settle.
+
+**Airport upgrade.** A cell drawn without the airport's surroundings gets them from Overpass
+(the landside query) once the camera is at an airport. A built cell (R2's, Pages', the bundle's:
+they carry a `generator`) keeps every element it has, pruned and enriched as built, and gains
+only the landside elements (parking, rental cars, taxis, bus and rail stations, pick-up) it
+lacks, so raw OSM never puts back floors and stairs `indoor_prune.py` removed or drops
+`indoor_enrich.py`'s names and store points. An unbuilt base (an Overpass answer) takes
+Overpass's elements over its own. The upgrade is only as current as its base: it keeps the
+base's expiry, any retry owed and its stand-in mark; only a bundled or index base starts a fresh
+14 days. A failed upgrade isn't tried again for 60 s (the indoor plan stays drawn); two failed
+upgrades leave the cell indoor-only for the session; a pan away (a cancelled upgrade) isn't a
+failure.
+
+**Manifest.** `publish_indoor.py` uploads `indoor/v1/index.json` last
+(`{"version": 1, "rev": "…", "cells": {"row_column": hasElements}, "indoorOnly": ["row_column"]}`),
+built from what is on R2 (including
+cells kept there that the checkout no longer has). The app reads it from disk, fetches it about
+once a day in the background (not while indoor maps are switched off remotely), and never asks R2
+about a cell missing from it; an empty cell is not
+fetched as a neighbour. `indoorOnly` names the empty cells built without the airport query: drawn
+empty, but an airport load there still asks Overpass for the surroundings (the others count as
+answering it). Another version is ignored. Past its 24 hours (a refresh failed or is
+still running) it says nothing: every cell is asked, and it never confirms an empty-cell check.
+When a refresh answers a cell around the camera differently, that cell is loaded again at once
+(its back-offs cleared). An answer is recorded as checked against the list its load started
+under, not one that arrived while it was in flight. A cell
+drawn empty (the index's answer, or an empty download) that the current manifest lists as having
+something is fetched at once, once per manifest (R2's edge may still serve the old empty copy for
+its day of `max-age`), instead of after the rest of its 30 or 14 days. Without a manifest, each
+cell is asked and 404s are remembered for 10 minutes.
+
+Two publishes at once can't leave the list out of step with R2: `publish_indoor.py` builds it
+from a listing of R2 taken after its uploads and writes it with a conditional PUT (If-Match on
+the `index.json` it read just before listing, If-None-Match when there was none; the ETag sent quoted). `rev` is new on every write, so a
+publish that wrote the same list in between still changes the ETag. If another
+publish wrote it meanwhile, it lists again (up to 5 times, then stops with a message). Cells whose
+bytes it doesn't know (another run's) are read back to see if they're empty, and remembered under
+the ETag the read returned (the cell may have changed since the listing). A partial cell (an
+Overpass `remark`) stops the publish before any upload, and one already on R2 is left out of the
+list. Tests:
+`python3 -m unittest discover -s supabase/imports -p test_publish_indoor.py`.
+The 2026-11-29 smoke test with botocore 1.44 verified first and repeat publishes against a
+scratch R2 bucket. R2 rejected conflicting conditional writes with HTTP 412, and a partial cell
+stopped the publish before any upload.
+
+**Empty-cell recheck.** An indexed empty cell is drawn empty at once, then checked against R2
+(R2, then Pages only if R2 doesn't carry the cell) 30 days after the later of its last check (`Caches/IndoorMapsChecked/row_column`, kept
+apart from the saved cells) and the index's `built` date, so a fresh install doesn't ask about
+every cell. Checked on every visit, not just the first. A hit with elements replaces the index
+answer (keeping its landside flag); a 404 or empty copy records the check; a failure or a
+cancelled request leaves it due (retried after 60 s).
+
+**One operation per cell.** Every fetch of a cell (camera, neighbour, recheck) runs as one shared
+operation registered before anything suspends; endpoint requests only return data, and the
+operation saves and draws its winner once, so memory and disk always match. Only the cell's
+registered, uncancelled operation lands anything: one abandoned (the camera moved on) or shut
+down never saves over its replacement, and its stand-in, if drawn, is left for the next operation
+to replace. Waiting is cancellable; an operation nobody waits for any more is cancelled after a
+1 s grace and leaves the registry, so a drag back and forth over a cell edge, or a pan onto a
+neighbour still loading, rejoins the download instead of starting another. Cancelled work is never
+counted as a failure. `shutdown` cancels and waits for every operation, registered or winding
+down, and nothing starts after it.
+Settling again in the same cell re-checks it (a copy gone stale, a recheck come due), joining any
+operation already running.
+
+`IndoorCells/` (repo root) is the source of truth for every built cell: `fetch_indoor_venues.py`,
+`indoor_enrich.py` and `indoor_prune.py` write there, then `indoor_bundle_core.py` refreshes the
+bundled core. The test target bundles all of `IndoorCells/`, and `IndoorMapService.bundledURL`
+looks in test bundles too, so venue tests cover every cell. After rebuilding cells, publish:
+`set -a; . ~/.kova-import/r2.env; set +a; ~/.kova-import/venv/bin/python supabase/imports/publish_indoor.py`.
+
+The centre cell may hit the network, Overpass included. Its eight neighbours load from memory,
+disk or bundle, then from the CDN only (never Overpass), at most 3 requests at a time across the
+whole service; neighbour work nothing waits for any more (the camera moved on) is cancelled.
+Each cell is drawn as it lands, in one coalesced redraw that is dropped if the camera has moved
+to another cell, so a ready neighbour shows while the centre is still loading.
+A failed load is not cached. With nothing drawn, the cell isn't asked again until a growing
+back-off ends (2 s, 5 s, 20 s, then 60 s; a neighbour's CDN failure holds back the CDN only, and the
+camera's own load then goes straight to Overpass), however often the camera moves: a drag sends a
+camera every 0.3 s, and `load` answers at once meanwhile. With a copy drawn, a failed refresh is
+retried after 60 s. Settling again in the same cell also refreshes neighbours gone stale while the
+centre is current.
 
 ### Cell JSON format
 
@@ -152,9 +302,10 @@ nwr[railway=station]; nwr[public_transport=station]
 
 The query text lives in three places that must stay in step: `IndoorMapService.overpassQuery`,
 `query()` in the script (`BundledAirportCoverageTests` checks these two against each other), and
-the nightly `indoor-plans.yml` job in the `waypoint-site` repo, which builds the CDN cells and
-**still runs the old query** (no landside, `repeat_on`, lift or `shop=mall` clauses) until it is
-updated there. The `shop=mall` clause (added 2026-11-23) only adds outlines; a cell without it
+the nightly `indoor-plans.yml` job in the `waypoint-site` repo, which builds the CDN cells. On
+`main` it **still runs the old query** (no landside, `repeat_on`, lift or `shop=mall` clauses).
+Its `indoor/refresh-job` branch runs this script's own `query()` and trimming, from a verbatim copy
+in `scripts/kova_indoor/`. The `shop=mall` clause (added 2026-11-23) only adds outlines; a cell without it
 still works, its mall simply has no plan (as before).
 The app asks Overpass for the last two lines (landside) only when the camera is at an airport,
 so a downtown cell doesn't download every parking lot it will never show. "At an airport" is
@@ -206,6 +357,16 @@ element whose bounds touch the cell widened by 0.002 degrees). Bundled cells kee
 the app reads (`KEEP_TAGS`), drop clutter amenities (waste baskets, benches, clocks…) and unnamed
 surface lots, and round coordinates to 6 decimals. The app reads both the trimmed and the raw
 form, so a CDN cell may be either.
+
+`Scripts/indoor_enrich.py` then adds data that OSM leaves out, marked with tags a port may read
+or ignore. A gate with no `level` first gets the floor of the indoor corridors, footways, rooms
+or areas it is a vertex of, when they all agree and no jet bridge of it says otherwise
+(`level:inferred=ways`; the fetch records the facts as `level:ways` and `level:jet_bridge`,
+since trimmed cells keep no node lists), unless the gates around it unanimously say otherwise in
+their own tags. Failing that, it gets the one its neighbouring gates agree on
+(`level:inferred=gates`). An unnamed shop unit already on a floor gets a name from Overture Maps
+Places (`name:source=overture`, `ref:overture=<GERS id>`, and `overture:added=<key>` when it also
+got the `shop`/`amenity` key named there). Both are plain OSM-style tags, so a parser needs no change.
 
 ### Turning elements into features (`IndoorMapParsing`)
 
@@ -399,9 +560,14 @@ containing it, else the nearest place within 25 m, else the venue's main floor
 web have no Apple search; use the OSM places alone or a Google Places nearby search in its place.
 
 - Guessed floors: a place floored only by the main-floor fallback in a venue with more than one
-  floor is marked `floorIsGuess`. It is still drawn on the main floor (so a store isn't left off
-  the plan), but named after places whose floor is known, the directory states no floor for it,
-  and picking it doesn't switch floors (ours or Mapbox's).
+  floor is marked `floorIsGuess`. It is left off the plan (since 2026-11-24: a name on the wrong
+  floor sends people up the wrong escalator; Hudson Yards drew every Apple store on floor 1) and
+  doesn't tint a unit; the directory lists it with no floor, and picking it doesn't switch floors
+  (ours or Mapbox's).
+- Bundled store points: malls and stations also carry Overture shops and eateries as points on a
+  floor something real states (`indoor_enrich.py` pass 4, tags `level:source=address|unit`), so
+  their names draw with the plan instead of waiting for Apple's search. They are ordinary floored
+  shop nodes to the app; an Apple place of the same name takes their floor as its twin.
 - Not in the venue: an Apple place whose address states a floor more than one above the venue's
   top mapped floor is an office in the tower above (over the Oculus, whose plan stops at 3) and is dropped
   (`IndoorViewModel.isAboveVenue`).
@@ -414,13 +580,44 @@ web have no Apple search; use the OSM places alone or a Google Places nearby sea
 - Directory search matches every word of the query against the place's name, its category and
   its kind ("coffee" finds a café, "gate b22" the gate labelled "B22"; `IndoorPOI.matches`).
 
-Labels are thinned by a grid about one label wide (`declutter`): one named place per grid
-square, the rest shown as dots; gates always show. The same name and kind is named once within
-about 0.6 × the camera distance (at least 60 m); repeats are dots. A label is as wide as its text
-up to 110 pt and then wraps to at most three lines (`WrappingLabelLayout`: a map annotation
-measures its view with no size proposed, so a plain `frame(maxWidth:)` left the text one line
-high and cut it off). Services, restrooms and info points appear
-only under about 320 m camera distance.
+Our plan is drawn with native style layers (`IndoorPlanLayers`), not view annotations. Every
+floor of the venue goes into one GeoJSON source, built once per change of the venue's shapes or
+places (`IndoorViewModel.planContent`); each feature carries its floors as a string (`",0,1,"`,
+or `"*"` for every floor: the venue outline and a gate with no floor; other shapes and places
+with no floor are left off) and the floor shown is a layer
+filter (`["in", ",1,", ["get", "floors"]]`). So a floor change uploads nothing. Two sets of
+fill and outline layers take turns (`IndoorPlanLayers.Phase`): the floor left fades out as the
+new one fades in (0.22 s opacity transitions). Rooms are tinted by what they are (food orange,
+shops gold, restrooms blue, security red, lounges violet, check-in steel, baggage tan; plain
+rooms grey, corridors near white), each with a darker outline of its tint; the footprint has a
+heavier edge. Light and dark palettes are `IndoorPlanPalette`.
+
+Places are one symbol layer per zoom tier, so Mapbox places and collides them on the GPU:
+anchors (a store in a unit of 1,800 m² or more) from zoom 15, then what people come for by the
+size of their own unit: 400 m² and up, or no unit of its own, from 15.9; shopfronts (60–400 m²)
+from 16.6; kiosks from 17.2 (only shops and eateries step by size; a checkpoint or lounge in a
+small room joins at 15.9). Restrooms and information join from 17, services and lifts from 18
+(`IndoorPlanLayers.Tier`). Within a layer
+`symbol-sort-key` places prominent places before the rest and a known floor before a guessed one;
+gate tags are their own layer, placed first. A room, corridor or place with no floor is left off
+the plan (only the outline and unfloored gates show on every floor). A name that doesn't fit leaves its icon (`text-optional`); an icon that doesn't
+fit takes its name with it. Gate tags are their own layer: black bold text on a yellow plate
+stretched around it (`icon-text-fit`), or a dark plate with a yellow edge for a gate whose floor
+isn't mapped (shown on every floor). The directory's pick is filtered out of both, as its marker
+names it. Malls with no plan and the places around an airport use the same layers with every
+place on every floor.
+
+The floor button opens the floors as a column; a swipe up or down on the closed button steps one
+floor, and VoiceOver's adjustable action does the same. The label rolls to the new floor, and an
+open column closes after 5 s unused.
+
+## 5b. Entering and leaving a venue
+
+The model hears the camera at every settle and, because a camera following the dot never
+settles, also from the live camera (`MapboxMapSurface.onLiveCamera` →
+`IndoorViewModel.cameraMoving`), at most every 0.3 s and at once when the camera crosses
+`maxCameraDistance` (1,400 m) in either direction. Zooming in over a venue brings its plan and
+floor button up while the pinch is still going, and zooming out takes them away.
 
 ## 6. Arrival behaviour (`Models/VenueArrival.swift`)
 

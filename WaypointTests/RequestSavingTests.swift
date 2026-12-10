@@ -6,8 +6,8 @@ final class RequestSavingTests: XCTestCase {
         XCTAssertEqual([200, 300, 400].map(GooglePlacesService.photoWidth), [400, 400, 400])
         XCTAssertEqual([500, 600, 700, 800].map(GooglePlacesService.photoWidth), [800, 800, 800, 800])
         XCTAssertEqual([900, 1000, 1600, 4000].map(GooglePlacesService.photoWidth), [1600, 1600, 1600, 1600])
-        let url = GooglePlacesService(apiKey: "k").photoURL(photoName: "places/a/photos/b", maxWidthPx: 300)
-        XCTAssertEqual(url?.absoluteString, "https://places.googleapis.com/v1/places/a/photos/b/media?maxWidthPx=400")
+        let url = GooglePlacesService(proxy: .test).photoURL(photoName: "places/a/photos/b", maxWidthPx: 300)
+        XCTAssertEqual(url?.absoluteString, "https://test-ref.supabase.co/functions/v1/google/places/photo?name=places/a/photos/b&maxWidth=400")
     }
 
     func testCallersAskingAtOnceShareOneRequest() async throws {

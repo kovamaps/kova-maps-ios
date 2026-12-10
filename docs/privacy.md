@@ -5,7 +5,7 @@ permalink: /privacy
 
 # Waypoint Privacy Policy
 
-**Effective date:** November 8, 2026
+**Effective date:** November 28, 2026
 
 Waypoint is a maps and navigation app for iPhone, made by Daniel Lantigua ("I", "me"). This policy explains what information Waypoint uses, where it goes, and the choices you have. The short version:
 
@@ -52,19 +52,22 @@ To work, Waypoint sends requests to the services below. Each request includes on
 | NYC Open Data | Requests for NYC speed limit data | Speed limits in New York City |
 | MTA | Requests for the stops and routes you're viewing | Subway and bus arrival times |
 | Open-Meteo | Approximate coordinates | Backup weather and air quality |
+| Uber, Lyft | Only when you tap Open for an installed app in the Ride tab: the destination's exact coordinates, and for Uber also its name and address. For a saved place, the name is the label you gave it. Your pickup isn't sent; the app may ask for location access or a pickup address. Get opens the App Store and sends nothing about the trip. For a destination Waypoint doesn't already know the country of (a dropped pin or a saved place, say), the Ride tab asks Apple's geocoder which country it is in. When the destination is in the US, Canada or Puerto Rico, it also asks which country your current location is in, only while the Ride tab is open (and again if you move a couple of hundred metres while it is), since Lyft only takes rides within one of those countries. Both answers only decide whether Lyft is offered | Booking a ride in the app you chose |
 
-Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](https://policies.google.com/privacy) · [Supabase](https://supabase.com/privacy) · [OpenStreetMap Foundation](https://osmfoundation.org/wiki/Privacy_Policy) · [Open-Meteo](https://open-meteo.com/en/terms#privacy)
+Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](https://policies.google.com/privacy) · [Supabase](https://supabase.com/privacy) · [OpenStreetMap Foundation](https://osmfoundation.org/wiki/Privacy_Policy) · [Open-Meteo](https://open-meteo.com/en/terms#privacy) · [Uber](https://www.uber.com/legal/privacy/) · [Lyft](https://www.lyft.com/privacy)
 
 ## 3. How long information is kept
 
 - **On your device:** until you delete it, sign out, or delete the app.
 - **Account data on Waypoint's server:** until you delete your account. Deletion is immediate and permanent.
+- **Feedback you send while signed in:** until you delete your account, when it's deleted with it. A screenshot attached to it is removed from storage right after the deletion, or by the next cleanup run if storage can't be reached then. Feedback sent while signed out isn't linked to any account, so it can't be found to delete it this way: email [SUPPORT EMAIL] and describe it.
+- **Sign in with Apple:** when you delete an account that uses Sign in with Apple, the server asks Apple to revoke Kova's access. If Apple can't be reached, it keeps trying for up to 30 days, then deletes the stored Apple token anyway. You can always remove Kova yourself in Settings > [your name] > Sign-In & Security > Sign in with Apple.
 - **Traffic reports:** deleted from the server after about a day, or straight away when you delete your account.
 
 ## 4. Your choices and rights
 
-- **Delete your account:** Profile > Delete Account. This permanently deletes the account, its Favorites and Recents backup, and your traffic reports. Favorites and Recents on your device are kept.
-- **Sign out** at any time. Your on-device data stays.
+- **Delete your account:** Profile > Delete Account. This permanently deletes the account, its Favorites and Recents backup, your traffic reports, and the feedback you sent while signed in (with its screenshots). It also removes the account's Favorites and Recents, and its widget trip, from your device. If Sign in with Apple is linked to the account, Apple asks you to confirm first.
+- **Sign out** at any time. The account's Favorites and Recents leave your device and come back from the server when you sign in again (places that never reached the server are kept on the device for that account, for up to 30 days). Places you saved while signed out stay.
 - **Turn off permissions** (location, microphone, speech recognition) in iOS Settings. The features that need them stop working, and the rest of the app keeps working.
 - **Ask a question or make a request** about your data by emailing [SUPPORT EMAIL]. I'll respond within 30 days.
 

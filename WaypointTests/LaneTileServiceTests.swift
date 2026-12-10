@@ -22,7 +22,7 @@ final class LaneTileServiceTests: XCTestCase {
 
     private func service() -> LaneTileService {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [LaneTileFixture.self]
+        config.protocolClasses = [LaneTileFixture.self] + (config.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return LaneTileService(session: URLSession(configuration: config), root: URL(string: "https://lanes.example")!)
     }
 }

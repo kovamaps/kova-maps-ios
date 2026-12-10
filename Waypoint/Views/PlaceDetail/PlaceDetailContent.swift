@@ -34,17 +34,23 @@ struct PlaceDetailContent: View {
     /// The hero photo is a button too, and it leaves these patches out of its tap area.
     @State private var leadingControlsFrame: CGRect = .null
     @State private var trailingControlsFrame: CGRect = .null
+    /// A favorite holding Home or Work or a custom name, whose unsave from the star waits on a
+    /// confirmation (`FavoritesStore.toggleUnlessConfirming`).
+    @State private var pendingUnsave: FavoritePlace?
 
     /// The card's own coordinate space, shared by the floating controls (outside the scroll view)
     /// and the hero (inside it), so one can be measured against the other.
     private static let cardSurface = "placeCardSurface"
 
     var body: some View {
-        if isCollapsed {
-            collapsedPeek
-        } else {
-            fullCard
+        Group {
+            if isCollapsed {
+                collapsedPeek
+            } else {
+                fullCard
+            }
         }
+        .confirmingUnsave($pendingUnsave, in: favoritesStore)
     }
 
     private var collapsedPeek: some View {
@@ -111,6 +117,17 @@ struct PlaceDetailContent: View {
                                 if near { viewModel.loadReviews() }
                             }
 
+                        if !place.isFromGoogle {
+                            appleCardPrompt
+                            if viewModel.signInForMore {
+                                Text("Sign in from your profile to see photos, ratings and hours here.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal)
+                                    .padding(.top, 6)
+                                    .accessibilityIdentifier("placeSignInForMore")
+                            }
+                        }
                         aboutSection(place)
                         ratingsSection(place)
                         goodToKnowSection(place)
@@ -137,6 +154,7 @@ struct PlaceDetailContent: View {
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+                            appleCardPrompt
                             Text(errorMessage)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -231,7 +249,7 @@ struct PlaceDetailContent: View {
             // 2pt sliver, which the X (drawn later) wins. Wider spacing would move the star.
             HStack {
                 Button {
-                    favoritesStore.toggle(result)
+                    pendingUnsave = favoritesStore.toggleUnlessConfirming(result)
                 } label: {
                     floatingCircle(isFavorite ? "star.fill" : "star", tint: isFavorite ? .yellow : .primary)
                 }
@@ -344,6 +362,11 @@ struct PlaceDetailContent: View {
                 .offset(y: -stretch)
             }
             .frame(height: 230)
+        } else if let cover = PlacePhoto.url(for: place, maxWidthPx: 400) {
+            // No Google photos on this card yet (still loading, or Google is off for now): the
+            // cover its list row already showed, from the phone only. Never a purchase of its
+            // own, so it can't buy the photo the full card is about to fetch anyway.
+            CachedCoverPhoto(url: cover)
         } else {
             Color.clear.frame(height: 56)
         }
@@ -385,8 +408,8 @@ struct PlaceDetailContent: View {
             }
             .accessibilityIdentifier("getDirectionsButton")
             Button {
-                favoritesStore.toggle(result)
-                Haptics.commit()
+                pendingUnsave = favoritesStore.toggleUnlessConfirming(result)
+                if pendingUnsave == nil { Haptics.commit() }
             } label: {
                 VStack(spacing: 3) {
                     Image(systemName: favoritesStore.isFavorite(result) ? "star.fill" : "star")
@@ -415,6 +438,38 @@ struct PlaceDetailContent: View {
                 }
             }
         }
+    }
+
+    /// Shown when the card is built from Apple's data instead of Google's (Google unreachable,
+    /// paused by `GoogleCallGate`, or no Google match): MapKit's own place card has Apple's
+    /// photos, ratings and hours, so the user is one tap from them rather than left with a
+    /// name and a phone number.
+    private var appleCardPrompt: some View {
+        Button {
+            Task { await showAppleCard() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "apple.logo")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Photos, ratings and hours")
+                        .font(.subheadline.weight(.semibold))
+                    Text(isResolvingAppleCard ? "Loading…" : "View in Apple Maps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.top, 16)
+        .accessibilityHint("Opens Apple's place card")
     }
 
     /// Resolves and presents Apple's card for this place.
@@ -511,7 +566,11 @@ struct PlaceDetailContent: View {
     /// Horizontally scrolling photo cards, mirroring Apple's "From the Business / All Photos".
     private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            // Lazy: every photo is a billed Google request. Only the cards on screen as the card
+            // opens (the first one or two at 200 pt) load; the rest load as they're swiped to.
+            // The per-device photo budget (`GoogleCallGate`) still caps them. Must stay lazy:
+            // `PlacePhotoShowcaseTests` pins it.
+            LazyHStack(spacing: 10) {
                 ForEach(Array(photos.prefix(10).enumerated()), id: \.element.id) { index, photo in
                     Button {
                         openLightbox(photos, at: index)
@@ -632,7 +691,17 @@ struct PlaceDetailContent: View {
                 let candidates = photos.prefix(10).compactMap { photo in
                     viewModel.photoURL(for: photo).map { (name: photo.name, url: $0) }
                 }
+                // Reads only photos already on the device (no billed fetch of its own), so it's
+                // rerun as the showcase is swiped and more photos arrive.
                 menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                let urls = Set(candidates.map(\.url))
+                for await loaded in NotificationCenter.default.notifications(named: GooglePhotoLoader.didLoad) {
+                    // Only this place's photos (at any width the detector would accept).
+                    guard let url = loaded.object as? URL,
+                          urls.contains(url) || candidates.contains(where: { GooglePhotoLoader.largerVariants(of: $0.url).contains(url) })
+                    else { continue }
+                    menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                }
             }
         }
     }
@@ -833,8 +902,17 @@ struct PlaceDetailContent: View {
                     switch phase {
                     case .success(let image):
                         image.resizable().aspectRatio(contentMode: contentMode)
-                    default:
+                    case .empty:
                         Rectangle().fill(.quaternary)
+                    case .failure:
+                        // Not the loading tile: a photo that won't come says so, as Apple's do.
+                        Rectangle().fill(.quaternary)
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .font(.title2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .accessibilityLabel("Photo unavailable")
                     }
                 }
             } else {
@@ -850,6 +928,30 @@ struct PlaceDetailContent: View {
     }
 }
 
+
+/// A place card's cover from the phone's photo cache only: the photo its list row showed, at once,
+/// while the card's own photos load. Nothing cached: the card keeps its short photo-less header.
+private struct CachedCoverPhoto: View {
+    let url: URL
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 230)
+                    .clipped()
+                    .accessibilityIdentifier("placeCachedCoverPhoto")
+            } else {
+                Color.clear.frame(height: 56)
+            }
+        }
+        .task(id: url) { image = await GooglePhotoLoader.cached(url) }
+    }
+}
 
 /// The hero photo's tap area: its whole frame, with holes where the floating controls sit.
 /// Filled even-odd, so each hole (kept inside the frame and apart from the others) is cut out.
@@ -937,5 +1039,44 @@ struct RatingStarsView: View {
         } else {
             return "star"
         }
+    }
+}
+
+/// Asks before a star unsaves a favorite holding Home or Work or a name the person gave it
+/// (`FavoritesStore.unsavingNeedsConfirmation`); a plain favorite unsaves at once, without this.
+/// Confirming removes exactly the favorite asked about, by its id.
+private struct UnsaveFavoriteConfirmation: ViewModifier {
+    @Binding var pending: FavoritePlace?
+    let favoritesStore: FavoritesStore
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            pending.map { "Remove \($0.displayTitle) from Favorites?" } ?? "",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            titleVisibility: .visible,
+            presenting: pending
+        ) { favorite in
+            Button("Remove", role: .destructive) {
+                favoritesStore.remove(favorite)
+                Haptics.commit()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { favorite in
+            Text(Self.message(for: favorite))
+        }
+    }
+
+    static func message(for favorite: FavoritePlace) -> String {
+        if let role = favorite.role {
+            return "It's your \(role.title). Removing it also clears your \(role.title)."
+        }
+        return "The name you gave it is removed with it."
+    }
+}
+
+extension View {
+    /// See `UnsaveFavoriteConfirmation`.
+    func confirmingUnsave(_ pending: Binding<FavoritePlace?>, in favoritesStore: FavoritesStore) -> some View {
+        modifier(UnsaveFavoriteConfirmation(pending: pending, favoritesStore: favoritesStore))
     }
 }
