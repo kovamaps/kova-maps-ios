@@ -1,0 +1,52 @@
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [experiment/mapbox-2, main]
+
+# Least privilege: every job only reads the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  # Only superseded pull-request runs are cancelled; every push to a branch keeps its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scripts:
+    name: Data scripts (Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the indoor bundle tests read IndoorCells/ commit dates
+      - name: Postgres for the SQL tests
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q postgresql
+          echo "$(ls -d /usr/lib/postgresql/*/bin | tail -1)" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest osmium numpy duckdb rasterio boto3
+      - name: Scripts and Supabase import tests
+        run: python -m pytest -q Scripts supabase/imports
+
+  edge-functions:
+    name: Edge functions (Deno)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Type-check every deployed function
+        run: deno check supabase/functions/*/index.ts
+      - name: Tests
+        run: |
+          ls supabase/functions/*/*.test.ts >/dev/null 2>&1 || { echo "no edge-function tests found"; exit 1; }
+          deno test supabase/functions

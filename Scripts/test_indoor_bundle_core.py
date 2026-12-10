@@ -33,9 +33,13 @@ class BundleCoreTests(unittest.TestCase):
         self.assertTrue(publish_indoor.has_elements(b'{"elements":[{"type":"node","id":1}]}'))
         self.assertFalse(publish_indoor.has_elements(b'{"landside":true,"elements":[]}'))
         # A key kept on R2 but gone from the checkout is listed too; other keys aren't.
-        published = {"indoor_1_2.json": True, "indoor_3_-4.json": False, "indoor_9_9.json": True, "index.json": True}
-        manifest = json.loads(publish_indoor.manifest(published))
-        self.assertEqual(manifest, {"version": 1, "cells": {"1_2": True, "3_-4": False, "9_9": True}})
+        # Values are (has elements, landside); an empty cell built without the airport query is indoorOnly.
+        published = {"indoor_1_2.json": (True, True), "indoor_3_-4.json": (False, False),
+                     "indoor_5_5.json": (False, True), "indoor_9_9.json": (True, True), "index.json": (True, True)}
+        manifest = json.loads(publish_indoor.manifest(published, revision="r1"))
+        self.assertEqual(manifest, {"version": 1, "rev": "r1",
+                                    "cells": {"1_2": True, "3_-4": False, "5_5": False, "9_9": True},
+                                    "indoorOnly": ["3_-4"]})
 
 if __name__ == "__main__":
     unittest.main()
