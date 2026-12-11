@@ -167,7 +167,11 @@ final class IndoorViewModel {
         let features = await service.storedFeatures(in: cells)
         return await Task.detached(priority: .utility) { VenueTapTargets.outline(for: venue, in: features) }.value
     }
-    private var latestCenter: CLLocationCoordinate2D?
+    /// Not observed: it changes with every camera move. What the screen needs from it is read
+    /// through `reportIsNearby`.
+    @ObservationIgnored private var latestCenter: CLLocationCoordinate2D? {
+        didSet { refreshReportIsNearby() }
+    }
 
     /// True while there's a venue under the camera worth drawing.
     var isShowing: Bool { !levels.isEmpty && selectedLevel != nil }
@@ -204,13 +208,26 @@ final class IndoorViewModel {
     }
     /// Where the camera was when Mapbox last reported. A report from more than a kilometre away
     /// (a search fly-to from a city block to JFK) says nothing about here: it counts as no report.
-    var mapboxReportCenter: CLLocationCoordinate2D?
+    var mapboxReportCenter: CLLocationCoordinate2D? {
+        didSet { refreshReportIsNearby() }
+    }
+    /// Whether Mapbox's last report was taken within a kilometre of the camera. Kept as its own
+    /// value, written only when the answer changes: the camera centre moves several times a
+    /// second while the map follows the dot, and the screen reading it re-ran on every move.
+    private var reportIsNearby = false
+
+    private func refreshReportIsNearby() {
+        var nearby = false
+        if let at = mapboxReportCenter, let here = latestCenter {
+            nearby = CLLocation(latitude: at.latitude, longitude: at.longitude)
+                .distance(from: CLLocation(latitude: here.latitude, longitude: here.longitude)) <= 1_000
+        }
+        if nearby != reportIsNearby { reportIsNearby = nearby }
+    }
 
     private var currentMapboxReport: [CLLocationCoordinate2D]? {
-        guard let centers = mapboxStructureCenters, let at = mapboxReportCenter, let here = latestCenter else { return nil }
-        let moved = CLLocation(latitude: at.latitude, longitude: at.longitude)
-            .distance(from: CLLocation(latitude: here.latitude, longitude: here.longitude))
-        return moved <= 1_000 ? centers : nil
+        guard let centers = mapboxStructureCenters, reportIsNearby else { return nil }
+        return centers
     }
 
     /// Whether Mapbox draws a plan of *this* venue. Whatever the venue list says, two plans must

@@ -192,9 +192,12 @@ final class TreeCoverService {
         while let centre = wanted {
             let block = Self.tileBlock(around: centre)
             var missing: [(x: Int, y: Int)] = []
+            // Unpacked together off the main thread below: each tile is up to three base64,
+            // deflated bitmaps, and a block of them unpacked here held up the map.
+            var unpack: [TreeCoverTile] = []
             for tile in block where tiles[Self.key(tile.x, tile.y)] == nil {
                 if let cached = await Self.cache.cached(forKey: Self.key(tile.x, tile.y)), cached.isFresh {
-                    tiles[Self.key(tile.x, tile.y)] = cached.value.ground
+                    unpack.append(cached.value)
                 } else {
                     missing.append(tile)
                 }
@@ -202,7 +205,7 @@ final class TreeCoverService {
             if !missing.isEmpty, Date().timeIntervalSince(failedAt) >= Self.retryAfter {
                 if let fetched = await fetch(missing) {
                     for tile in fetched {
-                        tiles[Self.key(tile.x, tile.y)] = tile.ground
+                        unpack.append(tile)
                         // "No trees" is only remembered for this run: the area may be loaded
                         // into the database next week, and two months of nothing would hide it.
                         if !tile.mask.isEmpty || tile.trees != nil { await Self.cache.store(tile, forKey: Self.key(tile.x, tile.y)) }
@@ -210,6 +213,9 @@ final class TreeCoverService {
                 } else {
                     failedAt = Date()
                 }
+            }
+            if !unpack.isEmpty {
+                for (key, ground) in await Self.grounds(of: unpack) { tiles[key] = ground }
             }
             let have = block.compactMap { tile in tiles[Self.key(tile.x, tile.y)].map { (x: tile.x, y: tile.y, ground: $0) } }
             let limit = limit
@@ -224,6 +230,15 @@ final class TreeCoverService {
             if let now = wanted, Self.metres(now, centre) < Self.replantMetres { break }
         }
         trim()
+    }
+
+    nonisolated private static func grounds(of rows: [TreeCoverTile]) async -> [(String, TreeGround)] {
+        await Task.detached(priority: .utility) { rows.map { (key($0.x, $0.y), $0.ground) } }.value
+    }
+
+    /// JSON off the main thread: a tile file or a row of the table carries its bitmaps as text.
+    nonisolated private static func decode<T: Decodable & Sendable>(_ type: T.Type, from data: Data) async -> T? {
+        await Task.detached(priority: .utility) { try? JSONDecoder().decode(T.self, from: data) }.value
     }
 
     private func trim() {
@@ -325,7 +340,7 @@ final class TreeCoverService {
         var request = URLRequest(url: Self.fileURL(x: tile.x, y: tile.y))
         request.timeoutInterval = 8
         guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { return .failed }
-        if http.statusCode == 200, let found = try? JSONDecoder().decode(TreeCoverTile.self, from: data) { return .tile(found) }
+        if http.statusCode == 200, let found = await Self.decode(TreeCoverTile.self, from: data) { return .tile(found) }
         return http.statusCode == 404 ? .missing : .failed
     }
 
@@ -350,7 +365,7 @@ final class TreeCoverService {
               let http = response as? HTTPURLResponse else { return nil }
         var rows: [TreeCoverTile] = []
         if (200..<300).contains(http.statusCode) {
-            guard let decoded = try? JSONDecoder().decode([TreeCoverTile].self, from: data) else { return nil }
+            guard let decoded = await Self.decode([TreeCoverTile].self, from: data) else { return nil }
             rows = decoded
         } else if !(400..<500).contains(http.statusCode) {
             return nil

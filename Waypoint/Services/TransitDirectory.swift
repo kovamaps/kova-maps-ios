@@ -126,7 +126,13 @@ final class TransitDirectory {
         }
     }
 
-    private func fetch<Row: Decodable>(_ table: String, _ query: [URLQueryItem]) async -> [Row]? {
+    /// Decoded off the main actor: a square of a city's stops or lines runs to hundreds of
+    /// kilobytes, and decoding it on the main thread stalled the map it was about to draw on.
+    nonisolated private static func decodeRows<Row: Decodable & Sendable>(_ data: Data) async throws -> [Row] {
+        try await Task.detached(priority: .userInitiated) { try JSONDecoder().decode([Row].self, from: data) }.value
+    }
+
+    private func fetch<Row: Decodable & Sendable>(_ table: String, _ query: [URLQueryItem]) async -> [Row]? {
         guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
               let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
               !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
@@ -141,7 +147,7 @@ final class TransitDirectory {
         // a week on disk makes a city already looked at free, and it still draws with no signal.
         let cacheKey = table + "?" + (components.percentEncodedQuery ?? "")
         if let cached = await Self.responseCache.cached(forKey: cacheKey), cached.isFresh,
-           let rows = try? JSONDecoder().decode([Row].self, from: cached.value) {
+           let rows: [Row] = try? await Self.decodeRows(cached.value) {
             return rows
         }
         var request = URLRequest(url: url)
@@ -154,14 +160,14 @@ final class TransitDirectory {
                 Logger.navigation.error("Transit \(table, privacy: .public) got HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1, privacy: .public)")
                 return nil
             }
-            let rows = try JSONDecoder().decode([Row].self, from: data)
+            let rows: [Row] = try await Self.decodeRows(data)
             await Self.responseCache.store(data, forKey: cacheKey)
             return rows
         } catch {
             Logger.navigation.error("Transit \(table, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             // No signal, or the database is down: last month's stops beat an empty map.
             if let stale = await Self.responseCache.value(forKey: cacheKey, allowingStale: true),
-               let rows = try? JSONDecoder().decode([Row].self, from: stale) {
+               let rows: [Row] = try? await Self.decodeRows(stale) {
                 return rows
             }
             return nil

@@ -140,7 +140,18 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// How long a camera move takes. Follow updates arrive about once a second, so the move is
     /// as long as the gap between them: chained linear segments read as one continuous glide.
     var cameraEaseDuration: Double = 0.4
-    var puck: MapboxPuckState?
+    /// Where the dot is and which way it faces, read when it is needed rather than handed in.
+    /// The heading changes many times a second; passed as a value, the screen building this
+    /// view had to read it in its own `body`, which re-ran that whole screen on every compass
+    /// sample. The change itself is followed by `ObservedChange` below.
+    var puckSource: () -> MapboxPuckState? = { nil }
+    /// A trip is being followed with the dot on the map (the credits move for it).
+    var puckIsNavigating = false
+    /// The most frames a second worth drawing while the map is mostly hidden: under the
+    /// full-screen search page (behind its blur) or a sheet pulled to the top. Mapbox draws on
+    /// the main thread, so a map redrawing at 120Hz underneath took frame time from the list
+    /// being scrolled over it. nil when the map is in view.
+    var frameRateCap: Float?
     /// The driving route of the trip in progress, cut at the dot every frame.
     var liveRoute: MapboxLiveRoute?
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
@@ -469,8 +480,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
         // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
         // a hot phone ask for 60 instead — see `MapboxFrameRate`.
-        .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
-                   preferred: MapboxFrameRate.current(following: glide))
+        .frameRate(range: mapFrameRate.range, preferred: mapFrameRate.preferred)
         // The status column is on the physical right; right to left that's the leading side,
         // where the trip credits never go.
         .ornamentOptions(ornaments())
@@ -637,10 +647,21 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
+    private var mapFrameRate: (range: ClosedRange<Float>, preferred: Float) {
+        MapboxFrameRate.map(preferred: MapboxFrameRate.current(following: glide), cap: frameRateCap,
+                            carScreen: CarScreen.shared.isDrawingOnCar)
+    }
+
+    /// The dot as it is now. Only for actions and callbacks: read from `body` it would tie this
+    /// view to every heading sample.
+    private var puck: MapboxPuckState? { puckSource() }
+
     private func observeCamera(_ map: some View, proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
         map
-        .onChange(of: puck) { _, value in
-            if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
+        .background {
+            ObservedChange(value: puckSource) { _, value in
+                if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
+            }
         }
         .onChange(of: glide) { _, value in
             if value, scenePhase == .active, let map = proxy.map {
@@ -684,6 +705,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
         .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+        .onChange(of: frameRateCap, initial: true) { _, cap in glideDriver.frameRateCap = cap }
         .onChange(of: layoutRefitRevision) { _, _ in
             guard MapOrnamentLayout.layoutRefitApplies(refits: refitsFramedRoute, framed: position.rect != nil,
                                                        followsPuck: followsPuck, movedSinceFit: movedSinceFit) else { return }
@@ -963,7 +985,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
         // and Mapbox's terms only ask for the wordmark and attribution.
         options.scaleBar.visibility = .hidden
-        if puck?.isNavigating == true {
+        if puckIsNavigating {
             // Bottom right, just above the trip bar, where nothing else sits during a trip. Bottom
             // left it crowded the recenter button and sat over the road ahead of the car.
             // Measured from the screen's edge, not the safe area: on the iPhone Duo the trailing
@@ -1293,6 +1315,25 @@ enum MapboxFrameRate {
                   carScreen: CarScreen.shared.isDrawingOnCar)
     }
 
+    /// The map's range and preferred rate. `cap` is the ceiling while the map is mostly hidden
+    /// (`MapboxMapSurface.frameRateCap`): the rate comes down to it, never up.
+    static func map(preferred: Float, cap: Float?, carScreen: Bool) -> (range: ClosedRange<Float>, preferred: Float) {
+        guard let cap else { return (carScreen ? 20...30 : 30...120, preferred) }
+        let capped = min(preferred, cap)
+        return (min(10, capped)...capped, capped)
+    }
+
+    /// The glide driver's display link, under the same ceiling as the map. Its ceiling comes
+    /// down with the preferred rate when a car screen is connected; left at 120 the system is
+    /// free to run the link faster than was asked.
+    static func glide(preferred: Float, cap: Float?, carScreen: Bool) -> CAFrameRateRange {
+        if let cap {
+            let capped = min(preferred, cap)
+            return CAFrameRateRange(minimum: min(10, capped), maximum: capped, preferred: capped)
+        }
+        return CAFrameRateRange(minimum: min(30, preferred), maximum: carScreen ? preferred : 120, preferred: preferred)
+    }
+
     /// Window and door textures on buildings and the drawn landmark icons are the dearest
     /// things on the map and the first to go when the phone needs the room.
     static func showsFineDetail(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> Bool {
@@ -1310,6 +1351,10 @@ enum MapboxFrameRate {
 final class MapboxGlideDriver: NSObject {
     var followsCamera = true { didSet { applied = nil; link?.preferredFrameRateRange = frameRateRange; wake() } }
     var courseUp = false { didSet { wake() } }
+    /// A ceiling while the map is mostly hidden (see `MapboxMapSurface.frameRateCap`).
+    var frameRateCap: Float? {
+        didSet { if frameRateCap != oldValue { link?.preferredFrameRateRange = frameRateRange } }
+    }
     /// Seconds for a zoom change to settle. Longer on the car's map, where the zoom follows
     /// speed and a quick change reads as the map lurching.
     var zoomSettleSeconds = 0.4
@@ -1386,11 +1431,8 @@ final class MapboxGlideDriver: NSObject {
     }
 
     private var frameRateRange: CAFrameRateRange {
-        let preferred = MapboxFrameRate.current(following: followsCamera)
-        // The ceiling comes down with the preferred rate when a car screen is connected; left
-        // at 120 the system is free to run the link faster than was asked.
-        return CAFrameRateRange(minimum: min(30, preferred), maximum: CarScreen.shared.isDrawingOnCar ? preferred : 120,
-                                preferred: preferred)
+        MapboxFrameRate.glide(preferred: MapboxFrameRate.current(following: followsCamera), cap: frameRateCap,
+                              carScreen: CarScreen.shared.isDrawingOnCar)
     }
 
     /// Drops the glide to 60 Hz when Low Power Mode comes on or the phone heats up mid-drive,

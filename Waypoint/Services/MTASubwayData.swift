@@ -13,7 +13,9 @@ import OSLog
 ///
 /// Covers the NYC subway and all five boroughs' bus routes. Other cities fall back to the plain
 /// stop count.
-@MainActor
+///
+/// Not tied to the main actor: the tables are read-only once built, and building them (1.7 MB
+/// of JSON, 11,000 bus stops into a grid) is done off the main thread by `prewarm()`.
 enum MTASubwayData {
     struct Stop: Decodable, Identifiable, Equatable {
         let id: String
@@ -162,8 +164,22 @@ enum MTASubwayData {
     /// Spatial indices over the two overlays above, built once. The browse map queries these on
     /// every camera update, so this is where the cost of "11,000 bus stops" actually has to be
     /// paid — once, here, not per frame.
-    static let stationIndex = GeoGrid(items: subwayStations) { $0.coordinate }
-    static let busStopIndex = GeoGrid(items: busStops) { $0.coordinate }
+    /// Unsafe only in name: built once (Swift runs a static's initializer exactly once, under a
+    /// lock) and never changed after, but `GeoGrid` keeps a closure, so it can't be `Sendable`.
+    nonisolated(unsafe) static let stationIndex = GeoGrid(items: subwayStations) { $0.coordinate }
+    nonisolated(unsafe) static let busStopIndex = GeoGrid(items: busStops) { $0.coordinate }
+
+    /// Builds the tables on a background thread before the map first asks for them. Otherwise
+    /// the first zoom into New York decoded and indexed it all on the main thread, a stall of
+    /// a good part of a second. Asked again while it is building, the map simply waits for it.
+    static func prewarm() {
+        // Not `.utility`: if the map asks first, the main thread waits on this build, and a
+        // low-priority thread would make that wait longer.
+        Task.detached(priority: .userInitiated) {
+            _ = stationIndex
+            _ = busStopIndex
+        }
+    }
 
     /// The stops between boarding and exit, exclusive of both, each with minutes from boarding.
     ///
