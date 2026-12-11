@@ -59,7 +59,7 @@ struct StopRows<Item: Identifiable, Row: View>: View where Item.ID == UUID {
     private func grip(for item: Item) -> StopGrip? {
         guard items.count > 1, let index = ids.firstIndex(of: item.id) else { return nil }
         // Keep the model untouched during hover. GestureState resets even on system cancellation.
-        let gesture = DragGesture(minimumDistance: 6, coordinateSpace: .named(space))
+        let gesture = DragGesture(minimumDistance: 0, coordinateSpace: .named(space))
             .updating($drag) { value, state, _ in state = (item.id, value.location) }
             .onEnded { value in
                 if let destination = target(at: value.location) { commit(item.id, destination) }
@@ -92,6 +92,6 @@ struct StopGrip: View {
         }
         .accessibilityLabel("Reorder \(title)")
         .accessibilityHint("Drag to another stop or tap for move options")
-        .highPriorityGesture(gesture)
+        .simultaneousGesture(gesture)
     }
 }
