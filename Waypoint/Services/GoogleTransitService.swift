@@ -63,12 +63,32 @@ struct GoogleTransitService {
             kind: .transitRoute, gated: gated, session: session
         )
 
-        let decoded = try JSONDecoder().decode(RoutesResponse.self, from: data)
-        let parsed = (decoded.routes ?? []).map(ParsedRoute.init)
+        let parsed = try Self.parsedRoutes(data)
         guard !parsed.isEmpty else { return [] }
 
         await Self.cache.store(CachedRoutes(routes: parsed), forKey: key, since: started)
         return parsed.map(\.routeOption)
+    }
+
+    /// A Routes response turned into route options exactly as a live answer is. Used by tests and
+    /// by the debug screenshot fixtures, which replay recorded responses.
+    static func routeOptions(fromResponse data: Data) throws -> [RouteOption] {
+        try parsedRoutes(data).map(\.routeOption)
+    }
+
+    /// "$2.90" from Google's money value, whose whole units and billionths come separately: the
+    /// NYC fare is `units: "2", nanos: 900000000`, which reading `units` alone showed as $2.00.
+    static func fareText(currencyCode: String?, units: String?, nanos: Int?) -> String? {
+        let whole = units.flatMap(Double.init) ?? 0
+        let amount = whole + Double(nanos ?? 0) / 1_000_000_000
+        guard amount.isFinite, amount > 0 else { return nil }
+        let code = currencyCode ?? "USD"
+        return code == "USD" ? String(format: "$%.2f", amount) : String(format: "%.2f %@", amount, code)
+    }
+
+    private static func parsedRoutes(_ data: Data) throws -> [ParsedRoute] {
+        let decoded = try JSONDecoder().decode(RoutesResponse.self, from: data)
+        return (decoded.routes ?? []).map(ParsedRoute.init)
     }
 
     static let fieldMask = [
@@ -112,7 +132,7 @@ private struct RoutesResponse: Codable {
 
     struct Polyline: Codable { let encodedPolyline: String? }
     struct TravelAdvisory: Codable { let transitFare: Money? }
-    struct Money: Codable { let currencyCode: String?; let units: String? }
+    struct Money: Codable { let currencyCode: String?; let units: String?; let nanos: Int? }
     struct Leg: Codable { let steps: [Step]? }
 
     struct Step: Codable {
@@ -145,7 +165,12 @@ private struct RoutesResponse: Codable {
         let nameShort: String?
         let color: String?
         let vehicle: Vehicle?
+        /// Who runs the line. Already inside `routes.legs.steps.transitDetails`, so reading it
+        /// costs nothing extra.
+        let agencies: [Agency]?
     }
+
+    struct Agency: Codable { let name: String? }
 
     struct Vehicle: Codable { let type: String?; let name: LocalizedName? }
     struct LocalizedName: Codable { let text: String? }
@@ -160,7 +185,6 @@ private struct ParsedRoute: Codable {
     var encodedPolyline: String
     var fare: String?
     var steps: [ParsedTransitStep]
-    var walkMinutes: [Int]
     /// Every step's own geometry, in trip order. Optional so a cache file written before this
     /// existed still decodes — those entries just fall back to the single-colour whole-route
     /// line until their 3-minute TTL expires.
@@ -175,11 +199,6 @@ private struct ParsedRoute: Codable {
         steps = allSteps.compactMap { step in
             guard let details = step.transitDetails else { return nil }
             return ParsedTransitStep(details)
-        }
-        walkMinutes = allSteps.compactMap { step in
-            guard step.travelMode == "WALK" else { return nil }
-            let minutes = Int(ParsedRoute.parseDuration(step.staticDuration) / 60)
-            return minutes > 0 ? minutes : nil
         }
         // Walk the steps once more to pair each stretch of geometry with the ride it belongs to.
         // `transitStepIndex` points back into `steps`, which only holds the rides, so the walks
@@ -203,10 +222,10 @@ private struct ParsedRoute: Codable {
 
         summary = steps.first.map { "via \($0.displayLine)" } ?? route.description ?? "Transit"
 
-        if let fareValue = route.travelAdvisory?.transitFare,
-           let units = fareValue.units, let amount = Double(units) {
-            let code = fareValue.currencyCode ?? "USD"
-            fare = code == "USD" ? String(format: "$%.2f", amount) : "\(units) \(code)"
+        if let fareValue = route.travelAdvisory?.transitFare {
+            fare = GoogleTransitService.fareText(
+                currencyCode: fareValue.currencyCode, units: fareValue.units, nanos: fareValue.nanos
+            )
         }
     }
 
@@ -233,13 +252,15 @@ private struct ParsedRoute: Codable {
         option.transitSegments = split.segments
         option.fare = fare
         option.transitStops = steps.flatMap(\.namedStops)
-        // Walk legs first, then each ride, in the order Google returned them.
-        option.transitLegs = zip(walkMinutes, transitSteps).flatMap {
-            [DirectionsLeg.walk(minutes: $0.0), DirectionsLeg.transit($0.1)]
-        }
-        if option.transitLegs.isEmpty {
-            option.transitLegs = transitSteps.map { DirectionsLeg.transit($0) }
-        }
+        // Walks and rides in the order they're travelled, each walk's instruction steps added
+        // up, the walk to the destination included. A cache entry written before per-step
+        // geometry was kept has no order to go by, so it lists the rides alone.
+        option.transitLegs = TransitItinerary.legs(
+            steps: (stepGeometry ?? []).map {
+                TransitItinerary.RawStep(isWalk: $0.isWalk, rideIndex: $0.transitStepIndex, seconds: $0.seconds)
+            },
+            rides: transitSteps
+        )
         option.departureText = steps.first?.departureText
         return option
     }
@@ -323,6 +344,8 @@ private struct ParsedTransitStep: Codable {
     var color: String?
     var departureISO: String?
     var arrivalISO: String?
+    var agency: String?
+    var vehicleName: String?
     var departureLat: Double?
     var departureLng: Double?
     var arrivalLat: Double?
@@ -338,6 +361,8 @@ private struct ParsedTransitStep: Codable {
         numStops = details.stopCount
         headsign = details.headsign
         color = line?.color
+        agency = line?.agencies?.lazy.compactMap(\.name).first { !$0.isEmpty }
+        vehicleName = line?.vehicle?.name?.text
         departureISO = details.stopDetails?.departureTime
         arrivalISO = details.stopDetails?.arrivalTime
         departureLat = details.stopDetails?.departureStop?.location?.latLng?.latitude
@@ -362,7 +387,9 @@ private struct ParsedTransitStep: Codable {
             arrivalISO: arrivalISO,
             departureCoordinate: departureLat.flatMap { lat in
                 departureLng.map { CLLocationCoordinate2D(latitude: lat, longitude: $0) }
-            }
+            },
+            agency: agency,
+            vehicleName: vehicleName
         )
     }
 

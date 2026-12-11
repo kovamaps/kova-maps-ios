@@ -243,6 +243,10 @@ struct TransitStep: Identifiable {
     var arrivalISO: String? = nil
     /// Where the ride boards, used to decide whether the bundled MTA data can describe it.
     var departureCoordinate: CLLocationCoordinate2D? = nil
+    /// Who runs the line ("MTA New York City Transit", "NJ Transit"), when the provider said.
+    var agency: String? = nil
+    /// The provider's own word for the vehicle ("Subway", "Bus", "Commuter train").
+    var vehicleName: String? = nil
 
     /// True only for rides that board in New York, the one place the bundled MTA lines, colours,
     /// station chains and live feeds apply. Elsewhere a line called "A" or a station called
