@@ -188,7 +188,9 @@ struct DirectionsCard: View {
         .onChange(of: dynamicTypeSize, initial: true) { _, size in
             if size.isAccessibilitySize { detent = .large }
         }
-        .onChange(of: viewModel.stops.count) { _, count in
+        // The inline picker replaces this card. On return the new card already has
+        // the added stop, so waiting for a subsequent change leaves the editor closed.
+        .onChange(of: viewModel.stops.count, initial: true) { _, count in
             if count > 0 { showsEndpoints = true }
         }
     }
@@ -438,8 +440,19 @@ struct DirectionsCard: View {
         .buttonStyle(.plain)
         // In Ride it's only the trip's summary: pickup here, drop-off there.
         .disabled(viewModel.mode == .ride)
-        .accessibilityLabel("Trip from My Location to \(viewModel.destinationTitle)")
+        .accessibilityLabel(tripRowAccessibilityLabel)
         .accessibilityHint(viewModel.mode == .ride ? "" : "Shows the stops editor")
+        .accessibilityIdentifier("directionsTripRow")
+    }
+
+    /// What the trip row says, stops included: the row shows "2 stops" between the ends, and
+    /// VoiceOver read only the ends.
+    private var tripRowAccessibilityLabel: String {
+        let stops = viewModel.stops.count
+        guard stops > 0, viewModel.mode != .ride else {
+            return "Trip from My Location to \(viewModel.destinationTitle)"
+        }
+        return "Trip from My Location to \(viewModel.destinationTitle), \(stops) stop\(stops == 1 ? "" : "s")"
     }
 
     private var timingPanel: some View {
@@ -857,6 +870,7 @@ struct DirectionsCard: View {
                         alternateRow(option)
                     }
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("routeList")
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -905,6 +919,7 @@ struct DirectionsCard: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityLabel("\(option.spokenDuration), \(viewModel.mode == .transit ? MapboxJourneyTimeline.arrival(for: option) : option.formattedETA)")
+        .accessibilityIdentifier("routeAlternateChip")
     }
 
     private func alternateRow(_ option: RouteOption) -> some View {
@@ -957,6 +972,7 @@ struct DirectionsCard: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("routeAlternateRow")
     }
 
     private func isFastest(_ option: RouteOption) -> Bool {
@@ -1078,6 +1094,7 @@ struct DirectionsCard: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("addStopButton")
                 }
             }
         }

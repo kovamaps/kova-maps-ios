@@ -5,8 +5,14 @@ final class WaypointUITests: XCTestCase {
 
     private var app: XCUIApplication!
 
+    /// Where every test stands: Midtown Manhattan, a few blocks from the Empire State Building.
+    /// Set here rather than left to the simulator, whose simulated location ends with the test
+    /// session that set it; without a fix, directions sit on "Finding your location…".
+    static let testLocation = CLLocation(latitude: 40.7484, longitude: -73.9967)
+
     override func setUpWithError() throws {
         continueAfterFailure = false
+        XCUIDevice.shared.location = XCUILocation(location: Self.testLocation)
         app = XCUIApplication.underTest()
         app.launch()
         grantLocationPermissionIfAsked()
@@ -17,7 +23,7 @@ final class WaypointUITests: XCTestCase {
     private func grantLocationPermissionIfAsked() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = springboard.buttons["Allow While Using App"]
-        if allow.waitForExistence(timeout: 8) {
+        if allow.waitForExistence(timeout: 2) {
             allow.tap()
         }
     }
@@ -49,7 +55,21 @@ final class WaypointUITests: XCTestCase {
     /// The real search field lives in the sheet, which the home pill opens.
     private func openSearch() {
         let pill = app.buttons["homeSearchPill"]
-        if pill.waitForExistence(timeout: 10) { pill.tap() }
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+    }
+
+    private func openBlueBottle() {
+        openSearch()
+        let searchField = app.textFields["searchField"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+        let clear = app.buttons["Clear search"]
+        if clear.exists { clear.tap() }
+        searchField.tap()
+        searchField.typeText("Blue Bottle Coffee")
+        let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 10))
+        suggestion.tap()
     }
 
     // Focusing the field should expand the sheet and reveal the browse sections.
@@ -70,24 +90,33 @@ final class WaypointUITests: XCTestCase {
         attachScreenshot("02-focused-sections")
     }
 
-    // Tapping a category pill should fill the query (with its real search term, not just the
-    // pill's label — "Coffee" searches "Coffee Shop") and produce live suggestions.
+    // Tapping a category chip browses that category the way Apple's do: by Google place type
+    // (coffee_shop), not by pushing a word through autocomplete. The chip is marked, the field
+    // shows the category's name as Apple's does, and real nearby places load as photo cards.
     func test03_categoryPillFillsQuery() throws {
         openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
 
-        let pill = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Coffee'")).firstMatch
+        let pill = app.buttons["homeChip-Coffee"]
         XCTAssertTrue(pill.waitForExistence(timeout: 5))
         pill.tap()
 
-        XCTAssertEqual(searchField.value as? String, "Coffee Shop", "Category tap should fill the search field with its query term")
+        XCTAssertTrue(pill.waitForSelected(), "The tapped chip should be marked as the active category")
+        XCTAssertEqual(searchField.value as? String, "Coffee", "Browsing a category puts its name in the field")
+        let result = app.buttons["categoryResultCard"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 20), "Nearby coffee shops should load")
         attachScreenshot("03-category-query")
+
+        // Tapping the active chip again leaves the category.
+        pill.tap()
+        XCTAssertTrue(result.waitForNonExistence(timeout: 5), "Tapping the active chip again should leave the category")
+        XCTAssertFalse(pill.isSelected)
     }
 
     // Typing should produce live autocomplete suggestions; selecting one should open
-    // the Google-Places-backed detail card in the same sheet.
+    // the place detail card.
     func test04_searchSelectAndPlaceDetail() throws {
         openSearch()
         let searchField = app.textFields["searchField"]
@@ -101,21 +130,15 @@ final class WaypointUITests: XCTestCase {
         attachScreenshot("04a-suggestions")
         firstSuggestion.tap()
 
-        // Detail card: close button appears immediately; Google-sourced content within network timeout.
+        // Detail card: close button appears immediately; place details within network timeout.
         XCTAssertTrue(app.buttons["closeDetailButton"].waitForExistence(timeout: 10), "Detail card should replace search UI")
         XCTAssertTrue(app.buttons["getDirectionsButton"].waitForExistence(timeout: 5))
 
-        // Apple-style single-scroll card: Google-sourced sections render inline (no tabs).
-        let aboutOrReviews = app.staticTexts["About"]
-        let ratings = app.staticTexts["Ratings & Reviews"]
-        let details = app.staticTexts["Details"]
-        // Any one of the Google-backed sections proves the card populated.
-        XCTAssertTrue(
-            aboutOrReviews.waitForExistence(timeout: 25)
-                || ratings.waitForExistence(timeout: 5)
-                || details.waitForExistence(timeout: 5),
-            "Google-sourced place sections should render on the card"
-        )
+        // MapKit fallback cards have Details, while a full card can also have About and reviews.
+        let section = app.staticTexts.matching(NSPredicate(
+            format: "label IN %@", ["About", "Ratings & Reviews", "Details"]
+        )).firstMatch
+        XCTAssertTrue(section.waitForExistence(timeout: 35), "A populated place section should render")
         attachScreenshot("04b-place-detail-card")
 
         // The card scrolls vertically through its sections.
@@ -128,8 +151,8 @@ final class WaypointUITests: XCTestCase {
         attachScreenshot("04f-closed")
     }
 
-    // A long enough trip returns alternates: the card should page through them one at a time,
-    // and list them all once the sheet is pulled to full height.
+    // A long enough trip returns alternates. At rest the card shows the chosen route with its one
+    // Go button and a row of chips to switch routes; pulled to full height it lists every route.
     func test09_routeAlternates() throws {
         openSearch()
         let searchField = app.textFields["searchField"]
@@ -146,26 +169,44 @@ final class WaypointUITests: XCTestCase {
         getDirections.tap()
 
         XCTAssertTrue(app.staticTexts["Fastest"].waitForExistence(timeout: 25), "A driving route should be calculated")
-        Thread.sleep(forTimeInterval: 1.5)
+        let chips = app.buttons.matching(identifier: "routeAlternateChip")
+        XCTAssertTrue(chips.element(boundBy: 1).waitForExistence(timeout: 10), "An airport run should return alternates")
         attachScreenshot("09a-alternates-paged")
 
-        // Only the current page's GO is reachable while paging.
+        // One route at a time: only its Go is reachable, and the first chip is the chosen one.
         let goButtons = app.buttons.matching(identifier: "goButton")
         let hittableGoCount = { goButtons.allElementsBoundByIndex.filter { $0.isHittable }.count }
-        XCTAssertEqual(hittableGoCount(), 1, "Paged card shows one route at a time")
+        XCTAssertEqual(hittableGoCount(), 1, "The resting card shows one route at a time")
+        XCTAssertTrue(chips.element(boundBy: 0).isSelected, "The fastest route starts selected")
 
-        app.staticTexts["Fastest"].firstMatch.swipeLeft()
-        Thread.sleep(forTimeInterval: 1.5)
-        attachScreenshot("09b-alternates-swiped")
+        // Swipe the route hero, then return to the first route via its chip.
+        // The facts strip scrolls horizontally itself. Drag across the arrival time above it.
+        let arrival = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Arrive '")).firstMatch
+        XCTAssertTrue(arrival.waitForExistence(timeout: 5))
+        arrival.swipeLeft()
+        XCTAssertTrue(chips.element(boundBy: 1).waitForSelected(), "Swiping should advance one route")
+        chips.element(boundBy: 0).tap()
+        XCTAssertTrue(chips.element(boundBy: 0).waitForSelected())
 
-        // Expand the sheet: the route section becomes a full list of alternates.
+        // A chip switches the chosen route.
+        chips.element(boundBy: 1).tap()
+        XCTAssertTrue(chips.element(boundBy: 1).waitForSelected(), "Tapping an alternate's chip selects it")
+        XCTAssertFalse(chips.element(boundBy: 0).isSelected)
+        attachScreenshot("09b-alternates-switched")
+
+        // Expand the sheet: the chips become a full list of every route, the chosen one marked.
+        let routeCount = chips.count
         let grabber = app.buttons["Sheet Grabber"].firstMatch
         XCTAssertTrue(grabber.exists)
         grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.4, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)))
-        Thread.sleep(forTimeInterval: 2.0)
+        XCTAssertTrue(app.staticTexts["All routes"].waitForExistence(timeout: 5), "The sheet should expand")
+        let rows = app.buttons.matching(identifier: "routeAlternateRow")
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "The expanded card should list the routes")
         attachScreenshot("09c-alternates-expanded-list")
-        XCTAssertGreaterThanOrEqual(hittableGoCount(), 2, "Expanded card should list every alternate at once")
+        XCTAssertEqual(rows.count, routeCount, "Expanded card should list every alternate at once")
+        XCTAssertTrue(rows.element(boundBy: 1).isSelected, "The list marks the route chosen from the chips")
+        XCTAssertEqual(hittableGoCount(), 1, "Still one Go, for the chosen route")
     }
 
     // Profile button should present the real sign-in sheet now that accounts are wired up.
@@ -182,7 +223,9 @@ final class WaypointUITests: XCTestCase {
         for _ in 0..<4 where !diagnostics.isHittable { app.swipeUp() }
         diagnostics.tap()
         XCTAssertTrue(app.staticTexts["Last Session"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(backButton.waitForExistence(timeout: 5), "Diagnostics should offer a way back")
+        backButton.tap()
+        XCTAssertTrue(app.staticTexts["Last Session"].waitForNonExistence(timeout: 5), "Back should leave Diagnostics")
 
         // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo, in About.
         let about = app.buttons["settingsAboutRow"]
@@ -193,90 +236,108 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(credit.waitForExistence(timeout: 5), "About should credit OpenStreetMap")
         XCTAssertTrue(app.links.matching(NSPredicate(format: "label CONTAINS[c] 'Google Maps'")).firstMatch.exists)
         attachScreenshot("05b-data-sources")
-        app.buttons["Done"].tap()
+        // Done sits on the sheet's top page, so back out of About first.
+        backButton.tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
         XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5))
     }
 
-    // Focusing search should load the nearby-restaurants shelf; tapping one opens its detail.
+    /// The back button of a page pushed onto a navigation stack. Found by its identifier whatever
+    /// its type: on the iOS 27.1 simulator XCUITest (27.2 SDK) types the bar button as Other
+    /// rather than Button ("automation type mismatch"), so `navigationBars.buttons` finds nothing.
+    /// On iPhone Duo the system also draws it in the status rail, outside the navigation bar.
+    private var backButton: XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "BackButton").firstMatch
+    }
+
+    // Start above the keyboard. A whole-app swipe can begin on the keyboard's
+    // suggestion strip instead of the browse list on short displays.
+    private func scrollSearchResults() {
+        let list = app.scrollViews.containing(.staticText, identifier: "Find your next stop").firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let keyboard = app.keyboards.firstMatch
+        let top = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+        // The predictive text strip sits above the keyboard's reported frame.
+        let bottom = keyboard.exists ? keyboard.frame.minY : list.frame.maxY
+        let start = top.withOffset(CGVector(dx: 0, dy: (bottom - list.frame.minY) * 0.55))
+        start.press(forDuration: 0.05, thenDragTo: top.withOffset(CGVector(dx: 0, dy: -90)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
+    // The search page's browse content loads the "Trending nearby" restaurants;
+    // tapping one closes search and opens its place card.
     func test08_discoverTrending() throws {
         openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
 
-        // Rows populate from an MKLocalSearch round-trip.
-        let firstTrending = app.buttons["trending-1"]
-        XCTAssertTrue(firstTrending.waitForExistence(timeout: 25), "A nearby restaurant row should load")
+        // These grids are lazy. On a narrow phone the six Near you cards can put the
+        // entire Trending shelf outside the accessibility tree until we scroll to it.
+        XCTAssertTrue(app.staticTexts["Trending nearby"].waitForExistence(timeout: 25))
+        let firstTrending = app.buttons.matching(identifier: "searchTrendingCard").firstMatch
+        for _ in 0..<8 {
+            if firstTrending.exists && firstTrending.isHittable { break }
+            scrollSearchResults()
+        }
+        XCTAssertTrue(firstTrending.waitForExistence(timeout: 5))
+        XCTAssertTrue(firstTrending.isHittable, "A trending restaurant card should be reachable")
         attachScreenshot("08a-discover")
         firstTrending.tap()
 
-        XCTAssertTrue(app.buttons["closeDetailButton"].waitForExistence(timeout: 10), "Tapping a nearby restaurant row opens its place detail")
+        XCTAssertTrue(app.buttons["closeDetailButton"].waitForExistence(timeout: 10), "Tapping a nearby restaurant card opens its place detail")
+        XCTAssertFalse(searchField.exists, "Picking a place closes the search page")
         attachScreenshot("08b-trending-detail")
         app.buttons["closeDetailButton"].tap()
     }
 
-    // The Guides shelf sits below the discover shelves, is built from live Google data, and each
-    // card has to open a list of real places.
-    func test16_guidesShelf() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-
-        XCTAssertTrue(app.buttons["trending-1"].waitForExistence(timeout: 25), "Discover shelves should load first")
-
-        // Guides render below Trending, so scroll until a card is actually hittable.
-        let guidesHeader = app.staticTexts["Guides"]
-        var attempts = 0
-        while !guidesHeader.exists && attempts < 8 {
-            app.swipeUp()
-            attempts += 1
-        }
-        XCTAssertTrue(guidesHeader.waitForExistence(timeout: 10), "Guides section should appear")
-        attachScreenshot("16a-guides-shelf")
-
-        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'top-rated nearby'")).firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "A guide card should be built from live data")
-        card.tap()
-
-        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10), "Tapping a guide opens its place list")
-        attachScreenshot("16b-guide-detail")
-        app.buttons["Done"].tap()
+    /// The Discover tab: the trending, suggested, guide and city-guide shelves that used to sit
+    /// behind the search field.
+    ///
+    /// Guides are assembled from Google nearby searches, and a UI-test run never reaches Google
+    /// (`GoogleCallGate` refuses every call in a test run, by design, to keep test runs off the
+    /// bill). So the app is relaunched with `-WaypointDebugGuidesFixture`, which answers those
+    /// searches with made-up places; how the shelves are built from them, and everything after,
+    /// is the app's real code.
+    private func openDiscoverTabWithFixtureGuides() {
+        app.terminate()
+        app.launchArguments += ["-WaypointDebugGuidesFixture", "YES"]
+        app.launch()
+        let tab = app.buttons["Discover"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 10), "The tab bar should offer Discover")
+        tab.tap()
     }
 
-    func test17_cityGuidesShelf() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        XCTAssertTrue(app.buttons["trending-1"].waitForExistence(timeout: 25))
-
-        let header = app.staticTexts["City Guides"]
-        // The header can exist in the hierarchy while still sitting below the fold — the shelf's
-        // cards render below it, so scrolling has to continue until the header is actually
-        // hittable, not just present.
-        var attempts = 0
-        while !(header.exists && header.isHittable) && attempts < 20 {
-            app.swipeUp()
-            Thread.sleep(forTimeInterval: 1)
-            attempts += 1
-        }
-        XCTAssertTrue(header.exists, "City Guides section should appear")
-        // One more swipe brings the cards themselves (below the header) fully into view.
-        app.swipeUp()
-        Thread.sleep(forTimeInterval: 1)
-        attachScreenshot("17a-city-guides-shelf")
-
-        let matches = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'United States'"))
-        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 10), "A city card should be built from live data")
-        // The shelf's first card can sit partially off-screen after the vertical swipes above —
-        // pick whichever one is actually hittable rather than assuming document order is on-screen.
-        let card = (0..<matches.count).map { matches.element(boundBy: $0) }.first { $0.isHittable } ?? matches.firstMatch
+    /// Opens the first card whose identifier starts with `prefix` from a Discover shelf, checks
+    /// its page lists real places, and closes it.
+    private func openGuide(prefix: String, header: String, shot: String) {
+        let headerText = app.staticTexts[header]
+        XCTAssertTrue(headerText.waitForExistence(timeout: 30), "\(header) section should appear")
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).firstMatch
+        for _ in 0..<8 where !card.isHittable { app.swipeUp() }
+        XCTAssertTrue(card.isHittable, "A \(header) card should be built from the nearby results")
+        attachScreenshot("\(shot)a-shelf")
         card.tap()
 
-        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10), "Tapping a city opens its attraction list")
-        attachScreenshot("17b-city-detail")
-        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["guideShowOnMap"].waitForExistence(timeout: 10), "Tapping a card opens its place list")
+        XCTAssertTrue(app.buttons["guidePlaceRow"].firstMatch.waitForExistence(timeout: 5), "The list should hold the guide's places")
+        attachScreenshot("\(shot)b-detail")
+        app.buttons["Close guide"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["guideShowOnMap"].waitForNonExistence(timeout: 5), "Close should leave the guide")
+    }
+
+    // Guides are themed collections of nearby places (not editorial), and each card opens its
+    // list of places.
+    func test16_guidesShelf() throws {
+        openDiscoverTabWithFixtureGuides()
+        openGuide(prefix: "guideCard-guide-", header: "Guides", shot: "16")
+    }
+
+    // City Guides: nearby major cities, each opening to that city's top-rated attractions.
+    func test17_cityGuidesShelf() throws {
+        openDiscoverTabWithFixtureGuides()
+        openGuide(prefix: "guideCard-city-", header: "City Guides", shot: "17")
     }
 
     // The category pills must stay pinned while the list scrolls under them.
@@ -291,10 +352,10 @@ final class WaypointUITests: XCTestCase {
         let before = pill.frame.origin.y
         attachScreenshot("18a-pills-before-scroll")
 
-        for _ in 0..<4 {
-            app.swipeUp()
-            Thread.sleep(forTimeInterval: 1)
-        }
+        let heading = app.staticTexts["Find your next stop"]
+        XCTAssertTrue(heading.isHittable)
+        scrollSearchResults()
+        XCTAssertFalse(heading.isHittable, "The content under the pills must actually scroll")
         attachScreenshot("18b-pills-after-scroll")
 
         XCTAssertTrue(pill.exists, "Pills must remain on screen after scrolling")
@@ -303,32 +364,31 @@ final class WaypointUITests: XCTestCase {
                        "Category pills should stay pinned, not scroll away")
     }
 
-    // Map style menu should offer Standard/Satellite/Hybrid and apply a selection.
+    // The Map Modes card lists every mode, applies a pick and closes on it, and opens again with
+    // that mode marked. Found by identifier: "Explore" is also the name of the map's tab.
     func test06_mapStyleMenu() throws {
-        let styleButton = app.buttons["Map modes"]
-        for mode in ["Satellite", "Driving", "Transit", "Explore"] {
+        let styleButton = app.buttons["mapModesButton"]
+        for mode in ["satellite", "driving", "transit", "explore"] {
             XCTAssertTrue(styleButton.waitForExistence(timeout: 10), "Map modes button should exist")
             styleButton.tap()
-            let option = app.buttons[mode]
+            let option = app.buttons["mapMode-\(mode)"]
             XCTAssertTrue(option.waitForExistence(timeout: 5), "Map modes should list \(mode)")
             option.tap()
-            XCTAssertTrue(styleButton.waitForExistence(timeout: 5))
+            XCTAssertTrue(option.waitForNonExistence(timeout: 5), "Picking a mode closes the card")
             XCTAssertEqual(app.state, .runningForeground)
-            attachScreenshot("06-\(mode.lowercased())-style")
+            attachScreenshot("06-\(mode)-style")
+
+            styleButton.tap()
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            XCTAssertTrue(option.isSelected, "The card should mark \(mode) as the current mode")
+            app.buttons["Close map modes"].tap()
+            XCTAssertTrue(option.waitForNonExistence(timeout: 5))
         }
     }
 
     // Get Directions should stay in-app: mode picker + route summary, never leaving to Apple Maps.
     func test07_inAppDirections() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Blue Bottle Coffee")
-
-        let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-        firstSuggestion.tap()
+        openBlueBottle()
 
         let getDirections = app.buttons["getDirectionsButton"]
         XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
@@ -347,16 +407,14 @@ final class WaypointUITests: XCTestCase {
         )
         attachScreenshot("07a-directions-drive")
 
-        // At rest the card pages through one route at a time, so only that route's GO is reachable.
+        // At rest the card shows one route at a time, so only that route's Go is reachable.
         let goButtons = app.buttons.matching(identifier: "goButton")
         let hittableGoCount = { goButtons.allElementsBoundByIndex.filter { $0.isHittable }.count }
         XCTAssertEqual(hittableGoCount(), 1, "At rest the card should show one route at a time")
         attachScreenshot("07e-route-pager")
 
-        // Swiping sideways across the route card moves to the alternate.
-        app.staticTexts["Fastest"].firstMatch.swipeLeft()
-        Thread.sleep(forTimeInterval: 1.5)
-        attachScreenshot("07f-route-swiped")
+        // Switching between alternates (chips at rest, a list when expanded) is test09's: a short
+        // trip like this one doesn't always come back with more than one route.
 
         // Dragging the sheet to full height lists every alternate at once.
         let grabber = app.buttons["Sheet Grabber"].firstMatch
@@ -376,7 +434,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(driveButton.isSelected, "Drive should start selected")
 
         walkButton.tap()
-        XCTAssertTrue(walkButton.isSelected, "Walk should become selected after tapping it")
+        XCTAssertTrue(walkButton.waitForSelected(), "Walk should become selected after tapping it")
         XCTAssertFalse(driveButton.isSelected, "Drive should no longer be selected")
         Thread.sleep(forTimeInterval: 2.0)
         attachScreenshot("07b-directions-walk")
@@ -397,15 +455,7 @@ final class WaypointUITests: XCTestCase {
     // spoken via AVSpeechSynthesizer on start), the mute toggle doesn't crash the audio session,
     // and End Route cleanly returns to search.
     func test10_navigationVoiceAndControls() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Blue Bottle Coffee")
-
-        let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-        firstSuggestion.tap()
+        openBlueBottle()
 
         let getDirections = app.buttons["getDirectionsButton"]
         XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
@@ -435,15 +485,7 @@ final class WaypointUITests: XCTestCase {
     // Add Stop should insert a real waypoint the route is recalculated through, not just a
     // placeholder row.
     func test11_multiStopRouting() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Blue Bottle Coffee")
-
-        let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-        firstSuggestion.tap()
+        openBlueBottle()
 
         let getDirections = app.buttons["getDirectionsButton"]
         XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
@@ -451,8 +493,12 @@ final class WaypointUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Fastest"].waitForExistence(timeout: 25), "A driving route should be calculated")
 
-        let addStop = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Add Stop'")).firstMatch
-        XCTAssertTrue(addStop.waitForExistence(timeout: 5))
+        // Add Stop lives in the stops editor, which the trip row ("My Location → …") opens.
+        let tripRow = app.buttons["directionsTripRow"]
+        XCTAssertTrue(tripRow.waitForExistence(timeout: 5), "The card should show the trip row")
+        tripRow.tap()
+        let addStop = app.buttons["addStopButton"]
+        XCTAssertTrue(addStop.waitForExistence(timeout: 5), "The trip row should open the stops editor with Add Stop")
         addStop.tap()
 
         let stopSearchField = app.searchFields.firstMatch
@@ -466,26 +512,19 @@ final class WaypointUITests: XCTestCase {
 
         // Sheet dismisses and the added stop shows up as its own row in the directions card,
         // proving it became a real waypoint rather than just closing the sheet.
-        XCTAssertFalse(stopSearchField.waitForExistence(timeout: 3), "Add Stop sheet should dismiss after picking a result")
+        XCTAssertTrue(stopSearchField.waitForNonExistence(timeout: 5), "Add Stop sheet should dismiss after picking a result")
         let stopRow = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Starbucks'")).firstMatch
         XCTAssertTrue(stopRow.waitForExistence(timeout: 10), "The stop should appear as a row in the directions card")
+        XCTAssertTrue(tripRow.label.hasSuffix(", 1 stop"), "The trip row should count the added stop: \(tripRow.label)")
         attachScreenshot("11a-stop-added")
 
         app.buttons["closeDirectionsButton"].tap()
     }
 
-    // During active navigation, search-along-route should surface real Google results for a
+    // During active navigation, search-along-route should surface nearby results for a
     // category and let you add one as a stop without crashing the active trip.
     func test12_searchAlongRoute() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Blue Bottle Coffee")
-
-        let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-        firstSuggestion.tap()
+        openBlueBottle()
 
         let getDirections = app.buttons["getDirectionsButton"]
         XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
@@ -499,8 +538,8 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
         // Searching along the route lives in the pulled-up trip card.
-        app.buttons["navigationBottomBarToggle"].firstMatch.tap()
-        let searchAlongRoute = app.buttons["searchAlongRouteButton"]
+        expandNavigationBar()
+        let searchAlongRoute = app.buttons["Add Stop"]
         XCTAssertTrue(searchAlongRoute.waitForExistence(timeout: 5))
         searchAlongRoute.tap()
 
@@ -509,7 +548,7 @@ final class WaypointUITests: XCTestCase {
         gasCategory.tap()
 
         let addButton = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'addAlongRouteStop-'")).firstMatch
-        XCTAssertTrue(addButton.waitForExistence(timeout: 15), "A gas station result should load from Google along the route")
+        XCTAssertTrue(addButton.waitForExistence(timeout: 15), "A gas station result should load along the route")
         attachScreenshot("12a-along-route-results")
         addButton.tap()
 
@@ -519,18 +558,19 @@ final class WaypointUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
+    private func expandNavigationBar() {
+        let toggle = app.buttons["Expand"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.tap()
+        XCTAssertTrue(app.buttons["Collapse"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["End Route"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["End Route"].isHittable)
+    }
+
     // Share ETA should be a real ShareLink (not a dead placeholder button), and Report an
     // Incident should present real incident-type options and survive picking one.
     func test13_shareETAAndReportIncident() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Blue Bottle Coffee")
-
-        let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-        firstSuggestion.tap()
+        openBlueBottle()
 
         let getDirections = app.buttons["getDirectionsButton"]
         XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
@@ -543,24 +583,10 @@ final class WaypointUITests: XCTestCase {
         let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
-        // Every button inside NavigationBottomBar reports the container's
-        // accessibilityIdentifier rather than its own (same as Add Stop/Share ETA/Report an
-        // Incident below) — match by label instead, the pattern already proven reliable here.
-        let expandToggle = app.buttons["Expand"]
-        XCTAssertTrue(expandToggle.waitForExistence(timeout: 10))
-        expandToggle.tap()
-        // The toggle demonstrably works — five separate runs all showed the correct expanded
-        // state (label flips to "Collapse", End Route present) in failure diagnostics captured
-        // just past waitForExistence's window, meaning the state is right but this Xcode 27
-        // beta's accessibility-tree polling doesn't pick it up in time. Sleeping past the
-        // known 0.35s expand animation and checking directly sidesteps that polling gap
-        // instead of chasing a longer and longer timeout.
-        Thread.sleep(forTimeInterval: 1.0)
-        let endRoute = app.buttons["endRouteButton"]
-        XCTAssertTrue(endRoute.exists, "Bottom bar should expand via its toggle button")
+        expandNavigationBar()
         attachScreenshot("13a-bottom-bar-expanded")
 
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Share ETA'")).firstMatch.exists,
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Share ETA'")).firstMatch.isHittable,
                       "Share ETA should be a real, tappable row")
 
         let reportIncident = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Report an Incident'")).firstMatch
@@ -577,28 +603,25 @@ final class WaypointUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    // The home card's "Around Me" grid should run a real Google Places Nearby Search around the
-    // user's current location, not just fill the search query like the pills elsewhere do.
+    // The home map's category chips replaced the old home card's "Around Me" grid: a chip runs a
+    // nearby search around you (by place type, not autocomplete) and opens the
+    // results; one of them opens its place card.
     func test14_aroundMeGrid() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Around Me"].waitForExistence(timeout: 5), "Home card should show the Around Me section")
-
-        let foodChip = app.buttons["aroundMeCategory-food"]
-        XCTAssertTrue(foodChip.waitForExistence(timeout: 5))
+        let foodChip = app.buttons["homeChip-Restaurants"]
+        XCTAssertTrue(foodChip.waitForExistence(timeout: 10), "The home map should offer category chips")
         foodChip.tap()
 
-        let firstResult = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'aroundMeResult-'")).firstMatch
-        XCTAssertTrue(firstResult.waitForExistence(timeout: 15), "A real nearby restaurant should load from Google")
+        let firstResult = app.buttons["categoryResultCard"].firstMatch
+        XCTAssertTrue(firstResult.waitForExistence(timeout: 20), "A nearby restaurant should load")
+        XCTAssertEqual(app.textFields["searchField"].value as? String, "Restaurants", "The results page should say what it's browsing")
         attachScreenshot("14a-around-me-results")
 
-        // Tapping the same chip again should collapse the strip back down.
+        // Back leaves the category and returns to the map; the chip runs the search afresh.
+        app.buttons["searchBackButton"].tap()
+        XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5))
+        XCTAssertFalse(foodChip.isSelected, "Back should leave the category")
         foodChip.tap()
-        XCTAssertFalse(firstResult.exists, "Tapping the same category again should collapse the results")
-
-        foodChip.tap()
-        XCTAssertTrue(firstResult.waitForExistence(timeout: 15))
+        XCTAssertTrue(firstResult.waitForExistence(timeout: 20), "The chip should open its results again")
         firstResult.tap()
 
         XCTAssertTrue(app.buttons["closeDetailButton"].waitForExistence(timeout: 10), "Tapping a result should open the real place detail card")
@@ -608,40 +631,46 @@ final class WaypointUITests: XCTestCase {
     // The star on a place card is the only way to create a favorite. Closing the card goes back
     // to the home map's search pill (not the search field, as it used to), and the favorite has
     // to still be there when the same place is opened again from it.
-    // The home map no longer has a way into the full Favorites list (the "Your Places" tile was
-    // on the old search sheet's home card), so the rename editor is not reachable from here.
     func test15_favoriteKeptAfterClosingTheCard() throws {
-        func openBlueBottle() {
-            let searchField = app.textFields["searchField"]
-            XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-            let clearSearch = app.buttons["Clear search"]
-            if clearSearch.exists { clearSearch.tap() }
-            searchField.tap()
-            searchField.typeText("Blue Bottle Coffee")
-            let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-            XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-            firstSuggestion.tap()
-        }
-
-        openSearch()
         openBlueBottle()
         let favoriteButton = app.buttons["favoriteButton"]
         XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10), "Place detail card should show a favorite star")
         if favoriteButton.label == "Remove from Favorites" { favoriteButton.tap() }
         favoriteButton.tap()
         XCTAssertEqual(favoriteButton.label, "Remove from Favorites")
-        attachScreenshot("13a-favorited")
+        attachScreenshot("15a-favorited")
 
         app.buttons["closeDetailButton"].tap()
         XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5), "Closing the card should return to the home search pill")
 
-        openSearch()
         openBlueBottle()
         XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10))
         XCTAssertEqual(favoriteButton.label, "Remove from Favorites", "The favorite should still be set when the place is opened again")
-        attachScreenshot("13b-favorite-kept")
-        // Left as found, so later runs start from no favorite.
-        favoriteButton.tap()
+        attachScreenshot("15b-favorite-kept")
+
+        app.buttons["closeDetailButton"].tap()
+        let you = app.buttons["You"]
+        XCTAssertTrue(you.waitForExistence(timeout: 5))
+        you.tap()
+        let saved = app.buttons.matching(identifier: "savedPlaceRow")
+        let coffee = saved.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
+        XCTAssertTrue(coffee.waitForExistence(timeout: 5))
+        coffee.swipeLeft()
+        let edit = app.buttons["Edit"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        attachScreenshot("15c-swipe-actions")
+        edit.tap()
+        let title = app.textFields["editFavoriteTitleField"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        title.typeText(" Morning")
+        attachScreenshot("15d-edit-favorite")
+        app.buttons["Save"].tap()
+        let renamed = saved.matching(NSPredicate(format: "label CONTAINS 'Morning'")).firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+        renamed.swipeLeft()
+        app.buttons["Remove"].firstMatch.tap()
+        XCTAssertTrue(renamed.waitForNonExistence(timeout: 5))
     }
 
     // Ride is Apple Maps' Ride tab: picking it lists Uber and Lyft for a US destination, both

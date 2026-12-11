@@ -2557,8 +2557,15 @@ struct MapScreen: View {
     /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
     private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6)
-            .onChanged { inlineDrag.value = $0.translation.height }
+            .onChanged { value in
+                let delta = value.translation
+                inlineDrag.value = abs(delta.height) > abs(delta.width) ? delta.height : 0
+            }
             .onEnded { value in
+                guard abs(value.translation.height) > abs(value.translation.width) else {
+                    inlineDrag.value = 0
+                    return
+                }
                 // A decisive pull moves one stop in that direction; a flick counts as
                 // decisive. Anything shorter settles back where it was.
                 let travel = -value.translation.height
@@ -2580,6 +2587,8 @@ struct MapScreen: View {
         let resting = heightOf(searchDetent)
         let tallest = window - max(topInset, Self.duoStatusClusterHeight) - 6
         let isFull = searchDetent == .large
+        let drag = inlineDrag(resting: resting, heightOf: heightOf)
+        let directions = directionsViewModel.isActive
         return InlineCardFrame(drag: inlineDrag, resting: resting, tallest: tallest) {
             ZStack(alignment: .top) {
                 searchSheetContent
@@ -2589,7 +2598,11 @@ struct MapScreen: View {
                     // content doesn't scroll under the buttons; at full height the content
                     // scrolls and the grabber is the handle.
                     .scrollDisabled(!isFull)
-                    .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
+                    // Let a sideways drag reach the route hero as well. The sheet only
+                    // follows vertical motion, so a route swipe leaves its height alone.
+                    .simultaneousGesture(drag, including: !isFull && directions ? .all : .subviews)
+                    // On a place card a pull must cancel the underlying photo button.
+                    .highPriorityGesture(drag, including: !isFull && !directions ? .all : .subviews)
                 // The grabber floats over the content, as on a system sheet, so the photo runs
                 // right up to the card's top edge instead of stopping under a strip.
                 Capsule()
@@ -2597,7 +2610,9 @@ struct MapScreen: View {
                     .frame(width: 36, height: 5)
                     .padding(.top, 8)
                     .padding(.bottom, 12)
-                    .frame(maxWidth: .infinity)
+                    // A full-width hit area intercepts the top half of the share,
+                    // favorite and close controls in the corners of the place card.
+                    .frame(width: 120)
                     .contentShape(Rectangle())
                     .accessibilityLabel("Sheet Grabber")
                     .accessibilityAddTraits(.isButton)

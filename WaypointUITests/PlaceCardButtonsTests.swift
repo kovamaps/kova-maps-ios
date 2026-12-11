@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 
 /// The place card's floating header buttons sit over the hero photo, which is itself a button
@@ -9,11 +10,13 @@ final class PlaceCardButtonsTests: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
-        app = XCUIApplication()
+        XCUIDevice.shared.location = XCUILocation(location: WaypointUITests.testLocation)
+        app = XCUIApplication.underTest()
+        app.launchArguments += ["-KovaStubPhotos", "YES"]
         app.launch()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = springboard.buttons["Allow While Using App"]
-        if allow.waitForExistence(timeout: 8) { allow.tap() }
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
     }
 
     override func tearDownWithError() throws {
@@ -27,7 +30,7 @@ final class PlaceCardButtonsTests: XCTestCase {
         add(attachment)
     }
 
-    /// Opens the card for a place Google has photos of, and waits for the hero photo.
+    /// Opens a live search result with a local hero photo, even when Google calls are disabled.
     private func openPlaceWithPhotos() throws -> XCUIElement {
         let pill = app.buttons["homeSearchPill"]
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
@@ -41,12 +44,7 @@ final class PlaceCardButtonsTests: XCTestCase {
         suggestion.tap()
 
         let hero = app.buttons["placeHeroPhoto"]
-        guard hero.waitForExistence(timeout: 25) else {
-            // Photos further down mean the place has them and the hero went missing: that's a
-            // regression, not a data gap.
-            XCTAssertFalse(app.staticTexts["All Photos"].exists, "The place has photos but no hero photo button")
-            throw XCTSkip("The place loaded without photos (network or quota), so there is no hero to cover the buttons")
-        }
+        XCTAssertTrue(hero.waitForExistence(timeout: 10), "The photo fixture must produce a tappable hero")
         XCTAssertTrue(app.buttons["closeDetailButton"].exists)
         // Let the card finish settling into its detent before tapping anything in it.
         Thread.sleep(forTimeInterval: 1)

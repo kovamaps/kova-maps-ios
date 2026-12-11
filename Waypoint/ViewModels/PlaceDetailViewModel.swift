@@ -12,6 +12,12 @@ final class PlaceDetailViewModel {
     /// in would bring photos, ratings and hours back.
     private(set) var signInForMore = false
 
+    #if DEBUG
+    private var usesFixturePhoto: Bool {
+        ClientCheckIn.isAutomatedRun && UserDefaults.standard.bool(forKey: "KovaStubPhotos")
+    }
+    #endif
+
     private let googleService = GooglePlacesService()
     private let appleService = ApplePlacesService()
 
@@ -75,6 +81,17 @@ final class PlaceDetailViewModel {
             }
             return
         }
+
+        #if DEBUG
+        // Exercise the real hero and lightbox controls with a locally drawn image. MapKit
+        // supplies the selected place, but has no photo metadata of its own.
+        if usesFixturePhoto {
+            place = DetailedPlace(mapItem: result.mapItem, photos: [
+                .init(name: "fixture", widthPx: 400, heightPx: 300, authorAttributions: nil)
+            ])
+            return
+        }
+        #endif
 
         if googleService.isConfigured {
             do {
@@ -143,6 +160,11 @@ final class PlaceDetailViewModel {
     /// Only Google-sourced places carry photos; an Apple-sourced fallback has none, and this
     /// correctly returns nil for them rather than producing a dead URL.
     func photoURL(for photo: DetailedPlace.Photo, maxWidthPx: Int = 800) -> URL? {
-        googleService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
+        #if DEBUG
+        if usesFixturePhoto, let place, let coordinate = place.coordinate {
+            return PlacePhoto.url(matching: place.id, at: coordinate, maxWidthPx: maxWidthPx)
+        }
+        #endif
+        return googleService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
     }
 }
