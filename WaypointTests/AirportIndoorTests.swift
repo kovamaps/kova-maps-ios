@@ -1401,6 +1401,33 @@ final class AirportPlanOwnershipTests: XCTestCase {
         model.cameraChanged(center: t4, distance: 5_000)
     }
 
+    /// A Mapbox report taken more than a kilometre from the camera counts as none, whichever of
+    /// the two moved: the report's centre or the camera.
+    func testAFarMapboxReportCountsAsNone() async throws {
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let t4 = CLLocationCoordinate2D(latitude: 40.64164, longitude: -73.78087)
+        model.cameraChanged(center: t4, distance: 300)
+        let deadline = Date().addingTimeInterval(5)
+        while model.venueName != "Terminal 4", Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(model.venueName, "Terminal 4")
+        model.mapboxStructureCenters = []
+        model.mapboxReportCenter = t4
+        XCTAssertTrue(model.drawsOwnFloorPlan, "a nearby report of nothing: ours draws")
+        // About 2.2 km north: the report says nothing about here, so ours waits as at any airport.
+        model.mapboxReportCenter = CLLocationCoordinate2D(latitude: t4.latitude + 0.02, longitude: t4.longitude)
+        XCTAssertFalse(model.drawsOwnFloorPlan, "a far report counts as none")
+        model.mapboxReportCenter = t4
+        XCTAssertTrue(model.drawsOwnFloorPlan)
+        // Now the camera moves instead: a report 900 m north is near, the camera 300 m south makes it far.
+        model.mapboxReportCenter = CLLocationCoordinate2D(latitude: t4.latitude + 0.0081, longitude: t4.longitude)
+        XCTAssertTrue(model.drawsOwnFloorPlan, "900 m away still counts")
+        model.cameraChanged(center: CLLocationCoordinate2D(latitude: t4.latitude - 0.0027, longitude: t4.longitude), distance: 300)
+        XCTAssertFalse(model.drawsOwnFloorPlan, "the camera moving away makes the same report far")
+        model.cameraChanged(center: t4, distance: 5_000)
+    }
+
     /// Saving the CDN copy failed (no room, or the folder can't be written): the upgrade still
     /// merges into what was on screen rather than dropping its rooms.
     func testUpgradeKeepsTheCopyOnScreenWhenSavingItFailed() async throws {

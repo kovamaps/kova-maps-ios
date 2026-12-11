@@ -44,6 +44,24 @@ struct SmoothNavigationTests {
         #expect(MapScreen.signedHeading(720 + 10) == 10)
     }
 
+    /// Only a map that is mostly out of sight is slowed, and never on a trip.
+    @Test(arguments: [
+        // navigating, searchScreen, wide, sheetAtTop, docked, expected cap
+        (false, false, false, false, false, nil as Float?),
+        (false, true, false, false, false, 30),   // full-screen search page
+        (false, true, true, false, false, nil),   // search panel beside the map
+        (false, false, false, true, false, 30),   // card at the top detent
+        (false, false, true, true, true, nil),    // full-height card docked on a wide window
+        (true, true, false, true, false, nil),    // a trip is never slowed
+    ])
+    func coveredMapCapDecision(_ c: (Bool, Bool, Bool, Bool, Bool, Float?)) {
+        #expect(MapScreen.coveredMapFrameRateCap(
+            navigating: c.0, searchScreen: c.1, wideLayout: c.2,
+            sheetAtTop: c.3, sheetDockedLeading: c.4) == c.5)
+    }
+
+    /// Reading the tables from a background task must compile and work (they are no longer
+    /// main-actor bound). Whether this run builds them or finds them built depends on test order.
     @Test func newYorkTablesBuildOffTheMainThread() async {
         let timesSquare = CLLocationCoordinate2D(latitude: 40.7580, longitude: -73.9855)
         let counts = await Task.detached(priority: .utility) {

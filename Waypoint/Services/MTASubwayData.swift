@@ -173,7 +173,9 @@ enum MTASubwayData {
     /// the first zoom into New York decoded and indexed it all on the main thread, a stall of
     /// a good part of a second. Asked again while it is building, the map simply waits for it.
     static func prewarm() {
-        Task.detached(priority: .utility) {
+        // Not `.utility`: if the map asks first, the main thread waits on this build, and a
+        // low-priority thread would make that wait longer.
+        Task.detached(priority: .userInitiated) {
             _ = stationIndex
             _ = busStopIndex
         }

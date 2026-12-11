@@ -3758,9 +3758,22 @@ struct MapScreen: View {
     /// page (only its blur shows it) or a sheet at the top detent (a strip above it). Never on a
     /// trip, nor beside the search panel on a wide window, where the map stays in view.
     private var mapFrameRateCap: Float? {
-        guard !navigationViewModel.isActive else { return nil }
-        if isShowingSearchScreen, !isWideLayout { return 30 }
-        if isSearchSheetPresented, searchDetent == .large { return 30 }
+        Self.coveredMapFrameRateCap(
+            navigating: navigationViewModel.isActive,
+            searchScreen: isShowingSearchScreen, wideLayout: isWideLayout,
+            sheetAtTop: isSearchSheetPresented && searchDetent == .large,
+            sheetDockedLeading: isSheetDockedLeading)
+    }
+
+    /// The decision behind `mapFrameRateCap`, on plain values so tests can check every case. A
+    /// full-height card docked along the side of a wide window leaves the map beside it in view,
+    /// so it is no reason to slow the map.
+    nonisolated static func coveredMapFrameRateCap(
+        navigating: Bool, searchScreen: Bool, wideLayout: Bool, sheetAtTop: Bool, sheetDockedLeading: Bool
+    ) -> Float? {
+        guard !navigating else { return nil }
+        if searchScreen, !wideLayout { return 30 }
+        if sheetAtTop, !sheetDockedLeading { return 30 }
         return nil
     }
 
