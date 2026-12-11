@@ -350,8 +350,10 @@ struct DiscoverTabView: View {
     }
 
     /// The last fix Core Location already has — enough for "0.4 mi" labels without this tab
-    /// running a location manager of its own next to the map's.
-    private var currentLocation: CLLocation? { CLLocationManager().location }
+    /// running a location manager of its own next to the map's. One manager, made once and
+    /// never started: making a new one on every `body` pass cost a trip to the location daemon.
+    private var currentLocation: CLLocation? { Self.lastFix.location }
+    private static let lastFix = CLLocationManager()
 
     private var isEmpty: Bool {
         searchViewModel.discover.suggestedPlaces.isEmpty

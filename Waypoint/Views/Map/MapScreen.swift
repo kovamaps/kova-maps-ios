@@ -76,11 +76,15 @@ struct MapScreen: View {
     /// screen anyway, so this multiplies that fraction directly instead of trusting the
     /// measured value.
     @State private var screenHeight: CGFloat = 956
-    /// Measured height of the presented search/place/directions sheet; 0 when none is up.
-    @State private var searchSheetHeight: CGFloat = 0
+    /// Measured height of the presented search/place/directions sheet; 0 when none is up. It
+    /// moves every 4pt of a drag, so `body` never reads it: see `LiveLength`.
+    @State private var liveSheet = LiveLength()
+    /// Whether the sheet leaves at least 300pt of map above it; nil with no sheet measured.
+    /// Flips only at the threshold, so a drag doesn't re-run `body` at every step.
+    @State private var sheetLeavesMapRoom: Bool?
     /// How far from the leading edge the card docked on a wide window ends (see `isSheetDockedLeading`).
     @State private var searchSheetFrame: CGRect = .zero
-    /// `searchSheetHeight` once it has held still for a moment: what the map's coverage (route
+    /// The sheet's height once it has held still for a moment: what the map's coverage (route
     /// fit, credits, centring) follows, so a drag doesn't re-fit the map every 4pt.
     @State private var settledSheetHeight: CGFloat = 0
     /// The one route fit owed once the sheet settles (see `PendingRouteFit`), and the deadline
@@ -104,7 +108,9 @@ struct MapScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var hasStatusRail = false
-    @State private var inlineDragOffset: CGFloat = 0
+    /// How far the inline card is being pulled; read only by `InlineCardFrame`, so a drag
+    /// doesn't re-run this screen's `body` every frame.
+    @State private var inlineDrag = LiveLength()
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
@@ -263,7 +269,11 @@ struct MapScreen: View {
     /// earlier hasn't been applied yet. The result was launching zoomed out to North America with
     /// the tracking arrow lit.
     @State private var pendingInitialCentering = false
-    @State private var liveMapHeading: Double?
+    /// The map's bearing as it turns, outside `@State` so only the compass follows it (see
+    /// `LiveMapBearing`).
+    @State private var liveBearing = LiveMapBearing()
+    /// Whether the map faces anywhere but north; flips only when it crosses the threshold.
+    @State private var mapIsRotated = false
     /// Heading-up was the last browsing mode chosen, and this launch hasn't turned to it yet.
     @State private var restoresHeadingUp = false
     /// The flight currently in the air, and the counter that fires it. See `MapCameraFlight`.
@@ -703,7 +713,7 @@ struct MapScreen: View {
                     } else {
                         // Recenter without rotating — the map stays north-up, only the dot moves.
                         animateCamera(duration: 0.6, linear: true) {
-                            viewModel.recenterKeepingZoom(on: location, camera: currentCamera)
+                            viewModel.recenterKeepingZoom(on: location, camera: liveCamera)
                         }
                     }
                     // Heading-up was chosen on a past launch: turn to it once there's a fix.
@@ -711,7 +721,7 @@ struct MapScreen: View {
                         restoresHeadingUp = false
                         trackingMode = .followHeading
                         animateCamera(duration: 0.5) {
-                            viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
+                            viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: liveCamera)
                         }
                     }
                 } else if trackingMode == .followHeading, !isCameraUserControlled {
@@ -719,7 +729,7 @@ struct MapScreen: View {
                     // changed, so on a straight road with the phone in a mount the compass went
                     // quiet and the dot drove off the middle of the screen.
                     animateCamera(duration: 0.6, linear: true) {
-                        viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
+                        viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: liveCamera)
                     }
                 }
                 // Other drivers' reports, kept current whether or not a trip is running — the pins
@@ -800,38 +810,9 @@ struct MapScreen: View {
             }
             await viewModel.start()
         }
-        // Compass-driven camera rotation ONLY applies once the user explicitly opts in via the
-        // location button's heading mode (2nd tap) — never automatically, not even while
-        // navigating. Otherwise the base map stays fixed and only the blue dot's heading cone
-        // moves, matching how iOS itself behaves.
-        .onChange(of: viewModel.currentHeading) { _, newHeading in
-            guard let newHeading, let location = viewModel.currentLocation else { return }
-            guard trackingMode == .followHeading else { return }
-            guard !isCameraUserControlled else { return }
-            // Rotation runs on its own throttle. It shares nothing with the GPS-follow path any
-            // more: the compass fires far more often than fixes arrive, and on one shared clock
-            // it was eating the budget and leaving the map trailing behind a moving rider.
-            animateHeading(duration: 0.25, linear: true) {
-                if navigationViewModel.isActive {
-                    // Matches the fix-driven follow camera exactly. Dropping `speed` here made
-                    // this command a 350m camera while the GPS path was commanding one sized to
-                    // how fast you're going, so the two pulsed the zoom against each other; and
-                    // the raw fix, rather than the route-matched point, un-snapped the puck.
-                    viewModel.followUser(
-                        at: CLLocation(
-                            latitude: puckCoordinate(for: location).latitude,
-                            longitude: puckCoordinate(for: location).longitude
-                        ),
-                        heading: navigationViewModel.travelCourse ?? newHeading,
-                        speed: location.speed,
-                        northUp: isNavigationNorthUp,
-                        distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                    )
-                } else {
-                    viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
-                }
-            }
-        }
+        // Values that change many times a second (compass, sheet drag, map bearing) are
+        // watched in views of their own; see `liveReadWatchers`.
+        .background { liveReadWatchers }
         // On iPhone Duo's closed screen the card is drawn here, in the window, instead of as a
         // system sheet: iOS keeps the vertical status rail over any partial sheet whatever the
         // app asks for, but honours the horizontal bar for in-window content (the search page
@@ -905,7 +886,7 @@ struct MapScreen: View {
             // Not while it is going away: a reading from the dismiss animation would outlive the
             // reset and place the next card's buttons off this one.
             .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: {
-                if isSearchSheetPresented { searchSheetHeight = $0 }
+                if isSearchSheetPresented { liveSheet.value = $0 }
             }
             // How far the card reaches in from its edge, not how wide it is: the docked card sits
             // in from the edge, and its content width alone left the route and credits a margin
@@ -1039,6 +1020,12 @@ struct MapScreen: View {
             if let mode = MapMode(rawValue: raw), mode != mapMode { mapMode = mode }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isImageryUnavailable)
+        // New York's bundled stations and bus stops are built in the background as soon as the
+        // map could draw them, rather than on the main thread at the first zoom in.
+        .onChange(of: drawsSystemwideTransit && (mapCenter.map(SpeedCameraService.isNearNewYorkCity) ?? false),
+                  initial: true) { _, nearby in
+            if nearby { MTASubwayData.prewarm() }
+        }
         .onChange(of: isSearching) { _, searching in
             // Closing the search without picking anything drops a pending directions request.
             if !searching, searchViewModel.selectedResult == nil { routesToNextSelection = false }
@@ -1075,13 +1062,13 @@ struct MapScreen: View {
                 // A fit owed to the directions card is void once it has closed.
                 pendingRouteFit.cancel()
                 routeFitDeadline?.cancel()
-                viewModel.releaseRouteFraming(at: currentCamera)
+                viewModel.releaseRouteFraming(at: liveCamera)
                 // A car-screen trip that ended a Ride preview has its follow camera being set
                 // up right now; flattening the map would fight it. Only that close skips it (a
                 // one-shot flag): a phone Go, or a card closed during a car trip for any other
                 // reason, still flattens.
                 if !directionsViewModel.consumeEndedForCarTrip() {
-                    viewModel.resetTo2D(from: currentCamera)
+                    viewModel.resetTo2D(from: liveCamera)
                 }
             }
         }
@@ -1122,7 +1109,7 @@ struct MapScreen: View {
                 viewModel.navigationIsWalking = false
                 trackingMode = .follow
                 animateCamera(duration: 0.6) {
-                    viewModel.recenterOnUser(camera: currentCamera.map { camera in
+                    viewModel.recenterOnUser(camera: liveCamera.map { camera in
                         MapCamera(centerCoordinate: camera.centerCoordinate, distance: max(camera.distance, 1200), heading: 0, pitch: 0)
                     })
                 }
@@ -1130,7 +1117,7 @@ struct MapScreen: View {
                 // again once it has settled.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(900))
-                    guard !navigationViewModel.isActive, let camera = currentCamera else { return }
+                    guard !navigationViewModel.isActive, let camera = liveCamera else { return }
                     animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
                 }
             }
@@ -1153,7 +1140,7 @@ struct MapScreen: View {
         // current width (`searchSheetReach`), and a reset could wipe a reading that landed
         // first. Its height goes when the inline card and the sheet trade places (below).
         .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented, usesInlineCard: usesInlineCard,
-                                           sheetHeight: $searchSheetHeight, settledSheetHeight: $settledSheetHeight,
+                                           sheetHeight: liveSheet, settledSheetHeight: $settledSheetHeight,
                                            layoutEpoch: layoutEpoch,
                                            horizontalSafeInset: $horizontalSafeInset,
                                            onSettleStarted: { pendingRouteFit.heightStartedSettling() },
@@ -1500,7 +1487,10 @@ struct MapScreen: View {
             look: mapLook,
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
-            puck: puckState,
+            // A closure, read by the map in a view of its own: see `MapboxMapSurface.puckSource`.
+            puckSource: { puckState },
+            puckIsNavigating: navigationViewModel.isActive && viewModel.currentLocation != nil,
+            frameRateCap: mapFrameRateCap,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
             // Venues replace the style's places with their own directory. On the street the
@@ -1552,14 +1542,12 @@ struct MapScreen: View {
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in
-                guard bearing != liveMapHeading else { return }
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { liveMapHeading = bearing }
+                guard bearing != liveBearing.degrees else { return }
                 // Rotations are commanded "the short way round from where the map is", so a
-                // stale heading here sent the next turn the long way.
-                if let camera = currentCamera {
-                    currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
-                                              heading: bearing, pitch: camera.pitch)
-                }
+                // stale heading sent the next turn the long way: commands read `liveCamera`,
+                // which carries this bearing. `currentCamera` itself is left alone; the screen's
+                // `body` reads it, and rewriting it every couple of degrees re-ran all of it.
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { liveBearing.degrees = bearing }
             },
             onGesture: {
                 commandedPitchUntil = .distantPast
@@ -2177,7 +2165,7 @@ struct MapScreen: View {
         }
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
             currentCamera = camera
-            liveMapHeading = camera.heading
+            liveBearing.degrees = camera.heading
         }
         // Tilted back down by hand and left a few degrees short of flat: finish the job, as
         // Apple Maps does. The map looked flat but still counted as 3D, so the button read
@@ -2569,7 +2557,7 @@ struct MapScreen: View {
     /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
     private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6)
-            .onChanged { inlineDragOffset = $0.translation.height }
+            .onChanged { inlineDrag.value = $0.translation.height }
             .onEnded { value in
                 // A decisive pull moves one stop in that direction; a flick counts as
                 // decisive. Anything shorter settles back where it was.
@@ -2581,7 +2569,7 @@ struct MapScreen: View {
                 if travel > 50 || (flick && travel > 0) { target = stops[min(index + 1, stops.count - 1)] }
                 if travel < -50 || (flick && travel < 0) { target = stops[max(index - 1, 0)] }
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
-                    inlineDragOffset = 0
+                    inlineDrag.value = 0
                     searchDetent = target
                 }
             }
@@ -2590,38 +2578,39 @@ struct MapScreen: View {
     private func inlineCard(window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let heightOf: (PresentationDetent) -> CGFloat = { inlineHeight(for: $0, window: window, topInset: topInset, bottomInset: bottomInset) }
         let resting = heightOf(searchDetent)
-        let height = max(78, min(window - max(topInset, Self.duoStatusClusterHeight) - 6, resting - inlineDragOffset))
+        let tallest = window - max(topInset, Self.duoStatusClusterHeight) - 6
         let isFull = searchDetent == .large
-        return ZStack(alignment: .top) {
-            searchSheetContent
-                .padding(.bottom, bottomInset)
-                .environment(\.backgroundMaterial, nil)
-                // Apple's card: below full height a pull anywhere raises the card and the
-                // content doesn't scroll under the buttons; at full height the content
-                // scrolls and the grabber is the handle.
-                .scrollDisabled(!isFull)
-                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
-            // The grabber floats over the content, as on a system sheet, so the photo runs
-            // right up to the card's top edge instead of stopping under a strip.
-            Capsule()
-                .fill(.white.opacity(0.7))
-                .frame(width: 36, height: 5)
-                .padding(.top, 8)
-                .padding(.bottom, 12)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .accessibilityLabel("Sheet Grabber")
-                .accessibilityAddTraits(.isButton)
-                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
+        return InlineCardFrame(drag: inlineDrag, resting: resting, tallest: tallest) {
+            ZStack(alignment: .top) {
+                searchSheetContent
+                    .padding(.bottom, bottomInset)
+                    .environment(\.backgroundMaterial, nil)
+                    // Apple's card: below full height a pull anywhere raises the card and the
+                    // content doesn't scroll under the buttons; at full height the content
+                    // scrolls and the grabber is the handle.
+                    .scrollDisabled(!isFull)
+                    .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
+                // The grabber floats over the content, as on a system sheet, so the photo runs
+                // right up to the card's top edge instead of stopping under a strip.
+                Capsule()
+                    .fill(.white.opacity(0.7))
+                    .frame(width: 36, height: 5)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("Sheet Grabber")
+                    .accessibilityAddTraits(.isButton)
+                    .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: height, alignment: .top)
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         // Liquid Glass, like the system sheet this stands in for: a flat material read as a
         // dark slab against the map at night.
         .glassEffect(.regular, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 14, y: -2)
-        .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { searchSheetHeight = $0 }
+        .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { liveSheet.value = $0 }
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
     }
 
@@ -2859,7 +2848,7 @@ struct MapScreen: View {
                 MapCamera(
                     centerCoordinate: coordinate,
                     distance: distance,
-                    heading: MapViewModel.shortWay(to: heading, from: currentCamera?.heading ?? 0),
+                    heading: MapViewModel.shortWay(to: heading, from: liveCamera?.heading ?? 0),
                     pitch: pitch
                 )
             )
@@ -2890,7 +2879,7 @@ struct MapScreen: View {
         let landing = MapCamera(
             centerCoordinate: coordinate,
             distance: distance,
-            heading: MapViewModel.shortWay(to: heading, from: currentCamera?.heading ?? 0),
+            heading: MapViewModel.shortWay(to: heading, from: liveCamera?.heading ?? 0),
             pitch: pitch
         )
         Task {
@@ -3023,7 +3012,7 @@ struct MapScreen: View {
     /// walking it is the compass.
     private func browsingHeading(for location: CLLocation) -> CLLocationDirection {
         if location.speed >= 3, location.course >= 0 { return location.course }
-        return viewModel.currentHeading ?? currentCamera?.heading ?? 0
+        return viewModel.currentHeading ?? liveCamera?.heading ?? 0
     }
 
     private func handleLocationButtonTap() {
@@ -3051,7 +3040,7 @@ struct MapScreen: View {
             Haptics.select()
             trackingMode = .follow
             animateCamera(duration: 0.5) {
-                viewModel.recenterOnUser(camera: currentCamera)
+                viewModel.recenterOnUser(camera: liveCamera)
             }
         case .follow:
             Haptics.select()
@@ -3064,7 +3053,7 @@ struct MapScreen: View {
             if let location = viewModel.currentLocation {
                 let heading = browsingHeading(for: location)
                 animateCamera(duration: 0.5) {
-                    viewModel.orientToHeading(at: location, heading: heading, camera: currentCamera)
+                    viewModel.orientToHeading(at: location, heading: heading, camera: liveCamera)
                 }
             }
         case .followHeading:
@@ -3073,7 +3062,7 @@ struct MapScreen: View {
             Preferences.setBrowsingHeadingUp(false)
             if let location = viewModel.currentLocation {
                 animateCamera(duration: 0.5) {
-                    viewModel.straightenToNorth(at: location, camera: currentCamera)
+                    viewModel.straightenToNorth(at: location, camera: liveCamera)
                 }
             }
         }
@@ -3185,7 +3174,9 @@ struct MapScreen: View {
         return reach > 0
     }
 
-    private var mapControlsBottomPadding: CGFloat {
+    /// Where the browse controls sit above the sheet, for a sheet `sheetHeight` tall. Called
+    /// from `SheetFollowingPadding` with the live height, so a drag doesn't re-run `body`.
+    private func mapControlsBottomPadding(sheetHeight: CGFloat) -> CGFloat {
         if isSheetDockedLeading { return 12 }
         if searchDetent == .large {
             // The sheet covers nearly the whole screen at `.large`; hug the controls just under
@@ -3201,8 +3192,8 @@ struct MapScreen: View {
         // buttons under the sheet's top edge. Elsewhere the nominal height moves with the detent
         // change and its animation; the measurement lands a frame later. The closed Duo's
         // inline card keeps its own heights.
-        if isSearchSheetPresented, !usesInlineCard, searchSheetHeight > nominal + 4 {
-            return min(searchSheetHeight, screenHeight - 140) + 12
+        if isSearchSheetPresented, !usesInlineCard, sheetHeight > nominal + 4 {
+            return min(sheetHeight, screenHeight - 140) + 12
         }
         return nominal + 12
     }
@@ -3316,10 +3307,10 @@ struct MapScreen: View {
                 GlassEffectContainer(spacing: 12) {
                     VStack(spacing: 12) {
                         if isMapRotated {
-                            CompassRoseButton(heading: mapHeading) {
+                            LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading) {
                                 if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
                                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
-                                    viewModel.resetHeading(from: currentCamera)
+                                    viewModel.resetHeading(from: liveCamera)
                                 }
                             }
                             .transition(.scale.combined(with: .opacity))
@@ -3416,7 +3407,7 @@ struct MapScreen: View {
                     : AnyLayout(VStackLayout(spacing: 8))
                 compassLayout {
                     if isMapRotated {
-                        CompassRoseButton(heading: mapHeading) {
+                        LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading) {
                             // Straightening the map is also how you leave compass mode. Without
                             // this the map snapped straight back to your heading on the next
                             // magnetometer reading, so the compass button looked broken.
@@ -3426,7 +3417,7 @@ struct MapScreen: View {
                             // back. Recentring is what undoes it.
                             if navigationViewModel.isActive { isNavigationNorthUp = true }
                             withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
-                                viewModel.resetHeading(from: currentCamera)
+                                viewModel.resetHeading(from: liveCamera)
                             }
                         }
                         .transition(.scale.combined(with: .opacity))
@@ -3460,13 +3451,14 @@ struct MapScreen: View {
             // The unfolded panel's corners are deeply rounded and its edge sits right at the
             // bezel; controls at the usual 12 pt hug the corner.
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
-            .padding(.bottom, mapControlsBottomPadding)
+            .modifier(SheetFollowingPadding(sheet: liveSheet, animation: reduceMotion ? nil : .smooth(duration: 0.3)) {
+                mapControlsBottomPadding(sheetHeight: $0)
+            })
             // Below the weather chip in the top-left corner: an open floor list on a short map
             // (a place card up) grew up under it. The list shrinks and scrolls instead.
             .padding(.top, showsWeatherChip ? Self.weatherChipClearance : 0)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchSheetHeight)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.browseTitle)
@@ -3480,7 +3472,7 @@ struct MapScreen: View {
     /// Apple's "Browse <Venue>", centred along the bottom between the control columns.
     @ViewBuilder
     private func browsePill(hidden: Bool) -> some View {
-        if let venue = indoor.browseTitle, !hidden, visibleMapHeight >= 300 {
+        if let venue = indoor.browseTitle, !hidden, mapShowsAboveSheet {
             IndoorBrowseButton(venueName: venue) {
                 Haptics.tap()
                 isShowingVenueDirectory = true
@@ -3700,15 +3692,89 @@ struct MapScreen: View {
     /// map comes to rest, which it never does while it follows a drive, so on its own the
     /// compass kept showing (or hiding) for whatever the map was doing before you set off.
     private var mapHeading: Double {
-        var heading = (liveMapHeading ?? currentCamera?.heading ?? 0).truncatingRemainder(dividingBy: 360)
+        Self.signedHeading(liveBearing.degrees ?? currentCamera?.heading ?? 0)
+    }
+
+    nonisolated static func signedHeading(_ degrees: Double) -> Double {
+        var heading = degrees.truncatingRemainder(dividingBy: 360)
         if heading > 180 { heading -= 360 }
         if heading < -180 { heading += 360 }
         return heading
     }
 
-    private var isMapRotated: Bool {
-        abs(mapHeading) > 1.5
+    /// Watchers for values that change many times a second. Each reads its value in its own
+    /// `body`, so only it is invalidated, and tells the screen only what the screen needs.
+    @ViewBuilder
+    private var liveReadWatchers: some View {
+        // The sheet's live height decides only whether 300pt of map shows above it.
+        ObservedChange<Bool?>(value: { liveSheet.value > 0 ? screenHeight - liveSheet.value >= 300 : nil },
+                              initial: true) { _, leaves in
+            guard sheetLeavesMapRoom != leaves else { return }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { sheetLeavesMapRoom = leaves }
+        }
+        // The compass shows once the map faces more than 1.5° off north.
+        ObservedChange<Bool>(value: { abs(mapHeading) > 1.5 }, initial: true) { _, rotated in
+            if mapIsRotated != rotated { mapIsRotated = rotated }
+        }
+        // Compass-driven camera rotation ONLY applies once the user explicitly opts in via the
+        // location button's heading mode (2nd tap) — never automatically, not even while
+        // navigating. Otherwise the base map stays fixed and only the blue dot's heading cone
+        // moves, matching how iOS itself behaves.
+        ObservedChange<CLLocationDirection?>(value: { viewModel.currentHeading }) { _, newHeading in
+            followCompass(newHeading)
+        }
     }
+
+    private func followCompass(_ newHeading: CLLocationDirection?) {
+        guard let newHeading, let location = viewModel.currentLocation else { return }
+        guard trackingMode == .followHeading else { return }
+        guard !isCameraUserControlled else { return }
+        // Rotation runs on its own throttle. It shares nothing with the GPS-follow path any
+        // more: the compass fires far more often than fixes arrive, and on one shared clock
+        // it was eating the budget and leaving the map trailing behind a moving rider.
+        animateHeading(duration: 0.25, linear: true) {
+            if navigationViewModel.isActive {
+                // Matches the fix-driven follow camera exactly. Dropping `speed` here made
+                // this command a 350m camera while the GPS path was commanding one sized to
+                // how fast you're going, so the two pulsed the zoom against each other; and
+                // the raw fix, rather than the route-matched point, un-snapped the puck.
+                viewModel.followUser(
+                    at: CLLocation(
+                        latitude: puckCoordinate(for: location).latitude,
+                        longitude: puckCoordinate(for: location).longitude
+                    ),
+                    heading: navigationViewModel.travelCourse ?? newHeading,
+                    speed: location.speed,
+                    northUp: isNavigationNorthUp,
+                    distanceToManeuver: navigationViewModel.distanceToNextManeuver
+                )
+            } else {
+                viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: liveCamera)
+            }
+        }
+    }
+
+    /// How fast the map need draw while it is mostly out of sight: behind the full-screen search
+    /// page (only its blur shows it) or a sheet at the top detent (a strip above it). Never on a
+    /// trip, nor beside the search panel on a wide window, where the map stays in view.
+    private var mapFrameRateCap: Float? {
+        guard !navigationViewModel.isActive else { return nil }
+        if isShowingSearchScreen, !isWideLayout { return 30 }
+        if isSearchSheetPresented, searchDetent == .large { return 30 }
+        return nil
+    }
+
+    /// `currentCamera` with the bearing the map reported last. `currentCamera` only updates when
+    /// the map comes to rest; commands that turn or move the camera start from here so they go
+    /// the short way round from where the map is now.
+    private var liveCamera: MapCamera? {
+        guard let camera = currentCamera else { return nil }
+        guard let degrees = liveBearing.degrees, degrees != camera.heading else { return camera }
+        return MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                         heading: degrees, pitch: camera.pitch)
+    }
+
+    private var isMapRotated: Bool { mapIsRotated }
 
     private var searchHereOverlay: some View {
         Button {
@@ -3740,7 +3806,7 @@ struct MapScreen: View {
     /// following a moving dot it never rests, so the next location update carried the old tilt
     /// and flattened the map again a second after the tap.
     private func toggle3D() {
-        guard let camera = currentCamera else { return }
+        guard let camera = liveCamera else { return }
         Haptics.select()
         let pitch: CGFloat = camera.pitch > 1 ? 0 : MapViewModel.tiltedPitch
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
@@ -3754,7 +3820,7 @@ struct MapScreen: View {
 
     /// Settings → Prefer 3D Map changed: show it now rather than at the next launch.
     private func applyPreferredTilt() {
-        guard !navigationViewModel.isActive, let camera = currentCamera else { return }
+        guard !navigationViewModel.isActive, let camera = liveCamera else { return }
         let pitch = MapViewModel.restingPitch()
         animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
         commandedPitch = pitch
@@ -3771,7 +3837,7 @@ struct MapScreen: View {
 
     /// The 3D / Look Around / floor column, and only while there's map enough to stand it in.
     private var showsStreetControls: Bool {
-        visibleMapHeight >= 300 && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
+        mapShowsAboveSheet && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
     }
 
     /// Horizontal while a card rests over the map so the rail doesn't cover the map buttons;
@@ -3791,13 +3857,14 @@ struct MapScreen: View {
         return isSearchSheetPresented && !isWideLayout
     }
 
-    /// How much map is showing above the sheet. On iPhone Duo's closed screen a resting place
-    /// card leaves about 200pt, and controls that assume a tall map (the weather widget at the
-    /// top, the 3D and Look Around column rising from the sheet) ended up on top of each other.
-    private var visibleMapHeight: CGFloat {
-        guard isSearchSheetPresented, !isSheetDockedLeading else { return screenHeight }
-        let covered = searchSheetHeight > 0 ? searchSheetHeight : mapControlsBottomPadding
-        return screenHeight - covered
+    /// Whether at least 300pt of map shows above the sheet. On iPhone Duo's closed screen a
+    /// resting place card leaves about 200pt, and controls that assume a tall map (the weather
+    /// widget at the top, the 3D and Look Around column rising from the sheet) ended up on top
+    /// of each other. Read from `sheetLeavesMapRoom` while a sheet is measured.
+    private var mapShowsAboveSheet: Bool {
+        guard isSearchSheetPresented, !isSheetDockedLeading else { return screenHeight >= 300 }
+        if let sheetLeavesMapRoom { return sheetLeavesMapRoom }
+        return screenHeight - mapControlsBottomPadding(sheetHeight: 0) >= 300
     }
 
     /// A trap is both a local camera cone (so this phone warns on the way back) and a shared
@@ -4240,7 +4307,7 @@ struct MapScreen: View {
 
     /// Whether the weather chip is in the top-left corner (`weatherWidgetOverlay`).
     private var showsWeatherChip: Bool {
-        weatherService.temperature != nil && weatherService.symbolName != nil && visibleMapHeight >= 300
+        weatherService.temperature != nil && weatherService.symbolName != nil && mapShowsAboveSheet
     }
 
     /// The chip's top margin with a card up (8), its height (two lines, about 52) and a gap.
@@ -4593,6 +4660,57 @@ private struct SubwayStationLabel: View {
 }
 
 /// An Apple Maps-style compass button that appears whenever the map is rotated away from North.
+/// The controls' bottom padding, which follows the sheet's live height through a drag. The
+/// height is read in a view of its own (`SheetFollowingPaddingView`): a modifier's `body` counts
+/// as its host's for observation, so reading it here re-ran `MapScreen.body` every 4pt.
+private struct SheetFollowingPadding: ViewModifier {
+    let sheet: LiveLength
+    let animation: Animation?
+    let padding: (CGFloat) -> CGFloat
+
+    func body(content: Content) -> some View {
+        SheetFollowingPaddingView(sheet: sheet, animation: animation, padding: padding, content: content)
+    }
+}
+
+private struct SheetFollowingPaddingView<Content: View>: View {
+    let sheet: LiveLength
+    let animation: Animation?
+    let padding: (CGFloat) -> CGFloat
+    let content: Content
+
+    var body: some View {
+        let height = sheet.value
+        content
+            .padding(.bottom, padding(height))
+            .animation(animation, value: height)
+    }
+}
+
+/// The closed iPhone Duo's inline card at its resting height less however far it is being
+/// pulled. The pull is read here, so a drag re-runs this and not `MapScreen.body`.
+private struct InlineCardFrame<Content: View>: View {
+    let drag: LiveLength
+    let resting: CGFloat
+    let tallest: CGFloat
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        content.frame(height: max(78, min(tallest, resting - drag.value)), alignment: .top)
+    }
+}
+
+/// The compass, reading the live bearing itself so the screen around it doesn't.
+private struct LiveCompassRoseButton: View {
+    let bearing: LiveMapBearing
+    let restingHeading: Double?
+    let onReset: () -> Void
+
+    var body: some View {
+        CompassRoseButton(heading: MapScreen.signedHeading(bearing.degrees ?? restingHeading ?? 0), onReset: onReset)
+    }
+}
+
 private struct CompassRoseButton: View {
     let heading: Double
     let onReset: () -> Void
@@ -4831,7 +4949,9 @@ private extension View {
 private struct SheetAndKeyboardTracking: ViewModifier {
     let isSheetPresented: Bool
     let usesInlineCard: Bool
-    @Binding var sheetHeight: CGFloat
+    /// The sheet's live height. The holder, not a `Binding`: a binding takes a copy of the
+    /// value when it is made, which made `MapScreen.body` depend on every 4pt of a drag.
+    let sheetHeight: LiveLength
     @Binding var settledSheetHeight: CGFloat
     let layoutEpoch: Int
     @Binding var horizontalSafeInset: CGFloat
@@ -4855,18 +4975,20 @@ private struct SheetAndKeyboardTracking: ViewModifier {
             // A dismissed sheet's last measurement would otherwise outlive it, and the next one
             // would place the buttons and credits off the old card until it measured itself.
             // The settled height follows the live one once it has held still for 150ms.
-            .onChange(of: sheetHeight) { _, height in settle(height) }
-            .onChange(of: layoutEpoch) { _, _ in settle(sheetHeight) }
+            // Watched from a view of its own: read in this modifier's `body` it counted as
+            // `MapScreen.body`'s read, and re-ran the whole screen every 4pt of a drag.
+            .background { ObservedChange<CGFloat>(value: { sheetHeight.value }) { _, height in settle(height) } }
+            .onChange(of: layoutEpoch) { _, _ in settle(sheetHeight.value) }
             // Settled again once a keyboard has gone, as settles are skipped while it is up.
             .onChange(of: keyboardBottomInset <= keyboardFreeBottomInset + 1) { _, clear in
-                if clear { settle(sheetHeight) }
+                if clear { settle(sheetHeight.value) }
             }
             // The closed Duo's inline card and the sheet trading places: one's height means
             // nothing for the other.
-            .onChange(of: usesInlineCard) { _, _ in sheetHeight = 0 }
+            .onChange(of: usesInlineCard) { _, _ in sheetHeight.value = 0 }
             .onChange(of: isSheetPresented) { _, presented in
                 guard !presented else { return }
-                sheetHeight = 0
+                sheetHeight.value = 0
                 sheetFrame = .zero
             }
             // The keyboard's reach comes from this screen's own geometry: the bottom inset with

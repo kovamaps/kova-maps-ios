@@ -124,10 +124,10 @@ final class LocationManager: NSObject {
             let task = Task { @MainActor in
                 do {
                     for try await update in CLLocationUpdate.liveUpdates(configuration) {
-                        authorizationStatus = manager.authorizationStatus
+                        if authorizationStatus != manager.authorizationStatus { authorizationStatus = manager.authorizationStatus }
                         guard let location = update.location, accept(location) else { continue }
                         currentLocation = location
-                        horizontalAccuracy = location.horizontalAccuracy
+                        if horizontalAccuracy != location.horizontalAccuracy { horizontalAccuracy = location.horizontalAccuracy }
                         onLocation(location)
                     }
                 } catch {
@@ -200,8 +200,11 @@ extension LocationManager: CLLocationManagerDelegate {
         let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
         let accuracy = newHeading.headingAccuracy
         Task { @MainActor in
-            self.currentHeading = self.smooth(heading)
-            self.currentHeadingAccuracy = accuracy
+            // Only real changes are written: an `@Observable` property notifies on every set,
+            // equal or not, and the accuracy is the same reading sample after sample.
+            let smoothed = self.smooth(heading)
+            if self.currentHeading != smoothed { self.currentHeading = smoothed }
+            if self.currentHeadingAccuracy != accuracy { self.currentHeadingAccuracy = accuracy }
         }
     }
 
