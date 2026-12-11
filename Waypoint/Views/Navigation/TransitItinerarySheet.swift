@@ -56,7 +56,13 @@ struct TransitItinerarySheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .task { await keepLiveDataCurrent() }
+        // Keyed by the rides: a reroute while the sheet is open brings new steps (new ids), and
+        // the feeds start over for them instead of leaving the new rides with no live data.
+        .task(id: route.transitSteps.map(\.id)) {
+            rideRealtime = [:]
+            busRealtime = MTABusRealtimeService()
+            await keepLiveDataCurrent()
+        }
     }
 
     // MARK: Live data
@@ -77,9 +83,17 @@ struct TransitItinerarySheet: View {
         while !Task.isCancelled {
             let force = !first
             // In ride order, so the first ride's departure board, the one the rider acts on
-            // now, is never waiting behind a later line's feed.
-            for feed in feeds {
-                await feed.service.load(line: feed.line, boardingStop: feed.from, exitStop: feed.to, force: force)
+            // now, is never waiting behind a later line's feed. The alerts feed is one file for
+            // every line: fetched once and handed on, so a refresh costs two requests whatever
+            // the number of rides. Later rides read only alerts (no departure fetch, no wait).
+            var alertsSource = MTARealtimeService.AlertsSource.fetch
+            for (index, feed) in feeds.enumerated() {
+                if let payload = await feed.service.load(
+                    line: feed.line, boardingStop: feed.from, exitStop: feed.to, force: force,
+                    wantsDepartures: index == 0, alertsFrom: alertsSource
+                ) {
+                    alertsSource = .shared(payload)
+                }
             }
             // Buses aren't on GTFS-RT, so when the subway feeds have nothing for the first ride
             // try Bus Time with the boarding stop's GTFS id.
@@ -92,6 +106,14 @@ struct TransitItinerarySheet: View {
             first = false
             try? await Task.sleep(for: .seconds(30))
         }
+    }
+
+    /// The one ride that says alerts couldn't be fetched: the feed is shared by every line, so
+    /// the note once is the whole story, not repeated on each ride.
+    private var alertsNoteRideID: UUID? {
+        route.transitSteps.first { step in
+            rideRealtime[step.id].map { $0.alertsChecked && !$0.alertsAvailable } ?? false
+        }?.id
     }
 
     private var firstRideRealtime: MTARealtimeService? {
@@ -124,8 +146,14 @@ struct TransitItinerarySheet: View {
 
     private var catchableDepartureText: String? {
         guard isLeavingNow, let realtime = firstRideRealtime, case .live = realtime.status,
-              case .walk(let walkMinutes)? = legs.first,
               !realtime.departures.isEmpty else { return nil }
+        // A trip that starts at the station has no walk first: no walk, just the time to enter.
+        let walkMinutes: Int
+        switch legs.first {
+        case .walk(let minutes)?: walkMinutes = minutes
+        case .transit?: walkMinutes = 0
+        case nil: return nil
+        }
         return TransitCatchability.message(walkMinutes: walkMinutes,
                                            departures: realtime.departures.map(\.minutesAway))
     }
@@ -272,7 +300,7 @@ struct TransitItinerarySheet: View {
                                 .accessibilityHidden(true)
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(liveDepartureText(chips.map(\.minutes)).replacingOccurrences(of: " min", with: " minutes") + ", live")
+                        .accessibilityLabel(TransitItinerary.spokenDepartures(chips.map(\.minutes)) + ", live")
                     } else if let departure = step.formattedDepartureTime {
                         Text("Departs \(departure)")
                             .font(.subheadline.weight(.medium))
@@ -298,7 +326,7 @@ struct TransitItinerarySheet: View {
                     }
 
                     if let realtime {
-                        alerts(realtime)
+                        alerts(realtime, notesUnavailable: step.id == alertsNoteRideID)
                     }
                 }
             } icon: {
@@ -331,8 +359,8 @@ struct TransitItinerarySheet: View {
     /// The line's current alerts, or a note that they couldn't be fetched, so "no alerts" is
     /// never mistaken for good service.
     @ViewBuilder
-    private func alerts(_ realtime: MTARealtimeService) -> some View {
-        if !realtime.alertsAvailable, realtime.status != .idle {
+    private func alerts(_ realtime: MTARealtimeService, notesUnavailable: Bool) -> some View {
+        if notesUnavailable {
             Text("Service alerts unavailable. Check the MTA before you go.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -410,7 +438,7 @@ struct TransitItinerarySheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(entry.stop.name), \(entry.minutesFromBoarding) minutes after boarding")
+                        .accessibilityLabel("\(entry.stop.name), \(TransitItinerary.spokenMinutes(entry.minutesFromBoarding)) after boarding")
                     }
                 }
             } else {
@@ -588,6 +616,7 @@ enum TransitCatchability {
         guard let train = departures.sorted().first(where: { $0 >= needed }) else {
             return "Next catchable train isn't listed yet"
         }
-        return "Leave now · catch the train in \(train) min (\(walkMinutes) min walk + 2 min to enter)"
+        let allowance = walkMinutes > 0 ? "\(walkMinutes) min walk + 2 min to enter" : "2 min to enter"
+        return "Leave now · catch the train in \(train) min (\(allowance))"
     }
 }

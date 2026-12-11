@@ -170,4 +170,20 @@ enum TransitItinerary {
         let when = minutes == 0 ? "Departs now" : "Departs in \(minutes) minute\(minutes == 1 ? "" : "s")"
         return "\(when), live, \(detail)"
     }
+
+    /// "1 minute", "6 minutes": for VoiceOver, where "1 minutes" is read as written.
+    static func spokenMinutes(_ minutes: Int) -> String {
+        minutes == 1 ? "1 minute" : "\(minutes) minutes"
+    }
+
+    /// "Departs now, then in 6 and 12 minutes" — the live board as a sentence.
+    static func spokenDepartures(_ minutes: [Int]) -> String {
+        let shown = Array(minutes.prefix(3))
+        guard let first = shown.first else { return "" }
+        let lead = first == 0 ? "Departs now" : "Departs in \(spokenMinutes(first))"
+        let rest = shown.dropFirst().map { spokenMinutes($0) }
+        guard !rest.isEmpty else { return lead }
+        return lead + ", then in " + ListFormatter.localizedString(byJoining: rest)
+    }
 }
+

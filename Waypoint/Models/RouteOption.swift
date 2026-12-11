@@ -371,11 +371,9 @@ extension MKRoute {
 }
 
 extension RouteOption {
-    /// Minutes of the first walking leg, when the route starts with one.
+    /// Minutes of the walk the route starts with, nil when it starts with a ride.
     var firstWalkMinutes: Int? {
-        for leg in transitLegs {
-            if case .walk(let minutes) = leg { return minutes }
-        }
+        if case .walk(let minutes)? = transitLegs.first { return minutes }
         return nil
     }
 

@@ -79,11 +79,14 @@ struct GoogleTransitService {
     /// "$2.90" from Google's money value, whose whole units and billionths come separately: the
     /// NYC fare is `units: "2", nanos: 900000000`, which reading `units` alone showed as $2.00.
     static func fareText(currencyCode: String?, units: String?, nanos: Int?) -> String? {
+        // Units that don't parse make the whole amount unknown, not just its cents.
+        if let units, Double(units) == nil { return nil }
         let whole = units.flatMap(Double.init) ?? 0
         let amount = whole + Double(nanos ?? 0) / 1_000_000_000
         guard amount.isFinite, amount > 0 else { return nil }
-        let code = currencyCode ?? "USD"
-        return code == "USD" ? String(format: "$%.2f", amount) : String(format: "%.2f %@", amount, code)
+        // The currency's own symbol and decimals ("$2.90", "€2.50", "¥210"), always in the
+        // US English style so a fare reads the same on every phone.
+        return amount.formatted(.currency(code: currencyCode ?? "USD").locale(Locale(identifier: "en_US")))
     }
 
     private static func parsedRoutes(_ data: Data) throws -> [ParsedRoute] {

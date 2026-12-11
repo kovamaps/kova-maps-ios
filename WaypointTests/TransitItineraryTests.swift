@@ -161,9 +161,12 @@ final class TransitItineraryTests: XCTestCase {
     func testFareReadsUnitsAndNanos() {
         XCTAssertEqual(GoogleTransitService.fareText(currencyCode: "USD", units: "2", nanos: 900_000_000), "$2.90")
         XCTAssertEqual(GoogleTransitService.fareText(currencyCode: nil, units: "3", nanos: nil), "$3.00")
-        XCTAssertEqual(GoogleTransitService.fareText(currencyCode: "EUR", units: "2", nanos: 500_000_000), "2.50 EUR")
+        XCTAssertEqual(GoogleTransitService.fareText(currencyCode: "EUR", units: "2", nanos: 500_000_000), "€2.50")
         XCTAssertEqual(GoogleTransitService.fareText(currencyCode: "USD", units: nil, nanos: 750_000_000), "$0.75")
         XCTAssertNil(GoogleTransitService.fareText(currencyCode: "USD", units: "abc", nanos: nil))
+        XCTAssertEqual(GoogleTransitService.fareText(currencyCode: "JPY", units: "210", nanos: nil), "¥210")
+        XCTAssertNil(GoogleTransitService.fareText(currencyCode: "USD", units: "abc", nanos: 900_000_000),
+                     "unknown dollars aren't shown as just the cents")
     }
 
     // MARK: Google response
@@ -173,7 +176,7 @@ final class TransitItineraryTests: XCTestCase {
     func testGoogleResponseBecomesAnOrderedItineraryWithOperator() throws {
         let json = """
         {"routes":[{"duration":"1980s","distanceMeters":9800,
-          "travelAdvisory":{"transitFare":{"currencyCode":"USD","units":"2"}},
+          "travelAdvisory":{"transitFare":{"currencyCode":"USD","units":"2","nanos":900000000}},
           "legs":[{"steps":[
             {"travelMode":"WALK","staticDuration":"95s"},
             {"travelMode":"WALK","staticDuration":"70s"},
@@ -200,7 +203,15 @@ final class TransitItineraryTests: XCTestCase {
         XCTAssertEqual(step.agency, "MTA New York City Transit")
         XCTAssertEqual(step.vehicleName, "Subway")
         XCTAssertEqual(step.displayLine, "2")
-        XCTAssertEqual(route.fare, "$2.00")
+        XCTAssertEqual(route.fare, "$2.90")
+    }
+
+    func testVoiceOverMinutesAreSingularForOne() {
+        XCTAssertEqual(TransitItinerary.spokenMinutes(1), "1 minute")
+        XCTAssertEqual(TransitItinerary.spokenMinutes(6), "6 minutes")
+        XCTAssertEqual(TransitItinerary.spokenDepartures([0, 1, 12, 20]), "Departs now, then in 1 minute and 12 minutes")
+        XCTAssertEqual(TransitItinerary.spokenDepartures([6]), "Departs in 6 minutes")
+        XCTAssertEqual(TransitItinerary.spokenDepartures([]), "")
     }
 
     func testOldStyleResponseWithoutAgencyStillDecodes() throws {
@@ -214,4 +225,15 @@ final class TransitItineraryTests: XCTestCase {
         XCTAssertNil(route.transitSteps.first?.agency)
         XCTAssertNil(route.transitSteps.first?.vehicleName)
     }
+
+    #if DEBUG
+    /// The recorded responses behind `-WaypointDebugTransitSheet` must keep decoding, or the
+    /// debug sheet silently opens on nothing.
+    func testDebugFixturesStillDecode() throws {
+        for name in ["subway", "bus"] {
+            XCTAssertNotNil(DebugTransitSheet.fixture(named: name, now: Date()), name)
+        }
+    }
+    #endif
 }
+
