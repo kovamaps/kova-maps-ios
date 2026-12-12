@@ -505,6 +505,12 @@ final class NavigationReplayTests: XCTestCase {
         navigation.clock = { now }
         navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 0),
                          intermediateStops: [at(200, 0)])
+        var recordedAtAnnouncement: [String]?
+        navigation.onAnnouncement = { message in
+            if message.hasPrefix("You have arrived") {
+                recordedAtAnnouncement = history.trips.map(\.name)
+            }
+        }
         for (t, east) in [(0.0, 400.0), (8, 480), (12, 481), (19, 481)] {
             now = base.addingTimeInterval(t)
             navigation.update(with: CLLocation(coordinate: at(east, 0), altitude: 0,
@@ -512,6 +518,7 @@ final class NavigationReplayTests: XCTestCase {
                                                course: 90, speed: t == 0 ? 10 : 0, timestamp: now))
         }
         navigation.end()
+        XCTAssertEqual(recordedAtAnnouncement, ["Garage"])
         XCTAssertEqual(history.trips.map(\.name), ["Garage"])
         XCTAssertEqual(history.trips.first?.stops, [.init(at(200, 0))])
     }

@@ -3,6 +3,11 @@ options:
   bundleIdPrefix: com.danielguzman
   deploymentTarget:
     iOS: "26.0"
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - es
+    - Base
   createIntermediateGroups: true
 
 packages:

@@ -147,7 +147,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Traffic reports: your own reports are recognised again (the check compared upper- and lower-case ids), and other people's reports are no longer matched by who filed them; the server now masks that.
 - Files that hold where you've been or are going (the trip in progress, cached place cards and routes, photos, crash reports) are stored with iOS data protection until the phone's first unlock.
 - Security: the app no longer contains a Google API key. Place cards, photos, discovery shelves, and transit and bike routes go through Kova's server, which holds the key and keeps per-user, per-install and per-network budgets. If the server says no (over budget, signed out of an expired session, paused), the app quietly uses Apple's data and routing as it already did when Google was off.
-- iOS • Opt in under Privacy & Data to repeat up to ten completed trips from Search with fresh directions from your current location. Swipe to delete a trip or clear them all in Settings. Trip history stays on this device and is separate from recent searches.
+- iOS • Opt in under Privacy & Data to repeat up to ten completed trips from Search with fresh directions from your current location. Swipe to delete a trip or clear them all in Settings. Trip history stays on this device and is separate from recent searches. Signing out or switching accounts clears the departing account’s trips and turns off recording. A trip in progress cannot be saved under the next account.
 
 ## [1.0.0] build 84 - 2026-11-30
 - Directions: a new Ride tab opens Uber or Lyft with your destination filled in (Lyft within the US, Canada and Puerto Rico).
