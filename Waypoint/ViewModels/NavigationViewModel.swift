@@ -365,6 +365,7 @@ final class NavigationViewModel {
 
     private var announcedUpcomingForStep: Int?
     private var announcedImmediateForStep = -1
+    private var historySession: UUID?
     private(set) var hasAnnouncedArrival = false
     private var lastRerouteRequest: Date = .distantPast
 
@@ -634,6 +635,7 @@ final class NavigationViewModel {
         VoicePreview.cutOff(handingOver: false)
         self.origin = origin
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
+        historySession = TripHistory.shared.session
         travelMode = mode.startsNavigation ? mode : .automobile
         tripGeneration += 1
         accountSession = AccountSession.generation
@@ -761,6 +763,7 @@ final class NavigationViewModel {
     func end() {
         route = nil
         destinationName = ""
+        historySession = nil
         stopIDs = []
         intermediateStops = []
         // Nothing is waiting on a route once the trip is over.
@@ -2226,6 +2229,8 @@ final class NavigationViewModel {
         // knows it was not added.
         let dropped = pendingStops
         rollBack(stops: dropped)
+        TripHistory.shared.record(session: historySession, name: destinationName,
+                                  destination: destinationCoordinate, stops: intermediateStops, mode: travelMode)
         if !dropped.isEmpty { rerouter.reportStopsNotAdded(dropped.count) }
         onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
     }

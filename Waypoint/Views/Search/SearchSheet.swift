@@ -237,6 +237,12 @@ struct SearchSheet: View {
                             tipSection
                             // Waypoint's photo-led search home — glass recents, Near You
                             // carousel, trending grid. See SearchHome.swift.
+                            RecentTripsSection { trip in
+                                isFieldFocused = false
+                                isSearching = false
+                                viewModel.clearSelection()
+                                directionsViewModel.repeatTrip(trip, from: currentLocation)
+                            }
                             SearchHomeSections(
                                 discover: viewModel.discover,
                                 recents: viewModel.recentsStore.recents,

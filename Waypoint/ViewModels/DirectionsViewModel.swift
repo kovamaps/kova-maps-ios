@@ -647,6 +647,20 @@ final class DirectionsViewModel {
         if routeCache.count >= 12 { routeCache.removeAll() }
         routeCache[key] = (Date(), routeOptions, selectedRouteID)
     }
+    // Only the synchronous setup in start reads this. Keep ordinary starts (including
+    // handoffs) independent of the last trip and of the user's preferred mode.
+    @ObservationIgnored private var repeatingTrip: RecentTrip?
+
+    func repeatTrip(_ trip: RecentTrip, from location: CLLocation?) {
+        guard trip.valid else { return }
+        repeatingTrip = trip
+        defer { repeatingTrip = nil }
+        let origin = location.flatMap {
+            $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate) ? $0 : nil
+        }
+        start(destination: trip.destination.item(named: trip.name), from: origin)
+    }
+
     private let routesService = AppleRoutesService()
     private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
@@ -675,7 +689,13 @@ final class DirectionsViewModel {
         // route to the old one.
         self.destination = destination
         self.origin = origin
-        if isNewTrip, let preferred = Mode.preferred(defaults) {
+        if let trip = repeatingTrip, let savedMode = trip.mode {
+            routeCache.removeAll()
+            departureDate = nil
+            arrivalDate = nil
+            mode = savedMode
+            stops = trip.stops.map { RouteStop(mapItem: $0.item()) }
+        } else if isNewTrip, let preferred = Mode.preferred(defaults) {
             if preferred != mode { mode = preferred }
         } else if mode == .ride {
             // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not
