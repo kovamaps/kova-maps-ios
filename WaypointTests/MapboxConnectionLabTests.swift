@@ -39,7 +39,7 @@ final class MapboxConnectionLabTests: XCTestCase {
         XCTAssertEqual(connection.liveMargin(inbound: inbound, outbound: prediction(780), now: now), -60)
         XCTAssertEqual(connection.liveMargin(inbound: inbound, outbound: prediction(840), now: now), 0)
         XCTAssertNil(connection.liveMargin(inbound: prediction(60), outbound: prediction(930), now: now))
-        XCTAssertNil(connection.liveMargin(inbound: inbound, outbound: prediction(930), now: now.addingTimeInterval(60)))
+        XCTAssertEqual(connection.liveMargin(inbound: inbound, outbound: prediction(930), now: now.addingTimeInterval(60)), 90)
         XCTAssertNil(connection.liveMargin(inbound: prediction(240, 600), outbound: prediction(930),
                                            now: now.addingTimeInterval(181)))
         XCTAssertNil(MapboxConnectionLab.connections(for: route(walk: nil))[0]

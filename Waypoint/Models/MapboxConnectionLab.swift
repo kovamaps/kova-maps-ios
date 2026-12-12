@@ -19,7 +19,7 @@ enum MapboxConnectionLab {
             guard scheduledGap != nil, let walkingSeconds,
                   walkingSeconds > 0 || (!arrivalStop.isEmpty && arrivalStop == departureStop),
                   inbound.current(at: now), outbound.current(at: now),
-                  let arrival = inbound.arrival, arrival > inbound.board,
+                  let arrival = inbound.arrival, arrival > inbound.board, arrival > now, outbound.board > now,
                   outbound.board > inbound.board else { return nil }
             return outbound.board.timeIntervalSince(arrival) - walkingSeconds - Self.boardingBuffer
         }

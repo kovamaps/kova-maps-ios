@@ -169,10 +169,11 @@ final class MTARealtimeService {
         let board: Date
         let arrival: Date?
         let hasDeparture: Bool
+        let identity: String?
     }
 
     nonisolated static func parseRides(
-        _ data: Data, boarding: String, exit: String
+        _ data: Data, boarding: String, exit: String, prior: (identity: String, board: Date)? = nil
     ) -> (feedTimestamp: Date?, rides: [RidePrediction])? {
         var rides: [RidePrediction] = []
         var feedTimestamp: Date?
@@ -209,6 +210,8 @@ final class MTARealtimeService {
                 var update = feed.reader(for: updateRange)
 
                 var tripRoute: String?
+                var tripID = "", serviceDate = ""
+                var sawBoarding = false
                 var boardingTime: Date?
                 var hasDeparture = false
                 var reachesExit = false
@@ -221,6 +224,10 @@ final class MTARealtimeService {
                         guard case .bytes(let tripRange) = updateField.value else { break }
                         var trip = feed.reader(for: tripRange)
                         while let tripField = trip.nextField() {
+                            if case .bytes(let value) = tripField.value {
+                                if tripField.number == 1 { tripID = feed.string(value) }
+                                if tripField.number == 3 { serviceDate = feed.string(value) }
+                            }
                             if tripField.number == 4, case .varint(let relationship) = tripField.value {
                                 cancelled = relationship == 3 || relationship == 7
                             }
@@ -256,14 +263,18 @@ final class MTARealtimeService {
                             }
                         }
                         // Platform ids carry an N/S suffix; the bundled data is station-level.
-                        guard usable, let stopID, let suffix = stopID.last, "NS".contains(suffix) else { continue }
+                        guard let stopID, let suffix = stopID.last, "NS".contains(suffix) else { continue }
                         let station = String(stopID.dropLast())
                         // Departure is when the doors close; fall back to arrival (origin
                         // terminals often publish only one).
+                        if station == boarding { sawBoarding = true }
+                        guard usable else { continue }
                         if station == boarding, let time = departure ?? arrival {
+                            reachesExit = false
+                            exitArrival = nil
                             boardingTime = time
                             hasDeparture = departure != nil
-                        } else if boardingTime != nil, station == exit {
+                        } else if (boardingTime != nil || !sawBoarding), station == exit {
                             // The exit appears later in this same trip, so it genuinely serves
                             // this ride — which also settles direction (uptown vs downtown).
                             reachesExit = true
@@ -274,9 +285,16 @@ final class MTARealtimeService {
                     }
                 }
 
-                if !cancelled, let tripRoute, reachesExit, let boardingTime {
+                let identity = tripID.isEmpty || serviceDate.count != 8 ? nil : serviceDate + tripID
+                // A passed platform may disappear. Never reconstruct a skipped or reordered stop.
+                if !sawBoarding, let prior, identity == prior.identity {
+                    boardingTime = prior.board
+                    hasDeparture = true
+                }
+                if !cancelled, let tripRoute, reachesExit, let boardingTime,
+                   boardingTime == prior?.board || sawBoarding {
                     rides.append(RidePrediction(line: tripRoute, board: boardingTime, arrival: exitArrival,
-                                                hasDeparture: hasDeparture))
+                                                hasDeparture: hasDeparture, identity: identity))
                 }
             }
         }

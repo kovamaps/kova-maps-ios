@@ -42,7 +42,7 @@ struct MapboxConnectionLabView: View {
                     }
                 }
                 Section {
-                    Text("Live checks refresh every 45 seconds until boarding. Without two fresh matches, use the schedule simulation. Refresh directions for a new itinerary.")
+                    Text("Live checks refresh every 45 seconds until the transfer. Without two fresh matches, use the schedule simulation. Refresh directions for a new itinerary.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -51,7 +51,7 @@ struct MapboxConnectionLabView: View {
                 checking = true
                 guard phase == .active else { return }
                 while !Task.isCancelled {
-                    let results = await ConnectionPredictions.load(routes, fetch: fetch)
+                    let results = await ConnectionPredictions.load(routes, previous: predictions, fetch: fetch)
                     guard !Task.isCancelled else { return }
                     predictions = results
                     checking = false

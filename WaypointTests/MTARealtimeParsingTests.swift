@@ -45,7 +45,8 @@ final class MTARealtimeParsingTests: XCTestCase {
         XCTAssertEqual(match([train])?.arrival, now.addingTimeInterval(900))
         XCTAssertNil(match([train, train]))
         XCTAssertNil(match([train], age: 181))
-        XCTAssertNil(match([train], age: -5))
+        XCTAssertNotNil(match([train], age: -30))
+        XCTAssertNil(match([train], age: -31))
         XCTAssertNil(match([train], offset: 421))
         XCTAssertNil(match([trip(route: "Z", stops: stops)]))
         XCTAssertNil(match([trip(route: "J", stops: stops.reversed())]))
@@ -55,6 +56,19 @@ final class MTARealtimeParsingTests: XCTestCase {
         XCTAssertNil(match([field(2, field(3, cancelled))]))
         let skipped = field(2, field(4, "A38S") + field(5, 1))
         XCTAssertNil(match([trip(route: "J", stops: [stops[0], skipped])]))
+    }
+
+    func testExpressContinuationRequiresSameServiceDayAndTrip() throws {
+        func match(_ id: String, board: Bool, previous: ConnectionPredictions.Match? = nil) -> ConnectionPredictions.Match? {
+            let descriptor = field(1, id) + field(3, "20261212") + field(5, "6X")
+            let stops = (board ? stop("M11S", departs: -10) : []) + stop("A38S", departs: nil, arrives: 300)
+            let train = field(2, field(3, field(1, descriptor) + stops))
+            return ConnectionPredictions.match(feed(headerAge: 5, trips: [train]), line: "6", boarding: "M11",
+                                               exit: "A38", scheduled: now, now: now, previous: previous)
+        }
+        let first = try XCTUnwrap(match("A", board: true))
+        XCTAssertNotNil(match("A", board: false, previous: first))
+        XCTAssertNil(match("B", board: false, previous: first))
     }
 
     // MARK: Departures

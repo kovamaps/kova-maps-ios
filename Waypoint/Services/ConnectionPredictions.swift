@@ -7,25 +7,30 @@ enum ConnectionPredictions {
         let board: Date
         let arrival: Date?
         let asOf: Date
+        var identity: String?
 
         func current(at now: Date) -> Bool {
-            (0...MTARealtimeService.staleAfter).contains(now.timeIntervalSince(asOf)) && board > now
+            (-30...MTARealtimeService.staleAfter).contains(now.timeIntervalSince(asOf)) && (board > now || (arrival ?? .distantPast) > now)
         }
     }
 
     static func match(_ data: Data, line: String, boarding: String, exit: String,
-                      scheduled: Date, now: Date) -> Match? {
-        guard let parsed = MTARealtimeService.parseRides(data, boarding: boarding, exit: exit),
+                      scheduled: Date, now: Date, previous: Match? = nil) -> Match? {
+        let prior = previous.flatMap { ride in
+            ride.board <= now && ride.current(at: now) ? ride.identity.map { ($0, ride.board) } : nil
+        }
+        guard let parsed = MTARealtimeService.parseRides(data, boarding: boarding, exit: exit, prior: prior),
               let stamp = parsed.feedTimestamp else { return nil }
         let candidates = parsed.rides.filter {
-            $0.line == line && abs($0.board.timeIntervalSince(scheduled)) <= 120
+            MTARealtimeService.baseRoute($0.line) == MTARealtimeService.baseRoute(line) && abs($0.board.timeIntervalSince(scheduled)) <= 120
         }
-        guard candidates.count == 1, let ride = candidates.first, ride.hasDeparture else { return nil }
-        let result = Match(board: ride.board, arrival: ride.arrival, asOf: stamp)
+        guard candidates.count == 1, let ride = candidates.first, ride.hasDeparture,
+              prior == nil || ride.identity == prior?.0 else { return nil }
+        let result = Match(board: ride.board, arrival: ride.arrival, asOf: stamp, identity: ride.identity)
         return result.current(at: now) ? result : nil
     }
 
-    static func load(_ routes: [RouteOption],
+    static func load(_ routes: [RouteOption], previous: [UUID: Match] = [:],
                      fetch: @Sendable @escaping (URL) async -> Data? = MTARealtimeService.fetch) async -> [UUID: Match] {
         struct Request: Sendable {
             let id: UUID
@@ -39,7 +44,7 @@ enum ConnectionPredictions {
             for step in route.transitSteps {
                 guard !Task.isCancelled, step.usesMTAData, step.vehicle.uppercased() == "SUBWAY",
                       let scheduled = MapboxConnectionLab.date(step.departureISO),
-                      (-120...3600).contains(scheduled.timeIntervalSinceNow),
+                      ((-120...3600).contains(scheduled.timeIntervalSinceNow) || previous[step.id]?.current(at: Date()) == true),
                       let line = MTASubwayData.routeID(for: step.displayLine),
                       let url = MTARealtimeService.feedURL(routeID: line),
                       let stops = MTASubwayData.connectionStations(line: line, from: step.departureStop,
@@ -55,7 +60,7 @@ enum ConnectionPredictions {
                     var matches: [UUID: Match] = [:]
                     for request in requests where !Task.isCancelled {
                         matches[request.id] = match(data, line: request.line, boarding: request.boarding,
-                                                    exit: request.exit, scheduled: request.scheduled, now: Date())
+                                                    exit: request.exit, scheduled: request.scheduled, now: Date(), previous: previous[request.id])
                     }
                     return matches
                 }
