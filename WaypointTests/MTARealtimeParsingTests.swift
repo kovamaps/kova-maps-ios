@@ -35,6 +35,16 @@ final class MTARealtimeParsingTests: XCTestCase {
         return Data(field(1, header) + trips.flatMap { $0 })
     }
 
+    func testNextStationIsIndependentOfPlannedExit() throws {
+        let train = trip(route: "6X", stops: [stop("619S", departs: 90), stop("620S", departs: 140),
+                                              stop("621S", departs: 210, arrives: 200)])
+        let data = feed(headerAge: 5, trips: [train])
+        let ride = try XCTUnwrap(MTARealtimeService.parseRides(data, boarding: "619", exit: "621")?.rides.first)
+        XCTAssertEqual(ride.nextStation, "620")
+        XCTAssertEqual(ride.arrival, now.addingTimeInterval(200))
+        XCTAssertEqual(MTARealtimeService.parseRides(data, boarding: "619", exit: "622")?.rides.count, 0)
+    }
+
     func testConnectionRequiresUniqueFreshTrainAndPreservesExitArrival() {
         let stops = [stop("M11S", departs: 300), stop("A38S", departs: 920, arrives: 900)]
         let train = trip(route: "J", stops: stops)

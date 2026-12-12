@@ -170,10 +170,13 @@ final class MTARealtimeService {
         let arrival: Date?
         let hasDeparture: Bool
         let identity: String?
+        let nextStation: String?
     }
 
+    /// With no requested exit, a station board needs the first subsequent served
+    /// station. A planned ride still requires its specific exit, including onboard.
     nonisolated static func parseRides(
-        _ data: Data, boarding: String, exit: String, prior: (identity: String, board: Date)? = nil
+        _ data: Data, boarding: String, exit: String?, prior: (identity: String, board: Date)? = nil
     ) -> (feedTimestamp: Date?, rides: [RidePrediction])? {
         var rides: [RidePrediction] = []
         var feedTimestamp: Date?
@@ -214,6 +217,7 @@ final class MTARealtimeService {
                 var sawBoarding = false
                 var boardingTime: Date?
                 var hasDeparture = false
+                var nextStation: String?
                 var reachesExit = false
                 var exitArrival: Date?
                 var cancelled = false
@@ -270,11 +274,14 @@ final class MTARealtimeService {
                         if station == boarding { sawBoarding = true }
                         guard usable else { continue }
                         if station == boarding, let time = departure ?? arrival {
+                            nextStation = nil
                             reachesExit = false
                             exitArrival = nil
                             boardingTime = time
                             hasDeparture = departure != nil
-                        } else if (boardingTime != nil || !sawBoarding), station == exit {
+                        } else if station != boarding {
+                            if boardingTime != nil, nextStation == nil { nextStation = station }
+                            guard (boardingTime != nil || !sawBoarding), station == exit else { continue }
                             // The exit appears later in this same trip, so it genuinely serves
                             // this ride — which also settles direction (uptown vs downtown).
                             reachesExit = true
@@ -291,10 +298,12 @@ final class MTARealtimeService {
                     boardingTime = prior.board
                     hasDeparture = true
                 }
-                if !cancelled, let tripRoute, reachesExit, let boardingTime,
+                if !cancelled, let tripRoute, let boardingTime,
+                   exit == nil ? nextStation != nil : reachesExit,
                    boardingTime == prior?.board || sawBoarding {
                     rides.append(RidePrediction(line: tripRoute, board: boardingTime, arrival: exitArrival,
-                                                hasDeparture: hasDeparture, identity: identity))
+                                                hasDeparture: hasDeparture, identity: identity,
+                                                nextStation: nextStation))
                 }
             }
         }
