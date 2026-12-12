@@ -20,7 +20,9 @@ final class SearchViewModel {
         didSet {
             // Any selection or dismiss outdates a building's address still being looked up.
             cancelBuildingLookup()
-            if let selectedResult { CarHandoff.shared.post(name: selectedResult.title, coordinate: selectedResult.coordinate) }
+            if let selectedResult, !selectedResult.isParkedCar {
+                CarHandoff.shared.post(name: selectedResult.title, coordinate: selectedResult.coordinate)
+            }
         }
     }
 
@@ -380,7 +382,9 @@ final class SearchViewModel {
 
     /// The parked-car pin is a place like any other once selected: a card, directions, walking.
     func selectParkedCar(_ car: ParkedCar) {
-        selectedResult = Self.syntheticResult(title: "Parked Car", coordinate: car.coordinate)
+        var result = Self.syntheticResult(title: "Parked Car", coordinate: car.coordinate)
+        result.isParkedCar = true
+        selectedResult = result
         queryText = "Parked Car"
     }
 

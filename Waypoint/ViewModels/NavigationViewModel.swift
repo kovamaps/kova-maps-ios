@@ -632,6 +632,7 @@ final class NavigationViewModel {
     ) {
         // A Settings voice sample stops as any trip starts, from the phone or the car.
         VoicePreview.cutOff(handingOver: false)
+        airportArrival = nil
         self.origin = origin
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
         travelMode = mode.startsNavigation ? mode : .automobile
@@ -756,6 +757,21 @@ final class NavigationViewModel {
               index >= route.stopIndices[completedStopCount] {
             completedStopCount += 1
         }
+    }
+
+    var airportArrival: AirportArrival?
+
+    /// Phone and CarPlay both end the same drive. An early end at an airport
+    /// destination must not replace a return pin with a roadside location.
+    func finishParking(at location: CLLocation?, replacingTrip: Bool = false) {
+        guard isActive, accountSession == AccountSession.generation else { return }
+        if travelMode == .automobile,
+           let arrival = AirportArrival(destination: destinationCoordinate, fix: location,
+                                        session: accountSession, venues: VenueDirectory.shared.venues) {
+            if !replacingTrip && (hasAnnouncedArrival || hasArrived || arrival.fix != nil) { airportArrival = arrival }
+            return
+        }
+        ParkedCarStore.shared.tripEnded(mode: travelMode, at: location, startedUnder: accountSession)
     }
 
     func end() {

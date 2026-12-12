@@ -23,6 +23,30 @@ struct ParkedCarStoreTests {
                    timestamp: Date().addingTimeInterval(-age))
     }
 
+    @Test func airportParkingRequiresExplicitChoiceAndCurrentSession() throws {
+        let settings = defaults()
+        let store = ParkedCarStore(store: InMemoryStore(), defaults: settings)
+        store.park(at: fix().coordinate)
+        let previous = store.parkedCar
+        let terminal = CLLocation(latitude: 40.6442, longitude: -73.7826)
+        func arrival(_ location: CLLocation?, session: Int = AccountSession.generation) throws -> AirportArrival {
+            try #require(AirportArrival(destination: terminal.coordinate, fix: location, session: session,
+                                        venues: KnownVenue.bundled))
+        }
+        let parked = try arrival(terminal)
+        #expect(store.parkedCar == previous)
+        let missing = try arrival(nil)
+        let oldAccount = try arrival(terminal, session: -1)
+        #expect(!missing.saveParking(in: store))
+        #expect(!oldAccount.saveParking(in: store))
+        settings.set(false, forKey: ParkedCarStore.rememberParkingKey)
+        #expect(!parked.saveParking(in: store))
+        #expect(store.parkedCar == previous)
+        settings.set(true, forKey: ParkedCarStore.rememberParkingKey)
+        #expect(parked.saveParking(in: store))
+        #expect(store.parkedCar?.latitude == terminal.coordinate.latitude)
+    }
+
     @Test func drivingTripEndParksTheCarAndPersists() {
         let backing = InMemoryStore()
         let store = ParkedCarStore(store: backing, defaults: defaults())

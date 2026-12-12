@@ -363,6 +363,7 @@ struct IndoorDirectoryView: View {
     let pois: [IndoorPOI]
     /// From the venue's own places when they settle it (`IndoorViewModel.directoryCountsFromZero`).
     var countsFromZeroSettled: Bool? = nil
+    var arrivalNote: String? = nil
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -388,6 +389,15 @@ struct IndoorDirectoryView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let arrivalNote {
+                    Section {
+                        Text(arrivalNote)
+                        Text(pois.isEmpty
+                             ? "No mapped gates available here yet. Close to explore the map or follow airport signs."
+                             : "Select a mapped gate to show it on the map. Follow airport signs for directions.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(grouped, id: \.0) { category, items in
                     Section(category.title) {
                         ForEach(items) { poi in

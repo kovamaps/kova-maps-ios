@@ -1289,8 +1289,7 @@ final class CarPlayController: NSObject {
     /// Ends the trip from the car: the shared trip stops, so the phone's screen ends with it.
     private func endNavigation(forPreview: Bool = false) {
         // Not after an account change since the trip began: the drive was the outgoing account's.
-        ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation,
-                                        startedUnder: navigation.accountSession)
+        navigation.finishParking(at: locationManager.currentLocation, replacingTrip: forPreview)
         clearTrip(forPreview: forPreview, endingTrip: true)
         navigation.end()
         // Shared with the phone: reset only when the trip itself ends.

@@ -652,7 +652,11 @@ final class DirectionsViewModel {
     private let transitService = GoogleTransitService()
     private let bicycleService = BicycleRoutesService()
 
-    func start(destination: MKMapItem, from origin: CLLocation?) {
+    func start(destination result: SearchResult, from origin: CLLocation?) {
+        start(destination: result.mapItem, from: origin, returningToCar: result.isParkedCar)
+    }
+
+    func start(destination: MKMapItem, from origin: CLLocation?, returningToCar: Bool = false) {
         ridePreviewID &+= 1
         // Every new trip opens in the preferred mode; switching modes on one trip doesn't
         // change the preference, the way Apple Maps keeps the two apart.
@@ -682,8 +686,12 @@ final class DirectionsViewModel {
             // one that replaces the destination mid-preview (from Siri, a widget or a search).
             mode = Mode.preferred(defaults) ?? .automobile
         }
-        // Directions asked for on the phone: the car screen previews the same trip.
-        CarHandoff.shared.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
+        // The return walk stays on the phone and never changes the preferred travel mode.
+        if returningToCar {
+            mode = .walking
+        } else {
+            CarHandoff.shared.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
+        }
         suppressesCalculation = false
         scheduleCalculation()
     }

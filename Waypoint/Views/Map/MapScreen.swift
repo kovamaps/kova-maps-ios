@@ -411,7 +411,7 @@ struct MapScreen: View {
                         },
                         onRoute: { result in
                             routesToNextSelection = false
-                            directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
+                            directionsViewModel.start(destination: result, from: viewModel.currentLocation)
                         },
                         isWideLayout: isWideLayout,
                         duoSearchTopInset: hasStatusRail ? topSafeArea : 0
@@ -507,6 +507,7 @@ struct MapScreen: View {
         // switched to the incoming one.
         // A Resume Trip offer still up is the outgoing person's trip: it goes, with the saved copy.
         .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+            navigationViewModel.airportArrival = nil
             resumableTrip = nil
             ActiveTripStore.shared.clear()
             if navigationViewModel.isActive { endTrip(parksCar: false) }
@@ -595,6 +596,12 @@ struct MapScreen: View {
                     directionsViewModel.start(destination: item, from: viewModel.currentLocation)
                     directionsViewModel.debugSetRideCountry(destination.countryCode)
                 }
+            }
+            if UserDefaults.standard.bool(forKey: "WaypointDebugAirportArrival") {
+                let terminal = CLLocation(latitude: 40.6445, longitude: -73.7823)
+                navigationViewModel.airportArrival = AirportArrival(
+                    destination: terminal.coordinate, fix: terminal, session: AccountSession.generation,
+                    venues: KnownVenue.bundled)
             }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
@@ -975,7 +982,7 @@ struct MapScreen: View {
             guard let newValue, !navigationViewModel.isActive else { return }
             if routesToNextSelection {
                 routesToNextSelection = false
-                directionsViewModel.start(destination: newValue.mapItem, from: viewModel.currentLocation)
+                directionsViewModel.start(destination: newValue, from: viewModel.currentLocation)
             }
             // Selecting a place is asking the map to stop watching you and look at something
             // else, which is what Apple does too. Without this the tracking mode is still
@@ -1374,8 +1381,7 @@ struct MapScreen: View {
     /// `parksCar` false: ended by an account change, which leaves no pin.
     private func endTrip(parksCar: Bool) {
         if parksCar {
-            ParkedCarStore.shared.tripEnded(mode: navigationViewModel.travelMode, at: viewModel.currentLocation,
-                                            startedUnder: navigationViewModel.accountSession)
+            navigationViewModel.finishParking(at: viewModel.currentLocation)
         }
         navigationViewModel.end()
         speedLimitService.reset()
@@ -1658,15 +1664,29 @@ struct MapScreen: View {
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
-                indoor.focus(on: poi)
-                directoryPick = poi
-                // Where Mapbox draws the terminal, its floor is Mapbox's to change.
-                // A floor only guessed (`floorIsGuess`) isn't switched to.
-                airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
-                                    match: indoor.mapboxBuildingTest(for: poi.coordinate))
-                flyCamera(to: poi.coordinate, distance: 220)
+                focusDirectoryPlace(poi)
             }
         }
+        .sheet(item: $navigationViewModel.airportArrival) { arrival in
+            AirportArrivalView(arrival: arrival, places: indoor.directoryPOIs) {
+                trackingMode = .off
+                indoor.cameraChanged(center: arrival.destination, distance: VenueArrival.cameraDistance)
+                flyCamera(to: arrival.destination, distance: VenueArrival.cameraDistance)
+            } onSelect: { poi in
+                focusDirectoryPlace(poi)
+            }
+        }
+    }
+
+    private func focusDirectoryPlace(_ poi: IndoorPOI) {
+        trackingMode = .off
+        indoor.focus(on: poi)
+        directoryPick = poi
+        // Where Mapbox draws the terminal, its floor is Mapbox's to change.
+        // A floor only guessed (`floorIsGuess`) isn't switched to.
+        airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
+                            match: indoor.mapboxBuildingTest(for: poi.coordinate))
+        flyCamera(to: poi.coordinate, distance: 220)
     }
 
     /// A place tapped on the indoor layers opens like any map place.
@@ -3325,7 +3345,7 @@ struct MapScreen: View {
                         HomeDirectionsButton {
                             Haptics.tap()
                             if let selected = searchViewModel.selectedResult {
-                                directionsViewModel.start(destination: selected.mapItem, from: viewModel.currentLocation)
+                                directionsViewModel.start(destination: selected, from: viewModel.currentLocation)
                             } else {
                                 routesToNextSelection = true
                                 openSearch(focus: true)
