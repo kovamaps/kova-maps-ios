@@ -77,7 +77,7 @@ final class WatchNavigation: NSObject, WCSessionDelegate {
         } else {
             let ride = trip.currentRide
             underground = ride?.vehicle.uppercased() == "SUBWAY"
-            observed = trip.currentLocation?.timestamp ?? started
+            observed = trip.currentLocation?.timestamp ?? (underground ? .distantPast : started)
             let step = WatchGuidance.Step(
                 instruction: trip.currentStep?.instruction ?? "",
                 symbol: trip.currentStep?.maneuverIcon ?? "arrow.up",
