@@ -706,6 +706,8 @@ Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), l
 | Delancey Street–Essex Street | 6786_-12332 | [−1](https://www.openstreetmap.org/way/514021982), [−2](https://www.openstreetmap.org/way/514021979) | 514021979, 514021982 |
 | Lexington Avenue–59th Street | 6793_-12328 | [−1](https://www.openstreetmap.org/way/907507584), [−2](https://www.openstreetmap.org/way/907507587), [−4](https://www.openstreetmap.org/way/907507583) | 907507583–907507587 |
 
+The west cell `6793_-12329` also bundles the four crossing Lexington Avenue platforms (907507583–907507586). It is a partial extract without the landside completeness flag. Refresh that cell alongside `6793_-12328` when updating the source ways. The app deduplicates by OSM ID.
+
 These are partial station areas. Level numbers follow the source, including the gap at Lexington Avenue. The 200 m inventory radius is a lookup setting. It does not describe the station boundary. No transfer paths or accessible routes were inferred.
 
 To refresh from current OSM data, run the existing importer with Overture enrichment disabled. It rounds coordinates to six decimal places, prunes unnamed floors and copies core cells into the app bundle.
