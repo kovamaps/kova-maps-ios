@@ -9,15 +9,18 @@ struct AirportArrival: Identifiable {
     let destination: CLLocationCoordinate2D
     let fix: CLLocation?
     let session: Int
+    private let capturedAt: Date
 
-    init?(destination: CLLocationCoordinate2D, fix: CLLocation?, session: Int, venues: [KnownVenue]) {
+    init?(destination: CLLocationCoordinate2D, fix: CLLocation?, session: Int, venues: [KnownVenue],
+          capturedAt: Date = Date()) {
         guard CLLocationCoordinate2DIsValid(destination),
               let airport = KnownVenue.at(destination, in: venues), airport.isAirport else { return nil }
         self.airport = airport
         self.destination = destination
         self.session = session
+        self.capturedAt = capturedAt
         if let fix, CLLocationCoordinate2DIsValid(fix.coordinate),
-           (0...100).contains(fix.horizontalAccuracy), (-5...300).contains(-fix.timestamp.timeIntervalSinceNow),
+           (0...100).contains(fix.horizontalAccuracy), (-5..<300).contains(capturedAt.timeIntervalSince(fix.timestamp)),
            KnownVenue.at(fix.coordinate, in: [airport]) != nil {
             self.fix = fix
         } else {
@@ -27,7 +30,8 @@ struct AirportArrival: Identifiable {
 
     @MainActor
     func saveParking(in store: ParkedCarStore) -> Bool {
-        store.tripEnded(mode: .automobile, at: fix, startedUnder: session)
+        // Evaluate GPS age at arrival. The account and parking preference are checked at the tap.
+        store.tripEnded(mode: .automobile, at: fix, startedUnder: session, now: capturedAt)
     }
 
     func gates(in places: [IndoorPOI]) -> [IndoorPOI] {
