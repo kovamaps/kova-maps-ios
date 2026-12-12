@@ -33,7 +33,7 @@ You can sign in with **Sign in with Apple** or **Google Sign-In**. If you do, Wa
 If you're signed in and report an incident during navigation (for example, an accident or a road closure), Waypoint stores the report type, its location, the time, and your account identifier. Other Waypoint users can see the report type and location, but not who filed it. Reports are hidden after about two hours and deleted from the server after about a day.
 
 ### Speed camera reports
-Speed traps you report in drive mode are stored **only on your device**. They aren't uploaded or shared.
+When you report a speed trap in drive mode, Waypoint saves a marker on your device. If you're signed in, it also tries to send the report type, location and account identifier to the traffic report service. Other drivers may see the report type and location.
 
 ### Crash and performance diagnostics
 Waypoint uses Apple's MetricKit to record crash and hang reports **on your device**, where you can see them under Profile > Diagnostics. Waypoint doesn't send them anywhere. If you've opted in to share analytics with app developers in iOS settings, Apple may give me anonymous crash reports and usage statistics, under Apple's own terms.
