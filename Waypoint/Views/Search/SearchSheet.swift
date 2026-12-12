@@ -776,19 +776,6 @@ struct SearchSheet: View {
             // makes them merge into one continuous piece of glass instead of six separate ones.
             GlassEffectContainer(spacing: 14) {
                 HStack(spacing: 10) {
-                    if !isAddingFavorite {
-                        Button {
-                            isFieldFocused = false
-                            activeSheet = .askKova
-                        } label: {
-                            Label(AskKovaSheet.title, systemImage: "sparkles")
-                                .font(.callout.weight(.semibold))
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: 44)
-                                .glassEffect(.regular.interactive(), in: Capsule())
-                        }
-                        .accessibilityIdentifier("askKova")
-                    }
                     ForEach(categories, id: \.title) { category in
                         Button {
                             Haptics.tap()
@@ -820,6 +807,19 @@ struct SearchSheet: View {
                             )
                         }
                         .buttonStyle(.pressableRow)
+                    }
+                    if !isAddingFavorite {
+                        Button {
+                            isFieldFocused = false
+                            activeSheet = .askKova
+                        } label: {
+                            Label(AskKovaSheet.title, systemImage: "sparkles")
+                                .font(.callout.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 44)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .accessibilityIdentifier("askKova")
                     }
                 }
             }

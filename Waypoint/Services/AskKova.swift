@@ -8,44 +8,20 @@ enum AskFailure: Error {
 struct AskKova: Sendable {
     let proxy: GoogleProxy?
     var session: URLSession = .shared
+    var gated = true
 
     func suggest(_ question: String) async throws -> [SearchCategory] {
         guard let proxy, proxy.baseURL.scheme == "https" else { throw AskFailure.unavailable }
-        guard let caller = await proxy.caller(), !caller.token.isEmpty else { throw AskFailure.signIn }
-        try Task.checkCancellation()
+        guard !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              question.count <= 500, question.utf8.count <= 4000 else { throw AskFailure.noMatch }
         let choices = SearchCategory.all.map(\.title).joined(separator: ", ")
         let instruction = """
         Choose up to three relevant map categories for the user's needs, in priority order.
         Return only exact labels separated by commas from this list: \(choices).
         For unrelated requests or directions return NONE.
         """
-        var request = URLRequest(url: proxy.baseURL.appending(path: "gemini"),
-                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 35)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        proxy.authorize(&request, bearer: caller.token)
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": "gemini-3.1-flash-lite",
-            "systemInstruction": ["parts": [["text": instruction]]],
-            "contents": [["role": "user", "parts": [["text": question]]]],
-            "generationConfig": ["temperature": 0, "maxOutputTokens": 80]
-        ])
-        let (data, response) = try await session.data(for: request, delegate: NoRedirect())
-        try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse, proxy.isProxyResponse(http),
-              await proxy.caller()?.userID == caller.userID else { throw AskFailure.unavailable }
-        switch http.statusCode {
-        case 401, 403: throw AskFailure.signIn
-        case 429: throw AskFailure.busy
-        case 200: return try Self.categories(data)
-        default: throw AskFailure.unavailable
-        }
-    }
-
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
-        func urlSession(_ session: URLSession, task: URLSessionTask,
-                        willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? { nil }
+        let data = try await proxy.gemini(question: question, instruction: instruction, gated: gated, session: session)
+        return try Self.categories(data)
     }
 
     static func categories(_ data: Data) throws -> [SearchCategory] {
@@ -62,7 +38,10 @@ struct AskKova: Sendable {
         }
         guard let answer = try JSONDecoder().decode(Reply.self, from: data).candidates.first,
               answer.finishReason == "STOP" else { throw AskFailure.noMatch }
-        let labels = answer.content.parts.filter { $0.thought != true }.map(\.text).joined()
+        var text = answer.content.parts.filter { $0.thought != true }.map(\.text).joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.last == "." { text.removeLast() }
+        let labels = text
             .components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard labels.count <= 3, Set(labels).count == labels.count else { throw AskFailure.noMatch }
         return try labels.map { label in

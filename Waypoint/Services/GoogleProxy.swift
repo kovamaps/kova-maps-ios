@@ -259,6 +259,48 @@ struct GoogleProxy: Sendable {
 
     // MARK: - Sending
 
+    // Gemini requires a signed-in caller. Never replay a question anonymously or on redirect.
+    func gemini(question: String, instruction: String, gated: Bool, session: URLSession) async throws -> Data {
+        let started = AccountSession.generation
+        guard let caller = await caller(), !caller.token.isEmpty else { throw AskFailure.signIn }
+        try Self.stillSameAccount(since: started)
+        try Task.checkCancellation()
+        var request = try post("gemini", [
+            "model": "gemini-3.1-flash-lite",
+            "systemInstruction": ["parts": [["text": instruction]]],
+            "contents": [["role": "user", "parts": [["text": question]]]],
+            "generationConfig": ["temperature": 0, "maxOutputTokens": 80]
+        ])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 35
+        authorize(&request, bearer: caller.token)
+        if gated {
+            do { try GoogleCallGate.spend(.gemini, user: caller.userID) }
+            catch { throw AskFailure.busy }
+        }
+        let (data, response) = try await session.data(for: request, delegate: NoRedirect())
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse, isProxyResponse(http),
+              await self.caller()?.userID == caller.userID else { throw AskFailure.unavailable }
+        try Self.stillSameAccount(since: started)
+        do {
+            try Self.check(http, api: .gemini, kind: .gemini, user: caller.userID, body: data)
+        } catch {
+            switch http.statusCode {
+            case 401, 403: throw AskFailure.signIn
+            case 429: throw AskFailure.busy
+            default: throw AskFailure.unavailable
+            }
+        }
+        return data
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     /// Sends a route through the gate and the proxy, and returns the body of a 2xx reply.
     ///
     /// Degrades rather than fails loudly: a 401 with a user token is retried once signed out

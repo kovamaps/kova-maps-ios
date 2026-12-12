@@ -25,7 +25,7 @@ import Synchronization
 /// neither blocked nor counted.
 enum GoogleCallGate {
     enum Kind: String, CaseIterable, Sendable {
-        case textSearch, details, reviews, nearby, photo, transitRoute, bicycleRoute
+        case gemini, textSearch, details, reviews, nearby, photo, transitRoute, bicycleRoute
         /// The id-only Text Search and the photos-only Details call that find a photo for a list
         /// row Apple answered (`PlacePhotoLoader`). Both are Google's free "IDs Only" SKUs; they
         /// are gated (debug, simulator, kill switch) and capped only so a bug can't loop on them.
@@ -47,6 +47,7 @@ enum GoogleCallGate {
         /// Which Cloud Console API (and so which quota) it hits.
         var api: API {
             switch self {
+            case .gemini: .gemini
             case .transitRoute, .bicycleRoute: .routes
             case .textSearch, .details, .reviews, .nearby, .photo, .photoLookup, .photoFallback: .places
             }
@@ -54,7 +55,7 @@ enum GoogleCallGate {
     }
 
     enum Bucket: String, CaseIterable, Sendable { case data, photos, lookups, fallbackPhotos }
-    enum API: String, Sendable { case places, routes }
+    enum API: String, Sendable { case places, routes, gemini }
 
     /// Data calls (details, nearby, routes) per device per local day when Tower doesn't say.
     /// A heavy real user opens ~15 cards and a few dozen shelf searches a day.

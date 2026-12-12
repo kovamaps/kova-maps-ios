@@ -4,13 +4,14 @@ import XCTest
 final class AskKovaTests: XCTestCase {
     override func tearDown() {
         StubbedURLProtocol.handler = nil
+        GoogleCallGate.resetPauses()
         super.tearDown()
     }
 
     private func client(_ proxy: GoogleProxy) -> AskKova {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubbedURLProtocol.self]
-        return AskKova(proxy: proxy, session: URLSession(configuration: config))
+        return AskKova(proxy: proxy, session: URLSession(configuration: config), gated: false)
     }
 
     func testAuthenticatedSingleTurn() async throws {
@@ -28,6 +29,25 @@ final class AskKovaTests: XCTestCase {
         XCTAssertEqual(result.map(\.title), ["Coffee", "EV Charging"])
     }
 
+    func testLimitAndTerminalPeriod() async throws {
+        StubbedURLProtocol.handler = { _ in XCTFail(); return (500, Data()) }
+        do { _ = try await client(.signedIn("fixture")).suggest(String(repeating: "a", count: 501)); XCTFail() }
+        catch AskFailure.noMatch {}
+        let data = Data(#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Coffee."}]}}]}"#.utf8)
+        XCTAssertEqual(try AskKova.categories(data).map(\.title), ["Coffee"])
+        XCTAssertEqual(GoogleCallGate.Kind.gemini.bucket, .data)
+    }
+
+    func testProductionGateBlocksBeforeTransportInTests() async {
+        StubbedURLProtocol.handler = { _ in XCTFail(); return (500, Data()) }
+        var service = client(.signedIn("fixture"))
+        service.gated = true
+        GoogleCallGate.pause(.gemini, for: 60, reason: "fixture")
+        do { _ = try await service.suggest("coffee"); XCTFail() }
+        catch AskFailure.busy {}
+        catch { XCTFail("\(error)") }
+    }
+
     func testSignedOutNeverSends() async {
         StubbedURLProtocol.handler = { _ in XCTFail(); return (500, Data()) }
         do { _ = try await client(.test).suggest("coffee"); XCTFail() }
@@ -37,6 +57,7 @@ final class AskKovaTests: XCTestCase {
 
     func testNoAnonymousRetry() async {
         for status in [401, 429, 503] {
+            GoogleCallGate.resetPauses()
             var calls = 0
             StubbedURLProtocol.handler = { _ in calls += 1; return (status, Data()) }
             do { _ = try await client(.signedIn("fixture")).suggest("coffee"); XCTFail() }
@@ -44,12 +65,14 @@ final class AskKovaTests: XCTestCase {
                 XCTAssertEqual(error as? AskFailure, status == 401 ? .signIn : status == 429 ? .busy : .unavailable)
             }
             XCTAssertEqual(calls, 1)
+            XCTAssertTrue(GoogleCallGate.isPaused(.gemini, user: GoogleProxy.caller(of: "fixture")))
+            XCTAssertFalse(GoogleCallGate.isPaused(.places))
         }
     }
 
     func testRejectsGeneratedActionsAndTruncatedOutput() {
         for (reason, answer) in [("STOP", "Coffee, Turn left"), ("STOP", "Imaginary Cafe"),
-                                 ("MAX_TOKENS", "Coffee"), ("STOP", "NONE")] {
+                                 ("MAX_TOKENS", "Coffee"), ("STOP", "NONE"), ("STOP", "Coffee.."), ("STOP", "Coffee, Coffee.")] {
             let data = Data(#"{"candidates":[{"finishReason":"\#(reason)","content":{"parts":[{"text":"\#(answer)"}]}}]}"#.utf8)
             XCTAssertThrowsError(try AskKova.categories(data))
         }
