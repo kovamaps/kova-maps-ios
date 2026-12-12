@@ -367,5 +367,59 @@ final class TransitProgressTests: XCTestCase {
 
         XCTAssertEqual(navigation.nextStopName, trip.stops.last?.stop.name, "Fulton St is next")
         XCTAssertEqual(navigation.stopsUntilExit, 1)
+        XCTAssertEqual(navigation.activityRide, TransitRideStatus(line: "J", exit: "Fulton St", stops: 1))
+        navigation.reroute(to: trip.route)
+        XCTAssertEqual(navigation.activityRide?.stops, 1, "Rerouting rematches the current fix")
+        navigation.reroute(to: RouteOption(coordinates: trip.route.coordinates, travelTime: 900,
+                                           distanceMeters: 8000, summary: "Walk", transitSteps: []))
+        XCTAssertNil(navigation.activityRide, "The replacement route has no rides")
+        navigation.end()
+        XCTAssertNil(navigation.activityRide)
+    }
+
+    func testTransferDoesNotCountStationsFromTheLaterRide() throws {
+        let trip = try flushingToFultonOnTheJ()
+        let points = trip.route.coordinates
+        let ride = try XCTUnwrap(trip.route.transitSteps.first)
+        var route = RouteOption(coordinates: points + points, travelTime: 3000, distanceMeters: 16000,
+                                summary: "Two rides", transitSteps: [ride, ride])
+        route.transitSegments = trip.route.transitSegments + [
+            TransitSegment(coordinates: points, range: points.count..<(2 * points.count),
+                           isWalk: false, lineLabel: "J", providerColor: nil, isSubway: true, rideIndex: 1)
+        ]
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: points.last!)
+        let point = points[points.count - 2]
+        navigation.update(with: CLLocation(latitude: point.latitude, longitude: point.longitude))
+        XCTAssertEqual(navigation.currentTransitSegment?.rideIndex, 0)
+        XCTAssertEqual(navigation.activityRide?.stops, 1)
+    }
+
+    func testIncompleteGeometryDoesNotAnnounceExit() throws {
+        let trip = try flushingToFultonOnTheJ()
+        var route = trip.route
+        let points = route.coordinates
+        route.transitSegments = [
+            TransitSegment(coordinates: Array(points.suffix(2)), range: (points.count - 2)..<points.count,
+                           isWalk: false, lineLabel: "J", providerColor: nil, isSubway: true, rideIndex: 0)
+        ]
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: points.last!)
+        let point = points[points.count - 2]
+        navigation.update(with: CLLocation(latitude: point.latitude, longitude: point.longitude))
+        XCTAssertEqual(navigation.activityRide, TransitRideStatus(line: "J", exit: "Fulton St", stops: nil))
+    }
+
+    func testExitAlertOncePerLegDespiteRegressionAndTransfer() {
+        var alerts = RideAlerts()
+        let next = TransitRideStatus(line: "J", exit: "Fulton St", stops: 1)
+        let earlier = TransitRideStatus(line: "J", exit: "Fulton St", stops: 2)
+        XCTAssertFalse(alerts.consume(earlier, index: 0))
+        XCTAssertTrue(alerts.consume(next, index: 0))
+        XCTAssertFalse(alerts.consume(next, index: 0))
+        XCTAssertFalse(alerts.consume(earlier, index: 0))
+        XCTAssertFalse(alerts.consume(nil, index: nil))
+        XCTAssertFalse(alerts.consume(next, index: 0))
+        XCTAssertTrue(alerts.consume(next, index: 1))
     }
 }

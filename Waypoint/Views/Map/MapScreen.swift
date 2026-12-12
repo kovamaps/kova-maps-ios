@@ -196,6 +196,7 @@ struct MapScreen: View {
     @State private var showsConnectionLab = false
     @State private var isReportingIncident = false
     @State private var showingTransitDetails = false
+    @State private var lastActivityRide: TransitRideStatus?
     @State private var liveActivity = LiveActivityService()
     /// Live Activity updates are rate-limited by the system and cost real battery, so this
     /// throttles how often a GPS-fix-driven update actually pushes new content — a step-advance
@@ -691,15 +692,18 @@ struct MapScreen: View {
                         let course = location.course >= 0 ? location.course : nil
                         Task { await laneGuidance.refresh(for: navigationViewModel, course: course) }
                     }
-                    if Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
+                    let ride = navigationViewModel.activityRide
+                    if ride != lastActivityRide || Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
                         lastLiveActivityUpdate = Date()
                         let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
                         let minutes = navigationViewModel.remainingMinutes
+                        lastActivityRide = navigationViewModel.activityRide
                         liveActivity.update(
                             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                             remainingMinutes: minutes,
                             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                            arrivalDate: arrival
+                            arrivalDate: arrival,
+                            ride: lastActivityRide, rideIndex: navigationViewModel.currentTransitSegment?.rideIndex
                         )
                         NavigationWidgetDataStore.publish(
                             .init(arrivalDate: arrival, remainingMinutes: minutes)
@@ -2421,12 +2425,14 @@ struct MapScreen: View {
                     }
                     let arrival = Date().addingTimeInterval(route.travelTime)
                     let minutes = TripDuration.minutes(seconds: route.travelTime)
+                    lastActivityRide = navigationViewModel.activityRide
                     liveActivity.start(
                         destinationName: name,
                         instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
                         remainingMinutes: minutes,
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                        arrivalDate: arrival
+                        arrivalDate: arrival,
+                        ride: lastActivityRide, rideIndex: navigationViewModel.currentTransitSegment?.rideIndex
                     )
                     NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
                     lastLiveActivityUpdate = Date()
@@ -2662,11 +2668,13 @@ struct MapScreen: View {
         // away rather than waiting out the normal GPS-driven throttle window.
         let arrival = Date().addingTimeInterval(newRoute.travelTime)
         let minutes = TripDuration.minutes(seconds: newRoute.travelTime)
+        lastActivityRide = navigationViewModel.activityRide
         liveActivity.update(
             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
             remainingMinutes: minutes,
             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-            arrivalDate: arrival
+            arrivalDate: arrival,
+            ride: lastActivityRide, rideIndex: navigationViewModel.currentTransitSegment?.rideIndex
         )
         NavigationWidgetDataStore.publish(
             .init(arrivalDate: arrival, remainingMinutes: minutes)

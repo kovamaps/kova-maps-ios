@@ -357,7 +357,7 @@ final class NavigationViewModel {
     private var lastDrawPoint: MKMapPoint?
     /// Every station the trip's rides call at, pinned to its point on the route, so "next stop"
     /// and "how many left" are comparisons against progress rather than searches.
-    private var rideStops: [RideStop] = []
+    private var rideStops: [Int: [RideStop]] = [:]
 
     /// Incidents already spoken for this trip, so a jam doesn't get announced on every fix for
     /// the two minutes it takes to reach it.
@@ -564,17 +564,27 @@ final class NavigationViewModel {
         return route.transitSteps[index]
     }
 
+    private var currentRideStops: [RideStop] {
+        guard let index = currentTransitSegment?.rideIndex else { return [] }
+        return rideStops[index] ?? []
+    }
+
+    var activityRide: TransitRideStatus? {
+        guard isActive, let ride = currentRide else { return nil }
+        return TransitRideStatus(line: ride.displayLine, exit: ride.arrivalStop, stops: stopsUntilExit)
+    }
+
     /// The station the train is pulling into next, from the MTA's own stop sequence for the
     /// line. nil off the subway, or for a ride whose ends the bundled data couldn't match — an
     /// unnamed next stop is better than a guessed one.
     var nextStopName: String? {
-        rideStops.first { $0.index > progressIndex }?.name
+        currentRideStops.first { $0.index > progressIndex }?.name
     }
 
     /// Stops between here and where you get off, the one you're pulling into included.
     var stopsUntilExit: Int? {
         guard currentRide != nil else { return nil }
-        let ahead = rideStops.filter { $0.index > progressIndex }
+        let ahead = currentRideStops.filter { $0.index > progressIndex }
         return ahead.isEmpty ? nil : ahead.count
     }
 
@@ -777,7 +787,7 @@ final class NavigationViewModel {
         // The next trip's first fixes may carry no speed: not this trip's last.
         currentSpeed = nil
         stepIndices = []
-        rideStops = []
+        rideStops = [:]
         lastDrawPoint = nil
         matchedCoordinate = nil
         matchedCourse = nil
@@ -2354,7 +2364,7 @@ final class NavigationViewModel {
     /// spelling) contribute nothing rather than a guess, which is why `nextStopName` is optional
     /// rather than falling back to something plausible-sounding.
     private func cacheRideStops(of route: RouteOption) {
-        rideStops = []
+        rideStops = [:]
         for segment in route.transitSegments {
             guard let rideIndex = segment.rideIndex,
                   route.transitSteps.indices.contains(rideIndex) else { continue }
@@ -2365,12 +2375,17 @@ final class NavigationViewModel {
                 to: ride.arrivalStop
             ) else { continue }
 
+            // Missing or collapsed stations can make an earlier stop look like the exit.
+            // Only count a complete ordered sequence consistent with the provider.
+            guard ride.numStops == nil || ride.numStops == stops.count else { continue }
+            var matched: [RideStop] = []
             for stop in stops {
-                guard let index = nearestIndex(to: stop.stop.coordinate, within: segment.range) else { continue }
-                rideStops.append(RideStop(name: stop.stop.name, index: index))
+                guard let index = nearestIndex(to: stop.stop.coordinate, within: segment.range),
+                      index > (matched.last?.index ?? -1) else { break }
+                matched.append(RideStop(name: stop.stop.name, index: index))
             }
+            if matched.count == stops.count { rideStops[rideIndex] = matched }
         }
-        rideStops.sort { $0.index < $1.index }
     }
 
     /// Nearest route point to a coordinate, searched only inside one leg — a station name can
