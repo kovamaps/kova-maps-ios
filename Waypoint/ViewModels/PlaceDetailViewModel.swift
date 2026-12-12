@@ -76,6 +76,12 @@ final class PlaceDetailViewModel {
             return
         }
 
+        // A nearby business match could shift the directions destination away from the dock.
+        if result.isBikeStation {
+            place = DetailedPlace(mapItem: result.mapItem)
+            return
+        }
+
         if googleService.isConfigured {
             do {
                 let found = try await Self.retryingOnce {
