@@ -31,8 +31,10 @@ struct GuidanceView: View {
                     } else {
                         Text(verbatim: step.instruction).font(.headline)
                     }
-                    Divider()
-                    Text("Arrival \(step.arrival, style: .time)").font(.footnote)
+                    if step.hideArrival != true {
+                        Divider()
+                        Text("Arrival \(step.arrival, style: .time)").font(.footnote)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)

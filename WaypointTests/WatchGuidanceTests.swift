@@ -33,6 +33,22 @@ final class WatchGuidanceTests: XCTestCase {
         XCTAssertEqual(inbox.display(at: now.addingTimeInterval(-30), connected: true), .stale)
     }
 
+    func testSubwayHeartbeatKeepsOnlyItineraryUntilContactExpires() throws {
+        var inbox = WatchGuidance.Inbox()
+        let step = WatchGuidance.Step(instruction: "", symbol: "tram", distance: nil, arrival: now,
+                                      line: "J", exit: "Essex St")
+        let sent = now.addingTimeInterval(90)
+        inbox.receive(try JSONEncoder().encode(WatchGuidance(sent: sent, observed: now, state: .active(step), subway: true)))
+        var itinerary = step
+        itinerary.hideArrival = true
+        XCTAssertEqual(inbox.display(at: sent, connected: true), .current(.active(itinerary)))
+        XCTAssertEqual(inbox.latest?.observed, now)
+        XCTAssertEqual(inbox.display(at: sent, connected: false), .disconnected)
+        XCTAssertEqual(inbox.display(at: sent.addingTimeInterval(45), connected: true), .stale)
+        inbox.receive(try encode(turn, offset: 91))
+        XCTAssertEqual(inbox.display(at: sent.addingTimeInterval(1), connected: true), .stale)
+    }
+
     func testTransitRoundTripAndReplacement() throws {
         var inbox = WatchGuidance.Inbox()
         let ride = WatchGuidance.State.active(.init(instruction: "", symbol: "tram", distance: nil,

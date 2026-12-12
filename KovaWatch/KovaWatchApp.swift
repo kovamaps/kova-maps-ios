@@ -59,8 +59,15 @@ private final class GuidanceReceiver: NSObject, ObservableObject, WCSessionDeleg
 
     private nonisolated func accept(_ data: Data) {
         Task { @MainActor in
+            let previous = inbox.latest?.sent
             inbox.receive(data)
-            refresh()
+            // A delivered context proves contact even when interactive messaging
+            // is unavailable. Cached context reads never renew connectivity.
+            if let sent = inbox.latest?.sent, sent != previous,
+               WCSession.default.activationState == .activated,
+               (-5..<45).contains(Date().timeIntervalSince(sent)) {
+                connected = true
+            }
         }
     }
 }

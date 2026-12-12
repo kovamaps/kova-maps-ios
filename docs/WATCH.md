@@ -6,7 +6,7 @@ For paired devices, register `com.danielguzman.waypoint.mapbox.watchkitapp` on t
 
 Start and end trips on iPhone. Open Kova Maps on the paired watch for read-only directions. The next-turn distance uses the phone's units and is omitted when the phone has no next-turn distance. During a ride the current line and exit replace the turn. There is no independent routing, GPS, background workout or alert on the watch.
 
-WatchConnectivity sends a latest-value application context and a reachable foreground message. The system may retain the latest context. It can contain street or stop names, an ETA and distance. Ending replaces guidance with a status when delivery is available. The app stores no history and sends no coordinates, account identifiers or route geometry. The watch masks sensitive content and hides guidance on disconnect or after 45 seconds without fresh progress. Delivery is best effort. Check iPhone when updates stop.
+WatchConnectivity sends a latest-value application context and a reachable foreground message. The system may retain the latest context. It can contain street or stop names, an ETA and distance. Ending replaces guidance with a status when delivery is available. The app stores no history and sends no coordinates, account identifiers or route geometry. The watch masks sensitive content and hides guidance on disconnect or after 45 seconds without fresh progress. During subway rides the running phone app sends a heartbeat every 20 seconds. With an old GPS fix only the line and exit remain visible, and 45 seconds without contact expires them too. Suspension can interrupt delivery. Delivery is best effort. Check iPhone when updates stop.
 
 ## Paired verification
 

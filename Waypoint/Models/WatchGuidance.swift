@@ -11,6 +11,7 @@ struct WatchGuidance: Codable, Equatable, Sendable {
         let arrival: Date
         let line: String?
         let exit: String?
+        var hideArrival: Bool? = nil
     }
 
     enum State: Codable, Equatable, Sendable {
@@ -20,6 +21,7 @@ struct WatchGuidance: Codable, Equatable, Sendable {
     let sent: Date
     let observed: Date
     let state: State
+    var subway: Bool? = nil
 
     enum Display: Equatable {
         case disconnected, waiting, stale, current(State)
@@ -41,7 +43,15 @@ struct WatchGuidance: Codable, Equatable, Sendable {
             case .idle: return .current(.idle)
             case .ended: return .current(now.timeIntervalSince(latest.sent) < 60 ? .ended : .idle)
             case .active, .rerouting:
-                guard (-5..<45).contains(now.timeIntervalSince(latest.observed)) else { return .stale }
+                guard (-5..<45).contains(now.timeIntervalSince(latest.sent)) else { return .stale }
+                let age = now.timeIntervalSince(latest.observed)
+                if age >= 45, latest.subway == true, case .active(var ride) = latest.state,
+                   ride.line?.isEmpty == false, ride.exit?.isEmpty == false {
+                    // Only itinerary fields are usable without a recent position.
+                    ride.hideArrival = true
+                    return .current(.active(ride))
+                }
+                guard (-5..<45).contains(age) else { return .stale }
                 return .current(latest.state)
             }
         }
