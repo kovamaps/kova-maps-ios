@@ -10,7 +10,7 @@ Get a heads-up for speed cameras, red-light cameras and tolls. Your iPhone check
 
 Choose the warnings you want in Navigation & Voice. See alerts on the map and hear them as you approach. Prefer a quieter drive? Keep camera alerts on and turn off toll warnings.
 
-With location access, your iPhone compares your position and direction with nearby camera and toll data. Online services use location data to load the map and find nearby cameras. Reporting is optional. If you submit a traffic report, other drivers may see the incident type and location.
+With location access, your iPhone compares your position and direction with nearby camera and toll data. Map and routing services may receive your precise location. Nearby camera requests use the surrounding area. Reporting is optional. If you submit a traffic report, other drivers may see the incident type and location.
 
 Coverage varies by area and data source. Always follow posted signs.
 

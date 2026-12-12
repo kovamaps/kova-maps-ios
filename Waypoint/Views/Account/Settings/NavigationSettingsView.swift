@@ -101,7 +101,7 @@ struct NavigationSettingsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("See and hear warnings as you approach speed cameras, red-light cameras and tolls. Coverage varies. Traffic cameras appear on the map only.")
-                    Text("Your iPhone checks your location against nearby cameras and tolls. Online services receive the area you’re in. You can get alerts without filing a report.")
+                    Text("Your iPhone checks your location against nearby cameras and tolls. Map and routing services may receive your precise location. You can get alerts without filing a report.")
                 }
             }
 
