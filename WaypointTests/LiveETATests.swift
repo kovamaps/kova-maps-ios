@@ -42,7 +42,10 @@ final class LiveETATests: XCTestCase {
     }
 
     @MainActor final class Mock: ETABackend {
-        let id = UUID()
+        var id = UUID()
+        var revokeIDs: [UUID] = []
+        var pauseRevoke = false
+        var release: CheckedContinuation<Void, Never>?
         var owner: UUID? = UUID()
         var token = String(repeating: "b", count: 64)
         var offline = false
@@ -61,7 +64,12 @@ final class LiveETATests: XCTestCase {
 
         func updateETA(owner: UUID, update: ETAUpdate) async throws -> Bool {
             XCTAssertEqual(owner, self.owner)
-            XCTAssertEqual(update.id, id)
+            if update.arrival == nil {
+                revokeIDs.append(update.id)
+                if pauseRevoke { await withCheckedContinuation { release = $0 } }
+            } else {
+                XCTAssertEqual(update.id, id)
+            }
             updates.append(update.arrival)
             duringUpdate?()
             if offline { throw URLError(.notConnectedToInternet) }
@@ -169,6 +177,50 @@ final class LiveETATests: XCTestCase {
         XCTAssertTrue(mock.updates.isEmpty)
     }
 
+    func testStalledRevokeDoesNotBlockNewLinkOrRevokeIt() async {
+        let mock = Mock(), service = mock.service(), old = mock.id
+        service.start { Date().addingTimeInterval(600) }
+        await service.waitForRequests()
+        mock.offline = true
+        service.stop()
+        await service.waitForRequests()
+        XCTAssertTrue(service.stopping)
+        mock.offline = false
+        mock.pauseRevoke = true
+        service.resume()
+        for _ in 0..<100 where mock.release == nil { await Task.yield() }
+        guard let release = mock.release else { return XCTFail("Expected a pending revoke") }
+        mock.id = UUID()
+        service.start { Date().addingTimeInterval(900) }
+        for _ in 0..<100 where service.creating { await Task.yield() }
+        XCTAssertEqual(service.link?.id, mock.id)
+        release.resume()
+        await service.waitForRequests()
+        XCTAssertEqual(mock.revokeIDs, [old, old])
+        XCTAssertEqual(service.link?.id, mock.id)
+    }
+
+    func testExpiryDuringCreationAndRefresh() async {
+        for creating in [true, false] {
+            let mock = Mock(), service = mock.service()
+            var eta = Date().addingTimeInterval(600)
+            if creating { mock.duringCreate = { eta.addTimeInterval(3600) } }
+            service.start { eta }
+            await service.waitForRequests()
+            if !creating {
+                mock.duringUpdate = { eta.addTimeInterval(3600) }
+                service.resume()
+                await service.waitForRequests()
+            }
+            XCTAssertTrue(service.expired)
+            XCTAssertFalse(service.failed)
+            XCTAssertFalse(service.sharing)
+            XCTAssertEqual(mock.revokeIDs, [mock.id])
+            service.stop()
+            XCTAssertFalse(service.expired)
+        }
+    }
+
     func testMalformedTokenOrOutgrownWindowRevokes() async {
         for badToken in [true, false] {
             let mock = Mock(), service = mock.service()
@@ -180,6 +232,7 @@ final class LiveETATests: XCTestCase {
             service.resume()
             await service.waitForRequests()
             XCTAssertNil(service.link)
+            XCTAssertEqual(service.expired, !badToken)
             XCTAssertEqual(mock.updates, [nil])
         }
     }

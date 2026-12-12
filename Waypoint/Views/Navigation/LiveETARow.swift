@@ -10,14 +10,12 @@ struct LiveETARow: View {
     private var title: LocalizedStringKey {
         if service.creating { return "Cancel Live ETA" }
         if service.sharing { return "Stop Sharing" }
-        if service.stopping { return "Retry Stop Sharing" }
         return "Live Share ETA"
     }
 
     var body: some View {
         Button {
             if service.sharing { service.stop() }
-            else if service.stopping { service.resume() }
             else { confirming = true }
         } label: {
             HStack(spacing: compact ? 14 : 18) {
@@ -29,7 +27,9 @@ struct LiveETARow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(compact ? .body : .title2.weight(.medium))
                     Group {
-                        if service.stopping {
+                        if service.expired {
+                            Text("Link expired — share a new one")
+                        } else if service.stopping {
                             Text("Stop pending. The link may still work until Kova reconnects or it expires.")
                         } else if service.delayed {
                             Text("Updates paused. Kova will retry.")

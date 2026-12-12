@@ -63,12 +63,19 @@ final class LiveETA {
     private var estimate: (() -> Date?)?
     private var session = 0
     private var running: Task<Void, Never>?
+    private var refreshing: UUID?
+    private var revocations: [UUID: Task<Void, Never>] = [:]
+    private var retryTimer: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private(set) var link: Link?
     private(set) var failed = false
+    /// The estimate moved past the server-fixed expiry. Distinct from `failed` so the row can
+    /// ask for a new link instead of the generic unavailable message.
+    private(set) var expired = false
     private(set) var delayed = false
     var sharing: Bool { estimate != nil }
     var creating: Bool { sharing && active == nil }
+    /// A revoke is still outstanding. It does not block `start`: old handles keep retrying.
     var stopping: Bool { !sharing && handles.contains { $0.owner == owner() && $0.expiry > Date() } }
     var signedIn: Bool { owner() != nil }
 
@@ -80,30 +87,35 @@ final class LiveETA {
     }
 
     func start(estimate: @escaping () -> Date?) {
-        guard !sharing, !stopping, running == nil else { return }
+        // Pending revokes stay in `handles` and retry from `drainStops`. One failed stop must
+        // not block a new link for the rest of the expiry window.
+        guard !sharing, running == nil else { return }
+        drainStops()
         failed = false
+        expired = false
         guard let owner = owner(), let arrival = estimate(), arrival > Date(),
               arrival.timeIntervalSinceNow <= 43200 else { failed = true; return }
         session = AccountSession.generation
         self.estimate = estimate
         running = Task {
+            defer { finishRequest() }
             do {
-                guard current(owner) else { clear(); await drainStops(); return }
+                guard current(owner) else { clear(); return }
                 let result = try await backend.createETA(owner: owner, arrival: arrival)
                 let handle = Handle(owner: owner, id: result.id, expiry: result.expires_at)
                 handles.append(handle)
-                if current(owner), let url = result.viewerURL, handle.expiry > Date(), self.estimate?() != nil {
+                if current(owner), let url = result.viewerURL, let latest = self.estimate?(), latest > Date() {
+                    guard latest < handle.expiry else { expired = true; clear(); return }
                     active = handle
                     link = Link(id: handle.id, url: url)
                 } else {
-                    failed = sharing
+                    failed = current(owner)
                     clear()
                 }
             } catch {
-                failed = sharing
+                failed = current(owner)
                 clear()
             }
-            await drainStops()
         }
     }
 
@@ -118,6 +130,7 @@ final class LiveETA {
     }
 
     private func clear() {
+        timer?.cancel()
         estimate = nil
         active = nil
         link = nil
@@ -125,57 +138,89 @@ final class LiveETA {
     }
 
     func stop() {
+        failed = false
+        expired = false
         clear()
         resume()
     }
 
-    func waitForRequests() async { await running?.value }
+    func waitForRequests() async {
+        await running?.value
+        for task in revocations.values { await task.value }
+    }
 
     func beforeSignOut() async {
         stop()
         await waitForRequests()
     }
 
-    // Stop never cancels an in-flight POST. Its completion drains revocations before
-    // scheduling the next tick, including a create that finished after cancellation.
+    // Serialize a link's refresh and revoke. Unrelated revocations never own the
+    // foreground request slot, even while the network is stalled.
     func resume() {
-        guard running == nil, !handles.isEmpty else { return }
+        drainStops()
+        refresh()
+    }
+
+    private func refresh() {
+        guard running == nil, let active else { return }
         timer?.cancel()
+        refreshing = active.id
         running = Task {
-            if let active {
-                if current(active.owner), let arrival = estimate?(), arrival > Date(), arrival < active.expiry {
-                    do {
-                        let ok = try await backend.updateETA(owner: active.owner, update: .init(id: active.id, arrival: arrival))
-                        if sharing && !ok { failed = true; clear() }
-                        delayed = false
-                    } catch { delayed = sharing }
-                } else {
-                    failed = true
-                    clear()
-                }
+            defer { finishRequest() }
+            guard current(active.owner), let arrival = estimate?(), arrival > Date() else {
+                clear()
+                return
             }
-            await drainStops()
+            guard arrival < active.expiry else { expired = true; clear(); return }
+            do {
+                let ok = try await backend.updateETA(owner: active.owner, update: .init(id: active.id, arrival: arrival))
+                guard current(active.owner) else { clear(); return }
+                if !ok { failed = true; clear() }
+                delayed = false
+            } catch { delayed = current(active.owner) }
         }
     }
 
-    private func drainStops() async {
-        if let active, active.expiry <= Date() || !current(active.owner) {
-            failed = true
-            clear()
-        }
-        handles.removeAll { $0.expiry <= Date() }
-        for handle in handles where handle != active && handle.owner == owner() {
-            do {
-                // false on a null update means already stopped, expired or missing.
-                _ = try await backend.updateETA(owner: handle.owner, update: .init(id: handle.id, arrival: nil))
-                handles.removeAll { $0 == handle }
-            } catch { /* Retain for the next tick or the owner's next sign-in. */ }
-        }
+    private func finishRequest() {
+        refreshing = nil
         running = nil
-        guard handles.contains(where: { $0.owner == owner() }) else { return }
-        timer = Task { [weak self] in
+        if let active {
+            if !current(active.owner) {
+                clear()
+            } else if active.expiry <= Date() || (estimate?() ?? .distantPast) >= active.expiry {
+                expired = true
+                clear()
+            }
+        }
+        if active == nil {
+            drainStops()
+        } else {
+            timer = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                self?.refresh()
+            }
+        }
+    }
+
+    private func drainStops() {
+        retryTimer?.cancel()
+        handles.removeAll { $0.expiry <= Date() }
+        let pending = handles.filter { $0 != active && $0.id != refreshing && $0.owner == owner() }
+        guard !pending.isEmpty else { return }
+        for handle in pending where revocations[handle.id] == nil {
+            revocations[handle.id] = Task {
+                defer { revocations[handle.id] = nil }
+                guard owner() == handle.owner, handle.expiry > Date() else { return }
+                do {
+                    // A false reply also confirms the link is no longer live.
+                    _ = try await backend.updateETA(owner: handle.owner, update: .init(id: handle.id, arrival: nil))
+                    handles.removeAll { $0 == handle }
+                } catch { /* Retry on the next tick or when this owner returns. */ }
+            }
+        }
+        retryTimer = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            self?.resume()
+            self?.drainStops()
         }
     }
 }
