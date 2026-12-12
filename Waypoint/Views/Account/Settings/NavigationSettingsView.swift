@@ -97,9 +97,12 @@ struct NavigationSettingsView: View {
                     Label("Traffic Cameras on Map", systemImage: "video.fill")
                 }
             } header: {
-                Text("Alerts")
+                Text("Driver Alerts")
             } footer: {
-                Text("Speed and red-light cameras and tolls are spoken and shown as you approach them. Traffic cameras are only drawn along the drive, with their live picture a tap away.")
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("See and hear warnings as you approach speed cameras, red-light cameras and tolls. Coverage varies. Traffic cameras appear on the map only.")
+                    Text("Your iPhone checks your location against nearby cameras and tolls. Online services receive the area you’re in. You can get alerts without filing a report.")
+                }
             }
 
             Section {
