@@ -39,6 +39,14 @@ final class MTABusRealtimeService {
     private var lastFetch: Date = .distantPast
     private var lastKey: String?
 
+    nonisolated static func fetch(proxy: GoogleProxy, line: String, stopID: String) async -> Data? {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 12
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        return try? await proxy.busArrivals(line: line, stopID: stopID, session: session)
+    }
+
     func load(line: String, boardingStopID: String) async {
         guard let proxy else { return }
 
@@ -48,7 +56,7 @@ final class MTABusRealtimeService {
         lastFetch = Date()
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
-        guard let data = try? await proxy.busArrivals(line: line, stopID: boardingStopID) else {
+        guard let data = await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID) else {
             Logger.navigation.error("Bus Time unreachable for \(line)")
             return
         }
@@ -66,19 +74,18 @@ final class MTABusRealtimeService {
     /// Returns nil for a body that isn't SIRI at all, which is different from a stop with no
     /// buses due: the first is a bug, the second is 11pm on a Sunday.
     static func arrivals(from data: Data, now: Date = Date()) -> [Arrival]? {
-        guard let feed = try? JSONDecoder().decode(SiriFeed.self, from: data) else { return nil }
+        guard let delivery = delivery(from: data) else { return nil }
 
-        let visits = feed.Siri.ServiceDelivery.StopMonitoringDelivery?
+        let visits = delivery.StopMonitoringDelivery?
             .flatMap { $0.MonitoredStopVisit ?? [] } ?? []
 
-        let formatter = Formatters.iso8601FractionalSeconds
-        let plain = Formatters.iso8601
+        let dates = BusDates()
 
         return visits.compactMap { visit -> Arrival? in
             let journey = visit.MonitoredVehicleJourney
             let call = journey?.MonitoredCall
             guard let raw = call?.ExpectedArrivalTime ?? call?.AimedArrivalTime,
-                  let date = formatter.date(from: raw) ?? plain.date(from: raw),
+                  let date = dates.parse(raw),
                   date > now.addingTimeInterval(-60) else { return nil }
             return Arrival(time: date, stopsAway: call?.Extensions?.Distances?.StopsFromCall)
         }
@@ -87,16 +94,51 @@ final class MTABusRealtimeService {
 
     // MARK: Wire format
 
-    fileprivate struct SiriFeed: Decodable {
+    struct BusDates {
+        private let fractional: ISO8601DateFormatter = {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return formatter
+        }()
+        private let plain = ISO8601DateFormatter()
+
+        func parse(_ raw: String?) -> Date? {
+            guard let raw else { return nil }
+            return fractional.date(from: raw) ?? plain.date(from: raw)
+        }
+    }
+
+    nonisolated static func delivery(from data: Data) -> SiriFeed.Delivery? {
+        try? JSONDecoder().decode(SiriFeed.self, from: data).Siri.ServiceDelivery
+    }
+
+    struct SiriFeed: Decodable {
         let Siri: SiriBody
 
         struct SiriBody: Decodable { let ServiceDelivery: Delivery }
-        struct Delivery: Decodable { let StopMonitoringDelivery: [StopMonitoring]? }
-        struct StopMonitoring: Decodable { let MonitoredStopVisit: [Visit]? }
-        struct Visit: Decodable { let MonitoredVehicleJourney: Journey? }
-        struct Journey: Decodable { let MonitoredCall: Call? }
+        struct Delivery: Decodable {
+            let ResponseTimestamp: String?
+            let StopMonitoringDelivery: [StopMonitoring]?
+        }
+        struct StopMonitoring: Decodable {
+            struct Failure: Decodable {}
+            let ErrorCondition: Failure?
+            let Status: Bool?
+            let ResponseTimestamp: String?
+            let MonitoredStopVisit: [Visit]?
+        }
+        struct Visit: Decodable {
+            let RecordedAtTime: String?
+            let MonitoredVehicleJourney: Journey?
+        }
+        struct Journey: Decodable {
+            let Monitored: Bool?
+            let DestinationName: String?
+            let MonitoredCall: Call?
+        }
 
         struct Call: Decodable {
+            let ExpectedDepartureTime: String?
             let ExpectedArrivalTime: String?
             let AimedArrivalTime: String?
             let Extensions: CallExtensions?

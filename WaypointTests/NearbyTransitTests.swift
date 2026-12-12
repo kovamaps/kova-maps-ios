@@ -26,6 +26,25 @@ final class NearbyTransitTests: XCTestCase {
         XCTAssertTrue(outside.isEmpty)
     }
 
+    func testBoardUsesMonitoredDepartureAndRejectsFailedDelivery() {
+        let now = Date(timeIntervalSince1970: 1767225600)
+        func board(status: Bool, monitored: Bool) -> NearbyTransit.Board {
+            let data = Data("""
+            {"Siri":{"ServiceDelivery":{"StopMonitoringDelivery":[{
+              "ResponseTimestamp":"2026-01-01T00:00:00Z","Status":\(status),
+              "MonitoredStopVisit":[{"MonitoredVehicleJourney":{
+                "Monitored":\(monitored),"DestinationName":"Pier",
+                "MonitoredCall":{"ExpectedArrivalTime":"2026-01-01T00:01:00Z",
+                                 "ExpectedDepartureTime":"2026-01-01T00:02:00.000Z"}}}]}]}}}
+            """.utf8)
+            return NearbyTransit.busBoard(data, line: "M42", now: now)
+        }
+        XCTAssertEqual(board(status: true, monitored: true),
+                       .received(now, [.init(line: "M42", destination: .toward("Pier"), time: now.addingTimeInterval(120))]))
+        XCTAssertEqual(board(status: true, monitored: false), .received(now, []))
+        XCTAssertEqual(board(status: false, monitored: true), .unavailable)
+    }
+
     func testBusTimeRejectsScheduleAndAgesOut() {
         let data = Data("""
         {"Siri":{"ServiceDelivery":{"ResponseTimestamp":"2026-01-01T00:00:00Z","StopMonitoringDelivery":[{
@@ -36,7 +55,7 @@ final class NearbyTransitTests: XCTestCase {
         """.utf8)
         let now = Date(timeIntervalSince1970: 1767225600)
         let board = NearbyTransit.busBoard(data, line: "M42", now: now)
-        XCTAssertEqual(board, .received(now, [.init(line: "M42", direction: "East", time: now.addingTimeInterval(120))]))
+        XCTAssertEqual(board, .received(now, [.init(line: "M42", destination: .toward("East"), time: now.addingTimeInterval(120))]))
         XCTAssertEqual(board.current(at: now.addingTimeInterval(120)), .received(now, []))
         XCTAssertEqual(board.current(at: now.addingTimeInterval(181)), .stale)
         XCTAssertEqual(NearbyTransit.busBoard(Data(), line: "M42", now: now), .unavailable)

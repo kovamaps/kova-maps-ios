@@ -122,8 +122,14 @@ private struct DepartureTimes: View {
                     HStack(alignment: .firstTextBaseline) {
                         Text(verbatim: prediction.line).bold().foregroundStyle(.tint)
                         VStack(alignment: .leading) {
-                            (stop.bus ? Text("Toward") : Text("Next stop")).font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: prediction.direction)
+                            switch prediction.destination {
+                            case .toward(let name):
+                                Text("Toward").font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: name)
+                            case .nextStop(let name):
+                                Text("Next stop").font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: name)
+                            }
                         }
                         Spacer()
                         Text(prediction.time, style: .relative).font(.headline.monospacedDigit())

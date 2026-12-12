@@ -88,8 +88,8 @@ final class MTARealtimeParsingTests: XCTestCase {
         let board = NearbyTransit.subwayBoard(data, line: "6", stop: "619", now: now,
                                                names: ["620": "South", "618": "North", "621": "Skipped"])
         XCTAssertEqual(board, .received(now.addingTimeInterval(-10), [
-            .init(line: "6X", direction: "North", time: now.addingTimeInterval(90)),
-            .init(line: "6", direction: "South", time: now.addingTimeInterval(120))
+            .init(line: "6X", destination: .nextStop("North"), time: now.addingTimeInterval(90)),
+            .init(line: "6", destination: .nextStop("South"), time: now.addingTimeInterval(120))
         ]))
     }
 

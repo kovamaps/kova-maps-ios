@@ -12,7 +12,11 @@ enum NearbyTransit {
 
     struct Prediction: Hashable {
         let line: String
-        let direction: String
+        enum Destination: Hashable {
+            case nextStop(String)
+            case toward(String)
+        }
+        let destination: Destination
         let time: Date
     }
 
@@ -45,11 +49,7 @@ enum NearbyTransit {
         guard !Task.isCancelled, stop.lines.contains(line) else { return .unavailable }
         if stop.bus {
             guard let proxy else { return .unconfigured }
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForResource = 12
-            let session = URLSession(configuration: config)
-            defer { session.invalidateAndCancel() }
-            guard let data = try? await proxy.busArrivals(line: line, stopID: stop.id, session: session),
+            guard let data = await MTABusRealtimeService.fetch(proxy: proxy, line: line, stopID: stop.id),
                   !Task.isCancelled else { return .unavailable }
             return busBoard(data, line: line, now: Date())
         }
@@ -62,30 +62,12 @@ enum NearbyTransit {
     // A board has no exit station. Use the next served stop on each actual trip,
     // including express trips and short turns, instead of guessing a terminus.
     static func subwayBoard(_ data: Data, line: String, stop: String, now: Date, names: [String: String]) -> Board {
-        let feed = ProtobufReader(data)
-        guard let timestamp = feed.message(1)?.date(3) else { return .unavailable }
-        var predictions = [Prediction]()
-        var entities = feed
-        while let entity = entities.nextMessage(2) {
-            guard !Task.isCancelled else { return .unavailable }
-            guard entity.number(2) != 1, var update = entity.message(3),
-                  let trip = update.message(1), let route = trip.text(5),
-                  MTARealtimeService.baseRoute(route) == line,
-                  ![3, 7].contains(trip.number(4) ?? 0) else { continue }
-            var boarding: Date?
-            while let call = update.nextMessage(2) {
-                guard ![1, 2].contains(call.number(5) ?? 0),
-                      let platform = call.text(4), let suffix = platform.last, "NS".contains(suffix) else { continue }
-                let station = String(platform.dropLast())
-                if station == stop {
-                    boarding = call.message(3)?.date(2) ?? call.message(2)?.date(2)
-                } else if let boarding {
-                    if boarding > now, let name = names[station] {
-                        predictions.append(Prediction(line: route, direction: name, time: boarding))
-                    }
-                    break
-                }
-            }
+        guard let feed = MTARealtimeService.parseRides(data, boarding: stop, exit: nil),
+              let timestamp = feed.feedTimestamp else { return .unavailable }
+        let predictions = feed.rides.compactMap { ride -> Prediction? in
+            guard MTARealtimeService.baseRoute(ride.line) == MTARealtimeService.baseRoute(line),
+                  let next = ride.nextStation, let name = names[next] else { return nil }
+            return Prediction(line: ride.line, destination: .nextStop(name), time: ride.board)
         }
         return Board.received(timestamp, predictions).current(at: now)
     }
@@ -93,62 +75,21 @@ enum NearbyTransit {
     // StopMonitoring is scoped to one line and physical stop by the existing proxy.
     // AimedArrivalTime is scheduled, so never use it on this board.
     static func busBoard(_ data: Data, line: String, now: Date) -> Board {
-        typealias Object = [String: Any]
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let plain = ISO8601DateFormatter()
-        func date(_ value: Any?) -> Date? {
-            guard let raw = value as? String else { return nil }
-            return fractional.date(from: raw) ?? plain.date(from: raw)
-        }
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? Object,
-              let siri = root["Siri"] as? Object, let delivery = siri["ServiceDelivery"] as? Object,
-              let monitor = (delivery["StopMonitoringDelivery"] as? [Object])?.first,
-              monitor["ErrorCondition"] == nil, monitor["Status"] as? Bool != false,
-              var timestamp = date(monitor["ResponseTimestamp"] ?? delivery["ResponseTimestamp"]),
-              let visits = monitor["MonitoredStopVisit"] as? [Object] else { return .unavailable }
+        let dates = MTABusRealtimeService.BusDates()
+        guard let delivery = MTABusRealtimeService.delivery(from: data),
+              let monitor = delivery.StopMonitoringDelivery?.first,
+              monitor.ErrorCondition == nil, monitor.Status != false,
+              var timestamp = dates.parse(monitor.ResponseTimestamp ?? delivery.ResponseTimestamp),
+              let visits = monitor.MonitoredStopVisit else { return .unavailable }
         var predictions = [Prediction]()
         for visit in visits {
-            guard let journey = visit["MonitoredVehicleJourney"] as? Object,
-                  journey["Monitored"] as? Bool != false,
-                  let destination = journey["DestinationName"] as? String, !destination.isEmpty,
-                  let call = journey["MonitoredCall"] as? Object,
-                  let time = date(call["ExpectedDepartureTime"]) ?? date(call["ExpectedArrivalTime"]) else { continue }
-            if let recorded = date(visit["RecordedAtTime"]) { timestamp = min(timestamp, recorded) }
-            predictions.append(Prediction(line: line, direction: destination, time: time))
+            guard let journey = visit.MonitoredVehicleJourney, journey.Monitored != false,
+                  let destination = journey.DestinationName, !destination.isEmpty,
+                  let call = journey.MonitoredCall,
+                  let time = dates.parse(call.ExpectedDepartureTime) ?? dates.parse(call.ExpectedArrivalTime) else { continue }
+            if let recorded = dates.parse(visit.RecordedAtTime) { timestamp = min(timestamp, recorded) }
+            predictions.append(Prediction(line: line, destination: .toward(destination), time: time))
         }
         return Board.received(timestamp, predictions).current(at: now)
-    }
-}
-
-// Singular lookups leave the cursor intact because protobuf field order is arbitrary.
-private extension ProtobufReader {
-    mutating func nextMessage(_ tag: Int) -> ProtobufReader? {
-        while let field = nextField() {
-            if field.number == tag, case .bytes(let range) = field.value { return reader(for: range) }
-        }
-        return nil
-    }
-
-    func message(_ tag: Int) -> ProtobufReader? {
-        var copy = self
-        return copy.nextMessage(tag)
-    }
-
-    func number(_ tag: Int) -> UInt64? {
-        var copy = self
-        while let field = copy.nextField() {
-            if field.number == tag, case .varint(let value) = field.value { return value }
-        }
-        return nil
-    }
-
-    func date(_ tag: Int) -> Date? {
-        number(tag).map { Date(timeIntervalSince1970: TimeInterval($0)) }
-    }
-
-    func text(_ tag: Int) -> String? {
-        guard let value = message(tag) else { return nil }
-        return string(value.index..<value.end)
     }
 }
