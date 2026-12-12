@@ -369,7 +369,8 @@ struct DiscoverTabView: View {
                         searchViewModel.selectBikeStation(item)
                         onShowOnMap()
                     }
-                } else if isEmpty {
+                }
+                if isEmpty {
                     if searchViewModel.discover.isLoading || searchViewModel.cityGuides.isLoading {
                         HStack { Spacer(); ProgressView(); Spacer() }
                             .listRowBackground(Color.clear)

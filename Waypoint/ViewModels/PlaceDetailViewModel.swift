@@ -58,6 +58,13 @@ final class PlaceDetailViewModel {
         detailsTask = nil
         reviewsTask?.cancel()
         reviewsTask = nil
+        // A nearby business match could shift the directions destination away from the dock.
+        if result.isBikeStation {
+            place = DetailedPlace(mapItem: result.mapItem)
+            isLoading = false
+            return
+        }
+
         defer { if generation == loadGeneration { isLoading = false } }
 
         // A tapped building's address: Apple's own answer is the card, at no cost.
@@ -73,12 +80,6 @@ final class PlaceDetailViewModel {
                 card.formattedAddress = line
                 place = card
             }
-            return
-        }
-
-        // A nearby business match could shift the directions destination away from the dock.
-        if result.isBikeStation {
-            place = DetailedPlace(mapItem: result.mapItem)
             return
         }
 

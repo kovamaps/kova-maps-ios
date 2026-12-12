@@ -40,8 +40,10 @@ final class CitiBikeTests: XCTestCase {
         let first = await service.nearby(center, now: now)
         XCTAssertFalse(first.failed)
         XCTAssertEqual(first.stations.map { $0.availability(at: now) }, [
-            .active(bikes: 8, docks: 12), .active(bikes: nil, docks: 12), .closed, .stale, .unknown
+            .active(bikes: 8, docks: 12), .active(bikes: nil, docks: 12), .closed, .active(bikes: 0, docks: 12), .unknown
         ])
+        XCTAssertEqual(first.stations[3].updated, now)
+        XCTAssertEqual(first.stations[3].availability(at: now.addingTimeInterval(-61)), .unknown)
         let elsewhere = await service.nearby(.init(latitude: 0, longitude: 0), now: now.addingTimeInterval(59))
         XCTAssertTrue(elsewhere.stations.isEmpty)
         let retry = await service.nearby(center, now: now.addingTimeInterval(301))

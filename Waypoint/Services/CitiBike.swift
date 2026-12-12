@@ -99,7 +99,7 @@ actor CitiBikeService {
             let distance = origin.distance(from: CLLocation(latitude: site.lat, longitude: site.lon))
             guard distance <= 5000 else { continue }
             let report = byID[site.station_id]
-            let updated = report.map { Date(timeIntervalSince1970: min($0.last_reported, reports?.last_updated ?? 0)) }
+            let updated = reports.map { Date(timeIntervalSince1970: $0.last_updated) }
             nearest.append(.init(site: site, report: report, updated: updated, distance: distance))
         }
         return Result(stations: Array(nearest.sorted { $0.distance < $1.distance }.prefix(6)), failed: failed)
