@@ -35,6 +35,28 @@ final class MTARealtimeParsingTests: XCTestCase {
         return Data(field(1, header) + trips.flatMap { $0 })
     }
 
+    func testConnectionRequiresUniqueFreshTrainAndPreservesExitArrival() {
+        let stops = [stop("M11S", departs: 300), stop("A38S", departs: 920, arrives: 900)]
+        let train = trip(route: "J", stops: stops)
+        func match(_ trips: [[UInt8]], age: Double = 10, offset: Double = 300) -> ConnectionPredictions.Match? {
+            ConnectionPredictions.match(feed(headerAge: age, trips: trips), line: "J", boarding: "M11",
+                                        exit: "A38", scheduled: now.addingTimeInterval(offset), now: now)
+        }
+        XCTAssertEqual(match([train])?.arrival, now.addingTimeInterval(900))
+        XCTAssertNil(match([train, train]))
+        XCTAssertNil(match([train], age: 181))
+        XCTAssertNil(match([train], age: -5))
+        XCTAssertNil(match([train], offset: 421))
+        XCTAssertNil(match([trip(route: "Z", stops: stops)]))
+        XCTAssertNil(match([trip(route: "J", stops: stops.reversed())]))
+        XCTAssertNil(match([trip(route: "J", stops: [stop("M12S", departs: 300), stops[1]])]))
+        XCTAssertNil(match([trip(route: "J", stops: [stop("M11S", departs: nil, arrives: 300), stops[1]])]))
+        let cancelled = field(1, field(5, "J") + field(4, 3)) + stops.flatMap { $0 }
+        XCTAssertNil(match([field(2, field(3, cancelled))]))
+        let skipped = field(2, field(4, "A38S") + field(5, 1))
+        XCTAssertNil(match([trip(route: "J", stops: [stops[0], skipped])]))
+    }
+
     // MARK: Departures
 
     func testKeepsOnlyTripsThatReachTheExitAfterBoarding() throws {

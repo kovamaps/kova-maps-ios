@@ -20,6 +20,33 @@ final class MapboxConnectionLabTests: XCTestCase {
                        providerColor: nil, isSubway: false, rideIndex: ride, seconds: walk)
     }
 
+    func testStationIdentityRequiresTheWholeNameOnThisLine() {
+        let pair = MTASubwayData.connectionStations(line: "L", from: "Bedford Avenue", to: "Union Sq-14 St")
+        XCTAssertEqual(pair?.boarding, "L08")
+        XCTAssertEqual(pair?.exit, "L03")
+        XCTAssertNil(MTASubwayData.connectionStations(line: "L", from: "Bedford", to: "8 Av"))
+        XCTAssertNil(MTASubwayData.connectionStations(line: "A", from: "Bedford Av", to: "14 St"))
+    }
+
+    func testLiveMarginUsesExitArrivalWalkAndPlatformAllowance() {
+        let now = Date()
+        func prediction(_ board: Double, _ arrival: Double? = nil) -> ConnectionPredictions.Match {
+            .init(board: now.addingTimeInterval(board), arrival: arrival.map(now.addingTimeInterval), asOf: now)
+        }
+        let connection = MapboxConnectionLab.connections(for: route())[0]
+        let inbound = prediction(60, 600)
+        XCTAssertEqual(connection.liveMargin(inbound: inbound, outbound: prediction(930), now: now), 90)
+        XCTAssertEqual(connection.liveMargin(inbound: inbound, outbound: prediction(780), now: now), -60)
+        XCTAssertEqual(connection.liveMargin(inbound: inbound, outbound: prediction(840), now: now), 0)
+        XCTAssertNil(connection.liveMargin(inbound: prediction(60), outbound: prediction(930), now: now))
+        XCTAssertNil(connection.liveMargin(inbound: inbound, outbound: prediction(930), now: now.addingTimeInterval(60)))
+        XCTAssertNil(connection.liveMargin(inbound: prediction(240, 600), outbound: prediction(930),
+                                           now: now.addingTimeInterval(181)))
+        XCTAssertNil(MapboxConnectionLab.connections(for: route(walk: nil))[0]
+            .liveMargin(inbound: inbound, outbound: prediction(930), now: now))
+        XCTAssertEqual(connection.cushion(delayMinutes: 1), 240)
+    }
+
     func testMidnightTransferSubtractsWalkAndHypotheticalDelay() throws {
         let connection = try XCTUnwrap(MapboxConnectionLab.connections(for: route()).first)
         XCTAssertEqual(connection.scheduledGap, 420)

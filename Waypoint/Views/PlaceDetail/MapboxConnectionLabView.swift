@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// Uses only the route response already in memory; no location collection or extra requests.
 struct MapboxConnectionLabView: View {
     let routes: [RouteOption]
+    var fetch: @Sendable (URL) async -> Data? = MTARealtimeService.fetch
+    @State private var predictions: [UUID: ConnectionPredictions.Match] = [:]
+    @State private var checking = true
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
     @State private var delayMinutes = 0.0
 
@@ -10,18 +13,18 @@ struct MapboxConnectionLabView: View {
         NavigationStack {
             List {
                 Section {
-                    Label("Rehearse the unexpected", systemImage: "arrow.triangle.branch")
+                    Label("Will I make the transfer?", systemImage: "arrow.triangle.branch")
                         .font(.title3.bold())
-                        .foregroundStyle(.teal)
-                    Text("What if a ride arrives late? Explore the time left to board your next ride after its scheduled transfer walk.")
-                    Text("Inbound delay: \(Int(delayMinutes)) min")
+                    Text("For NYC subway rides, we look for one train within 2 minutes of each planned boarding. Matches are estimates. Allow extra time for stairs or elevators.")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("What-if delay: \(Int(delayMinutes)) min")
                         .font(.headline.monospacedDigit())
                     Slider(value: $delayMinutes, in: 0...15, step: 1)
                         .tint(.teal)
                         .accessibilityLabel("Hypothetical inbound delay")
                         .accessibilityValue("\(Int(delayMinutes)) minutes")
                         .accessibilityIdentifier("connectionLabDelay")
-                    Text("Schedule simulation • not live predictions. Each transfer is tested independently; delays do not accumulate. The next ride is assumed on time. Platform access and boarding cutoffs may need extra time.")
+                    Text("Simulation only. Each inbound delay is independent. The next ride stays on schedule.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -34,13 +37,25 @@ struct MapboxConnectionLabView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         ForEach(connections) { connection in
-                            connectionRow(connection)
+                            connectionRow(connection, route: route)
                         }
                     }
                 }
                 Section {
-                    Text("Works with the itinerary already loaded, even if connectivity drops. Times remain those of that itinerary. Refresh directions for a new schedule; this tool cannot predict the next service if a connection is missed.")
+                    Text("Live checks refresh every 45 seconds until boarding. Without two fresh matches, use the schedule simulation. Refresh directions for a new itinerary.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .task(id: phase == .active ? routes.map(\.id) : []) {
+                predictions = [:]
+                checking = true
+                guard phase == .active else { return }
+                while !Task.isCancelled {
+                    let results = await ConnectionPredictions.load(routes, fetch: fetch)
+                    guard !Task.isCancelled else { return }
+                    predictions = results
+                    checking = false
+                    do { try await Task.sleep(for: .seconds(45)) } catch { return }
                 }
             }
             .navigationTitle("Connection Lab")
@@ -49,7 +64,7 @@ struct MapboxConnectionLabView: View {
         }
     }
 
-    private func connectionRow(_ connection: MapboxConnectionLab.Connection) -> some View {
+    private func connectionRow(_ connection: MapboxConnectionLab.Connection, route: RouteOption) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("\(connection.arrivingLine) → \(connection.departingLine)")
                 .font(.headline)
@@ -57,6 +72,13 @@ struct MapboxConnectionLabView: View {
                  ? connection.departureStop
                  : "\(connection.arrivalStop) → \(connection.departureStop)")
                 .font(.subheadline)
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                VStack(alignment: .leading, spacing: 6) {
+                    liveRow(connection, route: route, now: context.date)
+                }
+            }
+            Divider()
+            Text("Schedule simulation").font(.caption.bold()).foregroundStyle(.secondary)
             if let cushion = connection.cushion(delayMinutes: delayMinutes) {
                 Label(cushion > 0 ? "\(MapboxConnectionLab.duration(cushion)) left after walking"
                       : cushion == 0 ? "No time left for boarding"
@@ -76,5 +98,27 @@ struct MapboxConnectionLabView: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func liveRow(_ connection: MapboxConnectionLab.Connection, route: RouteOption, now: Date) -> some View {
+        if let inbound = predictions[route.transitSteps[connection.id - 1].id],
+           let outbound = predictions[route.transitSteps[connection.id].id],
+           let margin = connection.liveMargin(inbound: inbound, outbound: outbound, now: now),
+           let arrival = inbound.arrival, let walk = connection.walkingSeconds {
+            let verdict = margin < 0 ? "Likely miss" : margin < 120 ? "Tight transfer" : "Likely to make it"
+            Label("Live · \(verdict)", systemImage: margin < 120 ? "exclamationmark.triangle" : "checkmark.circle")
+                .font(.headline)
+            Text("\(MapboxConnectionLab.duration(margin)) \(margin < 0 ? "short" : "to spare")")
+                .font(.title3.bold().monospacedDigit())
+            Text("Arrive \(arrival, style: .time) · Depart \(outbound.board, style: .time)")
+            Text("\(MapboxConnectionLab.duration(walk)) walk + 2 min platform buffer")
+            Text("MTA · oldest update \(min(inbound.asOf, outbound.asOf), style: .relative) ago")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Label(checking ? "Checking live times…" : "Live estimate unavailable",
+                  systemImage: checking ? "clock" : "questionmark.circle")
+                .foregroundStyle(.secondary)
+        }
     }
 }

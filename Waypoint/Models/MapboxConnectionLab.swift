@@ -1,6 +1,6 @@
 import Foundation
 
-/// A local what-if calculation, never a realtime prediction or a probability of success.
+/// Keep the scheduled rehearsal independent of the two live ride predictions.
 enum MapboxConnectionLab {
     struct Connection: Identifiable {
         let id: Int
@@ -10,6 +10,19 @@ enum MapboxConnectionLab {
         let departureStop: String
         let scheduledGap: TimeInterval?
         let walkingSeconds: TimeInterval?
+
+        // Same station access allowance used by TransitCatchability. No platform geometry.
+        static let boardingBuffer: TimeInterval = 120
+
+        func liveMargin(inbound: ConnectionPredictions.Match, outbound: ConnectionPredictions.Match,
+                        now: Date) -> TimeInterval? {
+            guard scheduledGap != nil, let walkingSeconds,
+                  walkingSeconds > 0 || (!arrivalStop.isEmpty && arrivalStop == departureStop),
+                  inbound.current(at: now), outbound.current(at: now),
+                  let arrival = inbound.arrival, arrival > inbound.board,
+                  outbound.board > inbound.board else { return nil }
+            return outbound.board.timeIntervalSince(arrival) - walkingSeconds - Self.boardingBuffer
+        }
 
         func cushion(delayMinutes: Double) -> TimeInterval? {
             guard let scheduledGap, let walkingSeconds,
@@ -46,7 +59,7 @@ enum MapboxConnectionLab {
         }
     }
 
-    private static func date(_ value: String?) -> Date? {
+    static func date(_ value: String?) -> Date? {
         guard let value else { return nil }
         let formatter = ISO8601DateFormatter()
         if let date = formatter.date(from: value) { return date }
