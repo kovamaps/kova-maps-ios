@@ -211,6 +211,12 @@ struct NavigationBottomBar: View {
                     }
                     shareETARow(compact: compact)
                     rowDivider(compact: compact)
+                    LiveETARow(compact: compact, service: .shared) {
+                        let trip = NavigationViewModel.shared
+                        guard trip.isActive, !trip.hasAnnouncedArrival, trip.accountSession == AccountSession.generation else { return nil }
+                        return Date().addingTimeInterval(trip.remainingTime)
+                    }
+                    rowDivider(compact: compact)
                     if isDriving {
                         // Speed traps are one of the incidents on its card.
                         actionRow(compact: compact, icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
@@ -309,10 +315,7 @@ struct NavigationBottomBar: View {
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
     }
 
-    /// Real system share sheet with a one-time ETA snapshot — not the continuous live-location
-    /// tracking Apple Maps' own Share ETA does, which needs a backend service and deep Messages
-    /// integration we don't have. This shares where you're headed and when you'll get there,
-    /// once, same as sharing any other piece of text.
+    /// One-time text includes the destination. Live links contain only an estimate.
     private func shareETARow(compact: Bool) -> some View {
         ShareLink(item: shareText) {
             HStack(spacing: compact ? 14 : 18) {
@@ -320,7 +323,7 @@ struct NavigationBottomBar: View {
                     .scaledFont(size: compact ? 20 : 28, relativeTo: .title3)
                     .foregroundStyle(.green)
                     .frame(width: compact ? 30 : 40)
-                Text("Share ETA")
+                Text("Share ETA Once")
                     .font(compact ? .body : .title2.weight(.medium))
                     .foregroundStyle(.primary)
                 Spacer()

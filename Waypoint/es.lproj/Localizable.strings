@@ -1,0 +1,14 @@
+"Share ETA Once" = "Compartir hora de llegada una vez";
+"Cancel Live ETA" = "Cancelar la hora de llegada en vivo";
+"Stop Sharing" = "Dejar de compartir";
+"Retry Stop Sharing" = "Reintentar dejar de compartir";
+"Live Share ETA" = "Compartir hora de llegada en vivo";
+"Stop pending. The link may still work until Kova reconnects or it expires." = "Cancelación pendiente. El enlace puede funcionar hasta que Kova se reconecte o caduque.";
+"Updates paused. Kova will retry." = "Actualizaciones en pausa. Kova volverá a intentarlo.";
+"Live ETA unavailable. You can still share a one-time ETA." = "La hora en vivo no está disponible. Puedes compartir la hora de llegada una vez.";
+"Live ETA is on" = "Hora de llegada en vivo activada";
+"Sign in to share live updates." = "Inicia sesión para compartir en vivo.";
+"Share live ETA?" = "¿Compartir la hora de llegada en vivo?";
+"Create Link" = "Crear enlace";
+"Cancel" = "Cancelar";
+"Anyone with the link can see your arrival time, updated about every minute. Your location, destination and name stay private. Sharing stops on arrival or when navigation ends. Offline, the last estimate may remain visible until one hour after your original ETA." = "Cualquier persona con el enlace puede ver tu hora de llegada, actualizada cada minuto aproximadamente. Tu ubicación, destino y nombre son privados. Dejas de compartir al llegar o finalizar la navegación. Sin conexión, la última estimación podría verse hasta una hora después de la hora de llegada original.";

@@ -630,6 +630,7 @@ final class NavigationViewModel {
         origin: Origin = .phone,
         mode: DirectionsViewModel.Mode = .automobile
     ) {
+        if self === Self.shared { LiveETA.shared.stop() }
         // A Settings voice sample stops as any trip starts, from the phone or the car.
         VoicePreview.cutOff(handingOver: false)
         self.origin = origin
@@ -759,6 +760,7 @@ final class NavigationViewModel {
     }
 
     func end() {
+        if self === Self.shared { LiveETA.shared.stop() }
         route = nil
         destinationName = ""
         stopIDs = []
@@ -2221,6 +2223,7 @@ final class NavigationViewModel {
             }
         }
         guard hasArrived, !hasAnnouncedArrival else { return }
+        if self === Self.shared { LiveETA.shared.stop() }
         hasAnnouncedArrival = true
         // Arrived: a stop still waiting for a route will not get one. Said, so the driver
         // knows it was not added.

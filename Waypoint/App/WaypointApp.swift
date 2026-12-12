@@ -36,6 +36,10 @@ struct WaypointApp: App {
     var body: some Scene {
         WindowGroup {
             HomeTabView()
+                .task { LiveETA.shared.resume() }
+                .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
+                    LiveETA.shared.stop()
+                }
                 // Kova Tower's maintenance and update gates, announcement banner and messages.
                 .remoteControls()
                 #if DEBUG
@@ -54,7 +58,10 @@ struct WaypointApp: App {
                 // network comes back.
                 .task { await FeedbackService.shared.flushQueue() }
                 .onChange(of: network.isConnected) { _, connected in
-                    if connected { Task { await FeedbackService.shared.flushQueue() } }
+                    if connected {
+                        LiveETA.shared.resume()
+                        Task { await FeedbackService.shared.flushQueue() }
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .feedbackShake)) { note in
                     if let window = note.object as? UIWindow { ShakeToReport.present(from: window) }
@@ -67,6 +74,7 @@ struct WaypointApp: App {
                 }
         }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active { LiveETA.shared.resume() }
             if newPhase == .background {
                 crashReporting.markCleanShutdown()
                 // Caches batch their writes on a short timer; make sure the last one lands
