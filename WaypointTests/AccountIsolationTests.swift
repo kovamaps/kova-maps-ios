@@ -112,6 +112,69 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertFalse(r.coordinator.isChangingAccount)
     }
 
+    func testCollectionsAreScopedAndDeletedOnlyWithTheirOwner() async throws {
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        let owner = PlaceCollections(scope: .account(alice.id), defaults: flags)
+        owner.saveName("Alice")
+        for scope in [UserDataScope.guest, .account(bob.id)] {
+            let other = PlaceCollections(scope: scope, defaults: flags)
+            XCTAssertTrue(other.lists.isEmpty)
+            other.saveName("Other")
+        }
+        r.coordinator.clearDeviceCopy(of: alice)
+        owner.saveName("Stale edit")
+        let reopened = PlaceCollections(scope: .account(alice.id), defaults: flags)
+        XCTAssertEqual(reopened.lists.map(\.name), ["Alice"])
+        r.accountStore.signIn(alice)
+        try await r.coordinator.deleteAccount()
+        XCTAssertTrue(PlaceCollections(scope: .account(alice.id), defaults: flags).lists.isEmpty)
+        for scope in [UserDataScope.guest, .account(bob.id)] {
+            XCTAssertEqual(PlaceCollections(scope: scope, defaults: flags).lists.map(\.name), ["Other"])
+        }
+    }
+
+    func testCollectionMembershipAndReopening() throws {
+        let store = PlaceCollections(scope: .guest, defaults: flags)
+        let address = FavoritePlace(id: UUID(), title: "10 Main St", subtitle: "Queens",
+                                    latitude: 40.7, longitude: -73.9, role: .home,
+                                    isAddress: true, address: "10 Main St, Queens")
+        let saved = FavoritePlace(collectionPlace: SearchViewModel.reopened(address))
+        XCTAssertNil(saved.role)
+        XCTAssertTrue(saved.isSamePlace(as: address))
+        store.saveName("   ")
+        store.saveName(" Trip ", including: saved)
+        store.saveName("trip")
+        store.saveName("Weekend")
+        XCTAssertEqual(store.lists.map(\.name), ["Trip", "Weekend"])
+        let first = try XCTUnwrap(store.lists.first?.id)
+        let second = try XCTUnwrap(store.lists.last?.id)
+        store.set(saved, in: second, included: true)
+        store.set(FavoritePlace(collectionPlace: SearchViewModel.reopened(saved)), in: second, included: true)
+        store.saveName("Trip", id: second)
+        XCTAssertEqual(store.lists.last?.name, "Weekend")
+        store.saveName("Walk", id: second)
+        store.set(saved, in: first, included: false)
+        XCTAssertTrue(store.lists[0].places.isEmpty)
+        store.delete(first)
+        let loaded = PlaceCollections(scope: .guest, defaults: flags)
+        XCTAssertEqual(loaded.lists.map(\.name), ["Walk"])
+        XCTAssertEqual(loaded.lists.first?.places, [saved])
+        XCTAssertEqual(SearchViewModel.reopened(saved).addressLine, address.address)
+    }
+
+    func testCollectionsNeverOverwriteUnreadableOrNewerData() {
+        let key = UserDataScope.guest.key(PlaceCollections.key)
+        let stale = PlaceCollections(scope: .guest, defaults: flags)
+        let bytes = Data("unreadable".utf8)
+        flags.set(bytes, forKey: key)
+        stale.saveName("Lost")
+        XCTAssertTrue(stale.unavailable)
+        let broken = PlaceCollections(scope: .guest, defaults: flags)
+        broken.saveName("Lost")
+        XCTAssertTrue(broken.unavailable)
+        XCTAssertEqual(flags.data(forKey: key), bytes)
+    }
+
     func testDeletionOfTheOpenAccountSignsItOut() async throws {
         let backend = StubBackend()
         let r = rig(backend: backend, signedIn: alice)

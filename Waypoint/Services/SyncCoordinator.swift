@@ -698,6 +698,8 @@ final class SyncCoordinator {
             }
         }
         // The old shared list it was offered at the upgrade goes with it.
+        // Collections have no server copy. Keep them across sign-out, erase on deletion.
+        baseDefaults.removeObject(forKey: UserDataScope.account(account.id).key(PlaceCollections.key))
         UserDataVault.discardLegacy(ownedBy: account.id, flags: baseDefaults)
         refreshLegacyPlaces()
         guard accountStore.account?.id == account.id else {
