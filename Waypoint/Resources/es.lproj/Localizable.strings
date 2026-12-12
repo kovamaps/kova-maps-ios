@@ -1,3 +1,22 @@
+/* MARK: - Recent Trips (#64) */
+"Recent Trips" = "Viajes recientes";
+"Show Less" = "Mostrar menos";
+"Show All Trips" = "Mostrar todos los viajes";
+"Get new directions from your location" = "Obtener nuevas indicaciones desde tu ubicación";
+"Delete" = "Eliminar";
+"· 1 stop" = "· 1 parada";
+"· %lld stops" = "· %lld paradas";
+"Drive" = "En auto";
+"Walk" = "A pie";
+"Bike" = "En bicicleta";
+"Transit" = "Transporte público";
+"Remember Completed Trips" = "Guardar viajes completados";
+"Clear Recent Trips" = "Borrar viajes recientes";
+"Clear recent trips?" = "¿Borrar los viajes recientes?";
+"Keep up to 10 destinations, stops and travel modes on this device. Turning this off clears them. Your starting point and path are never saved." = "Guarda hasta 10 destinos con sus paradas y medios de transporte en este dispositivo. Al desactivar esta opción se borran. El historial nunca guarda tu punto de partida ni el recorrido.";
+/* END Recent Trips (#64) */
+
+/* MARK: - Nearby Departures (#67) */
 "Departures" = "Salidas";
 "MTA departures" = "Salidas de la MTA";
 "Service" = "Servicio";
@@ -20,3 +39,22 @@
 "Toward" = "Hacia";
 "Next stop" = "Próxima parada";
 "Updated" = "Actualizado";
+/* END Nearby Departures (#67) */
+
+/* MARK: - Live ETA (#73) */
+"Share ETA Once" = "Compartir hora de llegada una vez";
+"Cancel Live ETA" = "Cancelar la hora de llegada en vivo";
+"Stop Sharing" = "Dejar de compartir";
+"Retry Stop Sharing" = "Reintentar dejar de compartir";
+"Live Share ETA" = "Compartir hora de llegada en vivo";
+"Stop pending. The link may still work until Kova reconnects or it expires." = "Cancelación pendiente. El enlace puede funcionar hasta que Kova se reconecte o caduque.";
+"Updates paused. Kova will retry." = "Actualizaciones en pausa. Kova volverá a intentarlo.";
+"Live ETA unavailable. You can still share a one-time ETA." = "La hora en vivo no está disponible. Puedes compartir la hora de llegada una vez.";
+"Link expired — share a new one" = "El enlace caducó — comparte uno nuevo";
+"Live ETA is on" = "Hora de llegada en vivo activada";
+"Sign in to share live updates." = "Inicia sesión para compartir en vivo.";
+"Share live ETA?" = "¿Compartir la hora de llegada en vivo?";
+"Create Link" = "Crear enlace";
+"Cancel" = "Cancelar";
+"Anyone with the link can see your arrival time, updated about every minute. Your location, destination and name stay private. Sharing stops on arrival or when navigation ends. Offline, the last estimate may remain visible until one hour after your original ETA." = "Cualquier persona con el enlace puede ver tu hora de llegada, actualizada cada minuto aproximadamente. Tu ubicación, destino y nombre son privados. Dejas de compartir al llegar o finalizar la navegación. Sin conexión, la última estimación podría verse hasta una hora después de la hora de llegada original.";
+/* END Live ETA (#73) */

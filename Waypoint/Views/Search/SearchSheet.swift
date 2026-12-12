@@ -109,9 +109,9 @@ struct SearchSheet: View {
 
         var id: String {
             switch self {
-            case .departures: "departures"
             case .profile: "profile"
             case .savedList(let list): "list-\(list.id)"
+            case .departures: "departures"
             case .editFavorite(let favorite): "favorite-\(favorite.id)"
             case .guideDetail(let guide): "guide-\(guide.id)"
             case .cityGuideDetail(let city): "city-\(city.id)"
@@ -355,8 +355,6 @@ struct SearchSheet: View {
         // the ones above it. Routing every sheet through a single enum removes the conflict.
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
-            case .departures:
-                NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
             case .profile:
                 ProfileSheet(coordinator: viewModel.syncCoordinator, favorites: viewModel.favoritesStore, recents: viewModel.recentsStore)
             case .savedList(let list):
@@ -379,6 +377,8 @@ struct SearchSheet: View {
                         viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
                     }
                 )
+            case .departures:
+                NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
             case .editFavorite(let favorite):
                 EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
                     viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
