@@ -74,6 +74,25 @@ final class MTARealtimeParsingTests: XCTestCase {
         XCTAssertNil(MTARealtimeService.feedURL(routeID: "B43"))
     }
 
+    func testNearbyBoardKeepsBothDirectionsButNotCancelledSkippedOrTerminatingTrips() throws {
+        let boarding = stop("619S", departs: 120)
+        let next = stop("620S", departs: 240)
+        let cancelled = field(1, field(5, "6") + field(4, 3)) + boarding + next
+        let skipped = field(2, field(4, "621S") + field(5, 1))
+        let data = feed(headerAge: 10, trips: [
+            trip(route: "6", stops: [boarding, skipped, next]),
+            trip(route: "6X", stops: [stop("619N", departs: 90), stop("618N", departs: 160)]),
+            trip(route: "6", stops: [boarding]),
+            field(2, field(3, cancelled))
+        ])
+        let board = NearbyTransit.subwayBoard(data, line: "6", stop: "619", now: now,
+                                               names: ["620": "South", "618": "North", "621": "Skipped"])
+        XCTAssertEqual(board, .received(now.addingTimeInterval(-10), [
+            .init(line: "6X", direction: "North", time: now.addingTimeInterval(90)),
+            .init(line: "6", direction: "South", time: now.addingTimeInterval(120))
+        ]))
+    }
+
     // MARK: Staleness
 
     func testStatusFromFeedAge() {

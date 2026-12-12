@@ -100,6 +100,7 @@ struct SearchSheet: View {
     @FocusState private var isFieldFocused: Bool
     /// Every sheet this view presents, as one value — see the `.sheet(item:)` below for why.
     enum ActiveSheet: Identifiable {
+        case departures
         case profile
         case savedList(HomeList)
         case editFavorite(FavoritePlace)
@@ -108,6 +109,7 @@ struct SearchSheet: View {
 
         var id: String {
             switch self {
+            case .departures: "departures"
             case .profile: "profile"
             case .savedList(let list): "list-\(list.id)"
             case .editFavorite(let favorite): "favorite-\(favorite.id)"
@@ -353,6 +355,8 @@ struct SearchSheet: View {
         // the ones above it. Routing every sheet through a single enum removes the conflict.
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
+            case .departures:
+                NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
             case .profile:
                 ProfileSheet(coordinator: viewModel.syncCoordinator, favorites: viewModel.favoritesStore, recents: viewModel.recentsStore)
             case .savedList(let list):
@@ -767,6 +771,19 @@ struct SearchSheet: View {
             // makes them merge into one continuous piece of glass instead of six separate ones.
             GlassEffectContainer(spacing: 14) {
                 HStack(spacing: 10) {
+                    if !isAddingFavorite {
+                        Button {
+                            isFieldFocused = false
+                            activeSheet = .departures
+                        } label: {
+                            Label("Departures", systemImage: "tram.fill")
+                                .font(.callout.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .buttonStyle(.pressableRow)
+                    }
                     ForEach(categories, id: \.title) { category in
                         Button {
                             Haptics.tap()

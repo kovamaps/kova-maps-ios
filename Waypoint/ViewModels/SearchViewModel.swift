@@ -57,7 +57,7 @@ final class SearchViewModel {
     let syncCoordinator: SyncCoordinator
 
     private let completerService = SearchCompleterService()
-    private var lastRegionCenter: CLLocationCoordinate2D?
+    private(set) var lastRegionCenter: CLLocationCoordinate2D?
     private var regionUpdateTask: Task<Void, Never>?
 
     // MARK: Category browse

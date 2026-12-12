@@ -133,7 +133,7 @@ final class MTARealtimeService {
 
     /// 10s rather than URLSession's 60s default: a departure board that arrives a minute late is
     /// a departure board nobody reads, and the scheduled times are a fine fallback.
-    private nonisolated static func fetch(_ url: URL) async -> Data? {
+    nonisolated static func fetch(_ url: URL) async -> Data? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         request.cachePolicy = .reloadIgnoringLocalCacheData
