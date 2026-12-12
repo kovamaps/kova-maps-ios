@@ -12,7 +12,13 @@ final class NavigationViewModel {
     /// The one trip in progress, shared by the phone screen and the car screen. Each used to
     /// make its own, so a trip started on one was invisible to the other and ending it on one
     /// left the other still guiding. Tests make their own instances.
-    static let shared = NavigationViewModel()
+    static let shared = NavigationViewModel(history: .shared)
+
+    private let history: TripHistory?
+
+    init(history: TripHistory? = nil) {
+        self.history = history
+    }
 
     /// Which screen started the trip, so the other one knows to set itself up for it.
     enum Origin: Equatable { case phone, carPlay }
@@ -635,7 +641,7 @@ final class NavigationViewModel {
         VoicePreview.cutOff(handingOver: false)
         self.origin = origin
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
-        historySession = TripHistory.shared.session
+        historySession = history?.session
         travelMode = mode.startsNavigation ? mode : .automobile
         tripGeneration += 1
         accountSession = AccountSession.generation
@@ -2229,7 +2235,7 @@ final class NavigationViewModel {
         // knows it was not added.
         let dropped = pendingStops
         rollBack(stops: dropped)
-        TripHistory.shared.record(session: historySession, name: destinationName,
+        history?.record(session: historySession, name: destinationName,
                                   destination: destinationCoordinate, stops: intermediateStops, mode: travelMode)
         if !dropped.isEmpty { rerouter.reportStopsNotAdded(dropped.count) }
         onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")

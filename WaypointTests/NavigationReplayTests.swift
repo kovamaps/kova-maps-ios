@@ -483,6 +483,39 @@ final class NavigationReplayTests: XCTestCase {
 
     /// Arrival in a parking garage: under 30 m of route left and stopped for ten seconds, with
     /// fixes far too vague for the usual check.
+    func testHistoryRequiresArrivalAndKeepsConfirmedStops() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let dir = URL.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let history = TripHistory(scope: .guest, directory: dir, defaults: defaults)
+        history.setEnabled(true)
+        let navigation = NavigationViewModel(history: history)
+        navigation.coastsAutomatically = false
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        navigation.start(route: r, destinationName: "Canceled", destinationCoordinate: at(500, 0))
+        navigation.end()
+        XCTAssertTrue(history.trips.isEmpty)
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 0),
+                         intermediateStops: [at(200, 0)])
+        for (t, east) in [(0.0, 400.0), (8, 480), (12, 481), (19, 481)] {
+            now = base.addingTimeInterval(t)
+            navigation.update(with: CLLocation(coordinate: at(east, 0), altitude: 0,
+                                               horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: t == 0 ? 10 : 0, timestamp: now))
+        }
+        navigation.end()
+        XCTAssertEqual(history.trips.map(\.name), ["Garage"])
+        XCTAssertEqual(history.trips.first?.stops, [.init(at(200, 0))])
+    }
+
     func testArrivalWhenStoppedNearTheEndWhateverTheAccuracy() {
         let path = Path([(0, 0), (500, 0)])
         let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
