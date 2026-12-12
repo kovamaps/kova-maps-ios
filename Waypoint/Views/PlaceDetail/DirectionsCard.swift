@@ -749,6 +749,7 @@ struct DirectionsCard: View {
                     .font(.caption.weight(.semibold))
                     .tint(.teal)
             }
+            ElevatorNotice(route: option, options: displayedRoutes, select: viewModel.select)
             primaryButton(title: "Start journey", systemImage: "arrow.up.right") { onStartNavigation(option) }
             if isExpanded {
                 ForEach(MapboxConnectionLab.connections(for: option)) { connection in

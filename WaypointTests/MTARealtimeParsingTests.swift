@@ -98,7 +98,7 @@ final class MTARealtimeParsingTests: XCTestCase {
     func testAlertsFilterByRouteStationAndActivePeriod() throws {
         let t = Int(now.timeIntervalSince1970)
         let json = """
-        {"entity":[
+        {"header":{"timestamp":\(t)},"entity":[
           {"alert":{"informed_entity":[{"route_id":"6X"}],"active_period":[{"start":\(t - 60),"end":\(t + 60)}],
                     "header_text":{"translation":[{"text":"<p>x</p>","language":"en-html"},{"text":"6 trains skip 33 St","language":"en"}]}}},
           {"alert":{"informed_entity":[{"route_id":"6"}],"active_period":[{"start":\(t + 3600),"end":\(t + 7200)}],
