@@ -842,6 +842,26 @@ struct MapScreen: View {
         // (`VoiceGuidanceService.observeTripMute`) and writes its own at once (`isMuted`).
         // Replayed at the next render, one undid a CarPlay tap and the other missed a mute and
         // unmute made between two renders.
+        .task(id: navigationViewModel.exitSchedule) {
+            let plan = navigationViewModel.exitSchedule
+            repeat {
+                await liveActivity.refreshReminder(plan, fix: navigationViewModel.currentLocation?.timestamp)
+                guard !Task.isCancelled else { return }
+                guard let plan else { return }
+                let ride = navigationViewModel.activityRide
+                if ride != lastActivityRide {
+                    lastActivityRide = ride
+                    liveActivity.update(
+                        instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
+                        remainingMinutes: navigationViewModel.remainingMinutes,
+                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
+                        arrivalDate: Date().addingTimeInterval(navigationViewModel.remainingTime),
+                        ride: ride, rideIndex: plan.index)
+                }
+                guard Date() < plan.arrival else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            } while !Task.isCancelled
+        }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
             roadMatchRetries = 0

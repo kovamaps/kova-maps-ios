@@ -102,7 +102,9 @@ private struct RideSummary: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if ride.getOffNext {
+            if let estimate = ride.estimatedExit {
+                Text("Scheduled exit \(estimate, style: .time)")
+            } else if ride.getOffNext {
                 Label("Get off next", systemImage: "bell.fill")
                     .foregroundStyle(.orange)
             } else if let stops = ride.stops {

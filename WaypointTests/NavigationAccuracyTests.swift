@@ -410,6 +410,40 @@ final class TransitProgressTests: XCTestCase {
         XCTAssertEqual(navigation.activityRide, TransitRideStatus(line: "J", exit: "Fulton St", stops: nil))
     }
 
+    func testUndergroundStartUsesTimetableWithoutInventingObservedProgress() throws {
+        let trip = try flushingToFultonOnTheJ()
+        let coordinates = trip.stops.map(\.stop.coordinate)
+        var ride = trip.route.transitSteps[0]
+        ride.departureISO = Formatters.iso8601.string(from: Date().addingTimeInterval(-300))
+        ride.arrivalISO = Formatters.iso8601.string(from: Date().addingTimeInterval(60))
+        var route = RouteOption(coordinates: coordinates, travelTime: 600, distanceMeters: 8000,
+                                summary: "J", transitSteps: [ride])
+        route.transitSegments = [TransitSegment(coordinates: coordinates, range: coordinates.indices,
+                                               isWalk: false, lineLabel: "J", providerColor: nil,
+                                               isSubway: true, rideIndex: 0)]
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Fulton", destinationCoordinate: try XCTUnwrap(coordinates.last))
+        XCTAssertNotNil(navigation.activityRide?.estimatedExit)
+        XCTAssertNil(navigation.activityRide?.stops)
+        XCTAssertNil(navigation.currentLocation)
+        navigation.end()
+        XCTAssertNil(navigation.exitSchedule)
+    }
+
+    func testScheduledExitRequiresLostFixAndSharesObservedAlert() {
+        let now = Date()
+        let plan = ExitSchedule(index: 0, line: "J", exit: "Fulton", departure: now.addingTimeInterval(-300),
+                                arrival: now.addingTimeInterval(90))
+        XCTAssertFalse(plan.isDue(at: now.addingTimeInterval(-1), fix: nil))
+        XCTAssertFalse(plan.isDue(at: now, fix: now))
+        XCTAssertTrue(plan.isDue(at: now, fix: nil))
+        XCTAssertFalse(plan.isDue(at: plan.arrival, fix: nil))
+        XCTAssertFalse(plan.estimate.getOffNext)
+        var alerts = RideAlerts()
+        XCTAssertTrue(alerts.consume(plan.estimate, index: 0))
+        XCTAssertFalse(alerts.consume(.init(line: "J", exit: "Fulton", stops: 1), index: 0))
+    }
+
     func testExitAlertOncePerLegDespiteRegressionAndTransfer() {
         var alerts = RideAlerts()
         let next = TransitRideStatus(line: "J", exit: "Fulton St", stops: 1)

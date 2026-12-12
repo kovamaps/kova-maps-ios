@@ -571,7 +571,21 @@ final class NavigationViewModel {
 
     var activityRide: TransitRideStatus? {
         guard isActive, let ride = currentRide else { return nil }
-        return TransitRideStatus(line: ride.displayLine, exit: ride.arrivalStop, stops: stopsUntilExit)
+        let estimate = exitSchedule?.isDue(at: Date(), fix: currentLocation?.timestamp) == true
+        return TransitRideStatus(line: ride.displayLine, exit: ride.arrivalStop,
+                                 stops: estimate ? nil : stopsUntilExit,
+                                 estimatedExit: estimate ? exitSchedule?.arrival : nil)
+    }
+
+    var exitSchedule: ExitSchedule? {
+        guard isActive, !hasAnnouncedArrival, let ride = currentRide,
+              ride.vehicle.uppercased() == "SUBWAY",
+              let index = currentTransitSegment?.rideIndex,
+              let departure = ride.departureISO.flatMap({ Formatters.iso8601.date(from: $0) ?? Formatters.iso8601FractionalSeconds.date(from: $0) }),
+              let arrival = ride.arrivalISO.flatMap({ Formatters.iso8601.date(from: $0) ?? Formatters.iso8601FractionalSeconds.date(from: $0) }),
+              arrival > departure else { return nil }
+        return ExitSchedule(index: index, line: ride.displayLine, exit: ride.arrivalStop,
+                            departure: departure, arrival: arrival)
     }
 
     /// The station the train is pulling into next, from the MTA's own stop sequence for the

@@ -23,5 +23,7 @@ struct TransitRideStatus: Codable, Hashable, Sendable {
     let exit: String
     let stops: Int?
 
+    var estimatedExit: Date? = nil
+
     var getOffNext: Bool { stops == 1 }
 }
