@@ -60,10 +60,28 @@ struct ElevatorOutages {
         return Self(stations: stations, incomplete: incomplete, expires: expires)
     }
 
+    // Only the equipment-to-station mapping is static. Never reuse outage snapshots.
+    actor InventoryCache {
+        private var cached: (data: Data, expires: Date)?
+
+        func read(now: Date, fetch: @Sendable () async -> Data?) async -> Data? {
+            if let cached, now < cached.expires { return cached.data }
+            guard let data = await fetch(),
+                  let rows = try? JSONDecoder().decode([Equipment].self, from: data),
+                  !rows.isEmpty else { return nil }
+            cached = (data, now.addingTimeInterval(6 * 3600))
+            return data
+        }
+    }
+
+    private static let inventoryCache = InventoryCache()
+
     static func load() async -> Self {
         let base = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fnyct_ene"
         async let alerts = MTARealtimeService.fetch(MTARealtimeService.alertsURL)
-        async let inventory = MTARealtimeService.fetch(URL(string: base + "_equipments.json")!)
+        async let inventory = inventoryCache.read(now: Date()) {
+            await MTARealtimeService.fetch(URL(string: base + "_equipments.json")!)
+        }
         async let current = currentOutages(URL(string: base + ".json")!)
         let (feed, equipment, response) = await (alerts, inventory, current)
         return resolve(alerts: feed, inventory: equipment, outages: response?.0, served: response?.1, now: Date())
@@ -94,7 +112,7 @@ struct ElevatorJourney {
 
     init(_ steps: [TransitStep]) {
         for (index, step) in steps.enumerated() where step.usesMTAData && step.vehicle == "SUBWAY" {
-            guard let ids = MTASubwayData.stationIDs(line: step.displayLine, from: step.departureStop, to: step.arrivalStop) else {
+            guard let ids = MTASubwayData.connectionStations(line: step.displayLine, from: step.departureStop, to: step.arrivalStop) else {
                 unresolved = true
                 continue
             }

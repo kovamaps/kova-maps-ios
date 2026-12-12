@@ -44,6 +44,30 @@ final class ElevatorOutagesTests: XCTestCase {
         XCTAssertEqual(partial.stations, ["619", "635"])
     }
 
+    func testInventoryExpiresAndFailedRefreshCanRetry() async {
+        let cache = ElevatorOutages.InventoryCache()
+        let data = inventory
+        let first = await cache.read(now: now) { data }
+        let hit = await cache.read(now: now.addingTimeInterval(7200)) { nil }
+        let later = now.addingTimeInterval(21600)
+        let miss = await cache.read(now: later) { Data("[]".utf8) }
+        let retry = await cache.read(now: later) { data }
+        XCTAssertEqual(first, data)
+        XCTAssertEqual(hit, data)
+        XCTAssertNil(miss)
+        XCTAssertEqual(retry, data)
+    }
+
+    func testPartialAndAmbiguousNamesCannotWarnOrClear() {
+        for step in [ride("B", "7 Av", "125 St"), ride("R", "36 St", "8 St-NYU"),
+                     ride("L", "Bedford", "8 Av")] {
+            let journey = ElevatorJourney([step])
+            XCTAssertTrue(journey.unresolved)
+            XCTAssertTrue(journey.stops.isEmpty)
+            XCTAssertFalse(journey.avoids([]))
+        }
+    }
+
     private func ride(_ line: String, _ from: String, _ to: String, vehicle: String = "SUBWAY") -> TransitStep {
         TransitStep(lineName: line, lineShortName: line, vehicle: vehicle, departureStop: from,
                     arrivalStop: to, numStops: nil, headsign: nil, color: nil,
