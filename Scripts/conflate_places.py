@@ -11,7 +11,6 @@ import sys
 import unicodedata
 
 import duckdb
-import shapely
 from nyc_places import boundaries, phone, website, SHA
 
 RELEASE = "2026-11-18.0"
@@ -51,6 +50,7 @@ def match(row, candidates):
 
 
 def extract(city, parquet):
+    import shapely
     west, south, east, north = city.bounds
     with duckdb.connect() as conn:
         conn.execute("SET threads=6")
