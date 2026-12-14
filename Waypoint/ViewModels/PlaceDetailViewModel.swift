@@ -60,6 +60,11 @@ final class PlaceDetailViewModel {
         reviewsTask = nil
         defer { if generation == loadGeneration { isLoading = false } }
 
+        if let local = result.nycPlace {
+            place = DetailedPlace(mapItem: result.mapItem, nycPlace: local)
+            return
+        }
+
         // A tapped building's address: Apple's own answer is the card, at no cost.
         if result.isAddress {
             var card = DetailedPlace(mapItem: result.mapItem, addressLine: result.addressLine)

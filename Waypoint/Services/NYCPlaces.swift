@@ -1,0 +1,70 @@
+import Foundation
+import MapKit
+import SQLite3
+
+struct NYCPlace: Identifiable, Sendable {
+    let id: String
+    let latitude, longitude: Double
+    let borough, name, category: String
+    let hours, phone, website, wheelchair: String?
+
+    var subtitle: String { "\(category.capitalized) · \(borough)" }
+
+    @MainActor func result() -> SearchResult {
+        let location = CLLocation(latitude: latitude, longitude: longitude)
+        let item = MKMapItem(location: location, address: nil)
+        item.name = name
+        item.phoneNumber = phone
+        item.url = website.flatMap(URL.init(string:))
+        return SearchResult(mapItem: item, savedSubtitle: subtitle, nycPlace: self)
+    }
+}
+
+/// Serialize short read-only searches away from UI isolation. Each query owns its handles.
+actor NYCPlaces {
+    static let shared = NYCPlaces()
+
+    func search(_ query: String, near center: CLLocationCoordinate2D? = nil) -> [NYCPlace] {
+        let words = query.prefix(96).split { !$0.isLetter && !$0.isNumber }
+        guard words.joined().count >= 3, words.count <= 10, !Task.isCancelled,
+              let path = Bundle.main.path(forResource: "NYCPlaces", ofType: "sqlite") else { return [] }
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
+        let sql = """
+            SELECT source,lat,lon,borough,name,category,hours,phone,website,chair
+            FROM places WHERE places MATCH ?1
+            ORDER BY (name = ?2 COLLATE NOCASE OR iata = ?2 COLLATE NOCASE) DESC,
+                (instr(lower(?2), lower(borough)) > 0) DESC,
+                (lat-?3)*(lat-?3)+0.57*(lon-?4)*(lon-?4), source LIMIT 24
+            """
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
+        let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let match = words.map { "\"\($0)\"*" }.joined(separator: " ")
+        sqlite3_bind_text(statement, 1, match, -1, copy)
+        sqlite3_bind_text(statement, 2, query, -1, copy)
+        sqlite3_bind_double(statement, 3, center?.latitude ?? 40.74)
+        sqlite3_bind_double(statement, 4, center?.longitude ?? -73.98)
+        func string(_ column: Int32) -> String? {
+            sqlite3_column_text(statement, column).map { String(cString: $0) }
+        }
+        var results: [NYCPlace] = []
+        while !Task.isCancelled, results.count < 6, sqlite3_step(statement) == SQLITE_ROW {
+            guard let id = string(0), let borough = string(3), let name = string(4),
+                  let category = string(5) else { continue }
+            let lat = sqlite3_column_double(statement, 1)
+            let lon = sqlite3_column_double(statement, 2)
+            // Suppress coincident copies only. Nearby branches may be separate shops.
+            guard !results.contains(where: {
+                $0.id == id || ($0.name == name && $0.category == category &&
+                    $0.latitude == lat && $0.longitude == lon)
+            }) else { continue }
+            results.append(NYCPlace(id: id, latitude: lat, longitude: lon, borough: borough,
+                                    name: name, category: category, hours: string(6), phone: string(7),
+                                    website: string(8), wheelchair: string(9)))
+        }
+        return results
+    }
+}

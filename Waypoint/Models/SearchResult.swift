@@ -14,6 +14,8 @@ struct SearchResult: Identifiable, Equatable {
     /// and the star couldn't tell it is the saved place (`PlaceIdentity`).
     var savedSubtitle: String? = nil
 
+    var nycPlace: NYCPlace? = nil
+
     static func == (lhs: SearchResult, rhs: SearchResult) -> Bool {
         lhs.id == rhs.id
     }

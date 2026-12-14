@@ -216,16 +216,16 @@ extension DetailedPlace {
         if formattedAddress == nil, let addressLine, !addressLine.isEmpty { formattedAddress = addressLine }
     }
 
-    init(mapItem: MKMapItem) {
-        self.id = mapItem.name ?? UUID().uuidString
+    init(mapItem: MKMapItem, nycPlace: NYCPlace? = nil) {
+        self.id = nycPlace?.id ?? mapItem.name ?? UUID().uuidString
         self.displayName = LocalizedText(text: mapItem.name ?? "Unknown", languageCode: nil)
-        let category = mapItem.pointOfInterestCategory?.rawValue.replacingOccurrences(of: "MKPOICategory", with: "") ?? "Place"
+        let category = nycPlace?.category.capitalized ?? mapItem.pointOfInterestCategory?.rawValue.replacingOccurrences(of: "MKPOICategory", with: "") ?? "Place"
         self.primaryTypeDisplayName = LocalizedText(text: category, languageCode: nil)
         let placemark = mapItem.placemark
         let address = [placemark.subThoroughfare, placemark.thoroughfare, placemark.locality, placemark.administrativeArea].compactMap { $0 }.joined(separator: ", ")
         self.formattedAddress = address.isEmpty ? nil : address
-        self.internationalPhoneNumber = mapItem.phoneNumber
-        self.websiteUri = mapItem.url?.absoluteString
+        self.internationalPhoneNumber = nycPlace?.phone ?? mapItem.phoneNumber
+        self.websiteUri = nycPlace?.website ?? mapItem.url?.absoluteString
         self.rating = nil
         self.userRatingCount = nil
         self.businessStatus = nil

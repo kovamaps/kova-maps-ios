@@ -185,8 +185,9 @@ struct PlaceDetailContent: View {
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
             let isKnown = knownPlace?.isFromGoogle == true
             if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
+            if !isKnown, result.nycPlace != nil { await viewModel.load(for: result) }
             lookAroundScene = try? await request.scene
-            if !isKnown { await viewModel.load(for: result) }
+            if !isKnown, result.nycPlace == nil { await viewModel.load(for: result) }
         }
         .fullScreenCover(item: $lightbox) { selection in
             PhotoLightbox(
@@ -828,6 +829,19 @@ struct PlaceDetailContent: View {
                     detailRow(label: "Website", value: url.host ?? websiteUri, isLink: true) {
                         UIApplication.shared.open(url)
                     }
+                    Divider()
+                }
+                if let local = result.nycPlace, local.id == place.id {
+                    if let hours = local.hours {
+                        detailRow(label: "Hours", value: hours, isLink: false, action: nil)
+                        Divider()
+                    }
+                    detailRow(label: "Wheelchair access", value: local.wheelchair?.capitalized ?? "Unknown",
+                              isLink: false, action: nil)
+                    Link("© OpenStreetMap contributors · ODbL · Dec 2026",
+                         destination: URL(string: "https://www.openstreetmap.org/copyright")!)
+                        .font(.caption)
+                        .padding(.vertical, 8)
                     Divider()
                 }
                 if let address = place.formattedAddress {
