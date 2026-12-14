@@ -22,6 +22,19 @@ struct NYCPlacesTests {
         #expect(result.nycPlace?.hours == local.hours)
     }
 
+    @Test func foursquareViaOvertureToCard() async throws {
+        let matches = await NYCPlaces.shared.search("Greenwich Hotel")
+        let local = try #require(matches.first)
+        #expect(local.id == "overture/9ad9d710-91a6-4e8c-b168-2626848e1fe5")
+        let model = PlaceDetailViewModel()
+        await model.load(for: local.result())
+        let card = try #require(model.place)
+        #expect(card.id == local.id)
+        #expect(card.internationalPhoneNumber == "+12129418900")
+        #expect(card.websiteUri == "http://www.thegreenwichhotel.com")
+        #expect(card.currentOpeningHours == nil)
+    }
+
     @Test func clearingQueryDiscardsPendingWork() async throws {
         let model = SearchViewModel()
         model.queryText = "House of Wax"

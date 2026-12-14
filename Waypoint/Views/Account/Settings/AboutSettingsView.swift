@@ -155,16 +155,19 @@ struct DataLicence: Identifiable, Equatable {
 
     static let all: [DataLicence] = [
         DataLicence(id: "osm", name: "OpenStreetMap", licence: "Open Database License (ODbL) 1.0",
-                    notice: "Floor plans, rooms, gates, stores and their floors: © OpenStreetMap contributors. The data is available under the Open Database License; the bundled indoor files are a derivative database, offered under the same licence.",
+                    notice: "Floor plans, rooms, gates, stores and their floors: © OpenStreetMap contributors. The indoor files and offline NYC index are derivative databases available under the Open Database License.",
                     textFile: nil, url: "https://www.openstreetmap.org/copyright"),
         DataLicence(id: "foursquare", name: "Foursquare Open Source Places (via Overture Maps)", licence: "Apache License 2.0",
-                    notice: "Some store and café names inside venues come from Foursquare Open Source Places, distributed by the Overture Maps Foundation. Copyright Foursquare Labs, Inc. Licensed under the Apache License, Version 2.0 (below). The names were matched to OpenStreetMap rooms, and a room with no kind was given a shop or food kind from the place's category; the names themselves are unchanged.",
+                    notice: "Some store and café names inside venues come from Foursquare Open Source Places, distributed by the Overture Maps Foundation. Copyright 2024 Foursquare Labs, Inc. All rights reserved. Overture transformed the data to its schema. Kova filtered NYC listings, normalized categories and contacts, and combined records with OpenStreetMap. Licensed under the Apache License, Version 2.0 (below). The names were matched to OpenStreetMap rooms, and a room with no kind was given a shop or food kind from the place's category; the names themselves are unchanged.",
                     textFile: "Apache-2.0", url: "https://docs.overturemaps.org/attribution/"),
+        DataLicence(id: "foursquare-notice", name: "Foursquare OS Places", licence: "NOTICE",
+                    notice: "Foursquare’s notice for the original dataset.",
+                    textFile: "Foursquare-NOTICE", url: "https://opensource.foursquare.com/"),
         DataLicence(id: "overture", name: "Overture Maps Places", licence: "CDLA-Permissive-2.0",
-                    notice: "Some store and café names inside venues come from Overture Maps Places (© Overture Maps Foundation, with data from Meta, Microsoft and others), under the Community Data License Agreement – Permissive, Version 2.0 (below).",
+                    notice: "Offline NYC listings, contact details and some store and café names inside venues come from Overture Maps Places (© Overture Maps Foundation, with data from Meta, Microsoft and others), under the Community Data License Agreement – Permissive, Version 2.0 (below).",
                     textFile: "CDLA-Permissive-2.0", url: "https://docs.overturemaps.org/attribution/"),
         DataLicence(id: "alltheplaces", name: "AllThePlaces (via Overture Maps)", licence: "CC0 1.0",
-                    notice: "A few store names come from AllThePlaces, dedicated to the public domain under CC0 1.0. No credit is required; it is given anyway.",
+                    notice: "Some listings come from AllThePlaces, dedicated to the public domain under CC0 1.0. No credit is required; it is given anyway.",
                     textFile: nil, url: "https://www.alltheplaces.xyz"),
     ]
 

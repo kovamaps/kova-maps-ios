@@ -838,7 +838,10 @@ struct PlaceDetailContent: View {
                     }
                     detailRow(label: "Wheelchair access", value: local.wheelchair?.capitalized ?? "Unknown",
                               isLink: false, action: nil)
-                    Link("© OpenStreetMap contributors · ODbL · Dec 2026",
+                    Link("Overture Maps · Foursquare OS Places",
+                         destination: URL(string: "https://docs.overturemaps.org/attribution/")!)
+                        .font(.caption)
+                    Link("© OpenStreetMap contributors · ODbL",
                          destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                         .font(.caption)
                         .padding(.vertical, 8)
