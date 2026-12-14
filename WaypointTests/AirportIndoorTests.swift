@@ -10,6 +10,25 @@ final class AirportIndoorParsingTests: XCTestCase {
         try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data("{\"elements\":[\(elements)]}".utf8)).features
     }
 
+    func testAirportServicesAndBridgeLevels() throws {
+        let records = try features("""
+        {"type":"node","id":1,"lat":40,"lon":-74,"tags":{"indoor":"room","name":"Baggage Claim","level":"0"}},
+        {"type":"node","id":2,"lat":40,"lon":-74,"tags":{"aeroway":"baggage_claim","level":"0"}},
+        {"type":"way","id":3,"tags":{"indoor":"yes","description":"Airport security checkpoint","level":"2"},
+         "geometry":[{"lat":40,"lon":-74},{"lat":40,"lon":-73.999}]},
+        {"type":"way","id":4,"tags":{"aeroway":"jet_bridge","access":"private","level":"3"},
+         "geometry":[{"lat":40,"lon":-74},{"lat":40,"lon":-73.999}]},
+        {"type":"node","id":5,"lat":40,"lon":-74,"tags":{"aeroway":"gate","ref":"7","level":"3","level:inferred":"ways"}},
+        {"type":"node","id":6,"lat":40,"lon":-74,"tags":{"aeroway":"security_check","ref":"B"}}
+        """)
+        XCTAssertEqual(records.map(\.levels), [[0], [0], [2], [3], [], []])
+        XCTAssertEqual(IndoorViewModel.floorValues(in: records), [0, 2])
+        let rows = IndoorViewModel.mappedPlaces(in: records, isAirport: true)
+        XCTAssertEqual(rows.map(\.category), [.baggage, .security, .security])
+        XCTAssertEqual(rows.map(\.floors), [[0], [2], []])
+        XCTAssertEqual(rows.last?.name, "Security Checkpoint B")
+    }
+
     func testGateLabelsReadLikeTheSign() {
         XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["name": "Gate B22"]), "B22")
         XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["ref": "A1"]), "A1")

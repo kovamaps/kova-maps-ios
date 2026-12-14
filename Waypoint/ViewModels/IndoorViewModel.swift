@@ -863,9 +863,11 @@ final class IndoorViewModel {
     nonisolated static func floorValues(in features: [IndoorFeature]) -> [Double] {
         // An outline's own level (a relation outline is given [0]) is no floor of the plan: it
         // made International Plaza (floors 1 and 2) look counted from 0.
-        let all = Set(features.filter { $0.kind != .footprint }.flatMap(\.levels))
-        let specific = Set(features.filter {
-            $0.kind != .stairs && $0.kind != .footprint && $0.subtype != "elevator" && $0.levels.count <= maxFloorsSpanned
+        // A bridge's own level isn't evidence of a public terminal floor.
+        let contents = features.filter { $0.kind != .footprint && $0.subtype != "jet_bridge" }
+        let all = Set(contents.flatMap(\.levels))
+        let specific = Set(contents.filter {
+            $0.kind != .stairs && $0.subtype != "elevator" && $0.levels.count <= maxFloorsSpanned
         }.flatMap(\.levels))
         return (specific.isEmpty ? all : specific).sorted()
     }
@@ -1265,7 +1267,9 @@ final class IndoorViewModel {
     static func defaultLevel(in features: [IndoorFeature]) -> Double? {
         // Prefer useful mapped content. Areas get extra weight, while gates, walls and
         // stairs still make a floor useful when a venue has no room polygons.
-        let counts = Dictionary(features.filter { $0.kind != .footprint && $0.subtype != "elevator" }.flatMap { feature in
+        let counts = Dictionary(features.filter {
+            $0.kind != .footprint && $0.subtype != "elevator" && $0.subtype != "jet_bridge"
+        }.flatMap { feature in
             feature.levels.map { ($0, feature.isArea ? 2 : 1) }
         }, uniquingKeysWith: +)
         // Only a floor the floor button lists (`floorValues`).
@@ -1435,7 +1439,7 @@ final class IndoorViewModel {
             if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
                     || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
-            guard feature.coordinates.count == 1 || feature.isArea else { return nil }
+            guard feature.coordinates.count == 1 || feature.isArea || feature.subtype == "security_check" else { return nil }
             return IndoorPOI(
                 id: "osm:\(feature.id)",
                 name: name,

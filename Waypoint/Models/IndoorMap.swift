@@ -123,12 +123,35 @@ enum IndoorMapParsing {
         return tags["level"] != nil || tags["repeat_on"] != nil
     }
 
+    /// Same explicit passenger services as fetch_indoor_venues.airport_service.
+    static func airportService(_ tags: [String: String]) -> String? {
+        guard !isPrivate(tags) else { return nil }
+        for key in ["aeroway", "amenity", "room"] {
+            switch tags[key] {
+            case "security_check", "security_checkpoint": return "security_check"
+            case "baggage_claim", "baggage_reclaim": return "baggage_claim"
+            default: break
+            }
+        }
+        if ["room", "area", "yes"].contains(tags["indoor"] ?? "") {
+            if ["Baggage Claim", "Baggage Reclaim"].contains(tags["name"] ?? "") { return "baggage_claim" }
+            if tags["description"] == "Airport security checkpoint" { return "security_check" }
+        }
+        if tags["amenity"] == "dog_toilet", tags["location"] == "indoor", tags["level"] != nil { return "dog_toilet" }
+        return nil
+    }
+
     /// The name a place is shown by. A station named only "1" (MIA's Skytrain stops) reads as
     /// "Station 1"; an unnamed restroom or lift is still worth a label where it's mapped.
     static func placeName(for tags: [String: String]) -> String? {
         if let name = tags["name"]?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
             if name.allSatisfy(\.isNumber), [.railStation, .busStation].contains(landside(for: tags)) { return "Station \(name)" }
             return name
+        }
+        if let service = airportService(tags) {
+            let label = service == "security_check" ? "Security Checkpoint"
+                : service == "baggage_claim" ? "Baggage Claim" : "Pet Relief Area"
+            return tags["ref"].map { label + " " + $0 } ?? label
         }
         if tags["amenity"] == "toilets" || ["toilets", "toilet", "bathroom"].contains(tags["room"] ?? "") { return "Restroom" }
         if tags["highway"] == "elevator" { return "Elevator" }
@@ -149,7 +172,11 @@ enum IndoorMapParsing {
     /// Every floor a feature is on: its `level`, plus the floors it `repeat_on`s (a lift, a
     /// restroom stacked on each floor).
     static func floors(from tags: [String: String]) -> [Double] {
-        Array(Set(levels(from: tags["level"]) + levels(from: tags["repeat_on"]))).sorted()
+        // A gate inferred from a jet bridge or neighbouring gates has no reported floor.
+        if tags["aeroway"] == "gate", tags["level:inferred"] != nil {
+            return levels(from: tags["repeat_on"])
+        }
+        return Array(Set(levels(from: tags["level"]) + levels(from: tags["repeat_on"]))).sorted()
     }
 
     /// The gate's tag as an airport sign reads: "A1", "B22". Mappers write `name=Gate B22`,
@@ -196,6 +223,8 @@ enum IndoorMapParsing {
     static func kind(for tags: [String: String], isClosed: Bool) -> IndoorFeature.Kind? {
         if isClosed, isVenueOutline(tags) { return .footprint }
         if tags["aeroway"] == "gate" { return .gate }
+        if tags["aeroway"] == "jet_bridge", !isClosed, tags["level"] != nil { return .corridor }
+        if airportService(tags) != nil { return .amenity }
         if tags["highway"] == "steps" || tags["highway"] == "elevator" { return .stairs }
         if isPrivatePlace(tags), tags["indoor"] == nil { return nil }
         if tags["shop"] != nil { return isClosed ? .shop : nil }
@@ -361,6 +390,8 @@ struct OverpassIndoorResponse: Decodable {
             return tags["shop"] == "mall" || IndoorMapParsing.isHall(tags) ? "mall" : "station"
         }
         if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
+        if tags["aeroway"] == "jet_bridge" { return "jet_bridge" }
+        if let service = IndoorMapParsing.airportService(tags) { return service }
         if tags["highway"] == "elevator" { return "elevator" }
         return tags["shop"] ?? tags["amenity"] ?? tags["room"]
     }
@@ -370,6 +401,7 @@ struct OverpassIndoorResponse: Decodable {
         guard let tags = element.tags, let lat = element.lat, let lon = element.lon else { return nil }
         let kind: IndoorFeature.Kind
         if tags["aeroway"] == "gate" { kind = .gate }
+        else if IndoorMapParsing.airportService(tags) != nil { kind = .amenity }
         else if (IndoorMapParsing.isPrivatePlace(tags) && tags["indoor"] == nil) || tags["shop"] == "mall" { return nil }
         else if tags["shop"] != nil { kind = .shop }
         else if let amenity = tags["amenity"], IndoorMapParsing.noiseAmenities.contains(amenity) { return nil }
@@ -382,7 +414,7 @@ struct OverpassIndoorResponse: Decodable {
         let levels = kind == .landside ? [] : IndoorMapParsing.floors(from: tags)
         // Gates with no floor stay for the directory and the plan's gate tags; a shop with no
         // floor could be on any of them, so it's left to Apple's places.
-        guard !levels.isEmpty || kind == .gate || kind == .landside else { return nil }
+        guard !levels.isEmpty || kind == .gate || kind == .landside || IndoorMapParsing.airportService(tags) != nil else { return nil }
         let name = kind == .gate ? IndoorMapParsing.gateLabel(for: tags) : IndoorMapParsing.placeName(for: tags)
         return IndoorFeature(
             id: element.id,

@@ -1230,6 +1230,12 @@ actor IndoorMapService {
     nonisolated static func overpassQuery(box: String, includesLandside: Bool = true) -> String {
         let b = box
         let indoor = """
+        way[aeroway=jet_bridge][level](\(b));\
+        node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"](\(b));\
+        node[indoor][description=\"Airport security checkpoint\"](\(b));\
+        nwr[aeroway~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
+        nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
+        nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
         way[indoor](\(b));nwr[level][shop](\(b));nwr[level][amenity](\(b));\
         nwr[repeat_on][shop](\(b));nwr[repeat_on][amenity](\(b));\
         way[highway=steps][level](\(b));node[highway=elevator][level](\(b));nwr[aeroway=gate](\(b));\
