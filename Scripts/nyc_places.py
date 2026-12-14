@@ -8,7 +8,6 @@ import sys
 from urllib.parse import urlsplit
 
 import osmium
-import shapely
 
 SHA = "d128278787dc1de8f9abfad52d2768b3051c610d1239236b9059a5c18e7ae7f1"
 BOROUGHS = {8398124: "Manhattan", 9691750: "Brooklyn", 9691819: "Queens",
@@ -57,6 +56,7 @@ def fields(tags):
 
 
 def boundaries(path):
+    import shapely
     factory = osmium.geom.WKBFactory()
     areas = {}
     malls = {r.id: dict(r.tags) for r in osmium.FileProcessor(path, osmium.osm.RELATION)
@@ -75,6 +75,7 @@ def boundaries(path):
 
 
 def records(path):
+    import shapely
     areas, centers = boundaries(path)
     for source, x, y, data in centers:
         for borough, polygon in areas.items():
