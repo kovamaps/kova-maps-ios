@@ -1233,6 +1233,7 @@ actor IndoorMapService {
         way[indoor](\(b));nwr[level][shop](\(b));nwr[level][amenity](\(b));\
         nwr[repeat_on][shop](\(b));nwr[repeat_on][amenity](\(b));\
         way[highway=steps][level](\(b));node[highway=elevator][level](\(b));nwr[aeroway=gate](\(b));\
+        way[highway=elevator][level](\(b));node[indoor=yes][craft=electronics_repair][name][level](\(b));\
         way[aeroway=terminal](\(b));way[building=train_station](\(b));way[building=transportation](\(b));\
         rel[aeroway=terminal](\(b));rel[building=train_station](\(b));rel[building=transportation](\(b));\
         way[shop=mall](\(b));rel[shop=mall](\(b));\

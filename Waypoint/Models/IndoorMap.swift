@@ -362,7 +362,7 @@ struct OverpassIndoorResponse: Decodable {
         }
         if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
         if tags["highway"] == "elevator" { return "elevator" }
-        return tags["shop"] ?? tags["amenity"] ?? tags["room"]
+        return tags["shop"] ?? tags["amenity"] ?? tags["room"] ?? tags["craft"]
     }
 
     /// Shops, cafés and gates are usually mapped as single points rather than outlines.
@@ -372,6 +372,8 @@ struct OverpassIndoorResponse: Decodable {
         if tags["aeroway"] == "gate" { kind = .gate }
         else if (IndoorMapParsing.isPrivatePlace(tags) && tags["indoor"] == nil) || tags["shop"] == "mall" { return nil }
         else if tags["shop"] != nil { kind = .shop }
+        else if tags["craft"] == "electronics_repair", tags["indoor"] == "yes",
+                tags["name"] != nil, !IndoorMapParsing.isPrivate(tags) { kind = .shop }
         else if let amenity = tags["amenity"], IndoorMapParsing.noiseAmenities.contains(amenity) { return nil }
         else if IndoorMapParsing.landside(for: tags) != nil, tags["indoor"] == nil {
             guard !IndoorMapParsing.isPrivate(tags) else { return nil }

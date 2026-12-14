@@ -660,7 +660,12 @@ final class IndoorViewModel {
         return footprints.compactMap { footprint in
             let contents = all.filter { $0.kind != .footprint && $0.kind != .landside && isInside(footprint.coordinates, $0) }
             // Lifts are mapped on every floor of every building; they don't make one a venue.
-            guard contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
+            // Queens Place has three mapped anchors on separate floors, with no unit polygons.
+            // Keep the normal threshold elsewhere and reject a partial cell missing an anchor.
+            let queensPlace = footprint.id == 280494570 && footprint.subtype == "mall"
+                && Set(contents.filter { $0.kind == .shop && $0.name != nil && $0.levels.count == 1 }
+                    .flatMap(\.levels)).count >= minimumMallTenants
+            guard queensPlace || contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
             // A mall is a venue for its stores. One holding only a station's stairs and lifts and a
             // coffee stand (Atlantic Terminal's mall, over the LIRR station) would take the
             // station's place and floors.

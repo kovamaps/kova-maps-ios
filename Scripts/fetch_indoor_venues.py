@@ -48,7 +48,7 @@ VENUES = {
     # Malls and stations with real floor plans in OSM. Kings Plaza, Queens Center, American Dream,
     # Garden State Plaza, Palisades, Cross County, Westchester Airport and the ferry terminals were
     # tried and have no indoor data worth shipping yet.
-    "Staten Island Mall": (40.5810, -74.1660), "Roosevelt Field": (40.7395, -73.6130),
+    "Roosevelt Field": (40.7395, -73.6130),
     "Newport Centre": (40.7270, -74.0355), "Jamaica Station": (40.6999, -73.8080),
     "Atlantic Terminal": (40.6843, -73.9772), "Macy's Herald Square": (40.7508, -73.9895),
     # Listed (KnownVenue.bundled) but had no bundled cell until the 2026-11-23 audit: 30 shops with floors.
@@ -129,6 +129,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "City Point": (40.69009, -73.98339, 40.69168, -73.98242),
+    "Queens Place": (40.73515, -73.87519, 40.73633, -73.87328),
+    "Staten Island Mall": (40.57937, -74.16763, 40.58438, -74.16329),
     "Dolphin Mall": (25.7845, -80.3850, 25.7912, -80.3765), "Dadeland Mall": (25.6878, -80.3160, 25.6936, -80.3092),
     "Brickell City Centre": (25.7660, -80.1953, 25.7689, -80.1920), "International Plaza": (27.9622, -82.5238, 27.9672, -82.5177),
     "Altamonte Mall": (28.6626, -81.3823, 28.6700, -81.3737), "Aventura Mall": (25.9527, -80.1478, 25.9615, -80.1378),
@@ -243,7 +246,7 @@ KEEP_TAGS = {
     # storeys a mall's outline has: indoor_enrich.py's pass 4 reads the venue's floor numbering
     # and whether a mall mapped on one floor really has one.
     # Recorded by record_gate_ways (the floors of the ways a gate stands on), for indoor_enrich.py.
-    "level:ways", "level:jet_bridge",
+    "level:ways", "level:jet_bridge", "conveying", "craft",
 }
 # Amenities with a floor that are clutter on a floor plan, not places people look for.
 NOISE_AMENITIES = {
@@ -280,6 +283,7 @@ def query(box, timeout=25):
             f"way[indoor]({b});nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
+            f"way[highway=elevator][level]({b});node[indoor=yes][craft=electronics_repair][name][level]({b});"
             # Bundle only: the floored ways each gate node stands on (`gate_way_floors`).
             f"node[aeroway=gate]({b});way(bn)[level];"
             f"way[aeroway=terminal]({b});way[building=train_station]({b});way[building=transportation]({b});"
@@ -337,10 +341,12 @@ def wanted(kind, tags):
         return ("name" in tags or floored or tags.get("amenity") in ("taxi", "car_rental")
                 or tags.get("aeroway") == "passenger_pickup")
     if kind == "node":
+        if tags.get("indoor") == "yes" and tags.get("craft") == "electronics_repair" and tags.get("name"):
+            return floored and tags.get("access") not in ("private", "no", "permit")
         return (floored and ("shop" in tags or "amenity" in tags)) or ("level" in tags and tags.get("highway") == "elevator")
     return ("indoor" in tags
             or (floored and ("shop" in tags or "amenity" in tags))
-            or (kind == "way" and "level" in tags and tags.get("highway") == "steps"))
+            or (kind == "way" and "level" in tags and tags.get("highway") in ("steps", "elevator")))
 
 
 def rounded(points):
