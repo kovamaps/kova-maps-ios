@@ -867,6 +867,7 @@ struct SearchSheet: View {
                     .buttonStyle(.plain)
                 }
             }
+            LivePOIRows(query: viewModel.queryText).id(viewModel.queryText)
             NYCPlaceRows(places: viewModel.offlinePlaces) { place in
                 isFieldFocused = false
                 isSearching = false
