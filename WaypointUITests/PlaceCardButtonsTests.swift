@@ -13,10 +13,9 @@ final class PlaceCardButtonsTests: XCTestCase {
         XCUIDevice.shared.location = XCUILocation(location: WaypointUITests.testLocation)
         app = XCUIApplication.underTest()
         app.launchArguments += ["-KovaStubPhotos", "YES"]
+        LocationPrompt.watch(in: self)
         app.launch()
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.buttons["Allow While Using App"]
-        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        LocationPrompt.answer()
     }
 
     override func tearDownWithError() throws {

@@ -14,18 +14,9 @@ final class WaypointUITests: XCTestCase {
         continueAfterFailure = false
         XCUIDevice.shared.location = XCUILocation(location: Self.testLocation)
         app = XCUIApplication.underTest()
+        LocationPrompt.watch(in: self)
         app.launch()
-        grantLocationPermissionIfAsked()
-    }
-
-    /// The location prompt belongs to SpringBoard, not the app, so it isn't dismissed by tapping
-    /// inside the app. Anything that needs an origin (directions, recenter) stalls without this.
-    private func grantLocationPermissionIfAsked() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.buttons["Allow While Using App"]
-        if allow.waitForExistence(timeout: 2) {
-            allow.tap()
-        }
+        LocationPrompt.answer()
     }
 
     override func tearDownWithError() throws {
@@ -59,7 +50,12 @@ final class WaypointUITests: XCTestCase {
         pill.tap()
     }
 
-    private func openBlueBottle() {
+    /// Opens a Blue Bottle from search: the first one listed, or the one whose suggestion reads
+    /// `label` (title and address). Returns the label of the suggestion it tapped. The order
+    /// follows the map's area, which the first card moves, so "the first one" twice in a test
+    /// can be two different cafés.
+    @discardableResult
+    private func openBlueBottle(label: String? = nil) -> String {
         openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
@@ -67,9 +63,13 @@ final class WaypointUITests: XCTestCase {
         if clear.exists { clear.tap() }
         searchField.tap()
         searchField.typeText("Blue Bottle Coffee")
-        let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
+        let predicate = label.map { NSPredicate(format: "label == %@", $0) }
+            ?? NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")
+        let suggestion = app.buttons.matching(predicate).firstMatch
         XCTAssertTrue(suggestion.waitForExistence(timeout: 10))
+        let tapped = suggestion.label
         suggestion.tap()
+        return tapped
     }
 
     // Focusing the field should expand the sheet and reveal the browse sections.
@@ -521,6 +521,35 @@ final class WaypointUITests: XCTestCase {
         app.buttons["closeDirectionsButton"].tap()
     }
 
+    // Below full height a pull anywhere on the inline card moves the card, and the button the
+    // pull started on must not fire when the finger lifts (a ride row would open Uber).
+    func test22_pullStartingOnADirectionsButtonDoesNotTapIt() throws {
+        openBlueBottle()
+        let getDirections = app.buttons["getDirectionsButton"]
+        XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
+        getDirections.tap()
+
+        let drive = app.buttons["Drive"]
+        let walk = app.buttons["Walk"]
+        XCTAssertTrue(walk.waitForExistence(timeout: 10), "Mode picker should appear")
+        XCTAssertTrue(drive.waitForSelected(), "Drive should start selected")
+        // Let the card settle at rest, where a pull anywhere drags it.
+        Thread.sleep(forTimeInterval: 1)
+
+        // Shorter than the 50pt that moves the card a stop, so it settles back where it was.
+        let start = walk.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 24)),
+                    withVelocity: .slow, thenHoldForDuration: 0.05)
+        Thread.sleep(forTimeInterval: 1)
+        attachScreenshot("22-pull-from-walk")
+        XCTAssertFalse(walk.isSelected, "A pull that starts on Walk must not select it")
+        XCTAssertTrue(drive.isSelected, "Drive should still be selected")
+
+        // A tap still works.
+        walk.tap()
+        XCTAssertTrue(walk.waitForSelected(), "Tapping Walk should select it")
+    }
+
     // During active navigation, search-along-route should surface nearby results for a
     // category and let you add one as a stop without crashing the active trip.
     func test12_searchAlongRoute() throws {
@@ -632,7 +661,7 @@ final class WaypointUITests: XCTestCase {
     // to the home map's search pill (not the search field, as it used to), and the favorite has
     // to still be there when the same place is opened again from it.
     func test15_favoriteKeptAfterClosingTheCard() throws {
-        openBlueBottle()
+        let place = openBlueBottle()
         let favoriteButton = app.buttons["favoriteButton"]
         XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10), "Place detail card should show a favorite star")
         if favoriteButton.label == "Remove from Favorites" { favoriteButton.tap() }
@@ -643,7 +672,7 @@ final class WaypointUITests: XCTestCase {
         app.buttons["closeDetailButton"].tap()
         XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5), "Closing the card should return to the home search pill")
 
-        openBlueBottle()
+        openBlueBottle(label: place)
         XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10))
         XCTAssertEqual(favoriteButton.label, "Remove from Favorites", "The favorite should still be set when the place is opened again")
         attachScreenshot("15b-favorite-kept")
@@ -655,7 +684,7 @@ final class WaypointUITests: XCTestCase {
         let saved = app.buttons.matching(identifier: "savedPlaceRow")
         let coffee = saved.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
         XCTAssertTrue(coffee.waitForExistence(timeout: 5))
-        coffee.swipeLeft()
+        revealSwipeActions(coffee)
         let edit = app.buttons["Edit"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         attachScreenshot("15c-swipe-actions")
@@ -668,9 +697,21 @@ final class WaypointUITests: XCTestCase {
         app.buttons["Save"].tap()
         let renamed = saved.matching(NSPredicate(format: "label CONTAINS 'Morning'")).firstMatch
         XCTAssertTrue(renamed.waitForExistence(timeout: 5))
-        renamed.swipeLeft()
-        app.buttons["Remove"].firstMatch.tap()
+        revealSwipeActions(renamed)
+        let remove = app.buttons["Remove"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
         XCTAssertTrue(renamed.waitForNonExistence(timeout: 5))
+    }
+
+    /// Opens a row's swipe actions without running the first one. A full swipe removes the place,
+    /// as in Mail, and `swipeLeft()` travels far and fast enough to count as one; a slow drag
+    /// across part of the row only reveals Edit and Remove.
+    private func revealSwipeActions(_ row: XCUIElement) {
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+            .press(forDuration: 0.05,
+                   thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                   withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
     // Ride is Apple Maps' Ride tab: picking it lists Uber and Lyft for a US destination, both
@@ -713,7 +754,7 @@ final class WaypointUITests: XCTestCase {
         app.launchArguments += ["-WaypointDebugRideDestination", "Empire State Building|40.7484|-73.9857|US"]
         app.launchArguments += extraArguments
         app.launch()
-        grantLocationPermissionIfAsked()
+        LocationPrompt.answer()
 
         let ride = app.buttons["Ride"]
         XCTAssertTrue(ride.waitForExistence(timeout: 15), "Ride should be one of the modes")

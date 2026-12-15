@@ -279,7 +279,7 @@ struct YouTabView: View {
                             row(title: favorite.displayTitle, subtitle: favorite.subtitle, symbol: favorite.defaultSymbol, tint: favorite.tint, emoji: favorite.emoji)
                         }
                         .accessibilityIdentifier("savedPlaceRow")
-                        .swipeActions(allowsFullSwipe: false) {
+                        .swipeActions {
                             Button("Remove", systemImage: "trash", role: .destructive) {
                                 searchViewModel.favoritesStore.remove(favorite)
                             }

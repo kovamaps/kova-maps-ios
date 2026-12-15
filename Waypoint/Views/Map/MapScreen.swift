@@ -111,6 +111,9 @@ struct MapScreen: View {
     /// How far the inline card is being pulled; read only by `InlineCardFrame`, so a drag
     /// doesn't re-run this screen's `body` every frame.
     @State private var inlineDrag = LiveLength()
+    /// Where the directions hero sits in the inline card, so a sideways pull from it switches
+    /// routes (see `RouteSwipeRegion`). Unobserved: nothing here redraws when it changes.
+    @State private var routeSwipeRegion = RouteSwipeRegion()
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
@@ -2555,8 +2558,11 @@ struct MapScreen: View {
     }
 
     /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
+    /// It takes priority over every button in the card, so a pull that starts on one never taps it
+    /// when the finger lifts. The card follows only vertical motion; a sideways pull that starts
+    /// on the directions hero switches routes instead (`RouteSwipeRegion`).
     private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 6)
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(RouteSwipeRegion.coordinateSpace))
             .onChanged { value in
                 let delta = value.translation
                 inlineDrag.value = abs(delta.height) > abs(delta.width) ? delta.height : 0
@@ -2564,6 +2570,7 @@ struct MapScreen: View {
             .onEnded { value in
                 guard abs(value.translation.height) > abs(value.translation.width) else {
                     inlineDrag.value = 0
+                    routeSwipeRegion.handleDragEnd(start: value.startLocation, translation: value.translation)
                     return
                 }
                 // A decisive pull moves one stop in that direction; a flick counts as
@@ -2587,8 +2594,6 @@ struct MapScreen: View {
         let resting = heightOf(searchDetent)
         let tallest = window - max(topInset, Self.duoStatusClusterHeight) - 6
         let isFull = searchDetent == .large
-        let drag = inlineDrag(resting: resting, heightOf: heightOf)
-        let directions = directionsViewModel.isActive
         return InlineCardFrame(drag: inlineDrag, resting: resting, tallest: tallest) {
             ZStack(alignment: .top) {
                 searchSheetContent
@@ -2598,11 +2603,10 @@ struct MapScreen: View {
                     // content doesn't scroll under the buttons; at full height the content
                     // scrolls and the grabber is the handle.
                     .scrollDisabled(!isFull)
-                    // Let a sideways drag reach the route hero as well. The sheet only
-                    // follows vertical motion, so a route swipe leaves its height alone.
-                    .simultaneousGesture(drag, including: !isFull && directions ? .all : .subviews)
-                    // On a place card a pull must cancel the underlying photo button.
-                    .highPriorityGesture(drag, including: !isFull && !directions ? .all : .subviews)
+                    .environment(\.routeSwipeRegion, routeSwipeRegion)
+                    // High priority, so a pull cancels the button under the finger (a photo, a
+                    // ride row, a mode) rather than firing it.
+                    .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
                 // The grabber floats over the content, as on a system sheet, so the photo runs
                 // right up to the card's top edge instead of stopping under a strip.
                 Capsule()
@@ -2619,6 +2623,7 @@ struct MapScreen: View {
                     .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
             }
             .frame(maxWidth: .infinity)
+            .coordinateSpace(.named(RouteSwipeRegion.coordinateSpace))
         }
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         // Liquid Glass, like the system sheet this stands in for: a flat material read as a

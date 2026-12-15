@@ -49,7 +49,7 @@ final class GuideShelvesTests: XCTestCase {
     #if DEBUG
     /// The UI tests' fixture (`-WaypointDebugGuidesFixture`) fills every shelf, and its places
     /// never ask for a photo: their ids are too short to be Google place ids.
-    func testTheDebugFixtureFillsBothShelvesWithoutPhotoRequests() async {
+    func testTheDebugFixtureFillsBothShelvesWithoutPhotoRequests() async throws {
         let guides = GuidesViewModel(service: DebugNearbyFixture())
         let cities = CityGuidesViewModel(service: DebugNearbyFixture())
 
@@ -58,9 +58,8 @@ final class GuideShelvesTests: XCTestCase {
 
         XCTAssertEqual(guides.guides.count, 5)
         XCTAssertEqual(cities.cityGuides.count, 6)
-        let place = try? XCTUnwrap(guides.guides.first?.places.first)
-        XCTAssertNotNil(place)
-        if let place { XCTAssertNil(PlacePhoto.url(for: place, maxWidthPx: 600)) }
+        let place = try XCTUnwrap(guides.guides.first?.places.first)
+        XCTAssertNil(PlacePhoto.url(for: place, maxWidthPx: 600))
     }
     #endif
 }
