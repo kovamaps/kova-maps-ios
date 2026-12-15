@@ -6,7 +6,9 @@ import SwiftUI
 /// Transit routes have no `RouteStep` turn-by-turn list, so the generic steps sheet just said
 /// "Turn-by-turn steps aren't available for this route" — accurate, but useless for the mode
 /// where the itinerary *is* the directions. Every value here comes from the Google transit
-/// response; anything Google didn't return is omitted rather than filled in.
+/// response, the bundled MTA stop data or the MTA's live feeds; anything none of them returned
+/// is left out rather than filled in. The wording and the walk/ride order live in
+/// `TransitItinerary`, where they're tested.
 struct TransitItinerarySheet: View {
     let route: RouteOption
     let destinationName: String
@@ -18,36 +20,32 @@ struct TransitItinerarySheet: View {
     /// Which rides have their stop list open. Keyed by step so a multi-leg trip tracks each
     /// ride independently.
     @State private var expandedStepIDs: Set<UUID> = []
-    @State private var realtime = MTARealtimeService()
+    /// One MTA feed per ride, so a transfer's own line alerts show on that ride and not the
+    /// first ride's on every leg.
+    @State private var rideRealtime: [UUID: MTARealtimeService] = [:]
     @State private var busRealtime = MTABusRealtimeService()
+
+    @ScaledMetric(relativeTo: .subheadline) private var connectorHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .subheadline) private var stopConnectorHeight: CGFloat = 26
+
+    private var legs: [DirectionsLeg] { route.transitLegs }
+    private var firstRide: TransitStep? { route.transitSteps.first }
 
     var body: some View {
         NavigationStack {
             List {
-                ForEach(Array(route.transitLegs.enumerated()), id: \.offset) { index, leg in
+                summarySection
+
+                ForEach(Array(legs.enumerated()), id: \.offset) { index, leg in
                     switch leg {
                     case .walk(let minutes):
-                        walkRow(minutes: minutes, isFirst: index == 0)
+                        walkRow(index: index, minutes: minutes)
                     case .transit(let step):
                         rideRows(for: step)
                     }
                 }
 
-                Section {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Arrive")
-                                .font(.headline)
-                            Text(destinationName)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "mappin.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.red)
-                    }
-                }
+                arriveSection
             }
             .navigationTitle(destinationName)
             .navigationBarTitleDisplayMode(.inline)
@@ -58,59 +56,186 @@ struct TransitItinerarySheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .task {
-            // The live feeds are the MTA's; a ride anywhere else has none, and shows scheduled times.
-            guard let ride = route.transitSteps.first, ride.usesMTAData else { return }
-            // Keep the board current while the sheet is open: a prediction from five minutes
-            // ago is how riders miss trains. Cancelled automatically when the sheet closes.
-            var first = true
-            while !Task.isCancelled {
-                await realtime.load(
-                    line: ride.displayLine,
-                    boardingStop: ride.departureStop,
-                    exitStop: ride.arrivalStop,
-                    force: !first
-                )
-                // Buses aren't on GTFS-RT, so when the subway feeds have nothing for this line
-                // try Bus Time with the boarding stop's GTFS id.
-                if realtime.departures.isEmpty, realtime.status == .idle,
-                   let ids = MTASubwayData.stationIDs(
-                       line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop
-                   ) {
-                    await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)")
-                }
-                first = false
-                try? await Task.sleep(for: .seconds(30))
-            }
+        // Keyed by the rides: a reroute while the sheet is open brings new steps (new ids), and
+        // the feeds start over for them instead of leaving the new rides with no live data.
+        .task(id: route.transitSteps.map(\.id)) {
+            rideRealtime = [:]
+            busRealtime = MTABusRealtimeService()
+            await keepLiveDataCurrent()
         }
     }
 
-    /// Live minutes from whichever feed serves this mode — GTFS-RT for subway, SIRI for buses.
-    private var liveMinutes: [Int] {
-        realtime.departures.isEmpty
-            ? busRealtime.arrivals.map(\.minutesAway)
-            : realtime.departures.map(\.minutesAway)
+    // MARK: Live data
+
+    /// Keeps the board and alerts current while the sheet is open: a prediction from five
+    /// minutes ago is how riders miss trains. Cancelled automatically when the sheet closes.
+    private func keepLiveDataCurrent() async {
+        // The live feeds are the MTA's; a ride anywhere else has none, and shows scheduled times.
+        let rides = route.transitSteps.filter(\.usesMTAData)
+        guard !rides.isEmpty else { return }
+        for ride in rides where rideRealtime[ride.id] == nil {
+            rideRealtime[ride.id] = MTARealtimeService()
+        }
+        let feeds = rides.compactMap { ride in
+            rideRealtime[ride.id].map { (line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop, service: $0) }
+        }
+        var first = true
+        while !Task.isCancelled {
+            let force = !first
+            // In ride order, so the first ride's departure board, the one the rider acts on
+            // now, is never waiting behind a later line's feed. The alerts feed is one file for
+            // every line: fetched once and handed on, so a refresh costs two requests whatever
+            // the number of rides. Later rides read only alerts (no departure fetch, no wait).
+            var alertsSource = MTARealtimeService.AlertsSource.fetch
+            for (index, feed) in feeds.enumerated() {
+                if let payload = await feed.service.load(
+                    line: feed.line, boardingStop: feed.from, exitStop: feed.to, force: force,
+                    wantsDepartures: index == 0, alertsFrom: alertsSource
+                ) {
+                    alertsSource = .shared(payload)
+                }
+            }
+            // Buses aren't on GTFS-RT, so when the subway feeds have nothing for the first ride
+            // try Bus Time with the boarding stop's GTFS id.
+            if let ride = firstRide, ride.usesMTAData, let service = rideRealtime[ride.id],
+               service.departures.isEmpty, service.status == .idle,
+               let ids = MTASubwayData.stationIDs(line: ride.displayLine, from: ride.departureStop,
+                                                  to: ride.arrivalStop) {
+                await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)")
+            }
+            first = false
+            try? await Task.sleep(for: .seconds(30))
+        }
     }
 
-    /// "Live · updated 20s ago", or why the times shown are only scheduled.
-    private var freshnessText: String? {
-        TransitFreshness.text(for: realtime.status, now: Date())
+    /// The one ride that says alerts couldn't be fetched: the feed is shared by every line, so
+    /// the note once is the whole story, not repeated on each ride.
+    private var alertsNoteRideID: UUID? {
+        route.transitSteps.first { step in
+            rideRealtime[step.id].map { $0.alertsChecked && !$0.alertsAvailable } ?? false
+        }?.id
+    }
+
+    private var firstRideRealtime: MTARealtimeService? {
+        firstRide.flatMap { rideRealtime[$0.id] }
+    }
+
+    /// The next few real vehicles at the first boarding stop, from whichever feed serves the
+    /// mode — GTFS-RT for subway, Bus Time for buses. Only the first ride gets these: for a
+    /// later ride they'd be departures for now, not for when the rider gets there.
+    private var liveChips: [DepartureBoard.Chip] {
+        if let departures = firstRideRealtime?.departures, !departures.isEmpty {
+            return departures.map {
+                .init(minutes: $0.minutesAway,
+                      detail: TransitItinerary.departureChipDetail(time: $0.time, stopsAway: nil))
+            }
+        }
+        return busRealtime.arrivals.map {
+            .init(minutes: $0.minutesAway,
+                  detail: TransitItinerary.departureChipDetail(time: $0.time, stopsAway: $0.stopsAway))
+        }
     }
 
     /// "Departs in 6, 12 min" — the next couple of real vehicles, the way Apple phrases it.
-    private var liveDepartureText: String {
-        let minutes = liveMinutes
+    private func liveDepartureText(_ minutes: [Int]) -> String {
         guard let first = minutes.first else { return "" }
         let rest = minutes.dropFirst().prefix(2).map(String.init)
         let list = ([first == 0 ? "now" : String(first)] + rest).joined(separator: ", ")
         return "Departs in \(list) min"
     }
 
-    private func walkRow(minutes: Int, isFirst: Bool) -> some View {
+    private var catchableDepartureText: String? {
+        guard isLeavingNow, let realtime = firstRideRealtime, case .live = realtime.status,
+              !realtime.departures.isEmpty else { return nil }
+        // A trip that starts at the station has no walk first: no walk, just the time to enter.
+        let walkMinutes: Int
+        switch legs.first {
+        case .walk(let minutes)?: walkMinutes = minutes
+        case .transit?: walkMinutes = 0
+        case nil: return nil
+        }
+        return TransitCatchability.message(walkMinutes: walkMinutes,
+                                           departures: realtime.departures.map(\.minutesAway))
+    }
+
+    // MARK: Summary and arrival
+
+    private var arrivalDate: Date? { TransitItinerary.arrivalDate(legs: legs) }
+
+    /// "Departs 2:46 PM · Arrive 3:12 PM", each half only when the response gave its time.
+    private var timesLine: String? {
+        let parts = [route.departureText, arrivalDate.map { "Arrive \(Formatters.clockTime.string(from: $0))" }]
+            .compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var factsLine: String? {
+        TransitItinerary.tripFacts(duration: nil, rideCount: route.transitSteps.count, fare: route.fare)
+    }
+
+    @ViewBuilder
+    private var summarySection: some View {
+        let hasDuration = route.travelTime > 0
+        if hasDuration || timesLine != nil || factsLine != nil {
+            Section {
+                VStack(alignment: .leading, spacing: 3) {
+                    if hasDuration {
+                        Text(route.formattedDuration)
+                            .font(.title2.weight(.bold))
+                    }
+                    if let timesLine {
+                        Text(timesLine)
+                            .font(.subheadline.weight(.medium))
+                    }
+                    if let factsLine {
+                        Text(factsLine)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(
+                    [hasDuration ? route.spokenDuration : nil, timesLine, factsLine]
+                        .compactMap { $0 }
+                        .joined(separator: ", ")
+                )
+            }
+        }
+    }
+
+    private var arriveSection: some View {
         Section {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isFirst ? walkToStationTitle : "Walk to destination")
+                    Text("Arrive")
+                        .font(.headline)
+                    Text(destinationName)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let arrivalDate {
+                        Text("About \(Formatters.clockTime.string(from: arrivalDate))")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } icon: {
+                Image(systemName: "mappin.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(.red)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    // MARK: Walks
+
+    private func walkRow(index: Int, minutes: Int) -> some View {
+        let title = TransitItinerary.walkTitle(at: index, in: legs, destinationName: destinationName)
+        return Section {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
                         .font(.headline)
                     Text("About \(minutes) min")
                         .font(.subheadline)
@@ -121,160 +246,102 @@ struct TransitItinerarySheet: View {
                     .font(.title2)
                     .foregroundStyle(.primary)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(title), about \(minutes) minute\(minutes == 1 ? "" : "s")")
         }
     }
 
-    private var catchableDepartureText: String? {
-        guard isLeavingNow, case .live = realtime.status,
-              case .walk(let walkMinutes)? = route.transitLegs.first,
-              !realtime.departures.isEmpty else { return nil }
-        return TransitCatchability.message(walkMinutes: walkMinutes,
-                                           departures: realtime.departures.map(\.minutesAway))
-    }
-
-    private var walkToStationTitle: String {
-        guard let stop = route.transitSteps.first?.departureStop, !stop.isEmpty else {
-            return "Walk to your stop"
-        }
-        return "Walk to \(stop)"
-    }
+    // MARK: Rides
 
     @ViewBuilder
     private func rideRows(for step: TransitStep) -> some View {
+        let isFirstRide = step.id == firstRide?.id
+        let realtime = rideRealtime[step.id]
+        let chips = isFirstRide ? liveChips : []
+        let title = TransitItinerary.boardTitle(line: step.displayLine, isTransfer: !isFirstRide)
+        let headsign = TransitItinerary.headsignText(step.headsign)
+        let operatorLine = TransitItinerary.operatorText(vehicleName: step.vehicleName, agency: step.agency)
+
         Section {
             Label {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Board the \(step.displayLine)")
-                        .font(.headline)
-                    if let headsign = step.headsign, !headsign.isEmpty {
-                        Text(headsign)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title)
+                            .font(.headline)
+                        if let headsign {
+                            Text(headsign)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let operatorLine {
+                            Text(operatorLine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    if let fare = route.fare {
-                        Text("\(fare) fare")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !liveMinutes.isEmpty {
+                    // Wrap rather than truncate at the accessibility text sizes.
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(
+                        [title, headsign, operatorLine].compactMap { $0 }.joined(separator: ", ")
+                    )
+                    .accessibilityAddTraits(.isHeader)
+
+                    if !chips.isEmpty {
                         // Live from the MTA. The green glyph is Apple's realtime convention and
                         // only appears when the times genuinely are live.
                         HStack(spacing: 6) {
-                            Text(liveDepartureText)
+                            Text(liveDepartureText(chips.map(\.minutes)))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
                             Image(systemName: "dot.radiowaves.up.forward")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(.green)
+                                .accessibilityHidden(true)
                         }
-                    } else if let departure = formattedTime(step.departureISO) {
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(TransitItinerary.spokenDepartures(chips.map(\.minutes)) + ", live")
+                    } else if let departure = step.formattedDepartureTime {
                         Text("Departs \(departure)")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                     }
-                    if let freshness = freshnessText {
+                    if isFirstRide, let realtime, let freshness = TransitFreshness.text(for: realtime.status, now: Date()) {
                         // Say how current the times are, or that they aren't live at all.
                         Text(freshness)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
 
-                    if step.id == route.transitSteps.first?.id,
-                       let catchableDepartureText {
+                    if isFirstRide, let catchableDepartureText {
                         Label(catchableDepartureText, systemImage: "figure.walk.arrival")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(lineColor(step))
+                            .foregroundStyle(step.tintColor)
                             .padding(.top, 4)
                     }
 
-                    if !liveMinutes.isEmpty {
-                        DepartureBoard(minutes: liveMinutes, tint: lineColor(step))
+                    if !chips.isEmpty {
+                        DepartureBoard(chips: chips, tint: step.tintColor)
                             .padding(.top, 6)
                     }
 
-                    if !realtime.alertsAvailable, realtime.status != .idle {
-                        Text("Service alerts unavailable. Check the MTA before you go.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    ForEach(realtime.alerts, id: \.self) { alert in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.yellow)
-                            Text(alert)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(.top, 2)
+                    if let realtime {
+                        alerts(realtime, notesUnavailable: step.id == alertsNoteRideID)
                     }
                 }
             } icon: {
                 LineGlyph(step: step)
             }
 
-            // Boarding stop, the ride, exit stop. When the MTA feed can resolve this line the
-            // intermediate stops expand inline with their scheduled timings; otherwise it stays
-            // a plain count rather than inventing a stop list.
-            VStack(alignment: .leading, spacing: 8) {
-                stopRow(name: step.departureStop, tint: lineColor(step))
-
-                if let stops = intermediateStops(for: step) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.25)) {
-                            if expandedStepIDs.contains(step.id) {
-                                expandedStepIDs.remove(step.id)
-                            } else {
-                                expandedStepIDs.insert(step.id)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            connector(tint: lineColor(step))
-                            Text(expandedStepIDs.contains(step.id) ? "Hide stops" : rideSummary(for: step))
-                                .font(.subheadline)
-                                .foregroundStyle(.blue)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    if expandedStepIDs.contains(step.id) {
-                        ForEach(stops, id: \.stop.id) { entry in
-                            HStack(spacing: 10) {
-                                connector(tint: lineColor(step), isStop: true)
-                                Text(entry.stop.name)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 0)
-                                Text("\(entry.minutesFromBoarding) min")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                } else {
-                    HStack(spacing: 10) {
-                        connector(tint: lineColor(step))
-                        Text(rideSummary(for: step))
-                            .font(.subheadline)
-                            .foregroundStyle(.blue)
-                    }
-                }
-
-                stopRow(name: step.arrivalStop, tint: lineColor(step))
-            }
-            .padding(.vertical, 2)
+            rideStops(for: step)
         }
 
         Section {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Exit at \(step.arrivalStop)")
+                    Text(TransitItinerary.exitTitle(stop: step.arrivalStop))
                         .font(.headline)
-                    if let arrival = formattedTime(step.arrivalISO) {
+                    if let arrival = step.formattedArrivalTime {
                         Text("Arrives \(arrival)")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -285,22 +352,132 @@ struct TransitItinerarySheet: View {
                     .font(.title2)
                     .foregroundStyle(.primary)
             }
+            .accessibilityElement(children: .combine)
         }
     }
 
+    /// The line's current alerts, or a note that they couldn't be fetched, so "no alerts" is
+    /// never mistaken for good service.
+    @ViewBuilder
+    private func alerts(_ realtime: MTARealtimeService, notesUnavailable: Bool) -> some View {
+        if notesUnavailable {
+            Text("Service alerts unavailable. Check the MTA before you go.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        ForEach(realtime.alerts, id: \.self) { alert in
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.yellow)
+                    .accessibilityHidden(true)
+                Text(alert)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 2)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Service alert: \(alert)")
+        }
+    }
+
+    /// Boarding stop, the ride, exit stop. When the bundled MTA data can resolve this line the
+    /// intermediate stops expand inline with their scheduled timings; otherwise it stays a plain
+    /// count rather than inventing a stop list.
+    private func rideStops(for step: TransitStep) -> some View {
+        let tint = step.tintColor
+        let minutes = TransitItinerary.rideMinutes(departureISO: step.departureISO, arrivalISO: step.arrivalISO)
+        let summary = TransitItinerary.rideSummary(numStops: step.numStops, minutes: minutes)
+        let spokenSummary = TransitItinerary.spokenRideSummary(numStops: step.numStops, minutes: minutes)
+        let isExpanded = expandedStepIDs.contains(step.id)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            stopRow(name: step.departureStop, tint: tint)
+
+            if let stops = intermediateStops(for: step) {
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) {
+                        if isExpanded {
+                            expandedStepIDs.remove(step.id)
+                        } else {
+                            expandedStepIDs.insert(step.id)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        connector(tint: tint)
+                        Text(isExpanded ? "Hide stops" : summary)
+                            .font(.subheadline)
+                            .foregroundStyle(.blue)
+                        Image(systemName: "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.blue)
+                            .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                            .accessibilityHidden(true)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(spokenSummary)
+                .accessibilityValue(isExpanded ? "Stops shown" : "Stops hidden")
+                .accessibilityHint(isExpanded ? "Hides the stops on this ride" : "Lists each stop on this ride")
+
+                if isExpanded {
+                    ForEach(stops, id: \.stop.id) { entry in
+                        HStack(spacing: 10) {
+                            connector(tint: tint, isStop: true)
+                            Text(entry.stop.name)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 0)
+                            Text("\(entry.minutesFromBoarding) min")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(entry.stop.name), \(TransitItinerary.spokenMinutes(entry.minutesFromBoarding)) after boarding")
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    connector(tint: tint)
+                    Text(summary)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spokenSummary)
+            }
+
+            stopRow(name: step.arrivalStop, tint: tint)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// A boarding or exit stop. Nothing at all when the provider didn't name it: a ring with no
+    /// label beside it would read as a missing stop.
+    @ViewBuilder
     private func stopRow(name: String, tint: Color) -> some View {
-        HStack(spacing: 10) {
-            Circle()
-                .strokeBorder(tint, lineWidth: 3.5)
-                .frame(width: 14, height: 14)
-            Text(name)
-                .font(.subheadline.weight(.semibold))
-            Spacer(minLength: 0)
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            HStack(spacing: 10) {
+                Circle()
+                    .strokeBorder(tint, lineWidth: 3.5)
+                    .frame(width: 14, height: 14)
+                    .accessibilityHidden(true)
+                Text(trimmed)
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 0)
+            }
         }
     }
 
     /// The vertical line running down the ride, in the line's own colour — small hollow dots for
-    /// intermediate stops, matching how Apple draws it.
+    /// intermediate stops, matching how Apple draws it. Grows with the text size so the line
+    /// stays unbroken at the larger Dynamic Type sizes.
     private func connector(tint: Color, isStop: Bool = false) -> some View {
         ZStack {
             Rectangle()
@@ -313,11 +490,8 @@ struct TransitItinerarySheet: View {
                     .frame(width: 9, height: 9)
             }
         }
-        .frame(width: 14, height: isStop ? 26 : 24)
-    }
-
-    private func lineColor(_ step: TransitStep) -> Color {
-        step.tintColor
+        .frame(width: 14, height: isStop ? stopConnectorHeight : connectorHeight)
+        .accessibilityHidden(true)
     }
 
     private func intermediateStops(for step: TransitStep) -> [(stop: MTASubwayData.Stop, minutesFromBoarding: Int)]? {
@@ -331,54 +505,46 @@ struct TransitItinerarySheet: View {
         guard let stops, stops.count > 1 else { return nil }
         return Array(stops.dropLast())
     }
-
-    /// "Ride 8 stops, 17 min" — each half dropped when Google didn't supply it.
-    private func rideSummary(for step: TransitStep) -> String {
-        var parts: [String] = []
-        if let stops = step.numStops, stops > 0 {
-            parts.append("Ride \(stops) stop\(stops == 1 ? "" : "s")")
-        }
-        if let minutes = rideMinutes(for: step) {
-            parts.append("\(minutes) min")
-        }
-        return parts.isEmpty ? "Ride" : parts.joined(separator: ", ")
-    }
-
-    private func rideMinutes(for step: TransitStep) -> Int? {
-        guard let departureISO = step.departureISO, let arrivalISO = step.arrivalISO,
-              let start = Formatters.iso8601.date(from: departureISO),
-              let end = Formatters.iso8601.date(from: arrivalISO) else { return nil }
-        let minutes = Int(end.timeIntervalSince(start) / 60)
-        return minutes > 0 ? minutes : nil
-    }
-
-    private func formattedTime(_ iso: String?) -> String? {
-        guard let iso, let date = Formatters.iso8601.date(from: iso) else { return nil }
-        return Formatters.clockTime.string(from: date)
-    }
 }
 
 /// The circular line badge — coloured with the operator's own line colour when Google gives one.
+/// A longer bus route like "M42" shrinks to fit inside the circle instead of running past its
+/// edge, and the circle grows with Dynamic Type.
 struct LineGlyph: View {
     let step: TransitStep
+    @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 30
 
     var body: some View {
         Text(step.displayLine)
-            .font(.system(size: 13, weight: .bold))
+            .font(.footnote.weight(.bold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.45)
+            .allowsTightening(true)
             .foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(lineColor, in: Circle())
+            .padding(.horizontal, 3)
+            .frame(width: size, height: size)
+            .background(step.tintColor, in: Circle())
+            .accessibilityLabel(spokenName)
     }
 
-    private var lineColor: Color {
-        step.tintColor
+    /// "Subway line 2", "Bus line M42", or "Line 2" when the provider didn't name the vehicle.
+    private var spokenName: String {
+        let vehicle = step.vehicleName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let vehicle, !vehicle.isEmpty else { return "Line \(step.displayLine)" }
+        return "\(vehicle) line \(step.displayLine)"
     }
 }
 
 /// Apple's "Upcoming Departures" strip: the next few real departures as chips, minutes on top
-/// and the live indicator beneath, in the line's own colour.
+/// and what the feed actually knows beneath — the clock time, or how many stops away a bus is.
+/// It used to say "On time" under every chip, which no feed here reports.
 struct DepartureBoard: View {
-    let minutes: [Int]
+    struct Chip: Equatable {
+        let minutes: Int
+        let detail: String
+    }
+
+    let chips: [Chip]
     let tint: Color
 
     var body: some View {
@@ -386,20 +552,21 @@ struct DepartureBoard: View {
             Text("Upcoming Departures")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
+                .accessibilityAddTraits(.isHeader)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(Array(minutes.prefix(4).enumerated()), id: \.offset) { index, value in
+                    ForEach(Array(chips.prefix(4).enumerated()), id: \.offset) { index, chip in
                         VStack(spacing: 2) {
                             HStack(spacing: 3) {
-                                Text(value == 0 ? "Now" : "\(value) min")
+                                Text(chip.minutes == 0 ? "Now" : "\(chip.minutes) min")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                 Image(systemName: "dot.radiowaves.up.forward")
-                                    .font(.system(size: 9, weight: .bold))
+                                    .font(.caption2.weight(.bold))
                                     .foregroundStyle(.green)
                             }
-                            Text("On time")
+                            Text(chip.detail)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -410,6 +577,10 @@ struct DepartureBoard: View {
                                 // The first chip is the one you're catching, so it carries the
                                 // line's colour the way Apple highlights the active departure.
                                 .fill(index == 0 ? tint.opacity(0.22) : Color.secondary.opacity(0.12))
+                        )
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(
+                            TransitItinerary.departureChipAccessibilityLabel(minutes: chip.minutes, detail: chip.detail)
                         )
                     }
                 }
@@ -445,6 +616,7 @@ enum TransitCatchability {
         guard let train = departures.sorted().first(where: { $0 >= needed }) else {
             return "Next catchable train isn't listed yet"
         }
-        return "Leave now · catch the train in \(train) min (\(walkMinutes) min walk + 2 min to enter)"
+        let allowance = walkMinutes > 0 ? "\(walkMinutes) min walk + 2 min to enter" : "2 min to enter"
+        return "Leave now · catch the train in \(train) min (\(allowance))"
     }
 }
