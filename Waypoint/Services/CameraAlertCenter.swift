@@ -95,6 +95,9 @@ final class CameraAlertCenter {
     /// both screens is judged once. Judged from the trip's own position, direction and speed
     /// (on the route while matched), not the raw fix, so the phone and the car agree.
     func update(with location: CLLocation) {
+        // Speed-camera warnings follow the country the car is in (`CameraWarningLaw`); the
+        // car screen alone, with the phone's map never opened, keeps it current too.
+        CameraWarningRegion.shared.update(with: location)
         // Alerts switched off: the banner goes, but what was already said this trip is kept,
         // so switching them back on in a camera's zone does not say it again.
         guard Preferences.anyCameraAlerts() else { hideCurrent(); return }

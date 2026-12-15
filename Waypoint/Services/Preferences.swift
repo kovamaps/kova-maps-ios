@@ -189,17 +189,27 @@ enum Preferences {
     }
 
     /// Whether a camera of this type is warned about (enforcement, tolls) or drawn at all.
-    static func alerts(for type: SpeedCamera.CameraType, _ defaults: UserDefaults = .standard) -> Bool {
+    /// Enforcement (speed and red-light cameras, speed traps) also needs a country where such
+    /// warnings are legal (`CameraWarningLaw`); the stored switch is kept for when it is.
+    static func alerts(for type: SpeedCamera.CameraType, _ defaults: UserDefaults = .standard,
+                       enforcementAllowed: Bool = CameraWarningRegion.enforcementWarningsAllowedNow) -> Bool {
         switch CameraAlertGroup(type) {
-        case .enforcement: speedCameraAlerts(defaults)
+        case .enforcement: enforcementAllowed && speedCameraAlerts(defaults)
         case .tolls: tollAlerts(defaults)
         case .trafficCameras: showsTrafficCameras(defaults)
         }
     }
 
     /// Any camera alert is on, so the cameras along the drive are worth fetching.
-    static func anyCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool {
-        speedCameraAlerts(defaults) || tollAlerts(defaults) || showsTrafficCameras(defaults)
+    static func anyCameraAlerts(_ defaults: UserDefaults = .standard,
+                                enforcementAllowed: Bool = CameraWarningRegion.enforcementWarningsAllowedNow) -> Bool {
+        (enforcementAllowed && speedCameraAlerts(defaults)) || tollAlerts(defaults) || showsTrafficCameras(defaults)
+    }
+
+    /// Whether drivers' speed-trap reports are shown, spoken and offered in the report card.
+    static func showsSpeedTraps(_ defaults: UserDefaults = .standard,
+                                enforcementAllowed: Bool = CameraWarningRegion.enforcementWarningsAllowedNow) -> Bool {
+        alerts(for: .speedTrap, defaults, enforcementAllowed: enforcementAllowed)
     }
 
     static func distanceUnit(_ defaults: UserDefaults = .standard) -> DistanceUnit {
