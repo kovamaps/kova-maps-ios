@@ -76,9 +76,16 @@ enum CameraWarningLaw {
         boxes.contains { $0.contains(coordinate) }
     }
 
-    /// How far a reverse-geocoded answer is trusted from where it was asked: a border can be a
-    /// few kilometres away, so an older answer is replaced by the rectangles until a new one comes.
+    /// How far a reverse-geocoded answer is trusted from where it was asked. Lopsided on purpose:
+    /// "warnings are banned here" holds for 2 km, but "allowed here" only for 400 m, so a car
+    /// crossing from the Netherlands into Germany loses warnings within a few hundred metres
+    /// (the rectangles decide, cautiously, until a new answer comes) rather than kilometres.
     static let answerReachMetres: CLLocationDistance = 2_000
+    static let allowingAnswerReachMetres: CLLocationDistance = 400
+
+    static func reach(of answer: Answer) -> CLLocationDistance {
+        forbidsWarnings(inCountry: answer.country) ? answerReachMetres : allowingAnswerReachMetres
+    }
 
     /// A geocoded country and where it was asked for.
     struct Answer: Equatable, Sendable {
@@ -102,7 +109,7 @@ enum CameraWarningLaw {
             return !forbidsWarnings(inCountry: deviceRegion)
         }
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        if let answer, answer.location.distance(from: here) <= answerReachMetres {
+        if let answer, answer.location.distance(from: here) <= reach(of: answer) {
             return !forbidsWarnings(inCountry: answer.country)
         }
         return !mightBeInBannedCountry(coordinate)
@@ -147,14 +154,17 @@ final class CameraWarningRegion {
     /// Re-judges with a new fix, and asks the geocoder when the last answer is out of reach and
     /// the fix is inside a banned country's rectangle (outside them, the rectangles already
     /// say "allowed" and no request is made).
-    func update(with location: CLLocation) {
+    ///
+    /// `mayLookUp` is false while the user has enforcement warnings off: then nothing is sent to
+    /// Apple's geocoder and the rectangles alone decide (cautiously), since nothing depends on it.
+    func update(with location: CLLocation, mayLookUp: Bool = true) {
         let coordinate = location.coordinate
         guard CLLocationCoordinate2DIsValid(coordinate) else { return }
         lastFix = coordinate
         decide()
-        guard CameraWarningLaw.mightBeInBannedCountry(coordinate), lookup == nil,
+        guard mayLookUp, CameraWarningLaw.mightBeInBannedCountry(coordinate), lookup == nil,
               Date().timeIntervalSince(lastLookup) >= lookupInterval else { return }
-        if let answer, answer.location.distance(from: location) <= CameraWarningLaw.answerReachMetres / 2 { return }
+        if let answer, answer.location.distance(from: location) <= CameraWarningLaw.reach(of: answer) / 2 { return }
         lastLookup = Date()
         let asked = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         lookup = Task { [weak self] in

@@ -106,6 +106,44 @@ struct CameraWarningRegionTests {
         #expect(asked.count == 2)
     }
 
+    /// "Allowed" is trusted for 400 m, "banned" for 2 km: a car leaving the Netherlands for
+    /// Germany loses warnings within a few hundred metres, not kilometres.
+    @Test func allowingAnswersReachLessFarThanBanningOnes() {
+        let nl = CameraWarningLaw.Answer(country: "NL", latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude)
+        let near = CLLocationCoordinate2D(latitude: Self.maastricht.latitude + 0.003, longitude: Self.maastricht.longitude)   // ~330 m
+        let far = CLLocationCoordinate2D(latitude: Self.maastricht.latitude + 0.009, longitude: Self.maastricht.longitude)    // ~1 km
+        #expect(CameraWarningLaw.allowsWarnings(at: near, answer: nl, deviceRegion: "US"))
+        #expect(!CameraWarningLaw.allowsWarnings(at: far, answer: nl, deviceRegion: "US"), "1 km from a Dutch answer: cautious again")
+        let de = CameraWarningLaw.Answer(country: "DE", latitude: Self.berlin.latitude, longitude: Self.berlin.longitude)
+        let berlinFar = CLLocationCoordinate2D(latitude: Self.berlin.latitude + 0.015, longitude: Self.berlin.longitude)     // ~1.7 km
+        #expect(CameraWarningLaw.reach(of: de) == 2_000)
+        #expect(!CameraWarningLaw.allowsWarnings(at: berlinFar, answer: de, deviceRegion: "US"))
+    }
+
+    /// With the user's enforcement warnings off nothing is sent to the geocoder.
+    @Test func noLookupWhileWarningsAreOff() async {
+        let region = CameraWarningRegion()
+        region.deviceRegion = { "US" }
+        region.lookupInterval = 0
+        var asked = 0
+        region.lookUpCountry = { _ in asked += 1; return "NL" }
+        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude), mayLookUp: false)
+        await region.settle()
+        #expect(asked == 0)
+        #expect(!region.allowsEnforcementWarnings, "rectangles alone decide, cautiously")
+    }
+
+    /// The geocoder answering nil without an error (at sea) leaves the rectangles deciding.
+    @Test func nowhereLeavesTheRectanglesDeciding() async {
+        let region = CameraWarningRegion()
+        region.deviceRegion = { "US" }
+        region.lookupInterval = 0
+        region.lookUpCountry = { _ in nil }
+        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
+        await region.settle()
+        #expect(!region.allowsEnforcementWarnings)
+    }
+
     @Test func aFailedLookupStaysCautious() async {
         let region = CameraWarningRegion()
         region.deviceRegion = { "US" }

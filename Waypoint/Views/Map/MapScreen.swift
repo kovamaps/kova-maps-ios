@@ -621,7 +621,7 @@ struct MapScreen: View {
             viewModel.onLocationUpdate = { location in
                 // Kept current while browsing too, so Settings and the report card match the
                 // country before a drive starts.
-                cameraWarningRegion.update(with: location)
+                cameraWarningRegion.update(with: location, mayLookUp: Preferences.speedCameraAlerts())
                 if navigationViewModel.isActive {
                     // A fix the trip refused (a jump, a stale one) goes no further: the camera,
                     // the speed limit and the faster-route check would otherwise follow it.
@@ -3886,9 +3886,6 @@ struct MapScreen: View {
         return screenHeight - mapControlsBottomPadding(sheetHeight: 0) >= 300
     }
 
-    /// A trap is both a local camera cone (so this phone warns on the way back) and a shared
-    /// incident report, so everyone else driving the road gets the warning too. OpenStreetMap
-    /// maps a fraction of real cameras; the shared reports are what make the layer useful.
     /// Drivers' reports as drawn and spoken: speed traps only with Speed Camera Alerts on and
     /// in a country where warning of them is legal (`CameraWarningLaw`).
     private var shownTrafficReports: [ReportedIncident] {
@@ -3896,9 +3893,13 @@ struct MapScreen: View {
         return showsTraps ? trafficReports.reports : trafficReports.reports.filter { $0.kind != .speedTrap }
     }
 
+    /// A trap is both a local camera cone (so this phone warns on the way back) and a shared
+    /// incident report, so everyone else driving the road gets the warning too. OpenStreetMap
+    /// maps a fraction of real cameras; the shared reports are what make the layer useful.
+    /// Reporting one depends only on the country, not on the user's own Speed Cameras switch.
     private func reportSpeedTrap() {
         // The card no longer offers it there; a tap already on its way is dropped too.
-        guard Preferences.showsSpeedTraps(enforcementAllowed: cameraWarningRegion.allowsEnforcementWarnings) else { return }
+        guard cameraWarningRegion.allowsEnforcementWarnings else { return }
         guard let location = viewModel.currentLocation else { return }
         speedCameras.reportSpeedTrap(at: location)
         Task { await trafficReports.report(.speedTrap, at: location.coordinate) }
@@ -4220,8 +4221,7 @@ struct MapScreen: View {
             .overlay {
                 if isReportingIncident {
                     IncidentReportCard(isSharing: trafficReports.isSharing,
-                                       kinds: IncidentReportCard.kinds(showsSpeedTraps: Preferences.showsSpeedTraps(
-                                           enforcementAllowed: cameraWarningRegion.allowsEnforcementWarnings))) { kind in
+                                       kinds: IncidentReportCard.kinds(showsSpeedTraps: cameraWarningRegion.allowsEnforcementWarnings)) { kind in
                         isReportingIncident = false
                         // A trap is also remembered on this phone, for the way back.
                         if kind == .speedTrap { return reportSpeedTrap() }
