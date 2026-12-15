@@ -77,14 +77,17 @@ enum CameraWarningLaw {
     }
 
     /// How far a reverse-geocoded answer is trusted from where it was asked. Lopsided on purpose:
-    /// "warnings are banned here" holds for 2 km, but "allowed here" only for 400 m, so a car
-    /// crossing from the Netherlands into Germany loses warnings within a few hundred metres
-    /// (the rectangles decide, cautiously, until a new answer comes) rather than kilometres.
-    static let answerReachMetres: CLLocationDistance = 2_000
-    static let allowingAnswerReachMetres: CLLocationDistance = 400
+    /// "warnings are banned here" holds for 2 km, "allowed here" for 1 km, so a car crossing
+    /// from the Netherlands into Germany loses warnings within a kilometre at most. Answers are
+    /// renewed every `relookupMetres` (at most every `minimumLookupInterval`), so on a motorway
+    /// a fresh "allowed" answer arrives well before the last one runs out.
+    static let banningAnswerReachMetres: CLLocationDistance = 2_000
+    static let allowingAnswerReachMetres: CLLocationDistance = 1_000
+    /// Distance from the last answer after which a new one is asked for.
+    static let relookupMetres: CLLocationDistance = 300
 
     static func reach(of answer: Answer) -> CLLocationDistance {
-        forbidsWarnings(inCountry: answer.country) ? answerReachMetres : allowingAnswerReachMetres
+        forbidsWarnings(inCountry: answer.country) ? banningAnswerReachMetres : allowingAnswerReachMetres
     }
 
     /// A geocoded country and where it was asked for.
@@ -98,7 +101,7 @@ enum CameraWarningLaw {
 
     /// Whether enforcement warnings may be given at this fix.
     ///
-    /// - A geocoded answer made within `answerReachMetres` of the fix decides.
+    /// - A geocoded answer within its reach of the fix decides (`reach(of:)`).
     /// - Otherwise the rectangles decide, cautiously: inside any banned country's rectangle
     ///   means no warnings until the geocoder says which country it is (offline near a border
     ///   with Germany, say, warnings stay off).
@@ -140,8 +143,11 @@ final class CameraWarningRegion {
     /// Reverse-geocodes a location to an ISO country code; nil for nowhere (at sea). Replaced in tests.
     @ObservationIgnored var lookUpCountry: @MainActor (CLLocation) async throws -> String? = CameraWarningRegion.appleCountry
     @ObservationIgnored var deviceRegion: () -> String? = { Locale.current.region?.identifier }
-    /// The least time between two geocodes, so a failing lookup isn't retried on every fix.
+    /// The least time between two geocodes: 10 s after an answer (130 km/h covers 360 m, inside
+    /// an answer's 1 km reach), 30 s after a failure so a failing lookup isn't hammered.
+    @ObservationIgnored var minimumLookupInterval: TimeInterval = 10
     @ObservationIgnored var lookupInterval: TimeInterval = 30
+    @ObservationIgnored private var lastLookupFailed = false
 
     /// Only the shared instance speaks for `enforcementWarningsAllowedNow`; one made in a test
     /// keeps its answer to itself.
@@ -154,27 +160,29 @@ final class CameraWarningRegion {
     /// Re-judges with a new fix, and asks the geocoder when the last answer is out of reach and
     /// the fix is inside a banned country's rectangle (outside them, the rectangles already
     /// say "allowed" and no request is made).
-    ///
-    /// `mayLookUp` is false while the user has enforcement warnings off: then nothing is sent to
-    /// Apple's geocoder and the rectangles alone decide (cautiously), since nothing depends on it.
-    func update(with location: CLLocation, mayLookUp: Bool = true) {
+    /// Asked whatever the user's switches say: the Settings switch, its footer and speed-trap
+    /// reporting all depend on the country.
+    func update(with location: CLLocation) {
         let coordinate = location.coordinate
         guard CLLocationCoordinate2DIsValid(coordinate) else { return }
         lastFix = coordinate
         decide()
-        guard mayLookUp, CameraWarningLaw.mightBeInBannedCountry(coordinate), lookup == nil,
-              Date().timeIntervalSince(lastLookup) >= lookupInterval else { return }
-        if let answer, answer.location.distance(from: location) <= CameraWarningLaw.reach(of: answer) / 2 { return }
+        let wait = lastLookupFailed ? lookupInterval : min(minimumLookupInterval, lookupInterval)
+        guard CameraWarningLaw.mightBeInBannedCountry(coordinate), lookup == nil,
+              Date().timeIntervalSince(lastLookup) >= wait else { return }
+        if let answer, answer.location.distance(from: location) <= CameraWarningLaw.relookupMetres { return }
         lastLookup = Date()
         let asked = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         lookup = Task { [weak self] in
             guard let self else { return }
             defer { self.lookup = nil }
             guard let country = try? await self.lookUpCountry(asked) else {
+                self.lastLookupFailed = true
                 // Failed: the rectangles keep deciding. Nowhere (nil without a throw) is also
                 // left to them, which is the cautious reading near a coast.
                 return
             }
+            self.lastLookupFailed = false
             self.answer = .init(country: country.uppercased(), latitude: asked.coordinate.latitude,
                                 longitude: asked.coordinate.longitude)
             self.decide()

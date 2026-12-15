@@ -621,7 +621,7 @@ struct MapScreen: View {
             viewModel.onLocationUpdate = { location in
                 // Kept current while browsing too, so Settings and the report card match the
                 // country before a drive starts.
-                cameraWarningRegion.update(with: location, mayLookUp: Preferences.speedCameraAlerts())
+                cameraWarningRegion.update(with: location)
                 if navigationViewModel.isActive {
                     // A fix the trip refused (a jump, a stale one) goes no further: the camera,
                     // the speed limit and the faster-route check would otherwise follow it.
