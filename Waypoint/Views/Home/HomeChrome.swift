@@ -204,6 +204,10 @@ struct HomeTabView: View {
     }()
     @State private var searchViewModel = SearchViewModel()
     #if DEBUG
+    /// `-WaypointDebugTransitSheet subway|bus` (see `DebugTransitSheet`).
+    @State private var debugTransit = DebugTransitSheet.launch
+    @State private var showsDebugTransit = DebugTransitSheet.launch != nil
+
     private func debugShowGuide() {
         // `-WaypointDebugShowGuide YES` lays the first guide on the map, for screenshots.
         guard UserDefaults.standard.bool(forKey: "WaypointDebugShowGuide") else { return }
@@ -237,6 +241,14 @@ struct HomeTabView: View {
                     .horizontalStatusBarOnDuo(true)
             }
         }
+        #if DEBUG
+        .sheet(isPresented: $showsDebugTransit) {
+            if let debugTransit {
+                TransitItinerarySheet(route: debugTransit.route, destinationName: debugTransit.destinationName,
+                                      onClose: { showsDebugTransit = false })
+            }
+        }
+        #endif
     }
 }
 
