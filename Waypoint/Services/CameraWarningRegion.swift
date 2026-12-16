@@ -133,8 +133,14 @@ final class CameraWarningRegion {
     /// Whether speed-camera and speed-trap warnings may be shown and spoken here. Observed by
     /// the settings and the map so they follow a border crossing.
     private(set) var allowsEnforcementWarnings: Bool = CameraWarningRegion.enforcementWarningsAllowedNow {
-        didSet { if mirrorsGlobal { Self.allowed.withLock { $0 = allowsEnforcementWarnings } } }
+        didSet {
+            guard mirrorsGlobal else { return }
+            Self.allowed.withLock { $0 = allowsEnforcementWarnings }
+            // A geocoder answer can close the gate between fixes: a warning already up goes now.
+            NotificationCenter.default.post(name: Self.gateDidChange, object: nil)
+        }
     }
+    static let gateDidChange = Notification.Name("CameraWarningRegion.gateDidChange")
     /// True only when a geocoded answer in reach names a banned country, as opposed to the
     /// rectangles merely erring on the side of caution.
     private(set) var countryConfirmedBanned = false
@@ -169,8 +175,8 @@ final class CameraWarningRegion {
         self.mirrorsGlobal = mirrorsGlobal
     }
 
-    /// Re-judges with a new fix, and asks the geocoder when the last answer is out of reach and
-    /// the fix is inside a banned country's rectangle (outside them, the rectangles already
+    /// Re-judges with a new fix, and asks the geocoder when the fix is `relookupMetres` from the
+    /// last answer (or there is none) and inside a banned country's rectangle (outside them, the rectangles already
     /// say "allowed" and no request is made).
     /// Asked whatever the user's switches say: the Settings switch, its footer and speed-trap
     /// reporting all depend on the country.
@@ -183,21 +189,29 @@ final class CameraWarningRegion {
               location.horizontalAccuracy >= 0,
               location.horizontalAccuracy <= Self.maximumLookupAccuracyMetres else { return }
         let sinceLast = now().timeIntervalSince(lastLookup)
+        var abandoned = false
         if lookup != nil {
             guard sinceLast >= lookupTimeout else { return }
             lookup?.cancel()   // hung: abandon it; its late answer is ignored by generation
             lookup = nil
             lastLookupFailed = true
+            abandoned = true   // asked again at once: the timeout already was the wait
         }
         let distanceFromAnswer = answer.map { $0.location.distance(from: location) }
         if let distanceFromAnswer, distanceFromAnswer <= CameraWarningLaw.relookupMetres { return }
         var wait = minimumLookupInterval
         if lastLookupFailed {
             // Retry soon if the current answer is nearly spent, else back off.
-            let nearlySpent = answer.map { distanceFromAnswer! >= CameraWarningLaw.reach(of: $0) - CameraWarningLaw.relookupMetres } ?? false
+            // Only while it is still in reach: once spent, the rectangles decide and the
+            // ordinary back-off applies.
+            var nearlySpent = false
+            if let answer, let distanceFromAnswer {
+                let reach = CameraWarningLaw.reach(of: answer)
+                nearlySpent = distanceFromAnswer >= reach - CameraWarningLaw.relookupMetres && distanceFromAnswer <= reach
+            }
             wait = nearlySpent ? minimumLookupInterval : failedLookupBackoff
         }
-        guard sinceLast >= wait else { return }
+        guard abandoned || sinceLast >= wait else { return }
         lastLookup = now()
         lookupGeneration += 1
         let generation = lookupGeneration

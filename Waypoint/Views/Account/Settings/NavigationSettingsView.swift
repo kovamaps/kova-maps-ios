@@ -37,10 +37,12 @@ struct NavigationSettingsView: View {
 
     /// The Driver Alerts footer, a paragraph per entry. Where camera warnings are illegal
     /// (`CameraWarningLaw`) it says why the Speed Cameras switch is missing.
-    static func driverAlertsFooter(enforcementAllowed: Bool) -> [String] {
+    static func driverAlertsFooter(enforcementAllowed: Bool, banConfirmed: Bool = true) -> [String] {
         let what = enforcementAllowed
             ? "Warnings for speed cameras, red-light cameras and tolls appear on the map as you approach them, and are spoken when Voice Guidance is on. Coverage varies. Traffic cameras appear on the map only."
-            : "Speed camera and speed trap warnings are off here, because the law where you're driving forbids them. Toll warnings appear on the map as you approach, and are spoken when Voice Guidance is on. Traffic cameras appear on the map only."
+            : banConfirmed
+            ? "Speed camera and speed trap warnings are off here, because the law where you're driving forbids them. Toll warnings appear on the map as you approach, and are spoken when Voice Guidance is on. Traffic cameras appear on the map only."
+            : "Speed camera and speed trap warnings are paused until Kova Maps can confirm which country you're in, because some countries nearby forbid them. Toll warnings appear on the map as you approach, and are spoken when Voice Guidance is on. Traffic cameras appear on the map only."
         return [
             what,
             "Your iPhone matches your location against nearby cameras and tolls. To find them, Kova Maps sends the surrounding area, a few kilometers across, to OpenStreetMap's Overpass servers and to Kova's server. Map and routing services may receive your precise location. You can get alerts without filing a report.",
@@ -102,11 +104,10 @@ struct NavigationSettingsView: View {
             }
 
             Section {
-                // Hidden where warning of cameras is illegal (the stored choice comes back across
-                // the border). While it's off and the country is only guessed from the rough
-                // outlines (no answer yet), it stays so it can be turned back on.
-                if warningRegion.allowsEnforcementWarnings
-                    || (!speedCameraAlerts && !warningRegion.countryConfirmedBanned) {
+                // Hidden only once the geocoder confirms a country where warning of cameras is
+                // illegal (the stored choice comes back across the border). While the country is
+                // only guessed from the rough outlines it stays, so it never vanishes under a tap.
+                if !warningRegion.countryConfirmedBanned {
                     Toggle(isOn: $speedCameraAlerts) {
                         Label("Speed Cameras", systemImage: "camera.fill")
                     }
@@ -123,7 +124,8 @@ struct NavigationSettingsView: View {
                     .accessibilityIdentifier("driverAlertsHeader")
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Self.driverAlertsFooter(enforcementAllowed: warningRegion.allowsEnforcementWarnings), id: \.self) {
+                    ForEach(Self.driverAlertsFooter(enforcementAllowed: warningRegion.allowsEnforcementWarnings,
+                                                    banConfirmed: warningRegion.countryConfirmedBanned), id: \.self) {
                         Text($0)
                     }
                 }

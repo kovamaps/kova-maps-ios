@@ -154,31 +154,56 @@ struct CameraWarningRegionTests {
         }
         region.update(with: at(0)); await region.settle()
         #expect(asked == 1)
-        clock += 5
+        clock += 15
         region.update(with: at(200)); await region.settle()
-        #expect(asked == 1, "within 300 m of the answer: no request")
-        clock += 3
-        region.update(with: at(400)); await region.settle()
-        #expect(asked == 1, "8 s after the last lookup: too soon")
-        clock += 2
+        #expect(asked == 1, "15 s on but within 300 m of the answer: no request")
         fails = true
         region.update(with: at(400)); await region.settle()
-        #expect(asked == 2)
+        #expect(asked == 2, "past 300 m, 15 s on: asked (and failed)")
         #expect(region.allowsEnforcementWarnings, "the 400 m-old Dutch answer still holds")
-        clock += 10
+        clock += 25
         region.update(with: at(500)); await region.settle()
-        #expect(asked == 2, "after a failure, back off while the answer has reach to spare")
-        clock += 10
+        #expect(asked == 2, "25 s after a failure with reach to spare: still backing off")
+        clock += 5
+        region.update(with: at(500)); await region.settle()
+        #expect(asked == 3, "the full 30 s back-off has passed")
+        clock += 5
         region.update(with: at(750)); await region.settle()
-        #expect(asked == 3, "answer nearly spent: retry at the 10 s minimum")
-        fails = false
+        #expect(asked == 3, "answer nearly spent, but 5 s is under the 10 s minimum")
+        clock += 5
+        region.update(with: at(750)); await region.settle()
+        #expect(asked == 4, "answer nearly spent: retried at the 10 s minimum")
         clock += 10
-        region.update(with: at(900)); await region.settle()
-        #expect(asked == 4)
+        region.update(with: at(1_200)); await region.settle()
+        #expect(asked == 4, "answer spent: the ordinary 30 s back-off again")
+        #expect(!region.allowsEnforcementWarnings, "the rectangles decide, cautiously")
+        fails = false
+        clock += 20
+        region.update(with: at(1_200)); await region.settle()
+        #expect(asked == 5)
         #expect(region.allowsEnforcementWarnings)
         clock += 10
-        region.update(with: at(1_250)); await region.settle()
-        #expect(asked == 5, "recovered: back to the 10 s minimum")
+        region.update(with: at(1_550)); await region.settle()
+        #expect(asked == 6, "recovered: back to the 10 s minimum")
+    }
+
+    /// A lookup that never answers is abandoned after `lookupTimeout`; its late answer is ignored.
+    @Test func aHungLookupIsAbandoned() async {
+        let region = CameraWarningRegion()
+        region.deviceRegion = { "US" }
+        var clock = Date(timeIntervalSince1970: 1_000)
+        region.now = { clock }
+        region.lookUpCountry = { _ in try await Task.sleep(for: .seconds(3_600)); return "DE" }
+        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
+        region.lookUpCountry = { _ in "NL" }
+        clock += 10
+        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
+        #expect(!region.allowsEnforcementWarnings, "10 s in: still waiting on the first lookup")
+        clock += 6
+        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
+        await region.settle()
+        #expect(region.allowsEnforcementWarnings, "abandoned after 15 s; the new lookup answered")
+        #expect(!region.countryConfirmedBanned)
     }
 
     /// A vague fix is judged but not geocoded.
@@ -253,5 +278,8 @@ struct CameraWarningRegionTests {
         let banned = NavigationSettingsView.driverAlertsFooter(enforcementAllowed: false).joined(separator: " ")
         #expect(banned.contains("law where you're driving forbids them"))
         #expect(!banned.contains("speed cameras, red-light cameras and tolls"))
+        let pending = NavigationSettingsView.driverAlertsFooter(enforcementAllowed: false, banConfirmed: false).joined(separator: " ")
+        #expect(pending.contains("paused until Kova Maps can confirm"))
+        #expect(!pending.contains("law where you're driving forbids them"))
     }
 }

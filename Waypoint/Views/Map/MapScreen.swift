@@ -620,12 +620,14 @@ struct MapScreen: View {
             }
             viewModel.onLocationUpdate = { location in
                 // Kept current while browsing too, so Settings and the report card match the
-                // country before a drive starts.
-                cameraWarningRegion.update(with: location)
+                // country before a drive starts. During a trip, only fixes the trip accepted:
+                // a refused jump across a border must not open or close the gate.
+                if !navigationViewModel.isActive { cameraWarningRegion.update(with: location) }
                 if navigationViewModel.isActive {
                     // A fix the trip refused (a jump, a stale one) goes no further: the camera,
                     // the speed limit and the faster-route check would otherwise follow it.
                     guard navigationViewModel.update(with: location) != .refused else { return }
+                    cameraWarningRegion.update(with: location)
                     if navigationViewModel.travelMode == .automobile {
                         // Looked up where the car is on the route, not at the raw fix: the limits
                         // are stored along the road's centreline, and a fix two lanes over on a

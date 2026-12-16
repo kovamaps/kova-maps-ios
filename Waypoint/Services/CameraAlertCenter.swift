@@ -62,13 +62,27 @@ final class CameraAlertCenter {
         flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated { self?.dropTollsIfSwitchedOff() }
         }
+        // The country gate can close between fixes (a geocoder answer): a speed-camera warning
+        // up, and its Lock Screen notification, go at once. Tolls stay.
+        gateObserver = NotificationCenter.default.addObserver(forName: CameraWarningRegion.gateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dropWarningsNoLongerAllowed() }
+        }
     }
 
     deinit {
         if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
+        if let gateObserver { NotificationCenter.default.removeObserver(gateObserver) }
     }
 
     @ObservationIgnored nonisolated(unsafe) private var flagObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var gateObserver: NSObjectProtocol?
+
+    func dropWarningsNoLongerAllowed() {
+        if let current, !Preferences.alerts(for: current.camera.type) {
+            self.current = nil
+            endNotification()
+        }
+    }
 
     private func dropTollsIfSwitchedOff() {
         if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) {
