@@ -90,7 +90,13 @@ struct UserDataLocation {
     let accounts: KeyValueStore
 
     static var live: UserDataLocation {
-        UserDataLocation(guest: NSUbiquitousKeyValueStore.default, accounts: UserDefaults.standard)
+        #if DEBUG
+        // UI tests: signed-out places stay on the device and start empty (`DebugFreshState`).
+        if let sandbox = DebugFreshState.userDataStore {
+            return UserDataLocation(guest: sandbox, accounts: UserDefaults.standard)
+        }
+        #endif
+        return UserDataLocation(guest: NSUbiquitousKeyValueStore.default, accounts: UserDefaults.standard)
     }
 
     func store(for scope: UserDataScope) -> KeyValueStore {

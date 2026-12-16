@@ -60,7 +60,7 @@ final class SearchViewModel {
     private let carHandoff: CarHandoff
 
     private let completerService = SearchCompleterService()
-    private var lastRegionCenter: CLLocationCoordinate2D?
+    private(set) var lastRegionCenter: CLLocationCoordinate2D?
     private var regionUpdateTask: Task<Void, Never>?
 
     // MARK: Category browse
@@ -370,6 +370,7 @@ final class SearchViewModel {
             : SearchResult(mapItem: addressItem(title: favorite.title, address: favorite.address,
                                                 coordinate: favorite.coordinate))
         result.savedSubtitle = favorite.subtitle
+        result.isBikeStation = favorite.isBikeStation == true
         return result
     }
 
@@ -402,6 +403,10 @@ final class SearchViewModel {
         guideFocusID = nil
     }
 
+    func selectBikeStation(_ item: MKMapItem) {
+        show(SearchResult(mapItem: item, isBikeStation: true))
+    }
+
     func selectDiscover(_ place: DetailedPlace) {
         guard let coordinate = place.coordinate, let name = place.displayName?.text else { return }
         let result = Self.syntheticResult(title: name, coordinate: coordinate)
@@ -420,7 +425,7 @@ final class SearchViewModel {
         // The pin of the card already up: selected again as what it is (raising a minimised
         // card), so a building's address card doesn't turn into a billed Google lookup.
         if let current = selectedResult, current.mapItem === item {
-            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true))
+            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true, isBikeStation: current.isBikeStation))
             return
         }
         show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
@@ -444,8 +449,8 @@ final class SearchViewModel {
         selectedResult = result
         lastSearchCenter = result.coordinate
         showSearchHereButton = false
-        // An address reopened from Recents would go through Google's lookup: kept out.
-        if !result.isAddress { recentsStore.add(result) }
+        // Recents cannot preserve the local-only card type for addresses or bike stations.
+        if !result.isAddress && !result.isBikeStation { recentsStore.add(result) }
         queryText = result.title
     }
 
