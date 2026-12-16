@@ -742,6 +742,10 @@ final class NavigationViewModel {
         return location.distance(from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)) < 40
     }
 
+    var initialActivityInstruction: String {
+        currentStep?.instruction ?? "Head to \(destinationName)"
+    }
+
     var formattedArrival: String {
         Date().addingTimeInterval(remainingTime)
             .formatted(date: .omitted, time: .shortened)
@@ -772,6 +776,7 @@ final class NavigationViewModel {
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
         historySession = history?.session
         travelMode = mode.startsNavigation ? mode : .automobile
+        rerouter.cancelTrip()
         tripGeneration += 1
         accountSession = AccountSession.generation
         // The trip's one mute state starts here, from Settings' Voice Guidance, once for both
@@ -924,6 +929,7 @@ final class NavigationViewModel {
     }
 
     func end() {
+        rerouter.cancelTrip()
         route = nil
         destinationName = ""
         historySession = nil
