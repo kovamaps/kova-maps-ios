@@ -269,6 +269,10 @@ struct WaypointSearchScreen: View {
                 .padding(14)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
             }
+            CollectionsButton { place in
+                viewModel.selectFavorite(place)
+                close()
+            }
             let nearby = SearchHomeSections.unique(viewModel.discover.suggestedPlaces)
             let trending = SearchHomeSections.unique(viewModel.discover.trendingRestaurants)
             if !nearby.isEmpty {

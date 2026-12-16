@@ -697,6 +697,8 @@ final class SyncCoordinator {
                 throw error
             }
         }
+        // Collections have no server copy: kept across a sign-out, erased with the account.
+        baseDefaults.removeObject(forKey: UserDataScope.account(account.id).key(PlaceCollections.key))
         // The old shared list it was offered at the upgrade goes with it.
         UserDataVault.discardLegacy(ownedBy: account.id, flags: baseDefaults)
         refreshLegacyPlaces()

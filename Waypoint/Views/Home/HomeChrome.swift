@@ -263,6 +263,12 @@ struct YouTabView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    CollectionsButton { place in
+                        searchViewModel.selectFavorite(place)
+                        onShowOnMap()
+                    }
+                }
                 Section("Saved") {
                     if searchViewModel.favoritesStore.favorites.isEmpty {
                         ContentUnavailableView(
