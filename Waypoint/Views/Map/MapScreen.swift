@@ -2512,7 +2512,8 @@ struct MapScreen: View {
             .presentationCornerRadius(28)
         }
         .sheet(isPresented: $showsConnectionLab) {
-            MapboxConnectionLabView(routes: directionsViewModel.routeOptions)
+            MapboxConnectionLabView(routes: directionsViewModel.routeOptions,
+                                    selectedRouteID: directionsViewModel.selectedRoute?.id)
         }
         .sheet(item: $liveTrafficCamera) { camera in
             TrafficCameraSheet(camera: camera)
