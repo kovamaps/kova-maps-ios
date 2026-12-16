@@ -111,6 +111,9 @@ struct MapScreen: View {
     /// How far the inline card is being pulled; read only by `InlineCardFrame`, so a drag
     /// doesn't re-run this screen's `body` every frame.
     @State private var inlineDrag = LiveLength()
+    /// Where the directions hero sits in the inline card, so a sideways pull from it switches
+    /// routes (see `RouteSwipeRegion`). Unobserved: nothing here redraws when it changes.
+    @State private var routeSwipeRegion = RouteSwipeRegion()
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
@@ -2556,10 +2559,21 @@ struct MapScreen: View {
     }
 
     /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
+    /// It takes priority over every button in the card, so a pull that starts on one never taps it
+    /// when the finger lifts. The card follows only vertical motion; a sideways pull that starts
+    /// on the directions hero switches routes instead (`RouteSwipeRegion`).
     private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 6)
-            .onChanged { inlineDrag.value = $0.translation.height }
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(RouteSwipeRegion.coordinateSpace))
+            .onChanged { value in
+                let delta = value.translation
+                inlineDrag.value = abs(delta.height) > abs(delta.width) ? delta.height : 0
+            }
             .onEnded { value in
+                guard abs(value.translation.height) > abs(value.translation.width) else {
+                    inlineDrag.value = 0
+                    routeSwipeRegion.handleDragEnd(start: value.startLocation, translation: value.translation)
+                    return
+                }
                 // A decisive pull moves one stop in that direction; a flick counts as
                 // decisive. Anything shorter settles back where it was.
                 let travel = -value.translation.height
@@ -2590,6 +2604,9 @@ struct MapScreen: View {
                     // content doesn't scroll under the buttons; at full height the content
                     // scrolls and the grabber is the handle.
                     .scrollDisabled(!isFull)
+                    .environment(\.routeSwipeRegion, routeSwipeRegion)
+                    // High priority, so a pull cancels the button under the finger (a photo, a
+                    // ride row, a mode) rather than firing it.
                     .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
                 // The grabber floats over the content, as on a system sheet, so the photo runs
                 // right up to the card's top edge instead of stopping under a strip.
@@ -2598,13 +2615,16 @@ struct MapScreen: View {
                     .frame(width: 36, height: 5)
                     .padding(.top, 8)
                     .padding(.bottom, 12)
-                    .frame(maxWidth: .infinity)
+                    // A full-width hit area intercepts the top half of the share,
+                    // favorite and close controls in the corners of the place card.
+                    .frame(width: 120)
                     .contentShape(Rectangle())
                     .accessibilityLabel("Sheet Grabber")
                     .accessibilityAddTraits(.isButton)
                     .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
             }
             .frame(maxWidth: .infinity)
+            .coordinateSpace(.named(RouteSwipeRegion.coordinateSpace))
         }
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         // Liquid Glass, like the system sheet this stands in for: a flat material read as a
