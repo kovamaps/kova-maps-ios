@@ -254,7 +254,7 @@ enum MTASubwayData {
         }
         guard boarding.count == 1, exit.count == 1, let first = boarding.first, let last = exit.first,
               first != last else { return nil }
-        // Direction and actual service are verified against ordered stops in the live trip.
+        // This identifies stations only. It does not establish direction or current service.
         return (first, last)
     }
 

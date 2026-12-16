@@ -1,26 +1,43 @@
 import SwiftUI
 
+struct ElevatorNoticeState {
+    private(set) var snapshot: ElevatorOutages?
+    private(set) var checked = false
+
+    mutating func refresh(_ latest: ElevatorOutages?) {
+        checked = true
+        if let latest { snapshot = latest }
+    }
+
+    func current(at date: Date) -> ElevatorOutages? {
+        guard let snapshot, date < snapshot.expires else { return nil }
+        return snapshot
+    }
+}
+
 struct ElevatorNotice: View {
     let route: RouteOption
     let options: [RouteOption]
     let select: (RouteOption) -> Void
     @Environment(\.scenePhase) private var phase
-    @State private var snapshot: ElevatorOutages?
+    @State private var notice = ElevatorNoticeState()
 
     var body: some View {
         let journey = ElevatorJourney(route.transitSteps)
         if !journey.stops.isEmpty || journey.unresolved {
-            TimelineView(.periodic(from: .now, by: 5)) { context in
-                if let snapshot, snapshot.expires > context.date {
-                    let warnings = journey.warnings(snapshot.stations)
-                    let alternate = warnings.isEmpty ? nil : options.first {
-                        $0.id != route.id && ElevatorJourney($0.transitSteps).avoids(snapshot.stations)
+            // Re-evaluate when the response expires, even if the next request is still in flight.
+            let dates = [Date.now, notice.snapshot?.expires].compactMap { $0 }.sorted()
+            TimelineView(.explicit(dates)) { context in
+                if let snapshot = notice.current(at: context.date) {
+                    let warnings = journey.warnings(snapshot)
+                    let alternate = warnings.isEmpty || journey.unresolved || snapshot.incomplete ? nil : options.first {
+                        $0.id != route.id && ElevatorJourney($0.transitSteps).avoids(snapshot)
                     }
                     ElevatorMessage(warnings: warnings, incomplete: snapshot.incomplete || journey.unresolved,
                                     alternate: alternate?.formattedDuration) {
                         if let alternate { select(alternate) }
                     }
-                } else if snapshot != nil || journey.stops.isEmpty {
+                } else if notice.checked || journey.stops.isEmpty {
                     ElevatorMessage(warnings: [], incomplete: true, alternate: nil) {}
                 } else {
                     Text("Checking MTA elevator status…").font(.footnote).foregroundStyle(.secondary)
@@ -31,8 +48,8 @@ struct ElevatorNotice: View {
                 while !Task.isCancelled {
                     let latest = await ElevatorOutages.load()
                     guard !Task.isCancelled else { return }
-                    snapshot = latest
-                    try? await Task.sleep(for: .seconds(60))
+                    notice.refresh(latest)
+                    try? await Task.sleep(for: .seconds(ElevatorOutages.refreshInterval))
                 }
             }
         }

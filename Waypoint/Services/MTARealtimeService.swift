@@ -288,34 +288,40 @@ final class MTARealtimeService {
         guard let feed = try? JSONDecoder().decode(AlertFeed.self, from: data) else { return nil }
         let routes: Set<String> = [baseRoute(routeID), baseRoute(routeID) + "X"]
         let stationSet = Set(stations)
+        let nowSeconds = now.timeIntervalSince1970
+
         var seen: Set<String> = []
         return feed.entity.compactMap { entity -> String? in
             guard let alert = entity.alert else { return nil }
-            // An elevator notice is local even when the selector also names the line.
-            if alert.isElevatorOutage {
-                guard feed.isFresh(at: now), !alert.outageStations(at: now).isDisjoint(with: stationSet) else { return nil }
-            } else {
-                guard alert.isActive(at: now), alert.informed_entity?.contains(where: { informed in
-                    if let route = informed.route_id { return routes.contains(route) }
-                    return informed.station.map(stationSet.contains) ?? false
-                }) == true else { return nil }
+            let affects = alert.informed_entity?.contains { informed in
+                if let route = informed.route_id { return routes.contains(route) }
+                // Station-only entities (elevator outages, closures) use parent station ids.
+                if let stop = informed.stop_id {
+                    let station = stop.last.map { "NS".contains($0) } == true ? String(stop.dropLast()) : stop
+                    return stationSet.contains(station)
+                }
+                return false
+            } ?? false
+            guard affects else { return nil }
+            if let periods = alert.active_period, !periods.isEmpty {
+                let active = periods.contains { period in
+                    let started = period.start.map { Double($0) <= nowSeconds } ?? true
+                    // end == 0 is how some producers spell "open-ended".
+                    let notEnded = period.end.map { $0 == 0 || Double($0) >= nowSeconds } ?? true
+                    return started && notEnded
+                }
+                guard active else { return nil }
             }
-            return alert.title
+            return alert.header_text?.translation?.first(where: { $0.language == "en" })?.text
+                ?? alert.header_text?.translation?.first?.text
         }
         .filter { seen.insert($0).inserted }
         .prefix(3)
         .map { $0 }
     }
 
-    struct AlertFeed: Decodable {
-        let header: Header?
-        struct Header: Decodable { let timestamp: Int? }
+    private struct AlertFeed: Decodable {
         let entity: [Entity]
-
-        nonisolated func isFresh(at now: Date) -> Bool {
-            guard let timestamp = header?.timestamp else { return false }
-            return (-30...MTARealtimeService.staleAfter).contains(now.timeIntervalSince1970 - Double(timestamp))
-        }
 
         struct Entity: Decodable { let alert: Alert? }
 
@@ -323,46 +329,10 @@ final class MTARealtimeService {
             let active_period: [Period]?
             let informed_entity: [InformedEntity]?
             let header_text: Translated?
-
-            nonisolated var title: String? {
-                header_text?.translation?.first(where: { $0.language == "en" })?.text
-                    ?? header_text?.translation?.first?.text
-            }
-
-            nonisolated var isElevatorOutage: Bool {
-                guard let text = title?.lowercased(), text.contains("elevator"),
-                      !text.contains("restored"), !text.contains("back in service") else { return false }
-                return ["outage", "out of service", "not working", "unavailable", "elevator out "]
-                    .contains(where: text.contains)
-            }
-
-            nonisolated func isActive(at now: Date) -> Bool {
-                guard let periods = active_period, !periods.isEmpty else { return true }
-                let t = now.timeIntervalSince1970
-                return periods.contains { period in
-                    (period.start.map { Double($0) <= t } ?? true)
-                        && (period.end.map { $0 == 0 || Double($0) > t } ?? true)
-                }
-            }
-
-            nonisolated func outageStations(at now: Date) -> Set<String> {
-                guard isElevatorOutage, isActive(at: now) else { return [] }
-                return Set(informed_entity?.compactMap(\.station) ?? [])
-            }
         }
 
         struct Period: Decodable { let start: Int?; let end: Int? }
-        struct InformedEntity: Decodable {
-            let route_id: String?
-            let stop_id: String?
-            let agency_id: String?
-
-            nonisolated var station: String? {
-                guard agency_id == nil || agency_id == "MTASBWY", let stop_id else { return nil }
-                return stop_id.count == 4 && (stop_id.hasSuffix("N") || stop_id.hasSuffix("S"))
-                    ? String(stop_id.dropLast()) : stop_id
-            }
-        }
+        struct InformedEntity: Decodable { let route_id: String?; let stop_id: String? }
         struct Translated: Decodable { let translation: [Translation]? }
         struct Translation: Decodable { let text: String?; let language: String? }
     }
