@@ -137,9 +137,8 @@ struct AirportArrivalTests {
         let navigation = NavigationViewModel(parking: parking)
         navigation.start(route: DebugNavigationFixture.route, destinationName: "JFK",
                          destinationCoordinate: terminal.coordinate)
-        navigation.finishParking(at: elsewhere)
-        #expect(navigation.airportArrival == nil)
         CarPlayController.endNavigation(navigation, at: terminal, forPreview: true) {}
+        #expect(navigation.airportArrival == nil)
         #expect(parking.parkedCar == nil)
         navigation.start(route: DebugNavigationFixture.route, destinationName: "JFK",
                          destinationCoordinate: terminal.coordinate)
@@ -152,5 +151,18 @@ struct AirportArrivalTests {
         #expect(navigation.airportArrival == nil)
         #expect(parking.parkedCar == nil)
         navigation.end()
+    }
+
+    /// An airport drive ended at an off-site lot (JFK Lot 9, ~2.7 km out) still saves the car,
+    /// as the base branch did, rather than saving nothing.
+    @Test func offSiteLotStillParks() {
+        let lot9 = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 40.6610, longitude: -73.8050),
+                              altitude: 0, horizontalAccuracy: 10, verticalAccuracy: -1, timestamp: Date())
+        let navigation = NavigationViewModel(parking: parking)
+        navigation.start(route: DebugNavigationFixture.route, destinationName: "JFK",
+                         destinationCoordinate: terminal.coordinate)
+        navigation.finishParking(at: lot9)
+        navigation.end()
+        #expect(parking.parkedCar?.latitude == lot9.coordinate.latitude)
     }
 }

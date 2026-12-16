@@ -777,6 +777,9 @@ final class NavigationViewModel {
             if hasAnnouncedArrival || hasArrived || arrival.fix != nil {
                 parking.capture(arrival)
             }
+            // A fix too far from the airport for the prompt (an off-site lot such as JFK's
+            // Lot 9, or a drive ended early on the way) parks where the car is, as any drive does.
+            if arrival.fix == nil { parking.tripEnded(mode: travelMode, at: location, startedUnder: accountSession) }
             return
         }
         parking.tripEnded(mode: travelMode, at: location, startedUnder: accountSession)
