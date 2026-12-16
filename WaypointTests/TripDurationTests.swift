@@ -60,6 +60,7 @@ final class TripDurationTests: XCTestCase {
         let navigation = NavigationViewModel()
         navigation.coastsAutomatically = false
         navigation.start(route: route, destinationName: "End", destinationCoordinate: route.coordinates.last!)
+        XCTAssertEqual(navigation.initialActivityInstruction, "Head to End")
         XCTAssertEqual(navigation.formattedRemainingDuration.value, "1:20")
         XCTAssertEqual(navigation.formattedRemainingDuration.label, "hr")
     }

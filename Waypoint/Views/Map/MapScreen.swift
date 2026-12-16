@@ -1149,8 +1149,8 @@ struct MapScreen: View {
                 }
             }
         }
-        .onChange(of: navigationViewModel.isActive) { oldValue, active in
-            if active, !oldValue, navigationViewModel.origin == .carPlay {
+        .onChange(of: navigationViewModel.tripGeneration, initial: true) { _, _ in
+            if navigationViewModel.isActive, navigationViewModel.origin == .carPlay {
                 // Started on the car screen: none of the GO button's setup ran here, so do the
                 // parts the phone needs to guide alongside it.
                 directionsViewModel.endRidePreviewForCarTrip()
@@ -1158,19 +1158,24 @@ struct MapScreen: View {
                 viewModel.navigationIsWalking = false
                 // The trip's mute as it stands, not the setting: the driver may already have
                 // tapped the car's speaker button before this ran.
-                voiceGuidance.adoptTripMute()
+                beginTripActivity()
                 viewModel.beginBackgroundTracking(driving: true)
                 isCameraUserControlled = false
                 lastCameraAnimation = .distantPast
                 isNavigationNorthUp = Preferences.navigationNorthUp()
                 trackingMode = .follow
             }
+        }
+        .onChange(of: navigationViewModel.isActive) { oldValue, active in
             if !active && oldValue == true {
                 isStepListExpanded = false
                 isTripListExpanded = false
                 // Every way a trip ends lands here, including the End button on the car screen,
                 // so the clean-up can't depend on which button was pressed.
                 speedLimitService.reset()
+                trafficSignals.setRoute(id: nil, coordinates: [])
+                currentRoad.reset()
+                cameraAlerts.clear()
                 laneGuidance.reset()
                 ActiveTripStore.shared.clear()
                 liveActivity.end()
@@ -1716,17 +1721,14 @@ struct MapScreen: View {
             indoor.mapboxFloorsChanged(to: floorIDs)
             if indoor.mapboxStructureCenters != nil { reportMapboxCoverage() }
         }
-        .onChange(of: navigationViewModel.isActive) { _, active in if !active { trafficSignals.setRoute(id: nil, coordinates: []) } }
         // Another place picked, directions or a trip: the directory's pick is done with.
         .onChange(of: searchViewModel.selectedResult?.id) { _, id in if id != nil { directoryPick = nil } }
         .onChange(of: directionsViewModel.isActive) { _, active in if active { directoryPick = nil } }
         .onChange(of: navigationViewModel.isActive) { _, active in if active { directoryPick = nil } }
-        .onChange(of: navigationViewModel.isActive) { _, active in if !active { currentRoad.reset() } }
         // A notice belongs to the trip it happened on. Left set, the next trip opened with
         // "Couldn't add that stop" from the last one.
         // A new step is usually a new road: look it up at the next fix, not 70 m later.
         .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
-        .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlerts.clear() } }
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
         }
@@ -2478,8 +2480,6 @@ struct MapScreen: View {
                         intermediateStops: directionsViewModel.stops.map(\.coordinate),
                         mode: directionsViewModel.mode
                     )
-                    // The shared start set the trip's mute from Voice Guidance; the voice takes it.
-                    voiceGuidance.adoptTripMute()
                     ActiveTripStore.shared.save(
                         route: route,
                         destinationName: name,
@@ -2501,19 +2501,7 @@ struct MapScreen: View {
                     if let location = viewModel.currentLocation {
                         if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
                     }
-                    let arrival = Date().addingTimeInterval(route.travelTime)
-                    let minutes = TripDuration.minutes(seconds: route.travelTime)
-                    lastActivityRide = navigationViewModel.activityRide
-                    liveActivity.start(
-                        destinationName: name,
-                        instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
-                        remainingMinutes: minutes,
-                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                        arrivalDate: arrival,
-                        ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
-                    )
-                    NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
-                    lastLiveActivityUpdate = Date()
+                    beginTripActivity()
                     directionsViewModel.stop()
                     // Contextual, not upfront: this is the moment background tracking actually
                     // becomes useful, which is exactly when Apple expects an Always-location ask.
@@ -2888,28 +2876,36 @@ struct MapScreen: View {
         needsRerouteRetry = true
     }
 
-    /// Picks a trip back up after the app went away mid-drive.
+    /// Shared by GO, restored navigation and CarPlay.
+    private func beginTripActivity() {
+        guard navigationViewModel.isActive else { return }
+        voiceGuidance.adoptTripMute()
+        let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
+        let minutes = navigationViewModel.remainingMinutes
+        lastActivityRide = navigationViewModel.activityRide
+        liveActivity.start(
+            destinationName: navigationViewModel.destinationName,
+            instruction: navigationViewModel.initialActivityInstruction,
+            remainingMinutes: minutes,
+            remainingDistanceText: navigationViewModel.formattedRemainingDistance,
+            arrivalDate: arrival,
+            ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
+        )
+        NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
+        lastLiveActivityUpdate = Date()
+    }
+
     private func resume(_ trip: ActiveTripStore.SavedTrip) {
         let mode = DirectionsViewModel.Mode.restoring(trip.travelMode)
         directionsViewModel.mode = mode
         navigationViewModel.isWalking = mode == .walking
         viewModel.navigationUsesRoadCamera = mode.usesRoadCamera
         viewModel.navigationIsWalking = mode == .walking
-        let route = trip.route
-        navigationViewModel.start(
-            route: route,
-            destinationName: trip.destinationName,
-            destinationCoordinate: trip.destination.coordinate,
-            intermediateStops: trip.stops.map(\.coordinate),
-            mode: mode
-        )
+        navigationViewModel.resume(trip, location: viewModel.currentLocation, startActivity: beginTripActivity)
         if mode == .automobile {
-            speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
+            speedLimitService.prefetch(along: trip.route.coordinates, metresRemaining: trip.route.distanceMeters)
         }
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
-        if let location = viewModel.currentLocation {
-            navigationViewModel.update(with: location)
-        }
         if mode == .automobile {
             // A saved route may predate matching onto the map's roads (build 53), and its
             // traffic is old: fetch a fresh one from here once there is a fix to route from.

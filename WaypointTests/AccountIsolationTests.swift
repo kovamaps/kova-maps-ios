@@ -2135,6 +2135,20 @@ final class ForeignSessionTests: XCTestCase {
         let both = try await read()
         XCTAssertEqual(both, [mine: true, masked: false, unmasked: false])
 
+        let probes = RequestLog()
+        StubbedURLProtocol.handler = { request in
+            if request.url?.query?.contains("reporter_count") == true {
+                probes.append(request)
+                return (400, Data(#"{"code":"42703","message":"unknown column reporter_count"}"#.utf8))
+            }
+            return (200, Data("[\(row(mine, me))]".utf8))
+        }
+        let legacy = try await read()
+        XCTAssertEqual(legacy, [mine: true])
+        let again = try await read()
+        XCTAssertEqual(again, legacy)
+        XCTAssertEqual(probes.count, 1)
+
         let selects = RequestLog()
         StubbedURLProtocol.handler = { request in
             selects.append(request)
