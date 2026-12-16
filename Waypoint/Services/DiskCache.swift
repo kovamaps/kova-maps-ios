@@ -146,7 +146,11 @@ actor DiskCache<Value: Codable> {
     // for the account envelope and evict oldest writes before the next flush.
     private func insert(_ entry: Entry, forKey key: String) {
         guard let size = try? JSONEncoder().encode([key: entry]).count,
-              size + 80 <= byteLimit else { return }
+              size + 80 <= byteLimit else {
+            memory.removeValue(forKey: key)
+            bytes -= sizes.removeValue(forKey: key) ?? 0
+            return
+        }
         bytes -= sizes.updateValue(size, forKey: key) ?? 0
         memory[key] = entry
         bytes += size

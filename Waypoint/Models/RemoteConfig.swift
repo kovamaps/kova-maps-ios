@@ -447,7 +447,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
 
     static func webURL(_ s: String, purpose: LinkPurpose) -> URL? {
         if purpose == .phone {
-            let digits = s.filter { !" ()-. ".contains($0) }
+            let digits = s.filter { !$0.isWhitespace && !"()-.".contains($0) }
             let number = digits.hasPrefix("+") ? digits.dropFirst() : digits[...]
             guard (1...20).contains(number.count), number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
             return URL(string: "tel:\(digits)")

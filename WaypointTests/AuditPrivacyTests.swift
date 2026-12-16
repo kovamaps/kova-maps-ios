@@ -1,4 +1,5 @@
 import XCTest
+import CoreLocation
 @testable import Waypoint
 
 final class AuditPrivacyTests: XCTestCase {
@@ -11,6 +12,18 @@ final class AuditPrivacyTests: XCTestCase {
         XCTAssertNil(RemoteConfig.webURL("123*45#", purpose: .phone))
         XCTAssertEqual(RemoteConfig.webURL("+1 (555) 555-1212", purpose: .phone)?.absoluteString, "tel:+15555551212")
         XCTAssertEqual(WeatherService.forecastCoordinate(-73.986), "-73.99")
+    }
+
+    @MainActor
+    func testAccountCleanupRemovesLocalTrapsAndSpeedCaches() {
+        let store = MemoryKeyValueStore()
+        let cameras = SpeedCameraService(reportStore: store)
+        cameras.reportSpeedTrap(at: CLLocation(latitude: 40, longitude: -74))
+        XCTAssertNotNil(store.data(forKey: "drive.reportedSpeedTraps"))
+        cameras.clearReports()
+        XCTAssertNil(store.data(forKey: "drive.reportedSpeedTraps"))
+        XCTAssertFalse(cameras.cameras.contains { $0.type == .speedTrap })
+        XCTAssertTrue(CacheMaintenance.placeDataCaches.isSuperset(of: ["speed-limits", "mapbox-speed-limits-v1"]))
     }
 
     func testCacheLimits() async {
