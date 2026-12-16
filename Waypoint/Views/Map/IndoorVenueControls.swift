@@ -364,6 +364,7 @@ struct IndoorDirectoryView: View {
     /// From the venue's own places when they settle it (`IndoorViewModel.directoryCountsFromZero`).
     var countsFromZeroSettled: Bool? = nil
     var arrivalNote: String? = nil
+    var isLoading = false
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -373,8 +374,14 @@ struct IndoorDirectoryView: View {
     @State private var isAskingForMissingPlace = false
     @State private var missingName = ""
 
+    /// Resolve before filtering to gates or search results. A shop can be the
+    /// only place on floor zero, and the venue's calibration takes precedence.
+    static func countsFromZero(in directory: [IndoorPOI], settled: Bool?) -> Bool {
+        settled ?? StatedFloor.countsFromZero(directory.filter { !$0.floorIsGuess }.map(\.floors))
+    }
+
     private var countsFromZero: Bool {
-        countsFromZeroSettled ?? StatedFloor.countsFromZero(pois.filter { !$0.floorIsGuess }.map(\.floors))
+        Self.countsFromZero(in: pois, settled: countsFromZeroSettled)
     }
 
     private var grouped: [(IndoorPOI.Category, [IndoorPOI])] {
@@ -392,10 +399,14 @@ struct IndoorDirectoryView: View {
                 if let arrivalNote {
                     Section {
                         Text(arrivalNote)
-                        Text(pois.isEmpty
-                             ? "No mapped gates available here yet. Close to explore the map or follow airport signs."
-                             : "Select a mapped gate to show it on the map. Follow airport signs for directions.")
-                            .foregroundStyle(.secondary)
+                        if pois.isEmpty && isLoading {
+                            ProgressView("Loading gates…")
+                        } else {
+                            Text(pois.isEmpty
+                                 ? "No mapped gates available here yet. Close to explore the map or follow airport signs."
+                                 : "Select a mapped gate to show it on the map. Follow airport signs for directions.")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 ForEach(grouped, id: \.0) { category, items in

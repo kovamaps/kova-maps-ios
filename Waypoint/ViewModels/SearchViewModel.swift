@@ -21,7 +21,7 @@ final class SearchViewModel {
             // Any selection or dismiss outdates a building's address still being looked up.
             cancelBuildingLookup()
             if let selectedResult, !selectedResult.isParkedCar {
-                CarHandoff.shared.post(name: selectedResult.title, coordinate: selectedResult.coordinate)
+                carHandoff.post(name: selectedResult.title, coordinate: selectedResult.coordinate)
             }
         }
     }
@@ -57,6 +57,7 @@ final class SearchViewModel {
     let guides = GuidesViewModel()
     let cityGuides = CityGuidesViewModel()
     let syncCoordinator: SyncCoordinator
+    private let carHandoff: CarHandoff
 
     private let completerService = SearchCompleterService()
     private var lastRegionCenter: CLLocationCoordinate2D?
@@ -178,7 +179,9 @@ final class SearchViewModel {
 
     // Explicit so `syncCoordinator` can wire itself into `favoritesStore`/`recentsStore` after
     // their own (default-valued) initializers have already run.
-    init(categorySearch: (@MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace])? = nil) {
+    init(carHandoff: CarHandoff = .shared,
+         categorySearch: (@MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace])? = nil) {
+        self.carHandoff = carHandoff
         self.categorySearch = categorySearch ?? { types, coordinate in
             // Category chips are a list of names and pins, so Apple answers them for free.
             // Opening one still builds the full Google card (photos, rating, reviews, hours)

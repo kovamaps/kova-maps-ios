@@ -449,6 +449,20 @@ struct MapScreen: View {
                     .transition(.opacity)
             }
         }
+        // The phone's map is absent while the car owns it. The choice must
+        // outlive either surface, including a switch back to the phone to browse.
+        .sheet(item: Binding(get: { navigationViewModel.airportArrival }, set: { value in
+            if value == nil { navigationViewModel.parking.dismissArrival() }
+        })) { arrival in
+            AirportArrivalView(arrival: arrival, indoor: indoor, parking: navigationViewModel.parking) {
+                trackingMode = .off
+                if carIsShowingTheMap { phoneMapWhileCar = true }
+                indoor.cameraChanged(center: arrival.destination, distance: VenueArrival.cameraDistance)
+                flyCamera(to: arrival.destination, distance: VenueArrival.cameraDistance)
+            } onSelect: { poi in
+                focusDirectoryPlace(poi)
+            }
+        }
         // The sheet's coverage decides where "centred" is, so the camera has to learn about a
         // detent change before the next recentre, not after it.
         .onChange(of: sheetCoveredFraction, initial: true) { _, fraction in
@@ -507,7 +521,6 @@ struct MapScreen: View {
         // switched to the incoming one.
         // A Resume Trip offer still up is the outgoing person's trip: it goes, with the saved copy.
         .onReceive(NotificationCenter.default.publisher(for: UserDataScope.didChange)) { _ in
-            navigationViewModel.airportArrival = nil
             resumableTrip = nil
             ActiveTripStore.shared.clear()
             if navigationViewModel.isActive { endTrip(parksCar: false) }
@@ -599,9 +612,9 @@ struct MapScreen: View {
             }
             if UserDefaults.standard.bool(forKey: "WaypointDebugAirportArrival") {
                 let terminal = CLLocation(latitude: 40.6445, longitude: -73.7823)
-                navigationViewModel.airportArrival = AirportArrival(
+                if let arrival = AirportArrival(
                     destination: terminal.coordinate, fix: terminal, session: AccountSession.generation,
-                    venues: KnownVenue.bundled)
+                    venues: KnownVenue.bundled) { navigationViewModel.parking.capture(arrival) }
             }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
@@ -867,7 +880,9 @@ struct MapScreen: View {
             // What brought the map back is what it opens on. Its own camera move was sent to a
             // map that did not exist yet, and a new map does not see a starting value change.
             // So it opens there at once, then flies to the framing once the new map is up.
-            if let guide = searchViewModel.activeGuide {
+            if let arrival = navigationViewModel.airportArrival {
+                viewModel.adoptCamera(MapCamera(centerCoordinate: arrival.destination, distance: VenueArrival.cameraDistance))
+            } else if let guide = searchViewModel.activeGuide {
                 if let first = guide.stops.first { viewModel.centerCamera(on: first.coordinate) }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(150))
@@ -1664,15 +1679,6 @@ struct MapScreen: View {
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
-                focusDirectoryPlace(poi)
-            }
-        }
-        .sheet(item: $navigationViewModel.airportArrival) { arrival in
-            AirportArrivalView(arrival: arrival, places: indoor.directoryPOIs) {
-                trackingMode = .off
-                indoor.cameraChanged(center: arrival.destination, distance: VenueArrival.cameraDistance)
-                flyCamera(to: arrival.destination, distance: VenueArrival.cameraDistance)
-            } onSelect: { poi in
                 focusDirectoryPlace(poi)
             }
         }
