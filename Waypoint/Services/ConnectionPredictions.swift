@@ -86,7 +86,7 @@ struct ConnectionPredictions: Sendable {
             let inbound = index + 1 < route.transitSteps.count
             let arrival = last?.arrival ?? MapboxConnectionLab.date(step.arrivalISO)
             let onboard = inbound && (arrival ?? .distantPast) > now
-            guard step.usesMTAData, step.vehicle.uppercased() == "SUBWAY",
+            guard step.usesMTAData, (step.vehicle.uppercased().contains("SUBWAY") || step.vehicle.uppercased().contains("METRO")),
                   let scheduled = MapboxConnectionLab.date(step.departureISO),
                   scheduled.timeIntervalSince(now) <= 3600,
                   scheduled.timeIntervalSince(now) >= -120 || (last?.board ?? .distantPast) > now || onboard,

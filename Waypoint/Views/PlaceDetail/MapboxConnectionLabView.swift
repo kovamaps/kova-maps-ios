@@ -118,7 +118,7 @@ struct MapboxConnectionLabView: View {
             Text("\(MapboxConnectionLab.duration(walk)) walk + 2 min platform buffer")
             Text("MTA · oldest update \(min(inbound.asOf, outbound.asOf), style: .relative) ago")
                 .font(.caption).foregroundStyle(.secondary)
-        } else if step.usesMTAData, step.vehicle.uppercased() == "SUBWAY", let outbound = next,
+        } else if step.usesMTAData, (step.vehicle.uppercased().contains("SUBWAY") || step.vehicle.uppercased().contains("METRO")), let outbound = next,
                   let margin = connection.onScheduleMargin(outbound: outbound, now: now),
                   let arrival = connection.scheduledArrival {
             let verdict = margin < 0 ? "Not enough time" : margin < 120 ? "Tight transfer" : "Time to transfer"
