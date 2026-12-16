@@ -243,14 +243,15 @@ struct SearchSheet: View {
                                     viewModel.selectBikeStation(item)
                                 }
                             }
-                            // Waypoint's photo-led search home — glass recents, Near You
-                            // carousel, trending grid. See SearchHome.swift.
+                            // Completed trips, when the person turned history on (#64).
                             RecentTripsSection { trip in
                                 isFieldFocused = false
                                 isSearching = false
                                 viewModel.clearSelection()
                                 directionsViewModel.repeatTrip(trip, from: currentLocation)
                             }
+                            // Waypoint's photo-led search home — glass recents, Near You
+                            // carousel, trending grid. See SearchHome.swift.
                             SearchHomeSections(
                                 discover: viewModel.discover,
                                 recents: viewModel.recentsStore.recents,

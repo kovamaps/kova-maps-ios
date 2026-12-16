@@ -38,11 +38,9 @@ final class NavigationViewModel {
     /// left the other still guiding. Tests make their own instances.
     static let shared = NavigationViewModel(history: .shared)
 
+    /// Where arrivals are remembered (Settings > Privacy & Data), if anywhere. Tests pass their
+    /// own or none.
     private let history: TripHistory?
-
-    init(history: TripHistory? = nil) {
-        self.history = history
-    }
 
     /// Which screen started the trip, so the other one knows to set itself up for it.
     enum Origin: Equatable { case phone, carPlay }
@@ -315,6 +313,9 @@ final class NavigationViewModel {
     /// One identity per entry of `intermediateStops`, in the same order, so a stop that has to
     /// come off again is that stop and not another at the same place.
     @ObservationIgnored private var stopIDs: [UUID] = []
+    /// Stops already behind the car when a reroute dropped them from `intermediateStops`, in
+    /// trip order. Trip history saves these with the rest, so a repeated trip keeps every stop.
+    @ObservationIgnored private var passedStops: [CLLocationCoordinate2D] = []
     /// Counts changes to the stops. A route worked out for one set of stops is good only while
     /// this has not moved.
     private(set) var itineraryRevision = 0
@@ -794,6 +795,7 @@ final class NavigationViewModel {
         self.destinationCoordinate = destinationCoordinate
         stopIDs = intermediateStops.map { _ in UUID() }
         self.intermediateStops = intermediateStops
+        passedStops = []
         completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
@@ -897,8 +899,9 @@ final class NavigationViewModel {
     let parking: ParkedCarStore
     var airportArrival: AirportArrival? { parking.airportArrival }
 
-    init(parking: ParkedCarStore = .shared) {
+    init(parking: ParkedCarStore = .shared, history: TripHistory? = nil) {
         self.parking = parking
+        self.history = history
     }
 
     /// Phone and CarPlay both end the same drive. An early end at an airport
@@ -926,6 +929,7 @@ final class NavigationViewModel {
         historySession = nil
         stopIDs = []
         intermediateStops = []
+        passedStops = []
         // Nothing is waiting on a route once the trip is over.
         pendingStops = []
         completedStopCount = 0
@@ -957,6 +961,7 @@ final class NavigationViewModel {
     func reroute(to newRoute: RouteOption) {
         // The new route was computed through the stops still ahead, so the list we count against
         // has to start from those too — otherwise the next reroute counts the wrong ones as done.
+        passedStops += intermediateStops.prefix(completedStopCount)
         stopIDs = Array(stopIDs.dropFirst(completedStopCount))
         intermediateStops = remainingStops
         completedStopCount = 0
@@ -2392,8 +2397,9 @@ final class NavigationViewModel {
         // knows it was not added.
         let dropped = pendingStops
         rollBack(stops: dropped)
-        history?.record(session: historySession, name: destinationName,
-                                  destination: destinationCoordinate, stops: intermediateStops, mode: travelMode)
+        // Before the announcement, so anything the arrival sets off already sees the trip.
+        history?.record(session: historySession, name: destinationName, destination: destinationCoordinate,
+                        stops: passedStops + intermediateStops, mode: travelMode)
         if !dropped.isEmpty { rerouter.reportStopsNotAdded(dropped.count) }
         onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
     }

@@ -421,6 +421,11 @@ struct MapScreen: View {
                             routesToNextSelection = false
                             directionsViewModel.start(destination: result, from: viewModel.currentLocation)
                         },
+                        onRepeatTrip: { trip in
+                            routesToNextSelection = false
+                            searchViewModel.clearSelection()
+                            directionsViewModel.repeatTrip(trip, from: viewModel.currentLocation)
+                        },
                         isWideLayout: isWideLayout,
                         duoSearchTopInset: hasStatusRail ? topSafeArea : 0
                     )

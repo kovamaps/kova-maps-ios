@@ -705,11 +705,15 @@ final class DirectionsViewModel {
         self.destination = destination
         self.origin = origin
         if let trip = repeatingTrip, let savedMode = trip.mode {
-            routeCache.removeAll()
+            // Leaving now. The route cache stays: its key holds the origin, stops, mode and
+            // times, so it can only answer for this same trip, and then only for two minutes.
             departureDate = nil
             arrivalDate = nil
             mode = savedMode
-            stops = trip.stops.map { RouteStop(mapItem: $0.item()) }
+            // History keeps no stop names; numbered, so the card and the map tell them apart.
+            stops = trip.stops.enumerated().map { index, stop in
+                RouteStop(mapItem: stop.item(named: String(localized: "Stop \(index + 1)")))
+            }
         } else if isNewTrip, let preferred = Mode.preferred(defaults) {
             if preferred != mode { mode = preferred }
         } else if mode == .ride || returningToParkedCar {

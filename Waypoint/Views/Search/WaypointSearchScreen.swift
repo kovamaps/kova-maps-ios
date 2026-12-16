@@ -16,6 +16,8 @@ struct WaypointSearchScreen: View {
     let onClose: () -> Void
     /// Picked "route" on a suggestion: resolve it, then go straight to directions.
     let onRoute: (SearchResult) -> Void
+    /// Picked a completed trip (`TripHistory`): fresh directions to it, with its stops and mode.
+    var onRepeatTrip: (RecentTrip) -> Void = { _ in }
 
     var isWideLayout = false
     var duoSearchTopInset: CGFloat = 0
@@ -248,6 +250,12 @@ struct WaypointSearchScreen: View {
                     }
                 }
             }
+            // Only when the person turned history on and has completed a trip (#64).
+            RecentTripsCard { trip in
+                onRepeatTrip(trip)
+                close()
+            }
+            .clearsReservedRegions()
             if !viewModel.recentsStore.recents.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("RECENT SEARCHES").font(.caption.weight(.bold)).foregroundStyle(.secondary)

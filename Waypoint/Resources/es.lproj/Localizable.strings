@@ -1,11 +1,15 @@
 /* MARK: - Recent Trips (#64) */
 "Recent Trips" = "Viajes recientes";
+"RECENT TRIPS" = "VIAJES RECIENTES";
 "Show Less" = "Mostrar menos";
 "Show All Trips" = "Mostrar todos los viajes";
 "Get new directions from your location" = "Obtener nuevas indicaciones desde tu ubicación";
 "Delete" = "Eliminar";
 "· 1 stop" = "· 1 parada";
 "· %lld stops" = "· %lld paradas";
+"1 stop" = "1 parada";
+"%lld stops" = "%lld paradas";
+"Stop %lld" = "Parada %lld";
 "Drive" = "En auto";
 "Walk" = "A pie";
 "Bike" = "En bicicleta";
