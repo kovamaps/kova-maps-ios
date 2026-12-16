@@ -251,7 +251,7 @@ struct WaypointSearchScreen: View {
                 sectionTitle("Near you", subtitle: "Make a little discovery")
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(nearby.prefix(6)) { place in
-                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700))
+                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700), identifier: "searchNearbyCard")
                     }
                 }
             }
@@ -259,7 +259,7 @@ struct WaypointSearchScreen: View {
                 sectionTitle("Trending nearby")
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(trending.prefix(6)) { place in
-                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700))
+                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700), identifier: "searchTrendingCard")
                     }
                 }
             }
@@ -307,7 +307,7 @@ struct WaypointSearchScreen: View {
         } else {
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(SearchHomeSections.unique(viewModel.categoryResults)) { place in
-                    photoCard(place, url: viewModel.photoURL(forCategoryResult: place))
+                    photoCard(place, url: viewModel.photoURL(forCategoryResult: place), identifier: "categoryResultCard")
                 }
             }
             GoogleMapsAttribution()
@@ -325,7 +325,8 @@ struct WaypointSearchScreen: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
     }
 
-    private func photoCard(_ place: DetailedPlace, url: URL?) -> some View {
+    /// `identifier` names the shelf the card sits in, for UI tests.
+    private func photoCard(_ place: DetailedPlace, url: URL?, identifier: String) -> some View {
         Button {
             viewModel.selectDiscover(place)
             close()
@@ -360,6 +361,7 @@ struct WaypointSearchScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 
     // MARK: - Actions

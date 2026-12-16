@@ -16,6 +16,10 @@ struct WaypointApp: App {
     @State private var confirmsDriveHome = false
 
     init() {
+        #if DEBUG
+        // UI tests: forget what the previous test left (see `DebugFreshState`).
+        DebugFreshState.applyIfRequested()
+        #endif
         Preferences.migrate()
         // Before any favorites or recents store opens: moves a signed-in person's places to
         // their own copy (see `UserDataScope`).
