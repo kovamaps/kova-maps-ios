@@ -7,6 +7,12 @@ final class AuditPrivacyTests: XCTestCase {
     func testExternalLinksAndWeather() {
         XCTAssertNil(RemoteConfig.webURL("https://merchant.test"))
         XCTAssertNotNil(RemoteConfig.webURL("https://merchant.test", purpose: .place))
+        XCTAssertNotNil(RemoteConfig.webURL("http://merchant.test/menu", purpose: .place))
+        XCTAssertNil(RemoteConfig.webURL("http://kovamaps.com"))
+        XCTAssertNil(RemoteConfig.webURL("file:///private", purpose: .place))
+        for suffix in [" ext. 42", " x42", ";ext=42", " extension 42"] {
+            XCTAssertEqual(RemoteConfig.webURL("555-1212" + suffix, purpose: .phone)?.absoluteString, "tel:5551212,42")
+        }
         XCTAssertNil(RemoteConfig.webURL("javascript:alert(1)", purpose: .place))
         XCTAssertNil(RemoteConfig.webURL("tel:123", purpose: .place))
         XCTAssertNil(RemoteConfig.webURL("123*45#", purpose: .phone))
@@ -38,5 +44,50 @@ final class AuditPrivacyTests: XCTestCase {
         let newest = await cache.value(forKey: "c")
         XCTAssertNil(big)
         XCTAssertEqual(newest, "c")
+    }
+}
+
+extension AuditPrivacyTests {
+    func testCacheBudgetsAndOversizedUpgrade() async throws {
+        XCTAssertGreaterThan(DiskCacheBudget.budget(for: "speed-limits").entries,
+                             DiskCacheBudget.budget(for: "transit-routes").entries)
+        XCTAssertGreaterThan(DiskCacheBudget.budget(for: "tree-cover-2").bytes,
+                             DiskCacheBudget.budget(for: "menu-photo-verdicts").bytes)
+        let name = "test-upgrade-" + UUID().uuidString
+        let old = DiskCache<String>(name: name, ttl: 3600)
+        let key = #"new/"key"#
+        let value = String(repeating: "x", count: 200)
+        for k in ["first", "second", key] { await old.store(value, forKey: k) }
+        await old.flush()
+        let epoch = UUID()
+        let cache = DiskCache<String>(name: name, ttl: 3600, accountBound: true,
+                                      byteLimit: 450, legacyEpoch: { epoch }, cacheEpoch: { epoch })
+        let latest = await cache.value(forKey: key)
+        let evicted = await cache.value(forKey: "first")
+        XCTAssertEqual(latest, value)
+        XCTAssertNil(evicted)
+        await cache.flush()
+        let reopened = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { epoch })
+        let persisted = await reopened.value(forKey: key)
+        XCTAssertEqual(persisted, value)
+        let next = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { UUID() })
+        let leaked = await next.value(forKey: key)
+        XCTAssertNil(leaked)
+        _ = await reopened.removeAll()
+    }
+
+    func testReplacementsMoveToTailAndSurviveFlush() async {
+        let name = "test-order-" + UUID().uuidString
+        let cache = DiskCache<String>(name: name, ttl: 3600, entryLimit: 2)
+        for key in ["a", "b", "a", "c"] { await cache.store(key, forKey: key) }
+        await cache.flush()
+        let reader = DiskCache<String>(name: name, ttl: 3600)
+        let a = await reader.value(forKey: "a")
+        let b = await reader.value(forKey: "b")
+        let c = await reader.value(forKey: "c")
+        XCTAssertEqual(a, "a")
+        XCTAssertNil(b)
+        XCTAssertEqual(c, "c")
+        _ = await reader.removeAll()
     }
 }

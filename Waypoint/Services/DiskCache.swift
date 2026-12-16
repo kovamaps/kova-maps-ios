@@ -19,6 +19,35 @@ import OSLog
 /// retention longer than their TTL.
 private let diskCacheDefaultRetention: TimeInterval = 30 * 24 * 3600
 
+// Whole-file budgets. Road geometry and canopy bitmaps need more bytes than
+// short-lived routes. Boolean misses and ID lookups need more keys than bytes.
+struct DiskCacheBudget {
+    let entries: Int
+    let bytes: Int
+
+    static func budget(for name: String) -> Self {
+        let mib = 1024 * 1024
+        switch name {
+        case "speed-limits": return .init(entries: 12_000, bytes: 48 * mib)
+        case "mapbox-speed-limits-v1": return .init(entries: 1_500, bytes: 24 * mib)
+        case "tree-cover-2": return .init(entries: 4_096, bytes: 32 * mib)
+        case "roadwork-wzdx": return .init(entries: 64, bytes: 32 * mib)
+        case "transit-squares": return .init(entries: 512, bytes: 16 * mib)
+        case "transit-routes", "bicycle-routes": return .init(entries: 256, bytes: 8 * mib)
+        case "traffic-signals-v2", "speed-cameras-v3", "official-cameras-v1", "nyc-traffic-cameras":
+            return .init(entries: 3_000, bytes: 8 * mib)
+        case "lane-guidance-mapbox-v6": return .init(entries: 4_096, bytes: 12 * mib)
+        case "details-ids-v1", "details-misses-v1", "menu-photo-verdicts", "street-places-empty-until",
+             "lane-guidance-row-fails-turn-v1", "lane-guidance-unmatched-v1":
+            return .init(entries: 8_192, bytes: 2 * mib)
+        case "nearby", "nearby-longlived": return .init(entries: 512, bytes: 12 * mib)
+        case "street-places": return .init(entries: 512, bytes: 4 * mib)
+        case "details-v2", "details-by-id-v2": return .init(entries: 1_024, bytes: 8 * mib)
+        default: return .init(entries: 512, bytes: 8 * mib)
+        }
+    }
+}
+
 actor DiskCache<Value: Codable> {
     private struct Entry: Codable {
         let value: Value
@@ -38,7 +67,17 @@ actor DiskCache<Value: Codable> {
     private var memory: [String: Entry] = [:]
     private let entryLimit: Int
     private let byteLimit: Int
-    private var sizes: [String: Int] = [:]
+    private let legacyEpoch: @Sendable () -> UUID?
+    // Keep each encoded JSON member for the next flush. Links give constant-time
+    // eviction and replacement without sorting the dictionary on each write.
+    private struct Member {
+        let json: Data
+        var previous: String?
+        var next: String?
+    }
+    private var members: [String: Member] = [:]
+    private var oldest: String?
+    private var newest: String?
     private var bytes = 0
     private var loaded = false
     /// Coalesces writes — see `schedulePersist()`.
@@ -63,10 +102,13 @@ actor DiskCache<Value: Codable> {
     /// older build left under this name.
     init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention,
          persistent: Bool = true, accountBound: Bool = false,
-         entryLimit: Int = 2048, byteLimit: Int = 16 * 1024 * 1024,
+         entryLimit: Int? = nil, byteLimit: Int? = nil,
+         legacyEpoch: @escaping @Sendable () -> UUID? = { nil },
          cacheEpoch: @escaping @Sendable () -> UUID? = { AccountStore.persistedCacheEpoch() }) {
-        self.entryLimit = max(1, entryLimit)
-        self.byteLimit = max(1, byteLimit)
+        let budget = DiskCacheBudget.budget(for: name)
+        self.entryLimit = max(1, entryLimit ?? budget.entries)
+        self.byteLimit = max(1, byteLimit ?? budget.bytes)
+        self.legacyEpoch = legacyEpoch
         self.cacheEpoch = cacheEpoch
         self.entriesEpoch = accountBound ? cacheEpoch() : nil
         self.name = name
@@ -138,33 +180,43 @@ actor DiskCache<Value: Codable> {
 
     private func resetEntries() {
         memory.removeAll()
-        sizes.removeAll()
+        members.removeAll()
+        oldest = nil
+        newest = nil
         bytes = 0
     }
 
-    // One encoded singleton includes the escaped key and separator. Reserve space
-    // for the account envelope and evict oldest writes before the next flush.
+    private func discard(_ key: String) {
+        guard let member = members.removeValue(forKey: key) else { return }
+        memory.removeValue(forKey: key)
+        bytes -= member.json.count + 1
+        if let previous = member.previous { members[previous]?.next = member.next }
+        else { oldest = member.next }
+        if let next = member.next { members[next]?.previous = member.previous }
+        else { newest = member.previous }
+    }
+
     private func insert(_ entry: Entry, forKey key: String) {
-        guard let size = try? JSONEncoder().encode([key: entry]).count,
-              size + 80 <= byteLimit else {
-            memory.removeValue(forKey: key)
-            bytes -= sizes.removeValue(forKey: key) ?? 0
-            return
+        discard(key)
+        guard let object = try? JSONEncoder().encode([key: entry]) else { return }
+        // Strip the singleton's outer braces. The encoder handles all escaping.
+        let json = object.dropFirst().dropLast()
+        let size = json.count + 1
+        let envelope = entriesEpoch == nil ? 2 : 80
+        guard size + envelope <= byteLimit else { return }
+        while let first = oldest, memory.count >= entryLimit || bytes + size + envelope > byteLimit {
+            discard(first)
         }
-        bytes -= sizes.updateValue(size, forKey: key) ?? 0
+        if let newest { members[newest]?.next = key } else { oldest = key }
+        members[key] = Member(json: json, previous: newest)
+        newest = key
         memory[key] = entry
         bytes += size
-        if memory.count > entryLimit || bytes + 80 > byteLimit {
-            for old in memory.sorted(by: { $0.value.cachedAt < $1.value.cachedAt }) {
-                guard memory.count > entryLimit || bytes + 80 > byteLimit else { break }
-                memory.removeValue(forKey: old.key)
-                bytes -= sizes.removeValue(forKey: old.key) ?? 0
-            }
-        }
     }
 
     private func restore(_ entries: [String: Entry]) {
-        for (key, entry) in entries.sorted(by: { $0.value.cachedAt > $1.value.cachedAt }).prefix(entryLimit)
+        // Order only on cold load. Oversized old files keep the newest entries that fit.
+        for (key, entry) in entries.sorted(by: { $0.value.cachedAt < $1.value.cachedAt })
             where isWorthKeeping(entry) {
             insert(entry, forKey: key)
         }
@@ -180,8 +232,8 @@ actor DiskCache<Value: Codable> {
     func remove(forKey key: String) {
         followAccount()
         loadIfNeeded()
-        guard memory.removeValue(forKey: key) != nil else { return }
-        bytes -= sizes.removeValue(forKey: key) ?? 0
+        guard members[key] != nil else { return }
+        discard(key)
         schedulePersist()
     }
 
@@ -260,16 +312,17 @@ actor DiskCache<Value: Codable> {
         guard !loaded else { return }
         loaded = true
         guard let fileURL else { return }
-        if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > byteLimit {
-            _ = CacheMaintenance.remove(fileURL)
-            return
-        }
-        guard let data = try? Data(contentsOf: fileURL) else { return }
+        guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe) else { return }
         if accountBound {
-            guard let entriesEpoch,
-                  let scoped = try? JSONDecoder().decode(ScopedEntries.self, from: data),
-                  scoped.epoch == entriesEpoch else { return }
-            restore(scoped.entries)
+            guard let entriesEpoch else { return }
+            if let scoped = try? JSONDecoder().decode(ScopedEntries.self, from: data) {
+                guard scoped.epoch == entriesEpoch else { return }
+                restore(scoped.entries)
+            } else if legacyEpoch() == entriesEpoch,
+                      let legacy = try? JSONDecoder().decode([String: Entry].self, from: data) {
+                restore(legacy)
+                schedulePersist()
+            }
             return
         }
         guard let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) else {
@@ -293,14 +346,20 @@ actor DiskCache<Value: Codable> {
             _ = CacheMaintenance.remove(fileURL)
             return
         }
-        let encoder = JSONEncoder()
-        let data: Data?
+        var data = Data()
+        data.reserveCapacity(bytes + 80)
         if let entriesEpoch {
-            data = try? encoder.encode(ScopedEntries(epoch: entriesEpoch, entries: memory))
-        } else {
-            data = try? encoder.encode(memory)
+            data.append(contentsOf: #"{"epoch":"\#(entriesEpoch.uuidString)","entries":"#.utf8)
         }
-        guard let data else { return }
+        data.append(0x7B) // {
+        var cursor = oldest
+        while let key = cursor, let member = members[key] {
+            data.append(member.json)
+            cursor = member.next
+            if cursor != nil { data.append(0x2C) } // ,
+        }
+        data.append(0x7D) // }
+        if entriesEpoch != nil { data.append(0x7D) }
         do {
             try FileProtection.write(data, to: fileURL)
         } catch {

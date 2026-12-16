@@ -447,16 +447,18 @@ struct RemoteConfig: Codable, Equatable, Sendable {
 
     static func webURL(_ s: String, purpose: LinkPurpose) -> URL? {
         if purpose == .phone {
-            let digits = s.filter { !$0.isWhitespace && !"()-.".contains($0) }
-            let number = digits.hasPrefix("+") ? digits.dropFirst() : digits[...]
-            guard (1...20).contains(number.count), number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
-            return URL(string: "tel:\(digits)")
+            // Permit common extension notation without passing arbitrary dial strings.
+            let compact = s.lowercased().filter { !$0.isWhitespace && !"()-.".contains($0) }
+            guard let match = compact.wholeMatch(of: /([+]?[0-9]{1,20})(?:(?:ext(?:ension)?|x|;ext=|,)([0-9]{1,10}))?/) else { return nil }
+            let suffix = match.2.map { "," + String($0) } ?? ""
+            return URL(string: "tel:\(match.1)\(suffix)")
         }
         let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: trimmed),
-              components.scheme?.lowercased() == "https",
+              let scheme = components.scheme?.lowercased(),
+              scheme == "https" || (purpose == .place && scheme == "http"),
               components.user == nil, components.password == nil,
-              components.port == nil || components.port == 443,
+              components.port == nil || components.port == (scheme == "https" ? 443 : 80),
               let host = components.host?.lowercased(), !host.isEmpty,
               purpose == .place || isAllowedLinkHost(host),
               let url = components.url
