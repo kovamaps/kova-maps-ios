@@ -111,6 +111,11 @@ struct MapScreen: View {
     /// How far the inline card is being pulled; read only by `InlineCardFrame`, so a drag
     /// doesn't re-run this screen's `body` every frame.
     @State private var inlineDrag = LiveLength()
+    /// Where the directions hero sits in the inline card, so a sideways pull from it switches
+    /// routes (see `RouteSwipeRegion`). Unobserved: nothing here redraws when it changes.
+    @State private var routeSwipeRegion = RouteSwipeRegion()
+    /// Lets a pull that starts on a stop's grip move the stop, not the card (`StopGripRegion`).
+    @State private var stopGripRegion = StopGripRegion()
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
@@ -164,6 +169,8 @@ struct MapScreen: View {
     /// speed-trap reports; the alert is what's worth saying right now.
     @State private var speedCameras = SpeedCameraService.shared
     @State private var cameraAlerts = CameraAlertCenter.shared
+    /// Whether speed-camera and speed-trap warnings are legal where the phone is.
+    @State private var cameraWarningRegion = CameraWarningRegion.shared
     /// The traffic camera whose live picture is open.
     @State private var liveTrafficCamera: SpeedCamera?
     @State private var trafficSignals = TrafficSignalService()
@@ -196,6 +203,7 @@ struct MapScreen: View {
     @State private var showsConnectionLab = false
     @State private var isReportingIncident = false
     @State private var showingTransitDetails = false
+    @State private var lastActivityRide: TransitRideStatus?
     @State private var liveActivity = LiveActivityService()
     /// Live Activity updates are rate-limited by the system and cost real battery, so this
     /// throttles how often a GPS-fix-driven update actually pushes new content — a step-advance
@@ -411,7 +419,7 @@ struct MapScreen: View {
                         },
                         onRoute: { result in
                             routesToNextSelection = false
-                            directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
+                            directionsViewModel.start(destination: result, from: viewModel.currentLocation)
                         },
                         isWideLayout: isWideLayout,
                         duoSearchTopInset: hasStatusRail ? topSafeArea : 0
@@ -447,6 +455,20 @@ struct MapScreen: View {
                     .safeAreaPadding(.trailing, CGFloat(UserDefaults.standard.double(forKey: "WaypointDebugRailInset")))
                     #endif
                     .transition(.opacity)
+            }
+        }
+        // The phone's map is absent while the car owns it. The choice must
+        // outlive either surface, including a switch back to the phone to browse.
+        .sheet(item: Binding(get: { navigationViewModel.airportArrival }, set: { value in
+            if value == nil { navigationViewModel.parking.dismissArrival() }
+        })) { arrival in
+            AirportArrivalView(arrival: arrival, indoor: indoor, parking: navigationViewModel.parking) {
+                trackingMode = .off
+                if carIsShowingTheMap { phoneMapWhileCar = true }
+                indoor.cameraChanged(center: arrival.destination, distance: VenueArrival.cameraDistance)
+                flyCamera(to: arrival.destination, distance: VenueArrival.cameraDistance)
+            } onSelect: { poi in
+                focusDirectoryPlace(poi)
             }
         }
         // The sheet's coverage decides where "centred" is, so the camera has to learn about a
@@ -594,7 +616,23 @@ struct MapScreen: View {
                     searchViewModel.selectResult(SearchResult(mapItem: item))
                     directionsViewModel.start(destination: item, from: viewModel.currentLocation)
                     directionsViewModel.debugSetRideCountry(destination.countryCode)
+                    // `-WaypointDebugStops "Bakery,Pharmacy,Post Office"`: stops on the way, for
+                    // screenshots of the stop list.
+                    let names = UserDefaults.standard.string(forKey: "WaypointDebugStops")?.split(separator: ",") ?? []
+                    for (index, name) in names.enumerated() {
+                        let stop = MKMapItem(location: CLLocation(latitude: destination.coordinate.latitude - 0.004 * Double(index + 1),
+                                                                  longitude: destination.coordinate.longitude),
+                                             address: nil)
+                        stop.name = String(name)
+                        directionsViewModel.addStop(stop)
+                    }
                 }
+            }
+            if UserDefaults.standard.bool(forKey: "WaypointDebugAirportArrival") {
+                let terminal = CLLocation(latitude: 40.6445, longitude: -73.7823)
+                if let arrival = AirportArrival(
+                    destination: terminal.coordinate, fix: terminal, session: AccountSession.generation,
+                    venues: KnownVenue.bundled) { navigationViewModel.parking.capture(arrival) }
             }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
@@ -617,10 +655,15 @@ struct MapScreen: View {
                 restoresHeadingUp = Preferences.browsingHeadingUp()
             }
             viewModel.onLocationUpdate = { location in
+                // Kept current while browsing too, so Settings and the report card match the
+                // country before a drive starts. During a trip, only fixes the trip accepted:
+                // a refused jump across a border must not open or close the gate.
+                if !navigationViewModel.isActive { cameraWarningRegion.update(with: location) }
                 if navigationViewModel.isActive {
                     // A fix the trip refused (a jump, a stale one) goes no further: the camera,
                     // the speed limit and the faster-route check would otherwise follow it.
                     guard navigationViewModel.update(with: location) != .refused else { return }
+                    cameraWarningRegion.update(with: location)
                     if navigationViewModel.travelMode == .automobile {
                         // Looked up where the car is on the route, not at the raw fix: the limits
                         // are stored along the road's centreline, and a fix two lanes over on a
@@ -691,15 +734,18 @@ struct MapScreen: View {
                         let course = location.course >= 0 ? location.course : nil
                         Task { await laneGuidance.refresh(for: navigationViewModel, course: course) }
                     }
-                    if Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
+                    let ride = navigationViewModel.activityRide
+                    if ride != lastActivityRide || Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
                         lastLiveActivityUpdate = Date()
                         let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
                         let minutes = navigationViewModel.remainingMinutes
+                        lastActivityRide = ride
                         liveActivity.update(
                             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                             remainingMinutes: minutes,
                             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                            arrivalDate: arrival
+                            arrivalDate: arrival,
+                            ride: ride, rideKey: navigationViewModel.currentRideKey
                         )
                         NavigationWidgetDataStore.publish(
                             .init(arrivalDate: arrival, remainingMinutes: minutes)
@@ -737,7 +783,7 @@ struct MapScreen: View {
                 // only fires for the ones actually on the road ahead.
                 Task {
                     await trafficReports.refreshIfNeeded(near: location.coordinate)
-                    navigationViewModel.warnAbout(trafficReports.reports)
+                    navigationViewModel.warnAbout(shownTrafficReports)
                     await roadwork.refreshIfNeeded(near: location.coordinate)
                     navigationViewModel.warnAbout(roadwork.events)
                 }
@@ -764,9 +810,9 @@ struct MapScreen: View {
                 // NavigationNotificationService for why this isn't real push.
                 navigationNotifications.postNextTurn(text)
             }
-            navigationViewModel.onAlert = { text in
-                voiceGuidance.speak(text, isAlert: true)
-                navigationNotifications.postNextTurn(text, isAlert: true)
+            navigationViewModel.onAlert = { text, alert in
+                voiceGuidance.speak(text, isAlert: true, isEnforcement: alert.isEnforcement)
+                navigationNotifications.postNextTurn(text, alert: alert)
             }
             // The view model can tell us we've drifted off the path, or that a stop was added
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
@@ -838,6 +884,30 @@ struct MapScreen: View {
         // (`VoiceGuidanceService.observeTripMute`) and writes its own at once (`isMuted`).
         // Replayed at the next render, one undid a CarPlay tap and the other missed a mute and
         // unmute made between two renders.
+        // Underground no fix comes to drive the trip: every 5 s the timetable may move the rider
+        // onto the next ride (`NavigationViewModel.timetableSegmentPosition`), the exit reminder
+        // follows the ride, and the Live Activity shows what changed.
+        .task(id: TransitWatch(generation: navigationViewModel.tripGeneration,
+                               isTransit: navigationViewModel.isActive && !(navigationViewModel.route?.transitSteps.isEmpty ?? true))) {
+            guard navigationViewModel.isActive, !(navigationViewModel.route?.transitSteps.isEmpty ?? true) else { return }
+            while !Task.isCancelled {
+                navigationViewModel.refreshTimetablePlacement()
+                await liveActivity.refreshReminder(navigationViewModel.exitSchedule,
+                                                   lastFix: navigationViewModel.lastUsableFix)
+                guard !Task.isCancelled, navigationViewModel.isActive else { return }
+                let ride = navigationViewModel.activityRide
+                if ride != lastActivityRide {
+                    lastActivityRide = ride
+                    liveActivity.update(
+                        instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
+                        remainingMinutes: navigationViewModel.remainingMinutes,
+                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
+                        arrivalDate: Date().addingTimeInterval(navigationViewModel.remainingTime),
+                        ride: ride, rideKey: navigationViewModel.currentRideKey)
+                }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
             roadMatchRetries = 0
@@ -860,7 +930,9 @@ struct MapScreen: View {
             // What brought the map back is what it opens on. Its own camera move was sent to a
             // map that did not exist yet, and a new map does not see a starting value change.
             // So it opens there at once, then flies to the framing once the new map is up.
-            if let guide = searchViewModel.activeGuide {
+            if let arrival = navigationViewModel.airportArrival {
+                viewModel.adoptCamera(MapCamera(centerCoordinate: arrival.destination, distance: VenueArrival.cameraDistance))
+            } else if let guide = searchViewModel.activeGuide {
                 if let first = guide.stops.first { viewModel.centerCamera(on: first.coordinate) }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(150))
@@ -975,7 +1047,7 @@ struct MapScreen: View {
             guard let newValue, !navigationViewModel.isActive else { return }
             if routesToNextSelection {
                 routesToNextSelection = false
-                directionsViewModel.start(destination: newValue.mapItem, from: viewModel.currentLocation)
+                directionsViewModel.start(destination: newValue, from: viewModel.currentLocation)
             }
             // Selecting a place is asking the map to stop watching you and look at something
             // else, which is what Apple does too. Without this the tracking mode is still
@@ -1374,8 +1446,7 @@ struct MapScreen: View {
     /// `parksCar` false: ended by an account change, which leaves no pin.
     private func endTrip(parksCar: Bool) {
         if parksCar {
-            ParkedCarStore.shared.tripEnded(mode: navigationViewModel.travelMode, at: viewModel.currentLocation,
-                                            startedUnder: navigationViewModel.accountSession)
+            navigationViewModel.finishParking(at: viewModel.currentLocation)
         }
         navigationViewModel.end()
         speedLimitService.reset()
@@ -1658,15 +1729,20 @@ struct MapScreen: View {
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
-                indoor.focus(on: poi)
-                directoryPick = poi
-                // Where Mapbox draws the terminal, its floor is Mapbox's to change.
-                // A floor only guessed (`floorIsGuess`) isn't switched to.
-                airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
-                                    match: indoor.mapboxBuildingTest(for: poi.coordinate))
-                flyCamera(to: poi.coordinate, distance: 220)
+                focusDirectoryPlace(poi)
             }
         }
+    }
+
+    private func focusDirectoryPlace(_ poi: IndoorPOI) {
+        trackingMode = .off
+        indoor.focus(on: poi)
+        directoryPick = poi
+        // Where Mapbox draws the terminal, its floor is Mapbox's to change.
+        // A floor only guessed (`floorIsGuess`) isn't switched to.
+        airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
+                            match: indoor.mapboxBuildingTest(for: poi.coordinate))
+        flyCamera(to: poi.coordinate, distance: 220)
     }
 
     /// A place tapped on the indoor layers opens like any map place.
@@ -1851,7 +1927,8 @@ struct MapScreen: View {
         // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
         // Only while driving a route, so the map at rest stays as clean as it was.
         // Each kind only while its switch in Settings is on.
-        let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras)
+        let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras,
+                 cameraWarningRegion.allowsEnforcementWarnings)
         if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
             // The camera being warned about (`CameraAlertCenter.shown`) is the indicator: drawn
             // larger, with the distance to it, and never dropped for a street label. `shown`
@@ -1916,7 +1993,7 @@ struct MapScreen: View {
                 .allowOverlap(false)
             }
         }
-        ForEvery(trafficReports.reports) { incident in
+        ForEvery(shownTrafficReports) { incident in
             MapViewAnnotation(coordinate: incident.coordinate) {
                 Image(systemName: incident.kind.symbol)
                     .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
@@ -2421,12 +2498,14 @@ struct MapScreen: View {
                     }
                     let arrival = Date().addingTimeInterval(route.travelTime)
                     let minutes = TripDuration.minutes(seconds: route.travelTime)
+                    lastActivityRide = navigationViewModel.activityRide
                     liveActivity.start(
                         destinationName: name,
                         instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
                         remainingMinutes: minutes,
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                        arrivalDate: arrival
+                        arrivalDate: arrival,
+                        ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
                     )
                     NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
                     lastLiveActivityUpdate = Date()
@@ -2483,7 +2562,8 @@ struct MapScreen: View {
             .presentationCornerRadius(28)
         }
         .sheet(isPresented: $showsConnectionLab) {
-            MapboxConnectionLabView(routes: directionsViewModel.routeOptions)
+            MapboxConnectionLabView(routes: directionsViewModel.routeOptions,
+                                    selectedRouteID: directionsViewModel.selectedRoute?.id)
         }
         .sheet(item: $liveTrafficCamera) { camera in
             TrafficCameraSheet(camera: camera)
@@ -2555,10 +2635,23 @@ struct MapScreen: View {
     }
 
     /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
+    /// It takes priority over every button in the card, so a pull that starts on one never taps it
+    /// when the finger lifts. The card follows only vertical motion; a sideways pull that starts
+    /// on the directions hero switches routes instead (`RouteSwipeRegion`).
     private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 6)
-            .onChanged { inlineDrag.value = $0.translation.height }
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(RouteSwipeRegion.coordinateSpace))
+            .onChanged { value in
+                if stopGripRegion.pullChanged(start: value.startLocation, location: value.location) { return }
+                let delta = value.translation
+                inlineDrag.value = abs(delta.height) > abs(delta.width) ? delta.height : 0
+            }
             .onEnded { value in
+                if stopGripRegion.pullEnded(start: value.startLocation, location: value.location) { return }
+                guard abs(value.translation.height) > abs(value.translation.width) else {
+                    inlineDrag.value = 0
+                    routeSwipeRegion.handleDragEnd(start: value.startLocation, translation: value.translation)
+                    return
+                }
                 // A decisive pull moves one stop in that direction; a flick counts as
                 // decisive. Anything shorter settles back where it was.
                 let travel = -value.translation.height
@@ -2589,6 +2682,10 @@ struct MapScreen: View {
                     // content doesn't scroll under the buttons; at full height the content
                     // scrolls and the grabber is the handle.
                     .scrollDisabled(!isFull)
+                    .environment(\.routeSwipeRegion, routeSwipeRegion)
+                    .environment(\.stopGripRegion, stopGripRegion)
+                    // High priority, so a pull cancels the button under the finger (a photo, a
+                    // ride row, a mode) rather than firing it.
                     .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
                 // The grabber floats over the content, as on a system sheet, so the photo runs
                 // right up to the card's top edge instead of stopping under a strip.
@@ -2597,13 +2694,16 @@ struct MapScreen: View {
                     .frame(width: 36, height: 5)
                     .padding(.top, 8)
                     .padding(.bottom, 12)
-                    .frame(maxWidth: .infinity)
+                    // A full-width hit area intercepts the top half of the share,
+                    // favorite and close controls in the corners of the place card.
+                    .frame(width: 120)
                     .contentShape(Rectangle())
                     .accessibilityLabel("Sheet Grabber")
                     .accessibilityAddTraits(.isButton)
                     .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
             }
             .frame(maxWidth: .infinity)
+            .coordinateSpace(.named(RouteSwipeRegion.coordinateSpace))
         }
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         // Liquid Glass, like the system sheet this stands in for: a flat material read as a
@@ -2662,11 +2762,13 @@ struct MapScreen: View {
         // away rather than waiting out the normal GPS-driven throttle window.
         let arrival = Date().addingTimeInterval(newRoute.travelTime)
         let minutes = TripDuration.minutes(seconds: newRoute.travelTime)
+        lastActivityRide = navigationViewModel.activityRide
         liveActivity.update(
             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
             remainingMinutes: minutes,
             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-            arrivalDate: arrival
+            arrivalDate: arrival,
+            ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
         )
         NavigationWidgetDataStore.publish(
             .init(arrivalDate: arrival, remainingMinutes: minutes)
@@ -3325,7 +3427,7 @@ struct MapScreen: View {
                         HomeDirectionsButton {
                             Haptics.tap()
                             if let selected = searchViewModel.selectedResult {
-                                directionsViewModel.start(destination: selected.mapItem, from: viewModel.currentLocation)
+                                directionsViewModel.start(destination: selected, from: viewModel.currentLocation)
                             } else {
                                 routesToNextSelection = true
                                 openSearch(focus: true)
@@ -3880,15 +3982,25 @@ struct MapScreen: View {
         return screenHeight - mapControlsBottomPadding(sheetHeight: 0) >= 300
     }
 
+    /// Drivers' reports as drawn and spoken: speed traps only with Speed Camera Alerts on and
+    /// in a country where warning of them is legal (`CameraWarningLaw`).
+    private var shownTrafficReports: [ReportedIncident] {
+        let showsTraps = Preferences.showsSpeedTraps(enforcementAllowed: cameraWarningRegion.allowsEnforcementWarnings)
+        return showsTraps ? trafficReports.reports : trafficReports.reports.filter { $0.kind != .speedTrap }
+    }
+
     /// A trap is both a local camera cone (so this phone warns on the way back) and a shared
     /// incident report, so everyone else driving the road gets the warning too. OpenStreetMap
     /// maps a fraction of real cameras; the shared reports are what make the layer useful.
+    /// Reporting one depends only on the country, not on the user's own Speed Cameras switch.
     private func reportSpeedTrap() {
-        guard let location = viewModel.currentLocation else { return }
+        // The card no longer offers it there; a tap already on its way is dropped too.
+        guard cameraWarningRegion.allowsEnforcementWarnings else { return }
+        guard let location = navigationViewModel.speedTrapLocation(browsing: viewModel.currentLocation) else { return }
         speedCameras.reportSpeedTrap(at: location)
         Task { await trafficReports.report(.speedTrap, at: location.coordinate) }
         Haptics.commit()
-        voiceGuidance.speak("Speed trap reported", isAlert: true)
+        voiceGuidance.speak("Speed trap reported", isAlert: true, isEnforcement: true)
     }
 
     @ViewBuilder
@@ -4204,7 +4316,8 @@ struct MapScreen: View {
             }
             .overlay {
                 if isReportingIncident {
-                    IncidentReportCard(isSharing: trafficReports.isSharing) { kind in
+                    IncidentReportCard(isSharing: trafficReports.isSharing,
+                                       kinds: IncidentReportCard.kinds(showsSpeedTraps: cameraWarningRegion.allowsEnforcementWarnings)) { kind in
                         isReportingIncident = false
                         // A trap is also remembered on this phone, for the way back.
                         if kind == .speedTrap { return reportSpeedTrap() }
@@ -4340,6 +4453,12 @@ struct MapScreen: View {
             }
         }
     }
+}
+
+/// Restarts the transit timetable watch for each trip, and when a reroute adds or drops rides.
+private struct TransitWatch: Equatable {
+    let generation: Int
+    let isTransit: Bool
 }
 
 /// The time label drawn on each route line; tapping it selects that route.

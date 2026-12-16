@@ -185,6 +185,11 @@ struct PlaceDetailContent: View {
         }
         .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
+            if result.isParkedCar {
+                lookAroundScene = nil
+                await viewModel.load(for: result)
+                return
+            }
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
             let isKnown = knownPlace?.isFromGoogle == true
             if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
@@ -927,7 +932,7 @@ struct PlaceDetailContent: View {
 
     private func openDirections() {
         if let stopAction { return stopAction() }
-        directionsViewModel.start(destination: result.mapItem, from: currentLocation)
+        directionsViewModel.start(destination: result, from: currentLocation)
     }
 }
 
