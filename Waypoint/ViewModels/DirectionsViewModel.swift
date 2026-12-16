@@ -143,6 +143,10 @@ final class DirectionsViewModel {
     private(set) var isCalculating = false
     private(set) var errorMessage: String?
     private(set) var stops: [RouteStop] = []
+    /// Whether the card's stops editor is open. Kept here rather than in the card: Add Stop swaps
+    /// the card for its picker and back (and a fold or layout change rebuilds it), and a rebuilt
+    /// card must find the editor as it was left. Adding a stop opens it, so the new stop shows.
+    var showsStopEditor = false
     /// True while the stop order is being worked out, so the button can spin rather than look dead
     /// — the matrix of pairwise ETAs behind it is a real round trip per pair.
     private(set) var isOptimizingStops = false
@@ -754,6 +758,7 @@ final class DirectionsViewModel {
         destination = nil
         origin = nil
         stops = []
+        showsStopEditor = false
         stopOrderNotice = nil
         routeOptions = []
         selectedRouteID = nil
@@ -769,6 +774,7 @@ final class DirectionsViewModel {
 
     func addStop(_ item: MKMapItem) {
         stops.append(RouteStop(mapItem: item))
+        showsStopEditor = true
         stopOrderNotice = nil
         scheduleCalculation()
     }
