@@ -18,7 +18,7 @@ revoke all on public.admin_users from public, anon, authenticated;
 
 create or replace function public.is_admin()
 returns boolean language sql stable security definer set search_path = ''
-as $$ select exists (select 1 from public.admin_users where user_id = auth.uid()); $$;
+as $$ select coalesce(auth.jwt() ->> 'aal' = 'aal2', false) and exists (select 1 from public.admin_users where user_id = auth.uid()); $$;
 revoke all on function public.is_admin() from public;
 grant execute on function public.is_admin() to anon, authenticated;
 
@@ -103,13 +103,5 @@ end $$;
 revoke all on function public.admin_user_overview(), public.admin_stats() from public;
 grant execute on function public.admin_user_overview(), public.admin_stats() to anon, authenticated;
 
-do $$ declare developer_id uuid; begin
-    select id into developer_id from auth.users where email = 'danielantigua06@gmail.com';
-    if developer_id is null then
-        raise notice 'Developer account not found; sign up, then rerun admin.sql or insert its user ID into admin_users.';
-    else
-        insert into public.admin_users(user_id) values (developer_id) on conflict do nothing;
-        raise notice 'Developer admin access is configured.';
-    end if;
-end $$;
+-- Provision admin_users by verified auth.users ID separately. Admin sessions require MFA.
 commit;
