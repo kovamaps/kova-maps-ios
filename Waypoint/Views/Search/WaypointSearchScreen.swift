@@ -224,6 +224,30 @@ struct WaypointSearchScreen: View {
     private var browseContent: some View {
         VStack(alignment: .leading, spacing: 24) {
             sectionTitle("Find your next stop", subtitle: "A familiar place. Or somewhere new.")
+            if let car = ParkedCarStore.shared.parkedCar {
+                Button {
+                    viewModel.selectParkedCar(car)
+                    close()
+                } label: {
+                    HStack {
+                        Label("Parked Car", systemImage: "car.fill").font(.headline)
+                        Spacer()
+                        Text(car.parkedText).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.horizontal)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+                .clearsReservedRegions()
+                .accessibilityHint("Show the saved parking location on the map")
+                .contextMenu {
+                    Button("Forget Parked Car", systemImage: "car.slash", role: .destructive) {
+                        ParkedCarStore.shared.forget()
+                    }
+                }
+            }
             if !viewModel.recentsStore.recents.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("RECENT SEARCHES").font(.caption.weight(.bold)).foregroundStyle(.secondary)

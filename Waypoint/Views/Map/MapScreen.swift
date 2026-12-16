@@ -414,7 +414,7 @@ struct MapScreen: View {
                         },
                         onRoute: { result in
                             routesToNextSelection = false
-                            directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
+                            directionsViewModel.start(destination: result, from: viewModel.currentLocation)
                         },
                         isWideLayout: isWideLayout,
                         duoSearchTopInset: hasStatusRail ? topSafeArea : 0
@@ -450,6 +450,20 @@ struct MapScreen: View {
                     .safeAreaPadding(.trailing, CGFloat(UserDefaults.standard.double(forKey: "WaypointDebugRailInset")))
                     #endif
                     .transition(.opacity)
+            }
+        }
+        // The phone's map is absent while the car owns it. The choice must
+        // outlive either surface, including a switch back to the phone to browse.
+        .sheet(item: Binding(get: { navigationViewModel.airportArrival }, set: { value in
+            if value == nil { navigationViewModel.parking.dismissArrival() }
+        })) { arrival in
+            AirportArrivalView(arrival: arrival, indoor: indoor, parking: navigationViewModel.parking) {
+                trackingMode = .off
+                if carIsShowingTheMap { phoneMapWhileCar = true }
+                indoor.cameraChanged(center: arrival.destination, distance: VenueArrival.cameraDistance)
+                flyCamera(to: arrival.destination, distance: VenueArrival.cameraDistance)
+            } onSelect: { poi in
+                focusDirectoryPlace(poi)
             }
         }
         // The sheet's coverage decides where "centred" is, so the camera has to learn about a
@@ -598,6 +612,12 @@ struct MapScreen: View {
                     directionsViewModel.start(destination: item, from: viewModel.currentLocation)
                     directionsViewModel.debugSetRideCountry(destination.countryCode)
                 }
+            }
+            if UserDefaults.standard.bool(forKey: "WaypointDebugAirportArrival") {
+                let terminal = CLLocation(latitude: 40.6445, longitude: -73.7823)
+                if let arrival = AirportArrival(
+                    destination: terminal.coordinate, fix: terminal, session: AccountSession.generation,
+                    venues: KnownVenue.bundled) { navigationViewModel.parking.capture(arrival) }
             }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
@@ -863,7 +883,9 @@ struct MapScreen: View {
             // What brought the map back is what it opens on. Its own camera move was sent to a
             // map that did not exist yet, and a new map does not see a starting value change.
             // So it opens there at once, then flies to the framing once the new map is up.
-            if let guide = searchViewModel.activeGuide {
+            if let arrival = navigationViewModel.airportArrival {
+                viewModel.adoptCamera(MapCamera(centerCoordinate: arrival.destination, distance: VenueArrival.cameraDistance))
+            } else if let guide = searchViewModel.activeGuide {
                 if let first = guide.stops.first { viewModel.centerCamera(on: first.coordinate) }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(150))
@@ -978,7 +1000,7 @@ struct MapScreen: View {
             guard let newValue, !navigationViewModel.isActive else { return }
             if routesToNextSelection {
                 routesToNextSelection = false
-                directionsViewModel.start(destination: newValue.mapItem, from: viewModel.currentLocation)
+                directionsViewModel.start(destination: newValue, from: viewModel.currentLocation)
             }
             // Selecting a place is asking the map to stop watching you and look at something
             // else, which is what Apple does too. Without this the tracking mode is still
@@ -1377,8 +1399,7 @@ struct MapScreen: View {
     /// `parksCar` false: ended by an account change, which leaves no pin.
     private func endTrip(parksCar: Bool) {
         if parksCar {
-            ParkedCarStore.shared.tripEnded(mode: navigationViewModel.travelMode, at: viewModel.currentLocation,
-                                            startedUnder: navigationViewModel.accountSession)
+            navigationViewModel.finishParking(at: viewModel.currentLocation)
         }
         navigationViewModel.end()
         speedLimitService.reset()
@@ -1661,15 +1682,20 @@ struct MapScreen: View {
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
-                indoor.focus(on: poi)
-                directoryPick = poi
-                // Where Mapbox draws the terminal, its floor is Mapbox's to change.
-                // A floor only guessed (`floorIsGuess`) isn't switched to.
-                airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
-                                    match: indoor.mapboxBuildingTest(for: poi.coordinate))
-                flyCamera(to: poi.coordinate, distance: 220)
+                focusDirectoryPlace(poi)
             }
         }
+    }
+
+    private func focusDirectoryPlace(_ poi: IndoorPOI) {
+        trackingMode = .off
+        indoor.focus(on: poi)
+        directoryPick = poi
+        // Where Mapbox draws the terminal, its floor is Mapbox's to change.
+        // A floor only guessed (`floorIsGuess`) isn't switched to.
+        airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
+                            match: indoor.mapboxBuildingTest(for: poi.coordinate))
+        flyCamera(to: poi.coordinate, distance: 220)
     }
 
     /// A place tapped on the indoor layers opens like any map place.
@@ -3346,7 +3372,7 @@ struct MapScreen: View {
                         HomeDirectionsButton {
                             Haptics.tap()
                             if let selected = searchViewModel.selectedResult {
-                                directionsViewModel.start(destination: selected.mapItem, from: viewModel.currentLocation)
+                                directionsViewModel.start(destination: selected, from: viewModel.currentLocation)
                             } else {
                                 routesToNextSelection = true
                                 openSearch(focus: true)
