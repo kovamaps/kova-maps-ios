@@ -28,7 +28,7 @@ final class RoadworkService {
             return
         }
         events = events.filter { $0.isActive() && Self.distance($0.coordinate, coordinate) <= 40_000 }
-        if let lastCentre, Date().timeIntervalSince(lastRefresh) < 600,
+        if let lastCentre, Date().timeIntervalSince(lastRefresh) < 30,
            Self.distance(lastCentre, coordinate) <= 3_000 { return }
         lastCentre = coordinate
         lastRefresh = Date()
@@ -37,9 +37,10 @@ final class RoadworkService {
             let feeds = RoadworkFeedDirectory.shared.feeds.filter { $0.enabled && $0.format == "wzdx" && $0.covers(coordinate) }
             var nearby: [RoadworkEvent] = []
             for feed in feeds {
-                let parsed = await worker.events(for: feed)
+                let parsed = await worker.events(for: feed) ?? events.filter { $0.id.hasPrefix(feed.url + ":") }
                 nearby += parsed.filter { $0.isActive() && Self.distance($0.coordinate, coordinate) <= 40_000 }
             }
+            guard RemoteFlags.allows(.incidentFeeds) else { events = []; return }
             events = nearby
             Logger.roadwork.info("Roadwork: \(nearby.count) nearby events from \(feeds.count) feeds")
         }
@@ -59,11 +60,11 @@ private actor RoadworkFeedWorker {
     private let cache = DiskCache<Data>(name: "roadwork-wzdx", ttl: 600, retention: 86_400)
     private var attempts: [String: Date] = [:]
 
-    func events(for feed: RoadworkFeedDirectory.Feed) async -> [RoadworkEvent] {
+    func events(for feed: RoadworkFeedDirectory.Feed) async -> [RoadworkEvent]? {
         let cached = await cache.cached(forKey: feed.url)
-        let throttled = Date().timeIntervalSince(attempts[feed.url] ?? .distantPast) < 600
+        let throttled = Date().timeIntervalSince(attempts[feed.url] ?? .distantPast) < 30
         if cached?.isFresh == true || throttled {
-            return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) } ?? []
+            return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) }
         }
         attempts[feed.url] = Date()
         do {
@@ -78,7 +79,7 @@ private actor RoadworkFeedWorker {
             return parsed
         } catch {
             Logger.roadwork.error("\(feed.name, privacy: .public) failed: \(error.localizedDescription)")
-            return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) } ?? []
+            return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) }
         }
     }
 }

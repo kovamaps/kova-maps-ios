@@ -47,9 +47,13 @@ final class RoadworkFeedDirectory {
            let rows = try? JSONDecoder().decode([Feed].self, from: data) { merge(rows) }
     }
 
-    /// All callers await the same launch refresh, so none select feeds from a half-refreshed directory.
+    private var retryAfter = Date.distantPast
+
+    /// All callers await the same refresh, including retries after an offline launch.
+
     func refreshIfNeeded() async {
         if let refreshTask { await refreshTask.value; return }
+        guard Date() >= retryAfter else { return }
         let task = Task { await refresh() }
         refreshTask = task
         await task.value
@@ -72,7 +76,11 @@ final class RoadworkFeedDirectory {
             merge(rows)
             if let url = Self.storeURL { try? FileProtection.write(data, to: url) }
             Logger.roadwork.info("Feed directory: \(self.feeds.count) feeds")
-        } catch { Logger.roadwork.error("Feed directory failed: \(error.localizedDescription)") }
+        } catch {
+            refreshTask = nil
+            retryAfter = Date().addingTimeInterval(30)
+            Logger.roadwork.error("Feed directory failed: \(error.localizedDescription)")
+        }
     }
 
     private func merge(_ rows: [Feed]) {

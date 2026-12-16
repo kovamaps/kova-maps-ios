@@ -39,6 +39,7 @@ final class AroundMeViewModel {
 
     private(set) var selectedCategory: Category?
     private(set) var results: [DetailedPlace] = []
+    private var loadGeneration = 0
     private(set) var isLoading = false
     private(set) var errorMessage: String?
 
@@ -49,6 +50,9 @@ final class AroundMeViewModel {
     /// of the home card's "see all" chevrons toggle rather than stacking new state.
     func select(_ category: Category, near coordinate: CLLocationCoordinate2D) {
         searchTask?.cancel()
+        loadGeneration += 1
+        let generation = loadGeneration
+        isLoading = false
         guard selectedCategory != category else {
             selectedCategory = nil
             results = []
@@ -59,8 +63,9 @@ final class AroundMeViewModel {
         results = []
         errorMessage = nil
         searchTask = Task {
+            guard !Task.isCancelled else { return }
             isLoading = true
-            defer { isLoading = false }
+            defer { if generation == loadGeneration { isLoading = false } }
             do {
                 // A list of names and pins: Apple answers it for free, and opening a result
                 // still builds the full Google card. Google's Pro Nearby Search is the fallback
