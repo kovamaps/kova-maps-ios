@@ -31,8 +31,6 @@ POINT_RADIUS = {
 }
 KIND = {**{k: "airport" for k in fv.AIRPORTS}, **{k: "mall" for k in fv.MALLS}, **{k: "station" for k in fv.STATIONS},
         **{k: "other" for k in fv.HALLS},
-        "Canal Street": "station",
-        "Lexington Avenue–59th Street": "station",
         "Delancey Street–Essex Street": "station",
         "Grand Central": "station", "Oculus": "mall", "Brookfield Place": "mall", "Fulton Center": "station",
         "Penn Station": "station", "Moynihan Train Hall": "station", "Port Authority": "station",

@@ -696,23 +696,33 @@ Android and web read this code. Treat these as a contract and change them only w
 here: the cell size and file naming, the cell JSON format, the `venues` table columns, the
 `mapbox.indoor-v3` layer and property names, and the venue rules in sections 2 to 4.
 
-## Manhattan subway stations
+## 10. Manhattan subway stations
 
-Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Retrieved 2026-12-11 through the OSM map API. These links show representative indoor areas for each level. The cells also contain nearby features within the normal query margin.
+Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), licensed under the
+[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Retrieved 2026-12-11 through the
+OSM map API, without Overture names. The cell also holds the nearby features inside the normal
+query margin.
 
-| Station | Cell | OSM levels | Station area ways |
+| Station | Cell | Outline | Floors (OSM `level`) |
 | --- | --- | --- | --- |
-| Canal Street | 6786_-12334 | [−1](https://www.openstreetmap.org/way/905665582), [−2](https://www.openstreetmap.org/way/905665587), [−3](https://www.openstreetmap.org/way/905665583) | 905665582–905665588 |
-| Delancey Street–Essex Street | 6786_-12332 | [−1](https://www.openstreetmap.org/way/514021982), [−2](https://www.openstreetmap.org/way/514021979) | 514021979, 514021982 |
-| Lexington Avenue–59th Street | 6793_-12328 | [−1](https://www.openstreetmap.org/way/907507584), [−2](https://www.openstreetmap.org/way/907507587), [−4](https://www.openstreetmap.org/way/907507583) | 907507583–907507587 |
+| Delancey Street–Essex Street | 6786_-12332 | [812691071](https://www.openstreetmap.org/way/812691071) (`building=train_station`) | [−1](https://www.openstreetmap.org/way/514021982), [−2](https://www.openstreetmap.org/way/514021979) |
 
-The west cell `6793_-12329` also bundles the four crossing Lexington Avenue platforms (907507583–907507586). It is a partial extract without the landside completeness flag. Refresh that cell alongside `6793_-12328` when updating the source ways. The app deduplicates by OSM ID.
+The plan covers part of the station: two station areas plus their stairs. The
+floor button lists −2 and −1, the floors something other than stairs is on. A station node
+tagged −3 is not one of the venue's places and adds no floor. No transfer paths or accessible
+routes were inferred. The venue row (`supabase/schema.sql`, short name "Delancey–Essex", radius
+200 m: the outline reaches 158 m from the centre) is not in `KnownVenue.bundled`, so the app
+finds the station by its outline until that row is applied.
 
-These are partial station areas. Level numbers follow the source, including the gap at Lexington Avenue. The 200 m inventory radius is a lookup setting. It does not describe the station boundary. No transfer paths or accessible routes were inferred.
+Canal Street and Lexington Avenue–59th Street have platform areas on floors but no station
+outline, so `selectVenue` finds no venue there and `indoor_inventory.py --check` fails them.
+They are left out until the app can draw an outline-less complex (issue #84).
 
-To refresh from current OSM data, run the existing importer with Overture enrichment disabled. It rounds coordinates to six decimal places, prunes unnamed floors and copies core cells into the app bundle.
+To refresh from current OSM data, run the importer with Overture enrichment disabled. It
+rounds coordinates to six decimal places, prunes floors with no named place and copies core
+cells into the app bundle. Commit `IndoorCells/`, then run `indoor_bundle_core.py` again so the
+empty-cell index takes that commit's date.
 
 ```sh
-python3 Scripts/fetch_indoor_venues.py --refresh --osm-api --no-overture \
-  'Canal Street' 'Delancey Street–Essex Street' 'Lexington Avenue–59th Street'
+python3 Scripts/fetch_indoor_venues.py --refresh --osm-api --no-overture 'Delancey Street–Essex Street'
 ```

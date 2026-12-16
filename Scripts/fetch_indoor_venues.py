@@ -42,9 +42,6 @@ ENDPOINTS = [
 USER_AGENT = "indoor-map-prefetch/1.0"
 
 VENUES = {
-    "Canal Street": (40.7188, -74.0008),
-    "Lexington Avenue–59th Street": (40.7627, -73.9677),
-    "Delancey Street–Essex Street": (40.7185, -73.9882),
     "Grand Central": (40.7527, -73.9772), "Oculus": (40.7114, -74.0112), "Brookfield Place": (40.7126, -74.0152),
     "Fulton Center": (40.7102, -74.0091), "Penn Station": (40.7506, -73.9935), "Moynihan Train Hall": (40.7517, -73.9963),
     "Port Authority": (40.7570, -73.9903), "Hudson Yards": (40.7537, -74.0011),
@@ -56,6 +53,10 @@ VENUES = {
     "Atlantic Terminal": (40.6843, -73.9772), "Macy's Herald Square": (40.7508, -73.9895),
     # Listed (KnownVenue.bundled) but had no bundled cell until the 2026-11-23 audit: 30 shops with floors.
     "Columbus Circle": (40.7684, -73.9827),
+    # Subway complex with a station outline (`building=train_station`) holding its two floors
+    # (issue #69). Canal Street and Lexington Avenue–59th Street have platforms mapped but no
+    # outline, so the app has no venue to draw them in: left out until it can (issue #84).
+    "Delancey Street–Essex Street": (40.7185, -73.9882),
 }
 
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
