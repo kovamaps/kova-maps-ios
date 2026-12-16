@@ -22,6 +22,12 @@ struct DirectionsCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The status rail's width on iPhone Duo's closed screen, measured once at the card's root.
     @Environment(\.horizontalSafeAreaInsets) private var safeAreaInsets
+    /// Set only inside the closed Duo's inline card, whose pull takes every touch below full
+    /// height: the hero reports where it is, so a sideways pull from it still switches routes.
+    @Environment(\.routeSwipeRegion) private var routeSwipeRegion
+    /// This card's claim on `routeSwipeRegion`, so a card on its way out can't clear the frame
+    /// a newer one just reported.
+    @State private var routeSwipeOwner = UUID()
     /// Which ride apps are installed, asked of `canOpenURL` on appearing and on each return to
     /// the foreground rather than on every redraw.
     @State private var installedRideApps: Set<RideProvider> = []
@@ -74,7 +80,6 @@ struct DirectionsCard: View {
         let preview: Int
     }
     @State private var showsTiming = false
-    @State private var showsEndpoints = false
     @State private var transitPreference: MapboxTransitTradeoffs.Preference = .fastest
     @State private var arriveBy = false
     @State private var chosenTime = Date().addingTimeInterval(3600)
@@ -116,7 +121,7 @@ struct DirectionsCard: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.isCalculating)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isExpanded)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsTiming)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsEndpoints)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.showsStopEditor)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isCollapsed)
         .alert(
             "Couldn't open \(failedRide?.link.provider.name ?? "the ride app")",
@@ -188,9 +193,6 @@ struct DirectionsCard: View {
         .onChange(of: dynamicTypeSize, initial: true) { _, size in
             if size.isAccessibilitySize { detent = .large }
         }
-        .onChange(of: viewModel.stops.count) { _, count in
-            if count > 0 { showsEndpoints = true }
-        }
     }
 
     // MARK: Header
@@ -226,16 +228,22 @@ struct DirectionsCard: View {
     /// A sideways swipe on the hero moves to the next or previous route, the way the old
     /// pager did, so the chips underneath aren't the only way to compare.
     private var routeSwipe: some Gesture {
-        DragGesture(minimumDistance: 28, coordinateSpace: .local)
+        DragGesture(minimumDistance: RouteSwipeRegion.minimumDistance, coordinateSpace: .local)
             .onEnded { value in
-                let routes = displayedRoutes
-                guard routes.count > 1, abs(value.translation.width) > abs(value.translation.height),
-                      let current = routes.firstIndex(where: { $0.id == viewModel.selectedRoute?.id }) else { return }
-                let next = value.translation.width < 0 ? current + 1 : current - 1
-                guard routes.indices.contains(next) else { return }
-                Haptics.select()
-                viewModel.select(routes[next])
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                stepRoute(forward: value.translation.width < 0)
             }
+    }
+
+    /// The next route (a swipe left) or the previous one, in the order the chips show them.
+    private func stepRoute(forward: Bool) {
+        let routes = displayedRoutes
+        guard routes.count > 1,
+              let current = routes.firstIndex(where: { $0.id == viewModel.selectedRoute?.id }) else { return }
+        let next = forward ? current + 1 : current - 1
+        guard routes.indices.contains(next) else { return }
+        Haptics.select()
+        viewModel.select(routes[next])
     }
 
     /// "Leave now · Avoid tolls" — the choices that shape every route, one line under the title.
@@ -345,7 +353,7 @@ struct DirectionsCard: View {
             // already names, and the editor would push both rows below the resting height (it
             // used to, once a stop had opened it).
             if viewModel.mode != .ride,
-               showsEndpoints || (viewModel.routeOptions.isEmpty && !viewModel.isCalculating) {
+               viewModel.showsStopEditor || (viewModel.routeOptions.isEmpty && !viewModel.isCalculating) {
                 endpointsCard
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -359,11 +367,19 @@ struct DirectionsCard: View {
             } else if let errorMessage = viewModel.errorMessage {
                 errorView(errorMessage)
             } else if let route = viewModel.selectedRoute ?? displayedRoutes.first {
-                if viewModel.mode == .transit {
-                    transitHero(route)
-                } else {
-                    routeHero(route)
+                VStack(spacing: 0) {
+                    if viewModel.mode == .transit {
+                        transitHero(route)
+                    } else {
+                        routeHero(route)
+                    }
                 }
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(RouteSwipeRegion.coordinateSpace))
+                } action: { frame in
+                    routeSwipeRegion?.claim(frame, owner: routeSwipeOwner) { stepRoute(forward: $0) }
+                }
+                .onDisappear { routeSwipeRegion?.release(owner: routeSwipeOwner) }
                 alternates
             }
         }
@@ -394,10 +410,10 @@ struct DirectionsCard: View {
     private var tripRow: some View {
         Button {
             Haptics.tap()
-            showsEndpoints.toggle()
+            viewModel.showsStopEditor.toggle()
             // The resting card has no room for the editor; pull the sheet up with it, and let
             // it back down when the editor closes.
-            if !isWideLayout { detent = showsEndpoints ? .large : .directionsRest }
+            if !isWideLayout { detent = viewModel.showsStopEditor ? .large : .directionsRest }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "location.fill")
@@ -422,7 +438,7 @@ struct DirectionsCard: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
                 if viewModel.mode != .ride {
-                    Image(systemName: showsEndpoints ? "chevron.up" : "chevron.down")
+                    Image(systemName: viewModel.showsStopEditor ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -438,8 +454,19 @@ struct DirectionsCard: View {
         .buttonStyle(.plain)
         // In Ride it's only the trip's summary: pickup here, drop-off there.
         .disabled(viewModel.mode == .ride)
-        .accessibilityLabel("Trip from My Location to \(viewModel.destinationTitle)")
+        .accessibilityLabel(tripRowAccessibilityLabel)
         .accessibilityHint(viewModel.mode == .ride ? "" : "Shows the stops editor")
+        .accessibilityIdentifier("directionsTripRow")
+    }
+
+    /// What the trip row says, stops included: the row shows "2 stops" between the ends, and
+    /// VoiceOver read only the ends.
+    private var tripRowAccessibilityLabel: String {
+        let stops = viewModel.stops.count
+        guard stops > 0, viewModel.mode != .ride else {
+            return "Trip from My Location to \(viewModel.destinationTitle)"
+        }
+        return "Trip from My Location to \(viewModel.destinationTitle), \(stops) stop\(stops == 1 ? "" : "s")"
     }
 
     private var timingPanel: some View {
@@ -858,6 +885,7 @@ struct DirectionsCard: View {
                         alternateRow(option)
                     }
                 }
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("routeList")
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -906,6 +934,7 @@ struct DirectionsCard: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityLabel("\(option.spokenDuration), \(viewModel.mode == .transit ? MapboxJourneyTimeline.arrival(for: option) : option.formattedETA)")
+        .accessibilityIdentifier("routeAlternateChip")
     }
 
     private func alternateRow(_ option: RouteOption) -> some View {
@@ -958,6 +987,7 @@ struct DirectionsCard: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("routeAlternateRow")
     }
 
     private func isFastest(_ option: RouteOption) -> Bool {
@@ -1079,6 +1109,7 @@ struct DirectionsCard: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("addStopButton")
                 }
             }
         }
@@ -1405,5 +1436,60 @@ struct RouteStepsSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Route swipe on the inline card
+
+/// Where the route hero sits in the closed iPhone Duo's inline card, and how to step routes from it.
+///
+/// Below full height that card's pull is a high-priority gesture over everything in it, so a pull
+/// that starts on a ride row, a mode, a route chip or an Add Stop suggestion cancels the button
+/// instead of firing it when the finger lifts. The hero's own sideways swipe never gets the touch
+/// there, so the card's drag hands a mostly sideways end that began on the hero to this.
+/// Not observed: the hero writes it as it lays out, and only a finished drag reads it.
+@MainActor
+final class RouteSwipeRegion {
+    static let coordinateSpace = "inlineCardContent"
+    /// How far a finger has to travel sideways before it counts as a route swipe.
+    static let minimumDistance: CGFloat = 28
+
+    private(set) var frame: CGRect = .null
+    private var owner: UUID?
+    private var step: ((_ forward: Bool) -> Void)?
+
+    func claim(_ frame: CGRect, owner: UUID, step: @escaping (_ forward: Bool) -> Void) {
+        self.frame = frame
+        self.owner = owner
+        self.step = step
+    }
+
+    func release(owner: UUID) {
+        guard self.owner == owner else { return }
+        frame = .null
+        self.owner = nil
+        step = nil
+    }
+
+    /// A drag that began at `start` and moved by `translation`, both in `coordinateSpace`: a
+    /// mostly sideways one from the hero steps one route. True when it did.
+    @discardableResult
+    func handleDragEnd(start: CGPoint, translation: CGSize) -> Bool {
+        guard let step, frame.contains(start),
+              abs(translation.width) > abs(translation.height),
+              abs(translation.width) >= Self.minimumDistance else { return false }
+        step(translation.width < 0)
+        return true
+    }
+}
+
+private struct RouteSwipeRegionKey: EnvironmentKey {
+    static let defaultValue: RouteSwipeRegion? = nil
+}
+
+extension EnvironmentValues {
+    var routeSwipeRegion: RouteSwipeRegion? {
+        get { self[RouteSwipeRegionKey.self] }
+        set { self[RouteSwipeRegionKey.self] = newValue }
     }
 }
