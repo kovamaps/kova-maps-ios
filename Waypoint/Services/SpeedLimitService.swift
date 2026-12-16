@@ -987,7 +987,7 @@ final class SpeedLimitService {
                 guard let mph = Int(feature.properties.postvz_sl ?? ""), mph > 0 else { return [] }
                 let kph = Int((Double(mph) * 1.60934).rounded())
                 return feature.geometry.lineStrings.compactMap { line in
-                    guard line.count > 1 else { return nil }
+                    guard line.count > 1, line.allSatisfy({ $0.count >= 2 }) else { return nil }
                     return RoadSegment(
                         coordinates: line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) },
                         kph: kph,

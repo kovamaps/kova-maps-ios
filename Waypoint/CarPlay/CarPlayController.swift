@@ -1,4 +1,5 @@
 import CarPlay
+import Synchronization
 import CoreLocation
 import MapKit
 import OSLog
@@ -123,7 +124,13 @@ final class CarPlayController: NSObject {
     private let laneGuidance = LaneGuidanceService.shared
     private var shownLanes: (step: Int, signature: String)?
     /// The lane row on show, held so its identity can't be reused by another card.
-    private var laneRow: CPManeuver?
+    nonisolated private let laneRowID = Mutex<ObjectIdentifier?>(nil)
+    private var laneRow: CPManeuver? {
+        didSet {
+            let id = laneRow.map(ObjectIdentifier.init)
+            laneRowID.withLock { $0 = id }
+        }
+    }
     /// Every lane guidance linked to a turn card this trip, kept alive while the cards are:
     /// `linkedLaneGuidance` doesn't retain it. Released when the next trip's session starts.
     private var linkedGuidances: [CPLaneGuidance] = []
@@ -1368,7 +1375,7 @@ extension CarPlayController: CPMapTemplateDelegate {
     /// Lane rows show as their arrows alone, full width, under the turn card.
     nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
         let id = ObjectIdentifier(maneuver)
-        return MainActor.assumeIsolated { laneRow.map(ObjectIdentifier.init) == id ? .symbolOnly : [] }
+        return laneRowID.withLock { $0 == id ? .symbolOnly : [] }
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
