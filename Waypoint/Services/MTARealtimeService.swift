@@ -38,6 +38,16 @@ final class MTARealtimeService {
     private(set) var status: Status = .idle
     /// False when the alerts feed failed, so "no alerts" isn't mistaken for "good service".
     private(set) var alertsAvailable = true
+    /// True once a load has tried the alerts feed for this ride, so a note that alerts couldn't
+    /// be fetched is never shown before anything was asked.
+    private(set) var alertsChecked = false
+
+    /// Where `load` gets the systemwide alerts feed: a fetch of its own, or the copy another
+    /// ride's load already fetched in the same refresh (the feed is one file for every line).
+    enum AlertsSource: Sendable {
+        case fetch
+        case shared(Data)
+    }
     private(set) var isLoading = false
 
     /// A feed whose header timestamp is older than this is stale. The MTA publishes every ~30s,
@@ -83,29 +93,45 @@ final class MTARealtimeService {
             : .live(asOf: feedTimestamp)
     }
 
-    func load(line: String, boardingStop: String, exitStop: String, force: Bool = false) async {
+    /// Loads the ride's departures and alerts. With `wantsDepartures` false only the alerts are
+    /// read (a later ride's departures would be for now, not for when the rider gets there), and
+    /// with `.shared` alerts that costs no request at all. Returns the alerts payload it used, so
+    /// the caller can hand it to the next ride.
+    @discardableResult
+    func load(line: String, boardingStop: String, exitStop: String, force: Bool = false,
+              wantsDepartures: Bool = true, alertsFrom source: AlertsSource = .fetch) async -> Data? {
         guard let routeID = MTASubwayData.routeID(for: line),
               let stations = MTASubwayData.stationIDs(line: line, from: boardingStop, to: exitStop),
               let url = Self.feedURL(routeID: routeID) else {
             departures = []
             alerts = []
             status = .idle
-            return
+            return nil
         }
 
         let key = "\(routeID)|\(stations.boarding)|\(stations.exit)"
-        if !force, key == lastKey, Date().timeIntervalSince(lastSuccess) < 45 { return }
+        if !force, key == lastKey, Date().timeIntervalSince(lastSuccess) < 45 {
+            if case .shared(let payload) = source { return payload }
+            return nil
+        }
         lastKey = key
 
         isLoading = true
         defer { isLoading = false }
 
-        async let tripData = Self.fetch(url)
-        async let alertData = Self.fetch(Self.alertsURL)
+        async let tripData: Data? = wantsDepartures ? Self.fetch(url) : nil
+        async let alertData: Data? = {
+            if case .shared(let payload) = source { return payload }
+            return await Self.fetch(Self.alertsURL)
+        }()
         let (trips, alertsPayload) = await (tripData, alertData)
         let now = Date()
 
-        if let trips, let parsed = Self.parseDepartures(
+        if !wantsDepartures {
+            departures = []
+            status = .idle
+            lastSuccess = now
+        } else if let trips, let parsed = Self.parseDepartures(
             trips, routeID: routeID, boarding: stations.boarding, exit: stations.exit, now: now
         ) {
             status = Self.status(feedTimestamp: parsed.feedTimestamp, now: now)
@@ -122,12 +148,15 @@ final class MTARealtimeService {
             departures = []
         }
 
+        alertsChecked = true
         if let alertsPayload, let parsed = Self.parseAlerts(alertsPayload, routeID: routeID, stations: [stations.boarding, stations.exit], now: now) {
             alerts = parsed
             alertsAvailable = true
+            return alertsPayload
         } else {
             alerts = []
             alertsAvailable = false
+            return nil
         }
     }
 
