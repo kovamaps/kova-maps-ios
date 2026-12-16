@@ -153,15 +153,26 @@ final class VoiceGuidanceService {
         if idle { speakNext() }
     }
 
+    @ObservationIgnored private var pendingSpeech = UUID()
+
     private func speakNext() {
         guard let utterance = queue.current else { releaseSession(); return }
         let options = Self.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
-        sessionQueue.async {
+        // The queue may be busy releasing a previous prompt. Never speak before
+        // activation returns, or resurrect a prompt cancelled while waiting.
+        let id = ObjectIdentifier(utterance)
+        let token = UUID()
+        pendingSpeech = token
+        sessionQueue.async { [weak self] in
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playback, mode: .voicePrompt, options: options)
             try? session.setActive(true)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingSpeech == token,
+                      let current = self.queue.current, ObjectIdentifier(current) == id else { return }
+                self.synthesizer.speak(current)
+            }
         }
-        synthesizer.speak(utterance)
     }
 
     /// Music is always ducked under a prompt. Spoken audio (podcasts, audiobooks) is paused

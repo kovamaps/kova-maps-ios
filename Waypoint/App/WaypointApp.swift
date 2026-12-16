@@ -61,7 +61,10 @@ struct WaypointApp: App {
                 // network comes back.
                 .task { await FeedbackService.shared.flushQueue() }
                 .onChange(of: network.isConnected) { _, connected in
-                    if connected { Task { await FeedbackService.shared.flushQueue() } }
+                    if connected {
+                        Task { await FeedbackService.shared.flushQueue() }
+                        Task { await VenueDirectory.shared.refreshIfNeeded() }
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .feedbackShake)) { note in
                     if let window = note.object as? UIWindow { ShakeToReport.present(from: window) }
@@ -78,7 +81,7 @@ struct WaypointApp: App {
                 crashReporting.markCleanShutdown()
                 // Caches batch their writes on a short timer; make sure the last one lands
                 // before the process is suspended rather than being dropped.
-                Task { await DiskCacheRegistry.flushAll() }
+                CacheFlush.run()
             }
         }
     }
@@ -100,5 +103,28 @@ enum KovaLink {
     static func phoneAction(for url: URL) -> PhoneAction {
         guard url.scheme?.lowercased() == "kovamaps" else { return .notKova }
         return url.host?.lowercased() == "home" ? .confirmDriveHome : .ignore
+    }
+}
+
+/// Expiration and normal completion can race. End the assertion only once.
+@MainActor
+private final class CacheFlush {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    static func run() {
+        let flush = CacheFlush()
+        flush.identifier = UIApplication.shared.beginBackgroundTask(withName: "Flush caches") {
+            flush.finish()
+        }
+        Task {
+            await DiskCacheRegistry.flushAll()
+            flush.finish()
+        }
+    }
+
+    private func finish() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
     }
 }

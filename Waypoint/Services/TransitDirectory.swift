@@ -22,6 +22,8 @@ final class TransitDirectory {
     @ObservationIgnored private var failedAt: [TransitNetwork.Cell: Date] = [:]
     @ObservationIgnored private var shownRailCell: TransitNetwork.Cell?
     @ObservationIgnored private var shownBusCell: TransitNetwork.Cell?
+    @ObservationIgnored private var wantedRail: TransitNetwork.Cell?
+    @ObservationIgnored private var wantedBus: TransitNetwork.Cell?
     private let session: URLSession
 
     private static let responseCache = DiskCache<Data>(name: "transit-squares", ttl: 7 * 24 * 3600, retention: 60 * 24 * 3600)
@@ -41,8 +43,11 @@ final class TransitDirectory {
             clear()
             return
         }
+        wantedRail = nil
+        wantedBus = nil
         if distance <= TransitNetwork.lineMaxCameraDistance {
             let cell = TransitNetwork.Cell(center, size: TransitNetwork.railCellSize)
+            wantedRail = cell
             if let loaded = railCells[cell] {
                 if shownRailCell != cell {
                     shownRailCell = cell
@@ -60,6 +65,7 @@ final class TransitDirectory {
 
         if distance <= TransitNetwork.busStopMaxCameraDistance {
             let cell = TransitNetwork.Cell(center, size: TransitNetwork.busCellSize)
+            wantedBus = cell
             if let loaded = busCells[cell] {
                 if shownBusCell != cell {
                     shownBusCell = cell
@@ -75,6 +81,8 @@ final class TransitDirectory {
     }
 
     private func clear() {
+        wantedRail = nil
+        wantedBus = nil
         shownRailCell = nil
         shownBusCell = nil
         if !stations.isEmpty { stations = [] }
@@ -101,6 +109,7 @@ final class TransitDirectory {
                 return
             }
             railCells[cell] = (loadedStops, loadedLines)
+            guard wantedRail == cell else { return }
             // Shown on the next camera change; nudge it now so a still map fills in too.
             shownRailCell = cell
             self.stations = loadedStops
@@ -121,6 +130,7 @@ final class TransitDirectory {
             busCells[cell] = stops
             busCellOrder.append(cell)
             if busCellOrder.count > Self.busCellLimit { busCells[busCellOrder.removeFirst()] = nil }
+            guard wantedBus == cell else { return }
             shownBusCell = cell
             busStops = stops
         }

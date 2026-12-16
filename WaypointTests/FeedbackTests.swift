@@ -306,6 +306,7 @@ final class FeedbackServiceTests: XCTestCase {
 
         guard case .failed = outcome else { return XCTFail("Expected the failed report to be discarded") }
         XCTAssertEqual(sender.attemptedWriter, "alice")
+        XCTAssertEqual(service.cooldownRemaining, 0)
         XCTAssertTrue(queue.pending().isEmpty)
     }
 
