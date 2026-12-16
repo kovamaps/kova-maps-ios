@@ -188,21 +188,42 @@ struct CameraWarningRegionTests {
     }
 
     /// A lookup that never answers is abandoned after `lookupTimeout`; its late answer is ignored.
-    @Test func aHungLookupIsAbandoned() async {
+    @Test func aHungLookupIsAbandoned() async throws {
         let region = CameraWarningRegion()
         region.deviceRegion = { "US" }
         var clock = Date(timeIntervalSince1970: 1_000)
         region.now = { clock }
-        region.lookUpCountry = { _ in try await Task.sleep(for: .seconds(3_600)); return "DE" }
-        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
-        region.lookUpCountry = { _ in "NL" }
+        let here = CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude)
+        var requests = 0
+        // Simulate a geocoder that ignores cancellation. The first request has to be
+        // suspended before moving the clock, and can still return after its replacement.
+        let lateAnswer: CheckedContinuation<String?, Never> = await withCheckedContinuation { started in
+            region.lookUpCountry = { _ in
+                requests += 1
+                guard requests == 1 else { return "NL" }
+                return await withCheckedContinuation { started.resume(returning: $0) }
+            }
+            region.update(with: here)
+        }
+        let first = try #require(region.lookup)
+        #expect(requests == 1)
         clock += 10
-        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
-        #expect(!region.allowsEnforcementWarnings, "10 s in: still waiting on the first lookup")
-        clock += 6
-        region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
-        await region.settle()
-        #expect(region.allowsEnforcementWarnings, "abandoned after 15 s; the new lookup answered")
+        region.update(with: here)
+        #expect(region.lookup == first)
+        #expect(!region.allowsEnforcementWarnings)
+        clock += 5
+        region.update(with: here)
+        guard let retry = region.lookup, retry != first else {
+            lateAnswer.resume(returning: "DE")
+            Issue.record("The request was not replaced at the 15 s timeout")
+            return
+        }
+        await retry.value
+        #expect(requests == 2)
+        #expect(region.allowsEnforcementWarnings)
+        lateAnswer.resume(returning: "DE")
+        await first.value
+        #expect(region.allowsEnforcementWarnings, "the abandoned request cannot override the Dutch answer")
         #expect(!region.countryConfirmedBanned)
     }
 

@@ -3,6 +3,30 @@ import MapKit
 import Observation
 import SwiftUI
 
+/// Keep the source alongside the spoken text so both screens can withdraw just the
+/// enforcement warnings if the country changes.
+enum NavigationAlert: Equatable {
+    case road
+    case speedTrapReport
+    case camera(SpeedCamera.CameraType)
+
+    var isEnforcement: Bool {
+        switch self {
+        case .road: false
+        case .speedTrapReport: true
+        case .camera(let type): CameraAlertGroup(type) == .enforcement
+        }
+    }
+
+    var isAllowed: Bool {
+        switch self {
+        case .road: true
+        case .speedTrapReport: Preferences.showsSpeedTraps()
+        case .camera(let type): Preferences.alerts(for: type) && (!type.isToll || RemoteFlags.allows(.tollTrafficCameras))
+        }
+    }
+}
+
 /// Drives in-app turn-by-turn navigation: follow-camera, live ETA countdown,
 /// current maneuver banner, step advancement, spoken announcements, and automatic
 /// rerouting when the driver drifts off the calculated path.
@@ -309,7 +333,7 @@ final class NavigationViewModel {
     /// Fired with the exact phrase to speak. Formatting (distance, wording) lives here so the
     /// speech service stays a dumb "speak this string" wrapper.
     var onAnnouncement: ((String) -> Void)?
-    var onAlert: ((String) -> Void)?
+    var onAlert: ((String, NavigationAlert) -> Void)?
     var isWalking = false
     /// Fired when the driver has drifted far enough from the route that it should be
     /// recalculated, or a stop was added mid-trip via search-along-route. Either way this view
@@ -428,6 +452,13 @@ final class NavigationViewModel {
     }
 
     private(set) var currentLocation: CLLocation?
+
+    /// A stale first fix can seed routing, but only an accepted fix can place a report.
+    func speedTrapLocation(browsing: CLLocation?) -> CLLocation? {
+        guard isActive else { return browsing }
+        return lastFixAt == nil ? nil : currentLocation
+    }
+
     /// Metres a second, worked out from the fixes when the fix itself has no speed.
     private(set) var currentSpeed: Double?
 
@@ -943,7 +974,8 @@ final class NavigationViewModel {
     /// them are worth saying out loud and when.
     func warnAbout(_ incidents: [ReportedIncident]) {
         for incident in incidents {
-            warnOnce(id: incident.id.uuidString, coordinate: incident.coordinate, message: incident.kind.spokenWarning)
+            warnOnce(id: incident.id.uuidString, coordinate: incident.coordinate, message: incident.kind.spokenWarning,
+                     alert: incident.kind == .speedTrap ? .speedTrapReport : .road)
         }
     }
 
@@ -954,13 +986,13 @@ final class NavigationViewModel {
         }
     }
 
-    private func warnOnce(id: String, coordinate: CLLocationCoordinate2D, message: String) {
+    private func warnOnce(id: String, coordinate: CLLocationCoordinate2D, message: String, alert: NavigationAlert = .road) {
         guard isActive, !mapPoints.isEmpty, !warnedIncidents.contains(id),
               let along = distanceAlongRouteRemaining(at: coordinate) else { return }
         let metresAhead = remainingDistance - along
-        guard metresAhead > 0, metresAhead < 800 else { return }
+        guard metresAhead > 0, metresAhead < 800, alert.isAllowed else { return }
         warnedIncidents.insert(id)
-        onAlert?(message)
+        onAlert?(message, alert)
     }
 
     /// Metres of route left from the point on the line nearest a coordinate, or nil when that

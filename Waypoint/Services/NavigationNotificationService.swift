@@ -20,14 +20,23 @@ final class NavigationNotificationService {
     private static let cameraIdentifier = "com.danielguzman.waypoint.cameraAlert"
     private static let roadAlertIdentifier = "com.danielguzman.waypoint.roadAlert"
 
-    enum Kind { case turn, roadAlert, camera }
+    enum Kind {
+        case turn, roadAlert, speedTrapReport, camera
+
+        init(alert: NavigationAlert?) {
+            switch alert {
+            case nil: self = .turn
+            case .road: self = .roadAlert
+            case .speedTrapReport: self = .speedTrapReport
+            case .camera: self = .camera
+            }
+        }
+    }
 
     /// One sequence per kind, bumped by each post asked for while backgrounded and by each
     /// removal, so a post still waiting on the permission check never lands after a newer one
     /// of its kind or after its removal.
-    @ObservationIgnored private var sequences: [Kind: Int] = [.turn: 0, .roadAlert: 0, .camera: 0]
-    /// Set while `CameraAlertCenter` announces, so the alert it speaks is posted as a camera's.
-    @ObservationIgnored private var isPostingCamera = false
+    @ObservationIgnored private var sequences: [Kind: Int] = [:]
     /// How long a permission lookup is waited on, here and on Settings → Notifications. A fresh
     /// iPhone Duo simulator never answered it at all.
     nonisolated static let permissionTimeout: Duration = .seconds(3)
@@ -60,23 +69,22 @@ final class NavigationNotificationService {
     /// returns the camera notification it asked for, if any, for `clearCameraAlert(ifLatestIs:)`.
     func postingCameraAlert(_ announce: () -> Void) -> Int? {
         let before = sequence(of: .camera)
-        isPostingCamera = true
         announce()
-        isPostingCamera = false
         let after = sequence(of: .camera)
         return after != before ? after : nil
     }
 
     /// Only actually posts when backgrounded — the on-screen banner and spoken guidance already
     /// cover the foreground case, so duplicating it there would just be noise.
-    func postNextTurn(_ text: String, isAlert: Bool = false) {
+    func postNextTurn(_ text: String, alert: NavigationAlert? = nil) {
         guard Preferences.turnNotifications(), UIApplication.shared.applicationState != .active else { return }
-        let kind: Kind = !isAlert ? .turn : isPostingCamera ? .camera : .roadAlert
+        let kind = Kind(alert: alert)
         if kind == .turn {
             // A toll or road alert is about what was ahead before this turn: it doesn't stay on
             // the Lock Screen under the next instruction. Removed now, as the turn is asked for,
             // so a turn whose permission check returns late can't take a newer alert with it.
             remove(.roadAlert)
+            clearSpeedTrapReport()
         }
         // Permission read live, not cached at the start of the trip: it may have been granted
         // since in Settings, or the trip started from CarPlay or a resumed trip, which never ask.
@@ -88,7 +96,7 @@ final class NavigationNotificationService {
             // posts, so an older instruction never replaces it.
             // Nor after the trip ended or the warning was over (both bump the sequence), or the
             // app came forward.
-            guard sequence == self.sequence(of: kind), Preferences.turnNotifications(),
+            guard sequence == self.sequence(of: kind), alert?.isAllowed != false, Preferences.turnNotifications(),
                   UIApplication.shared.applicationState != .active else { return }
             switch status {
             // No answer within 3 s: posted anyway, and iOS drops it if notifications aren't
@@ -104,6 +112,7 @@ final class NavigationNotificationService {
         switch kind {
         case .turn: identifier
         case .roadAlert: roadAlertIdentifier
+        case .speedTrapReport: "com.danielguzman.waypoint.speedTrapReport"
         case .camera: cameraIdentifier
         }
     }
@@ -126,9 +135,14 @@ final class NavigationNotificationService {
         remove(.camera)
     }
 
+    func clearSpeedTrapReport() {
+        remove(.speedTrapReport)
+    }
+
     func clear() {
         remove(.turn)
         remove(.roadAlert)
+        clearSpeedTrapReport()
         remove(.camera)
     }
 

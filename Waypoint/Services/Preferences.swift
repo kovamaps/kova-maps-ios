@@ -206,7 +206,7 @@ enum Preferences {
         (enforcementAllowed && speedCameraAlerts(defaults)) || tollAlerts(defaults) || showsTrafficCameras(defaults)
     }
 
-    /// Whether drivers' speed-trap reports are shown, spoken and offered in the report card.
+    /// Whether drivers' speed-trap reports are shown and spoken. Reporting depends only on the country.
     static func showsSpeedTraps(_ defaults: UserDefaults = .standard,
                                 enforcementAllowed: Bool = CameraWarningRegion.enforcementWarningsAllowedNow) -> Bool {
         alerts(for: .speedTrap, defaults, enforcementAllowed: enforcementAllowed)

@@ -147,7 +147,8 @@ final class CameraWarningRegion {
 
     @ObservationIgnored private var answer: CameraWarningLaw.Answer?
     @ObservationIgnored private var lastFix: CLLocationCoordinate2D?
-    @ObservationIgnored private var lookup: Task<Void, Never>?
+    /// Tests retain the abandoned task to wait for its late answer to be processed.
+    @ObservationIgnored private(set) var lookup: Task<Void, Never>?
     @ObservationIgnored private var lastLookup: Date = .distantPast
     /// Reverse-geocodes a location to an ISO country code; nil for nowhere (at sea). Replaced in tests.
     @ObservationIgnored var lookUpCountry: @MainActor (CLLocation) async throws -> String? = CameraWarningRegion.appleCountry

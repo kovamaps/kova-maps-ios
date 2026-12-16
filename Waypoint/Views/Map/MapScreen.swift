@@ -771,9 +771,9 @@ struct MapScreen: View {
                 // NavigationNotificationService for why this isn't real push.
                 navigationNotifications.postNextTurn(text)
             }
-            navigationViewModel.onAlert = { text in
-                voiceGuidance.speak(text, isAlert: true)
-                navigationNotifications.postNextTurn(text, isAlert: true)
+            navigationViewModel.onAlert = { text, alert in
+                voiceGuidance.speak(text, isAlert: true, isEnforcement: alert.isEnforcement)
+                navigationNotifications.postNextTurn(text, alert: alert)
             }
             // The view model can tell us we've drifted off the path, or that a stop was added
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
@@ -3902,11 +3902,11 @@ struct MapScreen: View {
     private func reportSpeedTrap() {
         // The card no longer offers it there; a tap already on its way is dropped too.
         guard cameraWarningRegion.allowsEnforcementWarnings else { return }
-        guard let location = viewModel.currentLocation else { return }
+        guard let location = navigationViewModel.speedTrapLocation(browsing: viewModel.currentLocation) else { return }
         speedCameras.reportSpeedTrap(at: location)
         Task { await trafficReports.report(.speedTrap, at: location.coordinate) }
         Haptics.commit()
-        voiceGuidance.speak("Speed trap reported", isAlert: true)
+        voiceGuidance.speak("Speed trap reported", isAlert: true, isEnforcement: true)
     }
 
     @ViewBuilder
