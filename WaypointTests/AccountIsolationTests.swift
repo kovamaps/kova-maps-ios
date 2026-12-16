@@ -162,6 +162,46 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertEqual(SearchViewModel.reopened(saved).addressLine, address.address)
     }
 
+    func testCollectionSnapshotsKeepBikeDocksAndMatchLikeTheStar() throws {
+        let store = PlaceCollections(scope: .guest, defaults: flags)
+        // A dock reopens as a dock (no Google lookup), and stays apart from a shop of its name.
+        let dock = FavoritePlace(id: UUID(), title: "W 52 St & 6 Ave", subtitle: "Citi Bike",
+                                 latitude: 40.7612, longitude: -73.9790, isBikeStation: true)
+        let savedDock = FavoritePlace(collectionPlace: SearchViewModel.reopened(dock))
+        XCTAssertEqual(savedDock.isBikeStation, true)
+        XCTAssertTrue(SearchViewModel.reopened(savedDock).isBikeStation)
+        store.saveName("Rides", including: savedDock)
+        let rides = try XCTUnwrap(store.lists.first)
+        let shop = FavoritePlace(id: UUID(), title: dock.title, subtitle: dock.subtitle,
+                                 latitude: dock.latitude, longitude: dock.longitude)
+        XCTAssertNil(rides.member(FavoritePlace(collectionPlace: SearchViewModel.reopened(shop))))
+        // Saved from a map tap (no subtitle), found again from Search 15 m away: the same entry.
+        let tapped = FavoritePlace(id: UUID(), title: "Joe's Pizza", subtitle: "",
+                                   latitude: 40.7306, longitude: -73.9894)
+        store.set(tapped, in: rides.id, included: true)
+        let searched = FavoritePlace(id: UUID(), title: "Joe's Pizza", subtitle: "Pizza restaurant",
+                                     latitude: 40.73073, longitude: -73.9894)
+        XCTAssertEqual(store.lists.first?.member(searched)?.id, tapped.id)
+        store.set(searched, in: rides.id, included: true)
+        XCTAssertEqual(store.lists.first?.places.count, 2)
+        // Unticking removes the matched entry, not a copy that was never saved.
+        let member = try XCTUnwrap(store.lists.first?.member(searched))
+        store.set(member, in: rides.id, included: false)
+        XCTAssertEqual(store.lists.first?.places.map(\.id), [savedDock.id])
+    }
+
+    func testCollectionNamesAreTrimmedAndCapped() {
+        let store = PlaceCollections(scope: .guest, defaults: flags)
+        let long = "  " + String(repeating: "a", count: 200) + "  "
+        XCTAssertTrue(store.validName(long))
+        store.saveName(long)
+        XCTAssertEqual(store.lists.first?.name.count, PlaceCollections.maxNameLength)
+        // The cap counts toward uniqueness: the same first 60 characters is the same name.
+        XCTAssertFalse(store.validName(String(repeating: "A", count: 61)))
+        XCTAssertEqual(PlaceCollections.cleaned(String(repeating: "b", count: 59) + "  c"),
+                       String(repeating: "b", count: 59))
+    }
+
     func testCollectionsNeverOverwriteUnreadableOrNewerData() {
         let key = UserDataScope.guest.key(PlaceCollections.key)
         let stale = PlaceCollections(scope: .guest, defaults: flags)

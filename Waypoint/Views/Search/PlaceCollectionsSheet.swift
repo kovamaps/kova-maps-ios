@@ -7,38 +7,50 @@ private func copyForCollections(_ key: String.LocalizationValue) -> String {
 struct CollectionsButton: View {
     var result: SearchResult? = nil
     var open: ((FavoritePlace) -> Void)? = nil
-    @State private var showing = false
+    /// Made at the tap, once per presentation: the lists are read (and the account session
+    /// pinned) then, not again each time the card around the button redraws.
+    @State private var store: PlaceCollections?
+    @State private var place: FavoritePlace?
+    /// A saved place picked in the sheet, opened once the sheet has gone, so the screen behind
+    /// (Search, You) isn't asked to close while the sheet is still closing.
+    @State private var picked: (place: FavoritePlace, generation: Int)?
 
     var body: some View {
         Button {
-            showing = true
+            place = result.map(FavoritePlace.init(collectionPlace:))
+            store = PlaceCollections(scope: .current)
         } label: {
             Label(result == nil ? copyForCollections("Collections") : copyForCollections("Save to collections"),
                   systemImage: result == nil ? "folder" : "folder.badge.plus")
                 .frame(minHeight: 44)
         }
         .accessibilityIdentifier("placeCollections")
-        .sheet(isPresented: $showing) {
-            PlaceCollectionsSheet(place: result.map(FavoritePlace.init(collectionPlace:))) { place in
-                showing = false
-                open?(place)
+        .sheet(item: $store, onDismiss: {
+            guard let picked else { return }
+            self.picked = nil
+            if picked.generation == AccountSession.generation { open?(picked.place) }
+        }) { store in
+            PlaceCollectionsSheet(store: store, place: place) { saved in
+                picked = (saved, AccountSession.generation)
+                self.store = nil
             }
         }
     }
 }
 
 struct PlaceCollectionsSheet: View {
+    let store: PlaceCollections
     let place: FavoritePlace?
     let open: (FavoritePlace) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var store = PlaceCollections(scope: .current)
+    @State private var path: [UUID] = []
     @State private var editing = false
     @State private var renameID: UUID?
     @State private var name = ""
     @State private var deleting: PlaceCollection?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if let place {
                     Section {
@@ -68,8 +80,14 @@ struct PlaceCollectionsSheet: View {
                     Text(copyForCollections("Only on this device. Collections stay separate from Favorites and do not sync."))
                 }
                 if store.lists.isEmpty {
-                    ContentUnavailableView(copyForCollections("No collections yet"), systemImage: "folder",
-                        description: Text(copyForCollections("Create a collection for a trip or places to try.")))
+                    // The symbol is decoration: VoiceOver read the folder as "Move".
+                    ContentUnavailableView {
+                        Label { Text(copyForCollections("No collections yet")) } icon: {
+                            Image(systemName: "folder").accessibilityHidden(true)
+                        }
+                    } description: {
+                        Text(copyForCollections("Create a collection for a trip or places to try."))
+                    }
                 }
             }
             .navigationTitle(copyForCollections("Collections"))
@@ -155,7 +173,8 @@ struct PlaceCollectionsSheet: View {
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button(copyForCollections("Delete collection"), role: .destructive) {
                 store.delete(list.id)
-                dismiss()
+                // Back to the lists, not out of the sheet.
+                path.removeAll()
             }
             Button(copyForCollections("Cancel"), role: .cancel) {}
         } message: {

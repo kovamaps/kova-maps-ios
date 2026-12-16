@@ -6,8 +6,14 @@ struct PlaceCollection: Codable, Identifiable {
     var name: String
     var places: [FavoritePlace]
 
+    /// The saved entry `place` is, by the rule a place card's star uses
+    /// (`PlaceIdentity.starMatch`, best match first). So a place saved from a map tap (no
+    /// subtitle) shows as included when it is opened again from Search, not as a second copy.
     func member(_ place: FavoritePlace) -> FavoritePlace? {
-        places.first { $0.isSameNamedPlace(as: place) } ?? place.sameSpotMatch(in: places)
+        let target = place.identity
+        return places
+            .compactMap { saved in saved.identity.starMatch(for: target).map { (saved, $0) } }
+            .min { $0.1 < $1.1 }?.0
     }
 }
 
@@ -16,14 +22,21 @@ extension FavoritePlace {
     init(collectionPlace result: SearchResult) {
         self.init(id: UUID(), title: result.title, subtitle: result.subtitle,
                   latitude: result.coordinate.latitude, longitude: result.coordinate.longitude,
-                  isAddress: result.isAddress ? true : nil, address: result.isAddress ? result.addressLine : nil)
+                  isAddress: result.isAddress ? true : nil, address: result.isAddress ? result.addressLine : nil,
+                  isBikeStation: result.isBikeStation ? true : nil)
     }
 }
 
-/// One sheet, pinned to the account session in which it opened. No iCloud or sync payload.
+/// One sheet, pinned to the account session in which it opened. Stored in this device's
+/// `UserDefaults` for the guest and for each account alike (never iCloud key-value storage,
+/// never the server sync), under the scope's own key. Signing out hides an account's lists
+/// until it signs in again here; deleting the account from this device erases them
+/// (`SyncCoordinator.deleteAccount`).
 @MainActor @Observable
-final class PlaceCollections {
+final class PlaceCollections: Identifiable {
     static let key = "waypoint.placeCollections.v1"
+    /// Longer names are cut: a pasted paragraph would swamp every row and title.
+    static let maxNameLength = 60
     private let defaults: UserDefaults
     private let storageKey: String
     private let generation = AccountSession.generation
@@ -44,8 +57,14 @@ final class PlaceCollections {
         }
     }
 
+    /// `name` as it would be saved: trimmed and at most `maxNameLength` characters.
+    static func cleaned(_ name: String) -> String {
+        String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNameLength))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func validName(_ name: String, except id: UUID? = nil) -> Bool {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.cleaned(name)
         return !trimmed.isEmpty && !lists.contains {
             $0.id != id && $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame
         }
@@ -53,7 +72,7 @@ final class PlaceCollections {
 
     func saveName(_ name: String, id: UUID? = nil, including place: FavoritePlace? = nil) {
         guard validName(name, except: id) else { return }
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = Self.cleaned(name)
         var next = lists
         if let id {
             guard let index = next.firstIndex(where: { $0.id == id }) else { return }

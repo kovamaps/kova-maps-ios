@@ -92,8 +92,11 @@ struct PlaceDetailContent: View {
                             .padding(.horizontal)
                             .bleedsThroughHorizontalSafeArea()
                             .padding(.top, 16)
-                        CollectionsButton(result: result)
-                            .padding(.horizontal)
+                        // A parked car is a pin, not a place to keep in a list.
+                        if !result.isParkedCar {
+                            CollectionsButton(result: result)
+                                .padding(.horizontal)
+                        }
                         // Photos straight under the actions, the way Google Maps leads with
                         // them — below the stats they were a scroll away on a short card.
                         if let photos = place.photos, !photos.isEmpty {
@@ -156,7 +159,7 @@ struct PlaceDetailContent: View {
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
-                            CollectionsButton(result: result)
+                            if !result.isParkedCar { CollectionsButton(result: result) }
                             appleCardPrompt
                             Text(errorMessage)
                                 .font(.subheadline)
