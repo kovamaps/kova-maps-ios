@@ -2,6 +2,45 @@ import XCTest
 @testable import Waypoint
 
 final class AuditReliabilityTests: XCTestCase {
+    @MainActor
+    func testDismissDuringEitherPermissionCancelsVoiceSearch() async throws {
+        for dismissAtSpeech in [true, false] {
+            let service = SpeechRecognitionService()
+            var requestedMic = false
+            var resume: CheckedContinuation<Bool, Never>?
+            let pending = try XCTUnwrap(service.start(speech: {
+                if dismissAtSpeech { return await withCheckedContinuation { resume = $0 } }
+                return true
+            }, microphone: {
+                requestedMic = true
+                return await withCheckedContinuation { resume = $0 }
+            }))
+            while resume == nil { await Task.yield() }
+            service.stop()
+            resume?.resume(returning: true)
+            await pending.value
+            XCTAssertTrue(pending.isCancelled)
+            XCTAssertEqual(requestedMic, !dismissAtSpeech)
+            XCTAssertFalse(service.isRecording)
+            XCTAssertNil(service.errorMessage)
+            let retry = try XCTUnwrap(service.start(speech: { false }, microphone: { false }))
+            await retry.value
+            XCTAssertNotNil(service.errorMessage)
+        }
+    }
+
+    func testTransitCellCacheEvictsOldestAfter24DistinctCells() {
+        var cache = TransitCellCache<Int>()
+        let cells = (0...24).map { TransitNetwork.Cell(.init(latitude: Double($0), longitude: 0), size: 1) }
+        for (index, cell) in cells.enumerated() {
+            cache.store(index, for: cell)
+            cache.store(index, for: cell)
+        }
+        XCTAssertNil(cache[cells[0]])
+        XCTAssertEqual(cache[cells[1]], 1)
+        XCTAssertEqual(cache[cells[24]], 24)
+    }
+
     func testSpeechRejectsReentryAndOldCallbacksAfterFailure() throws {
         var state = SpeechSession()
         let first = try XCTUnwrap(state.begin())

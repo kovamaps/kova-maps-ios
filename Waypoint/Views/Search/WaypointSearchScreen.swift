@@ -34,7 +34,10 @@ struct WaypointSearchScreen: View {
         .measuresHorizontalSafeArea()
         .overlay(alignment: .topLeading) { searchAreaChip }
         // Near you is for this search only: the map behind takes over again once the page closes.
-        .onDisappear { viewModel.setSearchesNearMe(false, location: nil) }
+        .onDisappear {
+            viewModel.speechService.stop()
+            viewModel.setSearchesNearMe(false, location: nil)
+        }
         .background {
             // The map stays faintly visible behind the page — the glass needs something to
             // refract, and it keeps you anchored to where you're searching.
@@ -152,7 +155,7 @@ struct WaypointSearchScreen: View {
                             .accessibilityLabel("Clear search")
                         }
                         Button {
-                            Task { await viewModel.toggleVoiceSearch() }
+                            viewModel.toggleVoiceSearch()
                         } label: {
                             Image(systemName: viewModel.speechService.isRecording ? "waveform" : "mic")
                                 .symbolEffect(.variableColor.iterative, isActive: viewModel.speechService.isRecording)
@@ -421,7 +424,7 @@ struct WaypointSearchScreen: View {
     /// picking something keeps the category browse, so its pins stay on the map.
     private func close(clearing: Bool = false) {
         isFieldFocused = false
-        if viewModel.speechService.isRecording { viewModel.speechService.stop() }
+        viewModel.speechService.stop()
         if clearing {
             viewModel.clearCategory(clearingQuery: true)
             viewModel.queryText = ""

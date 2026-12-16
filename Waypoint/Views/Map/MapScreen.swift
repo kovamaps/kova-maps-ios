@@ -3322,7 +3322,7 @@ struct MapScreen: View {
                     onSearch: { openSearch(focus: true) },
                     onVoice: {
                         openSearch(focus: false)
-                        Task { await searchViewModel.toggleVoiceSearch() }
+                        searchViewModel.toggleVoiceSearch()
                     },
                     onProfile: { homeSheet = .profile }
                 )

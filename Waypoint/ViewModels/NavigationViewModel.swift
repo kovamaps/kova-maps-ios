@@ -751,7 +751,7 @@ final class NavigationViewModel {
     }
 
     var initialActivityInstruction: String {
-        currentStep?.instruction ?? "Head to \(destinationName)"
+        currentStep?.instruction ?? "Follow the route"
     }
 
     var formattedArrival: String {

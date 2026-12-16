@@ -34,6 +34,38 @@ final class AuditPrivacyTests: XCTestCase {
         XCTAssertTrue(CacheMaintenance.placeDataCaches.isSuperset(of: ["speed-limits", "mapbox-speed-limits-v1"]))
     }
 
+    @MainActor
+    func testSwitchBeforeUpgradeDiscardsUnscopedTraceAndSkipsPendingTraps() async throws {
+        let suite = UUID().uuidString
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let accounts = AccountStore(store: store)
+        accounts.signIn(Account(id: "alice", provider: .apple))
+        await accounts.purgePlaceCaches { true }
+        let name = "test-matching-" + suite
+        let old = DiskCache<Data>(name: name, ttl: 3600)
+        let trace = SpeedLimitService.mapboxMatchingCacheKey(for: [
+            .init(latitude: 40, longitude: -74), .init(latitude: 40.001, longitude: -74)
+        ])
+        await old.store(Data([1]), forKey: trace)
+        await old.flush()
+        SpeedCameraService(reportStore: store).reportSpeedTrap(at: CLLocation(latitude: 40, longitude: -74))
+        XCTAssertEqual(SpeedCameraService(reportStore: store).cameras.count, 1)
+        accounts.signOut()
+        accounts.signIn(Account(id: "bob", provider: .google))
+        XCTAssertTrue(SpeedCameraService(reportStore: store).cameras.isEmpty)
+        // The old purge completed without removing the matching file.
+        await accounts.purgePlaceCaches { true }
+        let epoch = try XCTUnwrap(AccountStore.persistedCacheEpoch(in: store))
+        XCTAssertFalse(AccountStore(store: store).purgePending)
+        let upgraded = DiskCache<Data>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { epoch })
+        let leaked = await upgraded.value(forKey: trace)
+        XCTAssertNil(leaked)
+        let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(DiskCache<Data>.fileName(for: name))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testCacheLimits() async {
         let cache = DiskCache<String>(name: UUID().uuidString, ttl: 60, persistent: false, entryLimit: 2, byteLimit: 512)
         for key in ["a", "b", "c"] { await cache.store(key, forKey: key) }
@@ -54,14 +86,14 @@ extension AuditPrivacyTests {
         XCTAssertGreaterThan(DiskCacheBudget.budget(for: "tree-cover-2").bytes,
                              DiskCacheBudget.budget(for: "menu-photo-verdicts").bytes)
         let name = "test-upgrade-" + UUID().uuidString
-        let old = DiskCache<String>(name: name, ttl: 3600)
+        let epoch = UUID()
+        let old = DiskCache<String>(name: name, ttl: 3600, accountBound: true, cacheEpoch: { epoch })
         let key = #"new/"key"#
         let value = String(repeating: "x", count: 200)
         for k in ["first", "second", key] { await old.store(value, forKey: k) }
         await old.flush()
-        let epoch = UUID()
         let cache = DiskCache<String>(name: name, ttl: 3600, accountBound: true,
-                                      byteLimit: 450, legacyEpoch: { epoch }, cacheEpoch: { epoch })
+                                      byteLimit: 450, cacheEpoch: { epoch })
         let latest = await cache.value(forKey: key)
         let evicted = await cache.value(forKey: "first")
         XCTAssertEqual(latest, value)
