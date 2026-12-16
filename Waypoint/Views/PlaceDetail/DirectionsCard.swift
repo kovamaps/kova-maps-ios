@@ -1048,16 +1048,24 @@ struct DirectionsCard: View {
             .padding(.leading, 23)
 
             VStack(spacing: 0) {
-                endpointRow(
-                    symbol: "arrow.triangle.turn.up.right.circle.fill",
-                    symbolColor: .blue,
-                    text: "My Location",
-                    isPlaceholder: false
-                )
-                
                 // A ride link has one drop-off, so stops can't be seen or edited in Ride. They're
-                // kept, and come back with Drive.
-                StopRows(items: viewModel.routedStops, title: { $0.title }, move: viewModel.moveStops) { stop, grip in
+                // kept, and come back with Drive. A stop dropped on the origin becomes the first
+                // stop, on the destination the last.
+                StopRows(items: viewModel.routedStops, title: { $0.title }, move: viewModel.moveStops) {
+                    endpointRow(
+                        symbol: "arrow.triangle.turn.up.right.circle.fill",
+                        symbolColor: .blue,
+                        text: "My Location",
+                        isPlaceholder: false
+                    )
+                } last: {
+                    endpointRow(
+                        symbol: "mappin.circle.fill",
+                        symbolColor: .red,
+                        text: viewModel.destinationTitle,
+                        isPlaceholder: false
+                    )
+                } row: { stop, grip in
                     endpointRow(
                         symbol: "mappin.circle.fill",
                         symbolColor: .orange,
@@ -1068,14 +1076,6 @@ struct DirectionsCard: View {
                         viewModel.removeStop(stop)
                     }
                 }
-                
-                Divider().padding(.leading, 44)
-                endpointRow(
-                    symbol: "mappin.circle.fill",
-                    symbolColor: .red,
-                    text: viewModel.destinationTitle,
-                    isPlaceholder: false
-                )
                 
                 // Only driving supports waypoints — walking/transit routing can't
                 // honour a stop in the middle, and Apple leaves the row out in those modes too.

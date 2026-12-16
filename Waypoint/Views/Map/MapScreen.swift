@@ -114,6 +114,8 @@ struct MapScreen: View {
     /// Where the directions hero sits in the inline card, so a sideways pull from it switches
     /// routes (see `RouteSwipeRegion`). Unobserved: nothing here redraws when it changes.
     @State private var routeSwipeRegion = RouteSwipeRegion()
+    /// Lets a pull that starts on a stop's grip move the stop, not the card (`StopGripRegion`).
+    @State private var stopGripRegion = StopGripRegion()
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
@@ -597,6 +599,16 @@ struct MapScreen: View {
                     searchViewModel.selectResult(SearchResult(mapItem: item))
                     directionsViewModel.start(destination: item, from: viewModel.currentLocation)
                     directionsViewModel.debugSetRideCountry(destination.countryCode)
+                    // `-WaypointDebugStops "Bakery,Pharmacy,Post Office"`: stops on the way, for
+                    // screenshots of the stop list.
+                    let names = UserDefaults.standard.string(forKey: "WaypointDebugStops")?.split(separator: ",") ?? []
+                    for (index, name) in names.enumerated() {
+                        let stop = MKMapItem(location: CLLocation(latitude: destination.coordinate.latitude - 0.004 * Double(index + 1),
+                                                                  longitude: destination.coordinate.longitude),
+                                             address: nil)
+                        stop.name = String(name)
+                        directionsViewModel.addStop(stop)
+                    }
                 }
             }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
@@ -2564,10 +2576,12 @@ struct MapScreen: View {
     private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named(RouteSwipeRegion.coordinateSpace))
             .onChanged { value in
+                if stopGripRegion.pullChanged(start: value.startLocation, location: value.location) { return }
                 let delta = value.translation
                 inlineDrag.value = abs(delta.height) > abs(delta.width) ? delta.height : 0
             }
             .onEnded { value in
+                if stopGripRegion.pullEnded(start: value.startLocation, location: value.location) { return }
                 guard abs(value.translation.height) > abs(value.translation.width) else {
                     inlineDrag.value = 0
                     routeSwipeRegion.handleDragEnd(start: value.startLocation, translation: value.translation)
@@ -2604,6 +2618,7 @@ struct MapScreen: View {
                     // scrolls and the grabber is the handle.
                     .scrollDisabled(!isFull)
                     .environment(\.routeSwipeRegion, routeSwipeRegion)
+                    .environment(\.stopGripRegion, stopGripRegion)
                     // High priority, so a pull cancels the button under the finger (a photo, a
                     // ride row, a mode) rather than firing it.
                     .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
