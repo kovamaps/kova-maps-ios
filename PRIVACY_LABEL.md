@@ -9,7 +9,7 @@ if a feature or SDK changes. `Waypoint/Resources/PrivacyInfo.xcprivacy` is kept 
 
 | Apple data type | Collected? | Linked to identity | Tracking | Purpose | Where it comes from |
 |---|---|---|---|---|---|
-| Precise Location | Yes | **Yes, when signed in** | No | App Functionality | Linked: a traffic or speed-trap report sends its exact coordinates with the signed-in user ID (`SupabaseBackend.postTrafficReport`, `MapScreen.reportSpeedTrap`); Google Places/Routes requests carry the location through Kova's proxy (`GoogleProxy`) with the user's token and the install ID; nearby-report fetches send a box about 50 km across with the user's token (`TrafficReportsService`). Not linked: Overpass (OSM) and Kova's `cameras_in_box` (anon key only) get a box about 6 km across around the driver (`SpeedCameraService`), Mapbox gets tiles, telemetry and Map Matching traces of route points ahead (`SpeedLimitService`), plus Open-Meteo and roadwork feeds. Favorites synced to Supabase are also linked location |
+| Precise Location | Yes | **Yes, when signed in** | No | App Functionality | Linked: a traffic or speed-trap report sends its exact coordinates with the signed-in user ID (`SupabaseBackend.postTrafficReport`, `MapScreen.reportSpeedTrap`); Google Places/Routes requests carry the location through Kova's proxy (`GoogleProxy`) with the user's token and the install ID; nearby-report fetches send a box about 50 km across with the user's token (`TrafficReportsService`). Not linked: indoor map cells go to Overpass mirrors overpass-api.de, overpass.kumi.systems and overpass.private.coffee. Overpass (OSM) and Kova's `cameras_in_box` (anon key only) get a box about 6 km across around the driver (`SpeedCameraService`), Mapbox gets tiles, telemetry and Map Matching traces of route points ahead (`SpeedLimitService`), plus Open-Meteo and roadwork feeds. Favorites synced to Supabase are also linked location |
 | Name | Yes, only if user signs in | Yes | No | App Functionality | Sign in with Apple / Google |
 | Email Address | Yes, only if user signs in | Yes | No | App Functionality | Sign in with Apple / Google |
 | User ID | Yes, only if user signs in | Yes | No | App Functionality | Supabase account ID |
@@ -40,7 +40,7 @@ Audio Data (voice search audio is processed by Apple's speech recognizer and nev
   widget) and file timestamps (`C617.1`, cache freshness checks in `PhotoCache`/`IndoorMapService`).
 - Widget extension: own manifest (UserDefaults `1C8F.1`).
 - Mapbox Common/Core manifests cover SDK disk space (`E174.1`), system boot time (`35F9.1`),
-  and file timestamps (`C617.1`). No direct app/widget boot-time or disk-space API use found.
+  and file timestamps (`C617.1`). The app also declares elapsed time via system uptime (`35F9.1`) and available storage via DeviceCapacity (`E174.1`).
 - Third-party SDKs (MapboxMaps, GoogleSignIn, supabase-swift and their dependencies) ship their
   own manifests as SwiftPM resource bundles; Xcode merges them into the archive's privacy report.
   After the first archive run *Product → Archive → Generate Privacy Report* in Organizer and
