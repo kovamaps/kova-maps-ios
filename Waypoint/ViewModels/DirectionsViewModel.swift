@@ -493,6 +493,9 @@ final class DirectionsViewModel {
     /// Off in tests (and the Ride UI tests' fixed destination) that exercise the card without
     /// wanting a real routing request: the card then shows no route, as if none was found.
     var calculatesRoutes = true
+    /// Tests: stands in for the travel-time matrix behind `optimizeStopOrder()`, so a test can
+    /// change the stops while the order is worked out.
+    @ObservationIgnored var debugStopOrder: (@MainActor ([RouteStop]) async -> [Int]?)?
     #else
     private let calculatesRoutes = true
     #endif
@@ -799,8 +802,15 @@ final class DirectionsViewModel {
         scheduleCalculation()
     }
 
+    /// Ignores offsets outside the stops (they'd trap in `Array.move`) and a move that leaves the
+    /// order as it was, which would otherwise throw away the routes for a recalculation.
     func moveStops(fromOffsets: IndexSet, toOffset: Int) {
+        guard let lowest = fromOffsets.first, let highest = fromOffsets.last,
+              lowest >= 0, highest < stops.count, (0...stops.count).contains(toOffset) else { return }
+        let before = stops.map(\.id)
         stops.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        guard stops.map(\.id) != before else { return }
+        stopOrderNotice = nil
         scheduleCalculation()
     }
 
@@ -816,20 +826,31 @@ final class DirectionsViewModel {
         stopOrderNotice = nil
         defer { isOptimizingStops = false }
 
-        let order = try? await routesService.optimizedStopOrder(
-            from: origin.coordinate,
-            through: stops.map(\.mapItem),
-            to: destination,
-            transportType: mode.mkTransportType,
-            avoidTolls: avoidTolls,
-            avoidHighways: avoidHighways
-        )
+        let asked = stops
+        let order: [Int]?
+        #if DEBUG
+        if let debugStopOrder {
+            order = await debugStopOrder(asked)
+        } else {
+            order = try? await routesService.optimizedStopOrder(
+                from: origin.coordinate, through: asked.map(\.mapItem), to: destination,
+                transportType: mode.mkTransportType, avoidTolls: avoidTolls, avoidHighways: avoidHighways)
+        }
+        #else
+        order = try? await routesService.optimizedStopOrder(
+            from: origin.coordinate, through: asked.map(\.mapItem), to: destination,
+            transportType: mode.mkTransportType, avoidTolls: avoidTolls, avoidHighways: avoidHighways)
+        #endif
 
-        guard let order, order.count == stops.count else {
+        // The order is for the stops as they were asked about. One moved, added or removed
+        // meanwhile (or the trip closed or changed) and it no longer fits: applied anyway it
+        // scrambled the new list, or indexed past its end. The rider's newer change wins.
+        guard stops.map(\.id) == asked.map(\.id), self.destination === destination else { return }
+        guard let order, order.count == asked.count, Set(order) == Set(asked.indices) else {
             stopOrderNotice = "This is already the quickest order."
             return
         }
-        stops = order.map { stops[$0] }
+        stops = order.map { asked[$0] }
         Haptics.success()
         scheduleCalculation()
     }

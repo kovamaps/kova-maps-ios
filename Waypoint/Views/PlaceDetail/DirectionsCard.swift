@@ -1049,45 +1049,34 @@ struct DirectionsCard: View {
             .padding(.leading, 23)
 
             VStack(spacing: 0) {
-                endpointRow(
-                    symbol: "arrow.triangle.turn.up.right.circle.fill",
-                    symbolColor: .blue,
-                    text: "My Location",
-                    isPlaceholder: false
-                )
-                
                 // A ride link has one drop-off, so stops can't be seen or edited in Ride. They're
-                // kept, and come back with Drive.
-                ForEach(Array(viewModel.routedStops.enumerated()), id: \.element.id) { index, stop in
-                    Divider().padding(.leading, 44)
+                // kept, and come back with Drive. A stop dropped on the origin becomes the first
+                // stop, on the destination the last.
+                StopRows(items: viewModel.routedStops, title: { $0.title }, move: viewModel.moveStops) {
+                    endpointRow(
+                        symbol: "arrow.triangle.turn.up.right.circle.fill",
+                        symbolColor: .blue,
+                        text: "My Location",
+                        isPlaceholder: false
+                    )
+                } last: {
+                    endpointRow(
+                        symbol: "mappin.circle.fill",
+                        symbolColor: .red,
+                        text: viewModel.destinationTitle,
+                        isPlaceholder: false
+                    )
+                } row: { stop, grip in
                     endpointRow(
                         symbol: "mappin.circle.fill",
                         symbolColor: .orange,
                         text: stop.title,
                         isPlaceholder: false,
-                        // Only a row that can actually move gets the grip — previously every row
-                        // showed one and none of them did anything.
-                        showReorder: viewModel.stops.count > 1,
-                        reorder: viewModel.stops.count > 1
-                            ? (
-                                canMoveUp: index > 0,
-                                canMoveDown: index < viewModel.stops.count - 1,
-                                moveUp: { viewModel.moveStops(fromOffsets: IndexSet(integer: index), toOffset: index - 1) },
-                                moveDown: { viewModel.moveStops(fromOffsets: IndexSet(integer: index), toOffset: index + 2) }
-                              )
-                            : nil
+                        reorder: grip
                     ) {
                         viewModel.removeStop(stop)
                     }
                 }
-                
-                Divider().padding(.leading, 44)
-                endpointRow(
-                    symbol: "mappin.circle.fill",
-                    symbolColor: .red,
-                    text: viewModel.destinationTitle,
-                    isPlaceholder: false
-                )
                 
                 // Only driving supports waypoints — walking/transit routing can't
                 // honour a stop in the middle, and Apple leaves the row out in those modes too.
@@ -1165,10 +1154,7 @@ struct DirectionsCard: View {
         text: String,
         isPlaceholder: Bool,
         showMic: Bool = false,
-        showReorder: Bool = false,
-        /// Supplied only for rows that can genuinely move, which drives whether the grip is
-        /// interactive at all.
-        reorder: (canMoveUp: Bool, canMoveDown: Bool, moveUp: () -> Void, moveDown: () -> Void)? = nil,
+        reorder: StopGrip? = nil,
         onRemove: (() -> Void)? = nil
     ) -> some View {
         HStack(spacing: 12) {
@@ -1193,24 +1179,7 @@ struct DirectionsCard: View {
                     .padding(.trailing, 4)
             }
 
-            if showReorder, let reorder {
-                // The grip is a real control now. Apple uses drag-to-reorder here; this is a
-                // menu instead because these rows live in a plain VStack rather than a List,
-                // and a discoverable menu beats a grip that silently does nothing.
-                Menu {
-                    Button("Move Up", systemImage: "arrow.up") { reorder.moveUp() }
-                        .disabled(!reorder.canMoveUp)
-                    Button("Move Down", systemImage: "arrow.down") { reorder.moveDown() }
-                        .disabled(!reorder.canMoveDown)
-                } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Reorder \(text)")
-            }
+            reorder
 
             if let onRemove {
                 Button(action: onRemove) {
