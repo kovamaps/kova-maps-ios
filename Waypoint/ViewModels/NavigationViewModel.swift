@@ -358,6 +358,8 @@ final class NavigationViewModel {
     /// Every station the trip's rides call at, pinned to its point on the route, so "next stop"
     /// and "how many left" are comparisons against progress rather than searches.
     private var rideStops: [Int: [RideStop]] = [:]
+    /// Each ride's scheduled departure and arrival, parsed once per route rather than per render.
+    @ObservationIgnored private var rideTimes: [Int: (departure: Date?, arrival: Date?)] = [:]
 
     /// Incidents already spoken for this trip, so a jam doesn't get announced on every fix for
     /// the two minutes it takes to reach it.
@@ -542,9 +544,62 @@ final class NavigationViewModel {
     /// along-the-road figure that belongs on the banner.
     private(set) var distanceToNextManeuver: Double?
 
-    /// The leg of a transit trip the rider is on right now.
+    /// A usable fix this recent places the rider by route progress. Older (underground, where
+    /// only vague cell or Wi-Fi fixes come, if any), the timetable places them instead.
+    nonisolated static let freshFixSeconds: TimeInterval = 45
+    /// How long after a ride's scheduled arrival the timetable still keeps the rider on it: trains
+    /// run a little late, and the walk after it is not started early.
+    nonisolated static let scheduledArrivalGrace: TimeInterval = 120
+
+    /// When the last fix accurate enough to match arrived (vague fixes never count).
+    var lastUsableFix: Date? { lastUsableFixAt }
+
+    /// Whether a usable fix has come within `freshFixSeconds` of `now`.
+    func hasFreshFix(at now: Date) -> Bool {
+        lastUsableFixAt.map { now.timeIntervalSince($0) < Self.freshFixSeconds } ?? false
+    }
+
+    /// Bumped by `refreshTimetablePlacement()` whenever the timetable moves the rider, so views
+    /// reading the current leg redraw underground, where no fix arrives to trigger it.
+    private(set) var timetablePlacement: Int?
+
+    /// Re-reads where the timetable puts the rider; called on a timer while a transit trip runs.
+    func refreshTimetablePlacement() {
+        let placement = timetableSegmentPosition(at: clock())
+        if placement != timetablePlacement { timetablePlacement = placement }
+    }
+
+    /// Without a fresh usable fix, the position in `transitSegments` the timetable puts the rider
+    /// at: the latest ride (at or ahead of route progress) whose scheduled departure has passed,
+    /// or the walk after it once its scheduled arrival (plus `scheduledArrivalGrace`) has. nil
+    /// while fixes come, or when no ride ahead has left yet: then progress decides.
+    private func timetableSegmentPosition(at now: Date) -> Int? {
+        guard isActive, !hasAnnouncedArrival, let route, !hasFreshFix(at: now) else { return nil }
+        let segments = route.transitSegments
+        let progressPosition = segments.firstIndex { $0.range.contains(progressIndex) } ?? 0
+        var placement: Int?
+        for position in segments.indices where position >= progressPosition {
+            guard let rideIndex = segments[position].rideIndex else { continue }
+            guard let departure = rideTimes[rideIndex]?.departure, departure <= now else { break }
+            if let arrival = rideTimes[rideIndex]?.arrival, now >= arrival.addingTimeInterval(Self.scheduledArrivalGrace),
+               segments.indices.contains(position + 1), segments[position + 1].rideIndex == nil {
+                placement = position + 1
+            } else {
+                placement = position
+            }
+        }
+        return placement
+    }
+
+    /// The leg of a transit trip the rider is on right now: by route progress while usable fixes
+    /// come, by the timetable without them (see `timetableSegmentPosition`), so walking into a
+    /// station or changing trains underground still moves the trip on to the next ride.
     var currentTransitSegment: TransitSegment? {
-        route?.transitSegments.first { $0.range.contains(progressIndex) }
+        guard let segments = route?.transitSegments else { return nil }
+        // Read so a view showing the leg redraws when the timer moves it.
+        _ = timetablePlacement
+        if let position = timetableSegmentPosition(at: clock()) { return segments[position] }
+        return segments.first { $0.range.contains(progressIndex) }
     }
 
     /// The train or bus you're actually on, or nil while you're walking.
@@ -558,8 +613,9 @@ final class NavigationViewModel {
     /// ride is behind you and all that's left is the walk to the door.
     var upcomingRide: TransitStep? {
         guard let route else { return nil }
+        let from = currentTransitSegment?.range.lowerBound ?? progressIndex
         let next = route.transitSegments
-            .first { $0.range.lowerBound > progressIndex && $0.rideIndex != nil }
+            .first { $0.range.lowerBound > from && $0.rideIndex != nil }
         guard let index = next?.rideIndex, route.transitSteps.indices.contains(index) else { return nil }
         return route.transitSteps[index]
     }
@@ -569,35 +625,51 @@ final class NavigationViewModel {
         return rideStops[index] ?? []
     }
 
-    var activityRide: TransitRideStatus? {
-        guard isActive, let ride = currentRide else { return nil }
-        let estimate = exitSchedule?.isDue(at: Date(), fix: currentLocation?.timestamp) == true
-        return TransitRideStatus(line: ride.displayLine, exit: ride.arrivalStop,
-                                 stops: estimate ? nil : stopsUntilExit,
-                                 estimatedExit: estimate ? exitSchedule?.arrival : nil)
+    /// The ride the rider is on, by service rather than by its place in the itinerary: a reroute
+    /// renumbers the legs, but the same train keeps its line, exit and scheduled arrival.
+    var currentRideKey: RideKey? {
+        guard let ride = currentRide else { return nil }
+        let arrival = currentTransitSegment?.rideIndex.flatMap { rideTimes[$0]?.arrival }
+        return RideKey(line: ride.displayLine, exit: ride.arrivalStop, arrival: arrival)
     }
 
+    /// What the Live Activity shows for the ride. Without a fresh usable fix there is no measured
+    /// stop count (progress stopped where fixes did), so `stops` is nil and, once the warning is
+    /// due, the timetable's estimated exit is shown instead.
+    var activityRide: TransitRideStatus? {
+        guard isActive, let ride = currentRide else { return nil }
+        let now = clock()
+        let schedule = exitSchedule
+        let estimate = schedule?.isDue(at: now, fix: lastUsableFixAt) == true
+        return TransitRideStatus(line: ride.displayLine, exit: ride.arrivalStop,
+                                 stops: estimate ? nil : stopsUntilExit,
+                                 estimatedExit: estimate ? schedule?.arrival : nil)
+    }
+
+    /// The timetable for the subway ride the rider is on, for the estimated exit warning.
     var exitSchedule: ExitSchedule? {
         guard isActive, !hasAnnouncedArrival, let ride = currentRide,
               ride.vehicle.uppercased() == "SUBWAY",
               let index = currentTransitSegment?.rideIndex,
-              let departure = ride.departureISO.flatMap({ Formatters.iso8601.date(from: $0) ?? Formatters.iso8601FractionalSeconds.date(from: $0) }),
-              let arrival = ride.arrivalISO.flatMap({ Formatters.iso8601.date(from: $0) ?? Formatters.iso8601FractionalSeconds.date(from: $0) }),
+              let departure = rideTimes[index]?.departure, let arrival = rideTimes[index]?.arrival,
               arrival > departure else { return nil }
-        return ExitSchedule(index: index, line: ride.displayLine, exit: ride.arrivalStop,
+        return ExitSchedule(line: ride.displayLine, exit: ride.arrivalStop,
                             departure: departure, arrival: arrival)
     }
 
     /// The station the train is pulling into next, from the MTA's own stop sequence for the
-    /// line. nil off the subway, or for a ride whose ends the bundled data couldn't match — an
-    /// unnamed next stop is better than a guessed one.
+    /// line. nil off the subway, for a ride whose ends the bundled data couldn't match, or
+    /// without a fresh usable fix (underground, progress is where fixes stopped) — an unnamed
+    /// next stop is better than a guessed one.
     var nextStopName: String? {
-        currentRideStops.first { $0.index > progressIndex }?.name
+        guard hasFreshFix(at: clock()) else { return nil }
+        return currentRideStops.first { $0.index > progressIndex }?.name
     }
 
-    /// Stops between here and where you get off, the one you're pulling into included.
+    /// Stops between here and where you get off, the one you're pulling into included. nil
+    /// without a fresh usable fix: a count from where fixes stopped is not a measured one.
     var stopsUntilExit: Int? {
-        guard currentRide != nil else { return nil }
+        guard currentRide != nil, hasFreshFix(at: clock()) else { return nil }
         let ahead = currentRideStops.filter { $0.index > progressIndex }
         return ahead.isEmpty ? nil : ahead.count
     }
@@ -802,6 +874,8 @@ final class NavigationViewModel {
         currentSpeed = nil
         stepIndices = []
         rideStops = [:]
+        rideTimes = [:]
+        timetablePlacement = nil
         lastDrawPoint = nil
         matchedCoordinate = nil
         matchedCourse = nil
@@ -2362,12 +2436,25 @@ final class NavigationViewModel {
     private func cacheGeometry(of route: RouteOption) {
         geometry = RouteGeometry(route.coordinates)
         geometryRevision += 1
+        cacheRideTimes(of: route)
         guard mapPoints.count > 1 else {
             stepIndices = []
             return
         }
         cacheStepIndices(of: route)
         cacheRideStops(of: route)
+    }
+
+    /// Parses each ride's scheduled times once, for the timetable placement and exit warning.
+    private func cacheRideTimes(of route: RouteOption) {
+        func date(_ raw: String?) -> Date? {
+            raw.flatMap { Formatters.iso8601.date(from: $0) ?? Formatters.iso8601FractionalSeconds.date(from: $0) }
+        }
+        rideTimes = [:]
+        for (index, ride) in route.transitSteps.enumerated() {
+            rideTimes[index] = (date(ride.departureISO), date(ride.arrivalISO))
+        }
+        timetablePlacement = nil
     }
 
     /// Pins each station of each ride to its point on the route.
@@ -2390,7 +2477,9 @@ final class NavigationViewModel {
             ) else { continue }
 
             // Missing or collapsed stations can make an earlier stop look like the exit.
-            // Only count a complete ordered sequence consistent with the provider.
+            // Only count a complete ordered sequence consistent with the provider. An express
+            // ride skips stations the line's stop list has, so its counts differ and it gets no
+            // stop count and no "Get off next": only the timetable's estimated exit, underground.
             guard ride.numStops == nil || ride.numStops == stops.count else { continue }
             var matched: [RideStop] = []
             for stop in stops {

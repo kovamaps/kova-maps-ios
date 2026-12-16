@@ -697,13 +697,13 @@ struct MapScreen: View {
                         lastLiveActivityUpdate = Date()
                         let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
                         let minutes = navigationViewModel.remainingMinutes
-                        lastActivityRide = navigationViewModel.activityRide
+                        lastActivityRide = ride
                         liveActivity.update(
                             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                             remainingMinutes: minutes,
                             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
                             arrivalDate: arrival,
-                            ride: lastActivityRide, rideIndex: navigationViewModel.currentTransitSegment?.rideIndex
+                            ride: ride, rideKey: navigationViewModel.currentRideKey
                         )
                         NavigationWidgetDataStore.publish(
                             .init(arrivalDate: arrival, remainingMinutes: minutes)
@@ -842,12 +842,17 @@ struct MapScreen: View {
         // (`VoiceGuidanceService.observeTripMute`) and writes its own at once (`isMuted`).
         // Replayed at the next render, one undid a CarPlay tap and the other missed a mute and
         // unmute made between two renders.
-        .task(id: navigationViewModel.exitSchedule) {
-            let plan = navigationViewModel.exitSchedule
-            repeat {
-                await liveActivity.refreshReminder(plan, fix: navigationViewModel.currentLocation?.timestamp)
-                guard !Task.isCancelled else { return }
-                guard let plan else { return }
+        // Underground no fix comes to drive the trip: every 5 s the timetable may move the rider
+        // onto the next ride (`NavigationViewModel.timetableSegmentPosition`), the exit reminder
+        // follows the ride, and the Live Activity shows what changed.
+        .task(id: TransitWatch(generation: navigationViewModel.tripGeneration,
+                               isTransit: navigationViewModel.isActive && !(navigationViewModel.route?.transitSteps.isEmpty ?? true))) {
+            guard navigationViewModel.isActive, !(navigationViewModel.route?.transitSteps.isEmpty ?? true) else { return }
+            while !Task.isCancelled {
+                navigationViewModel.refreshTimetablePlacement()
+                await liveActivity.refreshReminder(navigationViewModel.exitSchedule,
+                                                   lastFix: navigationViewModel.lastUsableFix)
+                guard !Task.isCancelled, navigationViewModel.isActive else { return }
                 let ride = navigationViewModel.activityRide
                 if ride != lastActivityRide {
                     lastActivityRide = ride
@@ -856,11 +861,10 @@ struct MapScreen: View {
                         remainingMinutes: navigationViewModel.remainingMinutes,
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
                         arrivalDate: Date().addingTimeInterval(navigationViewModel.remainingTime),
-                        ride: ride, rideIndex: plan.index)
+                        ride: ride, rideKey: navigationViewModel.currentRideKey)
                 }
-                guard Date() < plan.arrival else { return }
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            } while !Task.isCancelled
+            }
         }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
@@ -2452,7 +2456,7 @@ struct MapScreen: View {
                         remainingMinutes: minutes,
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
                         arrivalDate: arrival,
-                        ride: lastActivityRide, rideIndex: navigationViewModel.currentTransitSegment?.rideIndex
+                        ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
                     )
                     NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
                     lastLiveActivityUpdate = Date()
@@ -2694,7 +2698,7 @@ struct MapScreen: View {
             remainingMinutes: minutes,
             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
             arrivalDate: arrival,
-            ride: lastActivityRide, rideIndex: navigationViewModel.currentTransitSegment?.rideIndex
+            ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
         )
         NavigationWidgetDataStore.publish(
             .init(arrivalDate: arrival, remainingMinutes: minutes)
@@ -4371,6 +4375,12 @@ struct MapScreen: View {
 }
 
 /// The time label drawn on each route line; tapping it selects that route.
+/// Restarts the transit timetable watch for each trip, and when a reroute adds or drops rides.
+private struct TransitWatch: Equatable {
+    let generation: Int
+    let isTransit: Bool
+}
+
 private struct RouteTimeBubble: View {
     let text: String
     var label: String? = nil
