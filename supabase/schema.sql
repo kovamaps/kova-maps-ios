@@ -255,18 +255,28 @@ do $standalone$ begin
         alter table public.sync_snapshots add constraint standalone_snapshot_size
             check (octet_length(favorites::text) + octet_length(recents::text) <= 1048576) not valid;
 
+        -- Keep quota accounting independent of the optional public attribution.
+        -- No feedback ID or message is recorded here.
+        create table if not exists kova_private.feedback_quota (
+            sender_id uuid references auth.users(id) on delete cascade,
+            sent_at timestamptz not null
+        );
+        revoke all on kova_private.feedback_quota from public, anon, authenticated;
+        create index if not exists feedback_quota_expiry on kova_private.feedback_quota(sent_at);
+
         create or replace function kova_private.limit_feedback_inserts()
         returns trigger language plpgsql volatile security definer set search_path = '' as $body$
         declare
-            sender uuid := new.user_id;
+            sender uuid := auth.uid();
         begin
             perform pg_advisory_xact_lock(hashtextextended('feedback:' || coalesce(sender::text, 'anonymous'), 0));
             new.created_at := clock_timestamp();
-            if (select count(*) from public.feedback
-                where user_id is not distinct from sender and created_at > new.created_at - interval '1 hour')
+            delete from kova_private.feedback_quota where sent_at <= new.created_at - interval '1 hour';
+            if (select count(*) from kova_private.feedback_quota where sender_id is not distinct from sender)
                 >= (case when sender is null then 30 else 10 end) then
                 raise exception 'Feedback limit reached' using errcode = '42501';
             end if;
+            insert into kova_private.feedback_quota(sender_id, sent_at) values (sender, new.created_at);
             return new;
         end $body$;
         revoke all on function kova_private.limit_feedback_inserts() from public, anon, authenticated;
