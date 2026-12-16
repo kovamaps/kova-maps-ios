@@ -13,6 +13,8 @@ struct SearchResult: Identifiable, Equatable {
     /// item is built from the saved position alone, so without this the subtitle would be empty
     /// and the star couldn't tell it is the saved place (`PlaceIdentity`).
     var savedSubtitle: String? = nil
+    /// GBFS supplies the exact dock name and position for this local card.
+    var isBikeStation = false
 
     static func == (lhs: SearchResult, rhs: SearchResult) -> Bool {
         lhs.id == rhs.id
