@@ -1194,7 +1194,7 @@ actor IndoorMapService {
               let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
               response.remark == nil else { return .failed }
         let features = response.features
-        Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) published features")
+        Logger.navigation.info("Indoor map cell \(cell.row, privacy: .private),\(cell.column, privacy: .private): \(features.count, privacy: .private) published features")
         return .hit(Stored(features: features, answersLandside: response.landside == true, data: data))
     }
 
@@ -1215,7 +1215,7 @@ actor IndoorMapService {
                let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
                response.remark == nil {
                 let features = response.features
-                Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) features")
+                Logger.navigation.info("Indoor map cell \(cell.row, privacy: .private),\(cell.column, privacy: .private): \(features.count, privacy: .private) features")
                 return (features, data)
             }
             if Task.isCancelled { return nil }
@@ -1548,7 +1548,6 @@ actor IndoorMapService {
     private static let endpoints = [
         "https://overpass-api.de/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
-        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
     ]
 
@@ -1569,7 +1568,7 @@ actor IndoorMapService {
             }
             return data
         } catch {
-            Logger.navigation.error("Indoor map fetch failed: \(error.localizedDescription, privacy: .public)")
+            Logger.navigation.error("Indoor map fetch failed: \(error.localizedDescription, privacy: .private)")
             return nil
         }
     }
