@@ -686,6 +686,12 @@ final class SpeedCameraService {
         }
     }
 
+    func clearReports() {
+        reports.removeAll()
+        reportStore.removeObject(forKey: Self.reportsKey)
+        publish()
+    }
+
     // MARK: Driver reports
 
     /// Drops a speed trap where the car is, pointed back down the road it came along — a radar

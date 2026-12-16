@@ -73,6 +73,7 @@ struct NavigationLiveActivityWidget: Widget {
             } else {
                 HStack {
                     Text(context.attributes.destinationName)
+                        .privacySensitive()
                         .font(.headline)
                         .lineLimit(1)
                     Spacer()

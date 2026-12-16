@@ -438,12 +438,12 @@ struct PlaceDetailContent: View {
 
             if let phone = place.internationalPhoneNumber {
                 secondaryAction(symbol: "phone.fill", title: "Call") {
-                    if let url = URL(string: "tel:\(phone.filter { !$0.isWhitespace })") {
+                    if let url = RemoteConfig.webURL(phone, purpose: .phone) {
                         UIApplication.shared.open(url)
                     }
                 }
             }
-            if let website = place.websiteUri.flatMap(URL.init(string:)) {
+            if let website = place.websiteUri.flatMap({ RemoteConfig.webURL($0, purpose: .place) }) {
                 secondaryAction(symbol: "safari.fill", title: "Website") {
                     UIApplication.shared.open(website)
                 }
@@ -621,7 +621,7 @@ struct PlaceDetailContent: View {
         let servesFood = place.dineIn == true || place.takeout == true || place.delivery == true
         let price = place.priceRange?.formatted
         let pages = (place.photos ?? []).filter { menuPhotoNames.contains($0.name) }
-        let fullMenu = (place.googleMapsUri ?? place.websiteUri).flatMap(URL.init(string:))
+        let fullMenu = (place.googleMapsUri ?? place.websiteUri).flatMap({ RemoteConfig.webURL($0, purpose: .place) })
         if servesFood || price != nil || !pages.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
@@ -829,13 +829,13 @@ struct PlaceDetailContent: View {
             VStack(spacing: 0) {
                 if let phone = place.internationalPhoneNumber {
                     detailRow(label: "Phone", value: phone, isLink: true) {
-                        if let url = URL(string: "tel:\(phone.filter { !$0.isWhitespace })") {
+                        if let url = RemoteConfig.webURL(phone, purpose: .phone) {
                             UIApplication.shared.open(url)
                         }
                     }
                     Divider()
                 }
-                if let websiteUri = place.websiteUri, let url = URL(string: websiteUri) {
+                if let websiteUri = place.websiteUri, let url = RemoteConfig.webURL(websiteUri, purpose: .place) {
                     detailRow(label: "Website", value: url.host ?? websiteUri, isLink: true) {
                         UIApplication.shared.open(url)
                     }
