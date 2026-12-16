@@ -365,6 +365,7 @@ final class SearchViewModel {
             : SearchResult(mapItem: addressItem(title: favorite.title, address: favorite.address,
                                                 coordinate: favorite.coordinate))
         result.savedSubtitle = favorite.subtitle
+        result.isBikeStation = favorite.isBikeStation == true
         return result
     }
 

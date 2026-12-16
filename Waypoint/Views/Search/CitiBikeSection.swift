@@ -20,7 +20,7 @@ struct CitiBikeSection: View {
                 expanded.toggle()
             } label: {
                 HStack {
-                    Label("Citi Bike", systemImage: "bicycle").font(.headline)
+                    Label("Bike share", systemImage: "bicycle").font(.headline)
                     Spacer()
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                 }
@@ -29,15 +29,15 @@ struct CitiBikeSection: View {
             if expanded {
                 if let result {
                     if result.failed {
-                        Button("Couldn’t refresh stations. Try again") { refresh += 1 }
+                        Button("Couldn’t refresh bike share stations. Try again") { refresh += 1 }
                     } else if result.stations.isEmpty {
-                        Text("No Citi Bike stations near the map center.")
+                        Text("No bike share stations near the map center.")
                     }
                     ForEach(result.stations) { station in
                         Button {
                             let site = station.site
                             let item = MKMapItem(location: CLLocation(latitude: site.lat, longitude: site.lon), address: nil)
-                            item.name = "Citi Bike · \(site.name)"
+                            item.name = String(localized: "Bike share · \(site.name)")
                             onSelect(item)
                         } label: {
                             stationRow(station)
@@ -46,21 +46,36 @@ struct CitiBikeSection: View {
                         .accessibilityHint("Shows this station on the map for directions.")
                     }
                 } else {
-                    ProgressView("Finding stations…")
+                    ProgressView("Finding bike share stations…")
                 }
-                Link("Station data from Citi Bike", destination: URL(string: "https://citibikenyc.com/system-data")!)
+                Link("Station data: Lyft GBFS feed", destination: CitiBikeService.discoveryURL)
                     .font(.caption)
             }
         }
-        .task(id: "\(expanded)-\(phase)-\(refresh)-\(center.latitude)-\(center.longitude)") {
+        .onChange(of: phase) { _, phase in
+            if phase == .active { refresh += 1 }
+        }
+        .task(id: refreshID) {
             guard expanded, phase == .active else { return }
+            let next = await service.nearby(center)
+            guard !Task.isCancelled else { return }
+            result = next
+        }
+        .task(id: expanded) {
+            guard expanded else { return }
             while !Task.isCancelled {
-                let next = await service.nearby(center)
+                try? await Task.sleep(for: .seconds(CitiBikeService.pollInterval))
                 guard !Task.isCancelled else { return }
-                result = next
-                try? await Task.sleep(for: .seconds(60))
+                refresh += 1
             }
         }
+    }
+
+    // Ignore small camera movements. Ranking still uses the actual map center.
+    private var refreshID: String {
+        let lat = (center.latitude * 1_000).rounded()
+        let lon = (center.longitude * 1_000).rounded()
+        return "\(expanded)-\(refresh)-\(lat)-\(lon)"
     }
 
     private func stationRow(_ station: CitiBikeStation) -> some View {
@@ -73,10 +88,10 @@ struct CitiBikeSection: View {
                         case .unknown: Text("No availability report")
                         case .stale: Text("Report out of date").foregroundStyle(.secondary)
                         case .closed: Text("Station out of service")
-                        case let .active(bikes, docks):
+                        case let .active(bikes, ebikes, docks):
                             ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 16) { counts(bikes, docks) }.fixedSize()
-                                VStack(alignment: .leading) { counts(bikes, docks) }
+                                HStack(spacing: 16) { counts(bikes, ebikes, docks) }.fixedSize()
+                                VStack(alignment: .leading) { counts(bikes, ebikes, docks) }
                             }
                         }
                         Text("\(Units.formatDistance(meters: station.distance)) from map center")
@@ -96,8 +111,15 @@ struct CitiBikeSection: View {
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private func counts(_ bikes: Int?, _ docks: Int?) -> some View {
-        if let bikes { Text("Bikes: \(bikes)") } else { Text("Rentals paused") }
+    @ViewBuilder private func counts(_ bikes: Int?, _ ebikes: Int?, _ docks: Int?) -> some View {
+        if let bikes, let ebikes {
+            Text("Classic: \(bikes)")
+            Text("E-bikes: \(ebikes)")
+        } else if let bikes {
+            Text("Bikes: \(bikes)")
+        } else {
+            Text("Rentals paused")
+        }
         if let docks { Text("Docks: \(docks)") } else { Text("Returns paused") }
     }
 }
