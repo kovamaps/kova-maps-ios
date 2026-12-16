@@ -2,12 +2,14 @@ import XCTest
 @testable import Waypoint
 
 /// Offline tests for the GTFS-RT and alerts parsers, against tiny hand-built fixtures.
-final class MTARealtimeParsingTests: XCTestCase {
-    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+protocol MTAFeedFixture {}
+
+extension MTAFeedFixture {
+    var now: Date { Date(timeIntervalSince1970: 1_800_000_000) }
 
     // MARK: Minimal protobuf encoder for fixtures
 
-    private func varint(_ value: UInt64) -> [UInt8] {
+    func varint(_ value: UInt64) -> [UInt8] {
         var v = value, out: [UInt8] = []
         repeat {
             var byte = UInt8(v & 0x7F); v >>= 7
@@ -16,69 +18,49 @@ final class MTARealtimeParsingTests: XCTestCase {
         } while v != 0
         return out
     }
-    private func field(_ n: Int, _ v: UInt64) -> [UInt8] { varint(UInt64(n << 3)) + varint(v) }
-    private func field(_ n: Int, _ bytes: [UInt8]) -> [UInt8] { varint(UInt64(n << 3 | 2)) + varint(UInt64(bytes.count)) + bytes }
-    private func field(_ n: Int, _ s: String) -> [UInt8] { field(n, Array(s.utf8)) }
+    func field(_ n: Int, _ v: UInt64) -> [UInt8] { varint(UInt64(n << 3)) + varint(v) }
+    func field(_ n: Int, _ bytes: [UInt8]) -> [UInt8] { varint(UInt64(n << 3 | 2)) + varint(UInt64(bytes.count)) + bytes }
+    func field(_ n: Int, _ s: String) -> [UInt8] { field(n, Array(s.utf8)) }
 
-    private func stop(_ id: String, departs offset: TimeInterval?, arrives arrivalOffset: TimeInterval? = nil) -> [UInt8] {
+    func stop(_ id: String, departs offset: TimeInterval?, arrives arrivalOffset: TimeInterval? = nil) -> [UInt8] {
         var b = field(4, id)
         if let arrivalOffset { b += field(2, field(2, UInt64(now.timeIntervalSince1970 + arrivalOffset))) }
         if let offset { b += field(3, field(2, UInt64(now.timeIntervalSince1970 + offset))) }
         return field(2, b)
     }
-    private func trip(route: String, stops: [[UInt8]]) -> [UInt8] {
-        let update = field(1, field(5, route)) + stops.flatMap { $0 }
+    func trip(route: String, stops: [[UInt8]], id: String? = nil, day: String = "20261212",
+              assigned: Bool? = true, cancelled: Bool = false) -> [UInt8] {
+        var descriptor = field(5, route)
+        if let id { descriptor += field(1, id) + field(3, day) }
+        if let assigned { descriptor += field(1001, field(2, assigned ? 1 : 0)) }
+        if cancelled { descriptor += field(4, 3) }
+        let update = field(1, descriptor) + stops.flatMap { $0 }
         return field(2, field(1, "e") + field(3, update))
     }
-    private func feed(headerAge: TimeInterval, trips: [[UInt8]]) -> Data {
+    func feed(headerAge: TimeInterval, trips: [[UInt8]]) -> Data {
         let header = field(1, "2.0") + field(3, UInt64(now.timeIntervalSince1970 - headerAge))
         return Data(field(1, header) + trips.flatMap { $0 })
     }
+}
 
+final class MTARealtimeParsingTests: XCTestCase, MTAFeedFixture {
     func testNextStationIsIndependentOfPlannedExit() throws {
         let train = trip(route: "6X", stops: [stop("619S", departs: 90), stop("620S", departs: 140),
                                               stop("621S", departs: 210, arrives: 200)])
         let data = feed(headerAge: 5, trips: [train])
-        let ride = try XCTUnwrap(MTARealtimeService.parseRides(data, boarding: "619", exit: "621")?.rides.first)
+        let parsed = try XCTUnwrap(MTARealtimeService.parseTrips(data)?.trips.first)
+        let ride = try XCTUnwrap(parsed.ride(boarding: "619", exit: "621"))
         XCTAssertEqual(ride.nextStation, "620")
         XCTAssertEqual(ride.arrival, now.addingTimeInterval(200))
-        XCTAssertEqual(MTARealtimeService.parseRides(data, boarding: "619", exit: "622")?.rides.count, 0)
+        XCTAssertNil(parsed.ride(boarding: "619", exit: "622"))
     }
 
-    func testConnectionRequiresUniqueFreshTrainAndPreservesExitArrival() {
-        let stops = [stop("M11S", departs: 300), stop("A38S", departs: 920, arrives: 900)]
-        let train = trip(route: "J", stops: stops)
-        func match(_ trips: [[UInt8]], age: Double = 10, offset: Double = 300) -> ConnectionPredictions.Match? {
-            ConnectionPredictions.match(feed(headerAge: age, trips: trips), line: "J", boarding: "M11",
-                                        exit: "A38", scheduled: now.addingTimeInterval(offset), now: now)
-        }
-        XCTAssertEqual(match([train])?.arrival, now.addingTimeInterval(900))
-        XCTAssertNil(match([train, train]))
-        XCTAssertNil(match([train], age: 181))
-        XCTAssertNotNil(match([train], age: -30))
-        XCTAssertNil(match([train], age: -31))
-        XCTAssertNil(match([train], offset: 421))
-        XCTAssertNil(match([trip(route: "Z", stops: stops)]))
-        XCTAssertNil(match([trip(route: "J", stops: stops.reversed())]))
-        XCTAssertNil(match([trip(route: "J", stops: [stop("M12S", departs: 300), stops[1]])]))
-        XCTAssertNil(match([trip(route: "J", stops: [stop("M11S", departs: nil, arrives: 300), stops[1]])]))
-        let cancelled = field(1, field(5, "J") + field(4, 3)) + stops.flatMap { $0 }
-        XCTAssertNil(match([field(2, field(3, cancelled))]))
-        let skipped = field(2, field(4, "A38S") + field(5, 1))
-        XCTAssertNil(match([trip(route: "J", stops: [stops[0], skipped])]))
-    }
-
-    func testExpressContinuationRequiresSameServiceDayAndTrip() throws {
-        func match(_ id: String, board: Bool, previous: ConnectionPredictions.Match? = nil) -> ConnectionPredictions.Match? {
-            let descriptor = field(1, id) + field(3, "20261212") + field(5, "6X")
-            let stops = (board ? stop("M11S", departs: -10) : []) + stop("A38S", departs: nil, arrives: 300)
-            let train = field(2, field(3, field(1, descriptor) + stops))
-            return ConnectionPredictions.match(feed(headerAge: 5, trips: [train]), line: "6", boarding: "M11",
-                                               exit: "A38", scheduled: now, now: now, previous: previous)
-        }
-        let first = try XCTUnwrap(match("A", board: true))
-        XCTAssertNotNil(match("A", board: false, previous: first))
-        XCTAssertNil(match("B", board: false, previous: first))
+    func testUnassignedAndUnconfirmedTrainsAreNotLiveDepartures() {
+        let stops = [stop("M11S", departs: 60), stop("M22S", departs: 300)]
+        let data = feed(headerAge: 0, trips: [trip(route: "J", stops: stops, assigned: false),
+                                              trip(route: "J", stops: stops, assigned: nil)])
+        XCTAssertEqual(MTARealtimeService.parseDepartures(data, routeID: "J", boarding: "M11",
+                                                          exit: "M22", now: now)?.times, [])
     }
 
     // MARK: Departures

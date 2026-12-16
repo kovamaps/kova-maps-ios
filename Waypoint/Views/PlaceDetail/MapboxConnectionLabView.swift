@@ -2,8 +2,9 @@ import SwiftUI
 
 struct MapboxConnectionLabView: View {
     let routes: [RouteOption]
+    let selectedRouteID: RouteOption.ID?
     var fetch: @Sendable (URL) async -> Data? = MTARealtimeService.fetch
-    @State private var predictions: [UUID: ConnectionPredictions.Match] = [:]
+    @State private var predictions = ConnectionPredictions()
     @State private var checking = true
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
@@ -29,7 +30,7 @@ struct MapboxConnectionLabView: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
-                    Section("Option \(index + 1) · \(route.shortDuration)") {
+                    Section("Option \(index + 1) · \(route.shortDuration)\(route.id == selectedRouteID ? " · Selected" : "")") {
                         let connections = MapboxConnectionLab.connections(for: route)
                         if connections.isEmpty {
                             Label("No transfers to stress-test", systemImage: "arrow.right")
@@ -42,16 +43,15 @@ struct MapboxConnectionLabView: View {
                     }
                 }
                 Section {
-                    Text("Live checks refresh every 45 seconds until the transfer. Without two fresh matches, use the schedule simulation. Refresh directions for a new itinerary.")
+                    Text("Live times refresh every 45 seconds for the selected option. If the inbound train can’t be identified after boarding, the estimate assumes a scheduled arrival.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .task(id: phase == .active ? routes.map(\.id) : []) {
-                predictions = [:]
+            .task(id: phase == .active ? selectedRouteID : nil) {
+                guard phase == .active, let route = routes.first(where: { $0.id == selectedRouteID }) else { return }
                 checking = true
-                guard phase == .active else { return }
                 while !Task.isCancelled {
-                    let results = await ConnectionPredictions.load(routes, previous: predictions, fetch: fetch)
+                    let results = await ConnectionPredictions.load(route, previous: predictions, fetch: fetch)
                     guard !Task.isCancelled else { return }
                     predictions = results
                     checking = false
@@ -72,12 +72,14 @@ struct MapboxConnectionLabView: View {
                  ? connection.departureStop
                  : "\(connection.arrivalStop) → \(connection.departureStop)")
                 .font(.subheadline)
-            TimelineView(.periodic(from: .now, by: 5)) { context in
-                VStack(alignment: .leading, spacing: 6) {
-                    liveRow(connection, route: route, now: context.date)
+            if route.id == selectedRouteID {
+                TimelineView(.periodic(from: .now, by: 5)) { context in
+                    VStack(alignment: .leading, spacing: 6) {
+                        liveRow(connection, route: route, now: context.date)
+                    }
                 }
+                Divider()
             }
-            Divider()
             Text("Schedule simulation").font(.caption.bold()).foregroundStyle(.secondary)
             if let cushion = connection.cushion(delayMinutes: delayMinutes) {
                 Label(cushion > 0 ? "\(MapboxConnectionLab.duration(cushion)) left after walking"
@@ -102,8 +104,9 @@ struct MapboxConnectionLabView: View {
 
     @ViewBuilder
     private func liveRow(_ connection: MapboxConnectionLab.Connection, route: RouteOption, now: Date) -> some View {
-        if let inbound = predictions[route.transitSteps[connection.id - 1].id],
-           let outbound = predictions[route.transitSteps[connection.id].id],
+        let step = route.transitSteps[connection.id - 1]
+        let next = predictions[route.transitSteps[connection.id].id]
+        if let inbound = predictions[step.id], let outbound = next,
            let margin = connection.liveMargin(inbound: inbound, outbound: outbound, now: now),
            let arrival = inbound.arrival, let walk = connection.walkingSeconds {
             let verdict = margin < 0 ? "Likely miss" : margin < 120 ? "Tight transfer" : "Likely to make it"
@@ -114,6 +117,17 @@ struct MapboxConnectionLabView: View {
             Text("Arrive \(arrival, style: .time) · Depart \(outbound.board, style: .time)")
             Text("\(MapboxConnectionLab.duration(walk)) walk + 2 min platform buffer")
             Text("MTA · oldest update \(min(inbound.asOf, outbound.asOf), style: .relative) ago")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if step.usesMTAData, step.vehicle.uppercased() == "SUBWAY", let outbound = next,
+                  let margin = connection.onScheduleMargin(outbound: outbound, now: now),
+                  let arrival = connection.scheduledArrival {
+            let verdict = margin < 0 ? "Not enough time" : margin < 120 ? "Tight transfer" : "Time to transfer"
+            Label("If on schedule · \(verdict)", systemImage: "clock")
+                .font(.headline)
+            Text("\(MapboxConnectionLab.duration(margin)) \(margin < 0 ? "short" : "to spare")")
+                .font(.title3.bold().monospacedDigit())
+            Text("Scheduled arrival \(arrival, style: .time) · Live departure \(outbound.board, style: .time)")
+            Text("Inbound train unconfirmed · MTA departure updated \(outbound.asOf, style: .relative) ago")
                 .font(.caption).foregroundStyle(.secondary)
         } else {
             Label(checking ? "Checking live times…" : "Live estimate unavailable",

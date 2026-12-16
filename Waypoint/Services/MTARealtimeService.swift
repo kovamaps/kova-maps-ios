@@ -185,29 +185,71 @@ final class MTARealtimeService {
     nonisolated static func parseDepartures(
         _ data: Data, routeID: String, boarding: String, exit: String, now: Date
     ) -> ParsedDepartures? {
-        guard let parsed = parseRides(data, boarding: boarding, exit: exit) else { return nil }
+        guard let feed = parseTrips(data) else { return nil }
         let base = baseRoute(routeID)
-        let times = parsed.rides.filter {
-            ($0.line == base || $0.line == base + "X") && $0.board > now
-        }.map(\.board).sorted()
-        return ParsedDepartures(feedTimestamp: parsed.feedTimestamp, times: times)
+        let times = feed.trips.compactMap { trip -> Date? in
+            guard baseRoute(trip.line) == base, let ride = trip.ride(boarding: boarding, exit: exit),
+                  ride.board > now else { return nil }
+            return ride.board
+        }.sorted()
+        return ParsedDepartures(feedTimestamp: feed.timestamp, times: times)
+    }
+
+    struct TripFeed: Sendable {
+        let timestamp: Date?
+        let trips: [Trip]
+    }
+
+    struct Trip: Sendable {
+        struct Stop: Sendable {
+            let station: String
+            let usable: Bool
+            let arrival: Date?
+            let departure: Date?
+        }
+
+        let line: String
+        let identity: String?
+        let assigned: Bool
+        let cancelled: Bool
+        let stops: [Stop]
+
+        /// Only a previously identified train can outlive its boarding platform in the feed.
+        /// An explicit skip or an exit before boarding must never look like a passed platform.
+        func ride(boarding: String, exit: String, priorBoard: Date? = nil) -> RidePrediction? {
+            guard assigned, !cancelled else { return nil }
+            let board: Date
+            let hasDeparture: Bool
+            let remaining: ArraySlice<Stop>
+            if let index = stops.firstIndex(where: { $0.station == boarding }) {
+                let stop = stops[index]
+                guard stop.usable, let time = stop.departure ?? stop.arrival else { return nil }
+                board = time
+                hasDeparture = stop.departure != nil
+                remaining = stops[(index + 1)...]
+            } else if let priorBoard {
+                board = priorBoard
+                hasDeparture = true
+                remaining = stops[...]
+            } else {
+                return nil
+            }
+            guard let destination = remaining.first(where: { $0.station == exit }), destination.usable else { return nil }
+            return RidePrediction(board: board, arrival: destination.arrival, hasDeparture: hasDeparture,
+                                  nextStation: remaining.first(where: \.usable)?.station)
+        }
     }
 
     struct RidePrediction {
-        let line: String
         let board: Date
         let arrival: Date?
         let hasDeparture: Bool
-        let identity: String?
         let nextStation: String?
     }
 
-    /// With no requested exit, a station board needs the first subsequent served
-    /// station. A planned ride still requires its specific exit, including onboard.
-    nonisolated static func parseRides(
-        _ data: Data, boarding: String, exit: String?, prior: (identity: String, board: Date)? = nil
-    ) -> (feedTimestamp: Date?, rides: [RidePrediction])? {
-        var rides: [RidePrediction] = []
+    /// Decode the protobuf once, even when several rides use the same group of lines.
+    nonisolated static func parseTrips(_ data: Data) -> TripFeed? {
+        var trips: [Trip] = []
         var feedTimestamp: Date?
         var sawHeader = false
         var feed = ProtobufReader(data)
@@ -243,12 +285,8 @@ final class MTARealtimeService {
 
                 var tripRoute: String?
                 var tripID = "", serviceDate = ""
-                var sawBoarding = false
-                var boardingTime: Date?
-                var hasDeparture = false
-                var nextStation: String?
-                var reachesExit = false
-                var exitArrival: Date?
+                var stops: [Trip.Stop] = []
+                var assigned = false
                 var cancelled = false
 
                 while let updateField = update.nextField() {
@@ -260,6 +298,12 @@ final class MTARealtimeService {
                             if case .bytes(let value) = tripField.value {
                                 if tripField.number == 1 { tripID = feed.string(value) }
                                 if tripField.number == 3 { serviceDate = feed.string(value) }
+                                if tripField.number == 1001 { // NyctTripDescriptor.is_assigned
+                                    var nyct = feed.reader(for: value)
+                                    while let field = nyct.nextField() {
+                                        if field.number == 2, case .varint(let flag) = field.value { assigned = flag == 1 }
+                                    }
+                                }
                             }
                             if tripField.number == 4, case .varint(let relationship) = tripField.value {
                                 cancelled = relationship == 3 || relationship == 7
@@ -297,47 +341,20 @@ final class MTARealtimeService {
                         }
                         // Platform ids carry an N/S suffix; the bundled data is station-level.
                         guard let stopID, let suffix = stopID.last, "NS".contains(suffix) else { continue }
-                        let station = String(stopID.dropLast())
-                        // Departure is when the doors close; fall back to arrival (origin
-                        // terminals often publish only one).
-                        if station == boarding { sawBoarding = true }
-                        guard usable else { continue }
-                        if station == boarding, let time = departure ?? arrival {
-                            nextStation = nil
-                            reachesExit = false
-                            exitArrival = nil
-                            boardingTime = time
-                            hasDeparture = departure != nil
-                        } else if station != boarding {
-                            if boardingTime != nil, nextStation == nil { nextStation = station }
-                            guard (boardingTime != nil || !sawBoarding), station == exit else { continue }
-                            // The exit appears later in this same trip, so it genuinely serves
-                            // this ride — which also settles direction (uptown vs downtown).
-                            reachesExit = true
-                            exitArrival = arrival
-                        }
+                        stops.append(Trip.Stop(station: String(stopID.dropLast()), usable: usable,
+                                               arrival: arrival, departure: departure))
                     default:
                         break
                     }
                 }
 
                 let identity = tripID.isEmpty || serviceDate.count != 8 ? nil : serviceDate + tripID
-                // A passed platform may disappear. Never reconstruct a skipped or reordered stop.
-                if !sawBoarding, let prior, identity == prior.identity {
-                    boardingTime = prior.board
-                    hasDeparture = true
-                }
-                if !cancelled, let tripRoute, let boardingTime,
-                   exit == nil ? nextStation != nil : reachesExit,
-                   boardingTime == prior?.board || sawBoarding {
-                    rides.append(RidePrediction(line: tripRoute, board: boardingTime, arrival: exitArrival,
-                                                hasDeparture: hasDeparture, identity: identity,
-                                                nextStation: nextStation))
-                }
+                trips.append(Trip(line: tripRoute ?? "", identity: identity, assigned: assigned,
+                                  cancelled: cancelled, stops: stops))
             }
         }
         guard sawHeader else { return nil }
-        return (feedTimestamp, rides)
+        return TripFeed(timestamp: feedTimestamp, trips: trips)
     }
 
     // MARK: Alerts
