@@ -53,6 +53,9 @@ final class LiveActivityService {
     private(set) var scheduled: ExitSchedule?
     /// Bumped by every cancel, so a permission answer that comes back after one never schedules.
     private var reminderGeneration = 0
+    /// The plan iOS last refused (notifications off or not yet asked), so the 5 s refresh doesn't
+    /// ask again for the same ride; a new plan asks once more.
+    private var refusedPlan: ExitSchedule?
 
     init(center: any ExitReminderCenter = SystemExitReminderCenter(),
          notificationsEnabled: @escaping () -> Bool = { Preferences.turnNotifications() }) {
@@ -67,12 +70,15 @@ final class LiveActivityService {
         settleFiredReminder(now: now)
         let candidate = eligible(plan, lastFix: lastFix, now: now)
         guard candidate != scheduled else { return }
+        if candidate != nil, candidate == refusedPlan { return }
         cancelReminder()
         guard let candidate else { return }
         let generation = reminderGeneration
         let permission = await center.authorizationStatus()
         switch permission {
-        case .denied, .notDetermined: return
+        case .denied, .notDetermined:
+            if generation == reminderGeneration { refusedPlan = candidate }
+            return
         default: break
         }
         // Nothing cancelled or set meanwhile, and still worth setting by the time iOS answered.
@@ -199,6 +205,7 @@ final class LiveActivityService {
     func end() {
         cancelReminder()
         center.removeDelivered(NavigationNotificationService.scheduledExitIdentifier)
+        refusedPlan = nil
         alerts = RideAlerts()
         pendingUpdate = nil
         guard let activity else { return }

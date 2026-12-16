@@ -699,8 +699,12 @@ final class TransitProgressTests: XCTestCase {
     func testNoReminderWhenDeniedOrTurnedOffOrFixesKeepComing() async {
         let denied = FakeReminderCenter()
         denied.status = .denied
-        await LiveActivityService(center: denied, notificationsEnabled: { true }).refreshReminder(plan(warningIn: 300), lastFix: nil)
+        let refused = LiveActivityService(center: denied, notificationsEnabled: { true })
+        let ride = plan(warningIn: 300)
+        await refused.refreshReminder(ride, lastFix: nil)
+        await refused.refreshReminder(ride, lastFix: nil)
         XCTAssertTrue(denied.added.isEmpty)
+        XCTAssertEqual(denied.lookups, 1, "Not asked again every 5 s for the same ride")
 
         let off = FakeReminderCenter()
         await LiveActivityService(center: off, notificationsEnabled: { false }).refreshReminder(plan(warningIn: 300), lastFix: nil)

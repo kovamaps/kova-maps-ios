@@ -4394,13 +4394,13 @@ struct MapScreen: View {
     }
 }
 
-/// The time label drawn on each route line; tapping it selects that route.
 /// Restarts the transit timetable watch for each trip, and when a reroute adds or drops rides.
 private struct TransitWatch: Equatable {
     let generation: Int
     let isTransit: Bool
 }
 
+/// The time label drawn on each route line; tapping it selects that route.
 private struct RouteTimeBubble: View {
     let text: String
     var label: String? = nil
