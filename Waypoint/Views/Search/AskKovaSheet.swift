@@ -30,7 +30,11 @@ final class AskTurn {
 }
 
 struct AskKovaSheet: View {
+    /// Signed out, nothing can be sent: the sheet says so before anything is typed.
+    var signedIn: Bool
     let suggest: (String) async throws -> [SearchCategory]
+    /// Opens sign-in, where the presenter can reach it.
+    var signIn: (() -> Void)?
     let search: (SearchCategory) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var question = ""
@@ -44,10 +48,26 @@ struct AskKovaSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if !signedIn {
+                    Section {
+                        Text(message(.signIn))
+                        if let signIn {
+                            Button(es ? "Iniciar sesión" : "Sign In", systemImage: "person.crop.circle") { signIn() }
+                        }
+                    }
+                }
                 Section {
                     TextField(es ? "¿Qué necesitas?" : "What do you need?", text: $question, axis: .vertical)
                         .lineLimit(2...5).focused($editing)
+                        .disabled(!signedIn)
                         .onChange(of: question) { turn.reset() }
+                    if prompt.count > AskKova.maxCharacters - 50 {
+                        Text("\(prompt.count)/\(AskKova.maxCharacters)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(prompt.count > AskKova.maxCharacters ? .red : .secondary)
+                            .accessibilityLabel(es ? "\(prompt.count) de \(AskKova.maxCharacters) caracteres"
+                                                   : "\(prompt.count) of \(AskKova.maxCharacters) characters")
+                    }
                     if turn.loading {
                         Button(role: .cancel) { turn.reset() } label: {
                             HStack { ProgressView(); Text(es ? "Cancelar" : "Cancel") }
@@ -59,7 +79,7 @@ struct AskKovaSheet: View {
                         } label: {
                             Label(es ? "Enviar pregunta" : "Send question", systemImage: "sparkles")
                         }
-                        .disabled(prompt.isEmpty || prompt.count > 500 || prompt.utf8.count > 4000)
+                        .disabled(!signedIn || !AskKova.accepts(prompt))
                     }
                 } header: {
                     Text(es ? "Encuentra categorías de búsqueda" : "Find search categories")
@@ -82,7 +102,7 @@ struct AskKovaSheet: View {
                         Text(es ? "Al elegir una categoría, la búsqueda de mapas usará tu ubicación o el centro del mapa."
                              : "Choose a category to run a map search using your location or the map center.")
                     }
-                } else if !turn.loading {
+                } else if !turn.loading, signedIn {
                     Section(es ? "Prueba con" : "Try asking") {
                         ForEach(examples, id: \.self) { example in
                             Button(example) { question = example; editing = true }
@@ -99,6 +119,15 @@ struct AskKovaSheet: View {
             }
         }
         .onDisappear { turn.reset() }
+        // The answer lands below the field; VoiceOver users hear it without hunting for it.
+        .onChange(of: turn.suggestions) { _, found in
+            guard !found.isEmpty else { return }
+            let names = found.map(name).joined(separator: ", ")
+            AccessibilityNotification.Announcement(es ? "Sugerencias: \(names)" : "Suggestions: \(names)").post()
+        }
+        .onChange(of: turn.failure) { _, failure in
+            if let failure { AccessibilityNotification.Announcement(message(failure)).post() }
+        }
     }
 
     private var examples: [String] {
@@ -116,7 +145,7 @@ struct AskKovaSheet: View {
     private func message(_ failure: AskFailure) -> String {
         switch failure {
         case .signIn: es ? "Inicia sesión en tu perfil para preguntar." : "Sign in from your profile to ask Kova."
-        case .busy: es ? "Se alcanzó el límite. Inténtalo más tarde." : "Request limit reached. Try again later."
+        case .busy: es ? "Kova está ocupado o llegó a su límite. Inténtalo más tarde." : "Ask Kova is busy or at its limit. Try again later."
         case .unavailable: es ? "Servicio no disponible. Usa la búsqueda de mapas." : "Ask Kova is unavailable. Try map search."
         case .noMatch: es ? "No encontré una categoría. Prueba otra pregunta." : "No matching category. Try a different question."
         }

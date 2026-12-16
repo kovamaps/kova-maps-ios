@@ -5,6 +5,7 @@ final class AskKovaTests: XCTestCase {
     override func tearDown() {
         StubbedURLProtocol.handler = nil
         GoogleCallGate.resetPauses()
+        GoogleProxy.resetGeminiRoute()
         super.tearDown()
     }
 
@@ -46,6 +47,54 @@ final class AskKovaTests: XCTestCase {
         do { _ = try await service.suggest("coffee"); XCTFail() }
         catch AskFailure.busy {}
         catch { XCTFail("\(error)") }
+        // Not paused: the gate is closed because this is a test run (as in Debug, on a simulator
+        // or behind Tower's kill switch), which is "unavailable", not a limit.
+        GoogleCallGate.resetPauses()
+        do { _ = try await service.suggest("coffee"); XCTFail() }
+        catch AskFailure.unavailable {}
+        catch { XCTFail("\(error)") }
+    }
+
+    /// The privacy claim: the body is the question and Kova's fixed instruction, nothing else
+    /// (no location, history or earlier turns), and the install header follows Share Install Count.
+    func testRequestCarriesOnlyTheQuestion() async throws {
+        var body: [String: Any] = [:]
+        var install: String?
+        StubbedURLProtocol.handler = { request in
+            body = (try? JSONSerialization.jsonObject(with: request.bodyData ?? Data())) as? [String: Any] ?? [:]
+            install = request.value(forHTTPHeaderField: "x-kova-install")
+            return (200, Data(#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Coffee"}]}}]}"#.utf8))
+        }
+        _ = try await client(.signedIn("fixture")).suggest("Somewhere for a latte")
+        XCTAssertEqual(Set(body.keys), ["model", "systemInstruction", "contents", "generationConfig"])
+        let contents = try XCTUnwrap(body["contents"] as? [[String: Any]])
+        XCTAssertEqual(contents.count, 1)
+        XCTAssertEqual(contents[0]["role"] as? String, "user")
+        let parts = try XCTUnwrap(contents[0]["parts"] as? [[String: String]])
+        XCTAssertEqual(parts, [["text": "Somewhere for a latte"]])
+        XCTAssertEqual(install, GoogleProxy.test.installID())
+    }
+
+    /// A deployment without `/gemini` answers 404: one request, then nothing for an hour.
+    func testMissingRouteBacksOffWithoutSending() async {
+        var calls = 0
+        StubbedURLProtocol.handler = { _ in calls += 1; return (404, Data(#"{"error":"not found"}"#.utf8)) }
+        for _ in 0..<2 {
+            do { _ = try await client(.signedIn("fixture")).suggest("coffee"); XCTFail() }
+            catch { XCTAssertEqual(error as? AskFailure, .unavailable) }
+        }
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(GoogleProxy.geminiRouteMissing())
+        XCTAssertFalse(GoogleProxy.geminiRouteMissing(now: Date().addingTimeInterval(GoogleProxy.geminiMissingBackoff + 1)))
+        XCTAssertFalse(GoogleCallGate.isPaused(.places))
+    }
+
+    func testRepliesAreMatchedIgnoringCaseAndLines() throws {
+        let data = Data(#"{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"coffee\nEV charging"}]}}]}"#.utf8)
+        XCTAssertEqual(try AskKova.categories(data).map(\.title), ["Coffee", "EV Charging"])
+        XCTAssertTrue(AskKova.accepts("  coffee  "))
+        XCTAssertFalse(AskKova.accepts("   "))
+        XCTAssertFalse(AskKova.accepts(String(repeating: "a", count: 501)))
     }
 
     func testSignedOutNeverSends() async {
@@ -56,16 +105,16 @@ final class AskKovaTests: XCTestCase {
     }
 
     func testNoAnonymousRetry() async {
-        for status in [401, 429, 503] {
+        for status in [401, 403, 429, 503] {
             GoogleCallGate.resetPauses()
             var calls = 0
             StubbedURLProtocol.handler = { _ in calls += 1; return (status, Data()) }
             do { _ = try await client(.signedIn("fixture")).suggest("coffee"); XCTFail() }
             catch {
-                XCTAssertEqual(error as? AskFailure, status == 401 ? .signIn : status == 429 ? .busy : .unavailable)
+                XCTAssertEqual(error as? AskFailure, status < 429 ? .signIn : .busy)
             }
             XCTAssertEqual(calls, 1)
-            XCTAssertTrue(GoogleCallGate.isPaused(.gemini, user: GoogleProxy.caller(of: "fixture")))
+            XCTAssertEqual(GoogleCallGate.isPaused(.gemini, user: GoogleProxy.caller(of: "fixture")), status != 403)
             XCTAssertFalse(GoogleCallGate.isPaused(.places))
         }
     }
@@ -82,15 +131,18 @@ final class AskKovaTests: XCTestCase {
     func testCancelledTurnCannotOverwriteNewerAnswer() async {
         let turn = AskTurn()
         var resume: CheckedContinuation<Void, Never>?
+        var firstReturned = false
         turn.send("first") { _ in
             await withCheckedContinuation { resume = $0 }
-            return SearchCategory.all
+            firstReturned = true
+            return Array(SearchCategory.all.prefix(1))
         }
         while resume == nil { await Task.yield() }
         turn.send("second") { _ in throw AskFailure.busy }
         while turn.loading { await Task.yield() }
         resume?.resume()
-        await Task.yield()
+        while !firstReturned { await Task.yield() }
+        for _ in 0..<20 { await Task.yield() }
         XCTAssertTrue(turn.suggestions.isEmpty)
         XCTAssertEqual(turn.failure, .busy)
     }

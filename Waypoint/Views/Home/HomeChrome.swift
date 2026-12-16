@@ -96,11 +96,28 @@ struct HomeSearchPill: View {
 struct HomeCategoryChips: View {
     let activeCategory: String?
     let onSelect: (SearchCategory) -> Void
+    /// Shows an Ask Kova chip first in the row (the search page passes it; home doesn't).
+    var onAsk: (() -> Void)? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
+                    if let onAsk {
+                        Button {
+                            Haptics.tap()
+                            onAsk()
+                        } label: {
+                            Label(AskKovaSheet.title, systemImage: "sparkles")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("askKova")
+                    }
                     ForEach(SearchCategory.all, id: \.title) { category in
                         let isActive = activeCategory == category.title
                         Button {

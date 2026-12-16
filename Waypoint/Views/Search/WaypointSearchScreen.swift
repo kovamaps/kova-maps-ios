@@ -22,6 +22,7 @@ struct WaypointSearchScreen: View {
 
     @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
     @FocusState private var isFieldFocused: Bool
+    @State private var isAskingKova = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -44,6 +45,15 @@ struct WaypointSearchScreen: View {
             guard viewModel.activeCategory == nil else { return }
             try? await Task.sleep(for: .milliseconds(250))
             isFieldFocused = true
+        }
+        .sheet(isPresented: $isAskingKova) {
+            AskKovaSheet(signedIn: viewModel.syncCoordinator.isSignedIn,
+                         suggest: AskKova(proxy: .shared).suggest) { category in
+                isAskingKova = false
+                viewModel.clearCategory()
+                viewModel.browseCategory(title: category.title, symbol: category.symbol,
+                                         includedTypes: category.types, near: currentLocation?.coordinate)
+            }
         }
         .onChange(of: viewModel.speechService.transcript) { _, newValue in
             guard viewModel.speechService.isRecording else { return }
@@ -169,7 +179,7 @@ struct WaypointSearchScreen: View {
             }
             .padding(.horizontal, 16)
 
-            HomeCategoryChips(activeCategory: viewModel.activeCategory) { category in
+            HomeCategoryChips(activeCategory: viewModel.activeCategory, onSelect: { category in
                 isFieldFocused = false
                 viewModel.browseCategory(
                     title: category.title,
@@ -177,7 +187,11 @@ struct WaypointSearchScreen: View {
                     includedTypes: category.types,
                     near: currentLocation?.coordinate
                 )
-            }
+            }, onAsk: GoogleProxy.shared == nil ? nil : {
+                // No proxy configured (no Supabase in this build): Ask Kova could never answer.
+                isFieldFocused = false
+                isAskingKova = true
+            })
         }
         .padding(.top, 8)
         .padding(.bottom, 6)

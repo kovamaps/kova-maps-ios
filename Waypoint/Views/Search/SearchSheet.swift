@@ -364,7 +364,9 @@ struct SearchSheet: View {
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .askKova:
-                AskKovaSheet(suggest: AskKova(proxy: .shared).suggest) { category in
+                AskKovaSheet(signedIn: viewModel.syncCoordinator.isSignedIn,
+                             suggest: AskKova(proxy: .shared).suggest,
+                             signIn: { activeSheet = .profile }) { category in
                     activeSheet = nil
                     viewModel.clearCategory()
                     viewModel.browseCategory(title: category.title, symbol: category.symbol,
@@ -816,7 +818,8 @@ struct SearchSheet: View {
                         }
                         .buttonStyle(.pressableRow)
                     }
-                    if !isAddingFavorite {
+                    // No proxy configured (no Supabase in this build): Ask Kova could never answer.
+                    if !isAddingFavorite, GoogleProxy.shared != nil {
                         Button {
                             isFieldFocused = false
                             activeSheet = .askKova
