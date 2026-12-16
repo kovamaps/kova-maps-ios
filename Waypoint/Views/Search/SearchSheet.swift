@@ -237,6 +237,14 @@ struct SearchSheet: View {
                             categoryResultsSection
                         } else if viewModel.queryText.isEmpty {
                             tipSection
+                            if !isAddingFavorite, let center = viewModel.lastRegionCenter ?? currentLocation?.coordinate,
+                               CitiBikeSection.covers(center) {
+                                CitiBikeSection(center: center) { item in
+                                    isFieldFocused = false
+                                    isSearching = false
+                                    viewModel.selectBikeStation(item)
+                                }
+                            }
                             // Waypoint's photo-led search home — glass recents, Near You
                             // carousel, trending grid. See SearchHome.swift.
                             SearchHomeSections(
