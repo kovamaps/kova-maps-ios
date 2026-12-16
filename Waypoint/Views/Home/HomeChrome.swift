@@ -389,6 +389,13 @@ struct DiscoverTabView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let center = searchViewModel.lastRegionCenter ?? currentLocation?.coordinate,
+                   CitiBikeSection.covers(center) {
+                    CitiBikeSection(center: center) { item in
+                        searchViewModel.selectBikeStation(item)
+                        onShowOnMap()
+                    }
+                }
                 if isEmpty {
                     if searchViewModel.discover.isLoading || searchViewModel.cityGuides.isLoading {
                         HStack { Spacer(); ProgressView(); Spacer() }
