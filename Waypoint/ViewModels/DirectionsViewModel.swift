@@ -658,6 +658,20 @@ final class DirectionsViewModel {
         if routeCache.count >= 12 { routeCache.removeAll() }
         routeCache[key] = (Date(), routeOptions, selectedRouteID)
     }
+    // Only the synchronous setup in start reads this. Keep ordinary starts (including
+    // handoffs) independent of the last trip and of the user's preferred mode.
+    @ObservationIgnored private var repeatingTrip: RecentTrip?
+
+    func repeatTrip(_ trip: RecentTrip, from location: CLLocation?) {
+        guard trip.valid else { return }
+        repeatingTrip = trip
+        defer { repeatingTrip = nil }
+        let origin = location.flatMap {
+            $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate) ? $0 : nil
+        }
+        start(destination: trip.destination.item(named: trip.name), from: origin)
+    }
+
     private let routesService = AppleRoutesService()
     private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
@@ -690,7 +704,17 @@ final class DirectionsViewModel {
         // route to the old one.
         self.destination = destination
         self.origin = origin
-        if isNewTrip, let preferred = Mode.preferred(defaults) {
+        if let trip = repeatingTrip, let savedMode = trip.mode {
+            // Leaving now. The route cache stays: its key holds the origin, stops, mode and
+            // times, so it can only answer for this same trip, and then only for two minutes.
+            departureDate = nil
+            arrivalDate = nil
+            mode = savedMode
+            // History keeps no stop names; numbered, so the card and the map tell them apart.
+            stops = trip.stops.enumerated().map { index, stop in
+                RouteStop(mapItem: stop.item(named: String(localized: "Stop \(index + 1)")))
+            }
+        } else if isNewTrip, let preferred = Mode.preferred(defaults) {
             if preferred != mode { mode = preferred }
         } else if mode == .ride || returningToParkedCar {
             // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not

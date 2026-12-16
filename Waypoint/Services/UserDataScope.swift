@@ -292,13 +292,15 @@ enum UserDataVault {
             .flatMap { try? JSONDecoder().decode([RecentSearch].self, from: $0) } ?? []
     }
 
-    /// Removes an account's copy from this device: its favorites and recents, its sync base and
-    /// where its car was parked. (The coordinator also clears the widget's App Group keys.) The
+    /// Removes an account's copy from this device: its favorites and recents, its sync base,
+    /// where its car was parked and its recent trips. (The coordinator also clears the widget's App Group keys.) The
     /// server copy is untouched; signing in again pulls the places back.
     static func clearAccount(_ accountID: String, location: UserDataLocation = .live, flags: UserDefaults = .standard) {
         let scope = UserDataScope.account(accountID)
         for base in dataKeys { location.accounts.removeObject(forKey: scope.key(base)) }
         clearParkedCar(accountID, location: location)
+        // Its completed trips (`TripHistory`), which never leave the device either.
+        TripHistory.erase(account: accountID, defaults: location.accounts)
         flags.removeObject(forKey: syncBaseKey(for: accountID))
         releaseHeld(accountID, flags: flags)
     }
