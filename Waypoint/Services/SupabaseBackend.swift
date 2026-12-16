@@ -533,6 +533,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
             do {
                 rows = try await query("id,user_id,kind,latitude,longitude,created_at,reporter_count")
             } catch let error as PostgrestError where Self.isColumnRefused(error) {
+                if error.message.contains("user_id") { throw error }
                 rows = try await query("id,user_id,kind,latitude,longitude,created_at")
             }
         } catch let error as PostgrestError where Self.isColumnRefused(error) {

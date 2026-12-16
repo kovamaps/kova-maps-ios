@@ -1149,8 +1149,8 @@ struct MapScreen: View {
                 }
             }
         }
-        .onChange(of: navigationViewModel.isActive) { oldValue, active in
-            if active, !oldValue, navigationViewModel.origin == .carPlay {
+        .onChange(of: navigationViewModel.tripGeneration, initial: true) { _, _ in
+            if navigationViewModel.isActive, navigationViewModel.origin == .carPlay {
                 // Started on the car screen: none of the GO button's setup ran here, so do the
                 // parts the phone needs to guide alongside it.
                 directionsViewModel.endRidePreviewForCarTrip()
@@ -1165,6 +1165,8 @@ struct MapScreen: View {
                 isNavigationNorthUp = Preferences.navigationNorthUp()
                 trackingMode = .follow
             }
+        }
+        .onChange(of: navigationViewModel.isActive) { oldValue, active in
             if !active && oldValue == true {
                 isStepListExpanded = false
                 isTripListExpanded = false
@@ -2899,21 +2901,11 @@ struct MapScreen: View {
         navigationViewModel.isWalking = mode == .walking
         viewModel.navigationUsesRoadCamera = mode.usesRoadCamera
         viewModel.navigationIsWalking = mode == .walking
-        let route = trip.route
-        navigationViewModel.start(
-            route: route,
-            destinationName: trip.destinationName,
-            destinationCoordinate: trip.destination.coordinate,
-            intermediateStops: trip.stops.map(\.coordinate),
-            mode: mode
-        )
+        navigationViewModel.resume(trip, location: viewModel.currentLocation, startActivity: beginTripActivity)
         if mode == .automobile {
-            speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
+            speedLimitService.prefetch(along: trip.route.coordinates, metresRemaining: trip.route.distanceMeters)
         }
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
-        if let location = viewModel.currentLocation {
-            navigationViewModel.update(with: location)
-        }
         if mode == .automobile {
             // A saved route may predate matching onto the map's roads (build 53), and its
             // traffic is old: fetch a fresh one from here once there is a fix to route from.
@@ -2928,7 +2920,6 @@ struct MapScreen: View {
                 }
             }
         }
-        beginTripActivity()
         Haptics.commit()
     }
 

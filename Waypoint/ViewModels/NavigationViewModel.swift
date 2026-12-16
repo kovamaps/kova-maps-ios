@@ -742,6 +742,14 @@ final class NavigationViewModel {
         return location.distance(from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)) < 40
     }
 
+    func resume(_ trip: ActiveTripStore.SavedTrip, location: CLLocation?, startActivity: () -> Void) {
+        start(route: trip.route, destinationName: trip.destinationName,
+              destinationCoordinate: trip.destination.coordinate,
+              intermediateStops: trip.stops.map(\.coordinate), mode: .restoring(trip.travelMode))
+        if let location { update(with: location) }
+        if isActive { startActivity() }
+    }
+
     var initialActivityInstruction: String {
         currentStep?.instruction ?? "Head to \(destinationName)"
     }
