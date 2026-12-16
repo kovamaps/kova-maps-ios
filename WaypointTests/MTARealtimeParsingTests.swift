@@ -115,6 +115,24 @@ final class MTARealtimeParsingTests: XCTestCase {
         XCTAssertEqual(alerts, ["6 trains skip 33 St", "Elevator out at 14 St"])
     }
 
+    func testElevatorAlertsUseActivePeriodsEvenWithAnOlderFeedAndLineOnlySelectors() {
+        let t = Int(now.timeIntervalSince1970)
+        let json = """
+        {"header":{"timestamp":\(t - 300)},"entity":[
+          {"alert":{"informed_entity":[{"route_id":"6"}],
+                    "header_text":{"translation":[{"text":"Elevator unavailable on the 6"}]}}},
+          {"alert":{"informed_entity":[{"stop_id":"635S"}],
+                    "header_text":{"translation":[{"text":"Elevator outage at 14 St"}]}}},
+          {"alert":{"informed_entity":[{"route_id":"6"}],"active_period":[{"end":\(t - 1)}],
+                    "header_text":{"translation":[{"text":"Elevator out of service"}]}}}
+        ]}
+        """
+        let data = Data(json.utf8)
+        XCTAssertEqual(MTARealtimeService.parseAlerts(data, routeID: "6X", stations: ["635"], now: now),
+                       ["Elevator unavailable on the 6", "Elevator outage at 14 St"])
+        XCTAssertEqual(MTARealtimeService.parseAlerts(data, routeID: "L", stations: ["L01"], now: now), [])
+    }
+
     func testBrokenAlertsPayloadIsNil() {
         XCTAssertNil(MTARealtimeService.parseAlerts(Data("oops".utf8), routeID: "6", stations: [], now: now))
     }
