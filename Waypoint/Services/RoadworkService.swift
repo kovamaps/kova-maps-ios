@@ -58,15 +58,14 @@ final class RoadworkService {
 /// Cache raw snapshots, not filtered points, so moving into another part of a state costs no download.
 private actor RoadworkFeedWorker {
     private let cache = DiskCache<Data>(name: "roadwork-wzdx", ttl: 600, retention: 86_400)
-    private var attempts: [String: Date] = [:]
+    private var retries: [String: RoadworkRetry] = [:]
 
     func events(for feed: RoadworkFeedDirectory.Feed) async -> [RoadworkEvent]? {
         let cached = await cache.cached(forKey: feed.url)
-        let throttled = Date().timeIntervalSince(attempts[feed.url] ?? .distantPast) < 30
+        let throttled = Date() < (retries[feed.url]?.nextAttempt ?? .distantPast)
         if cached?.isFresh == true || throttled {
             return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) }
         }
-        attempts[feed.url] = Date()
         do {
             guard let url = URL(string: feed.url) else { throw URLError(.badURL) }
             var request = URLRequest(url: url)
@@ -74,12 +73,25 @@ private actor RoadworkFeedWorker {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
             let parsed = try RoadworkEvent.parse(data, source: feed.name, sourceID: feed.url)
+            retries[feed.url] = nil
             await cache.store(data, forKey: feed.url)
             Logger.roadwork.info("\(feed.name, privacy: .public): parsed \(parsed.count) events")
             return parsed
         } catch {
+            retries[feed.url, default: RoadworkRetry()].failed(at: Date())
             Logger.roadwork.error("\(feed.name, privacy: .public) failed: \(error.localizedDescription)")
             return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) }
         }
+    }
+}
+
+/// Allow a quick recovery after a dropped connection, then back off to the feed TTL.
+struct RoadworkRetry: Sendable {
+    private(set) var nextAttempt = Date.distantPast
+    private var delay: TimeInterval = 30
+
+    mutating func failed(at now: Date) {
+        nextAttempt = now.addingTimeInterval(delay)
+        delay = min(600, delay * 2)
     }
 }
