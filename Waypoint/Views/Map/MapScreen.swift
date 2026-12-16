@@ -538,7 +538,7 @@ struct MapScreen: View {
             ActiveTripStore.shared.clear()
             if navigationViewModel.isActive { endTrip(parksCar: false) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
             // Profile → Map Light writes the same key the map-modes card does; follow it without
             // a relaunch. Only assigned when it differs so the style isn't reloaded on every save.
             let stored = MapLook.stored

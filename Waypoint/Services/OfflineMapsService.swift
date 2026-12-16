@@ -131,6 +131,7 @@ final class OfflineMapsService {
                 let metadata: OfflineMapMetadata? = await withCheckedContinuation { continuation in
                     store.tileRegionMetadata(forId: tile.id) { result in
                         guard case .success(let value) = result,
+                              JSONSerialization.isValidJSONObject(value),
                               let data = try? JSONSerialization.data(withJSONObject: value) else {
                             continuation.resume(returning: nil); return
                         }

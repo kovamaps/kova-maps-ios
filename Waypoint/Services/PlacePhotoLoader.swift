@@ -213,7 +213,7 @@ actor PlacePhotoLoader {
         guard let (id, knownName) = known else { return nil }
         // One purchase per place and width, however it was reached: a matched search row and a
         // shelf card for the same place share it.
-        let key = PlacePhoto.cacheURL(placeID: id, width: source.width)
+        guard let key = PlacePhoto.cacheURL(placeID: id, width: source.width) else { return nil }
         if let until = failedUntil[key], deps.now() < until { return nil }
         let job = Job(key: key, session: session)
         if let task = purchasing[job] {
@@ -526,7 +526,7 @@ actor PlacePhotoLoader {
     /// Where a copy at least this wide may already be: the place's own entries, then the same
     /// photo the place card bought through the proxy (any width at or above).
     static func cacheCandidates(placeID: String, photoName: String?, width: Int, proxy: GoogleProxy?) -> [URL] {
-        var urls = PlacePhoto.widths.filter { $0 >= width }.map { PlacePhoto.cacheURL(placeID: placeID, width: $0) }
+        var urls = PlacePhoto.widths.filter { $0 >= width }.compactMap { PlacePhoto.cacheURL(placeID: placeID, width: $0) }
         if let photoName {
             urls += GooglePlacesService.photoWidths.filter { $0 >= width }.compactMap {
                 directURL(photoName: photoName, width: $0, proxy: proxy)
@@ -653,7 +653,8 @@ actor PlacePhotoLoader {
         if cacheHit { deps.refund(reservation) }
         // The server says how long this copy may be kept (`Cache-Control: max-age`); the phone
         // keeps it no longer than that, nor than its own lifetime.
-        let ready = await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation,
+        guard let key = PlacePhoto.cacheURL(placeID: placeID, width: width) else { return .gated }
+        let ready = await deps.store(data, image, key, generation,
                                      Self.maxAge(http), started)
         guard deps.account() == started else {
             if !cacheHit { deps.refund(reservation) }
@@ -715,7 +716,8 @@ actor PlacePhotoLoader {
         case .unanswered: return .unanswered
         case .data(let data, let reservation):
             guard let image = UIImage(data: data) else { return .unanswered }
-            let ready = await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation, nil, started)
+            guard let key = PlacePhoto.cacheURL(placeID: placeID, width: width) else { return .unanswered }
+            let ready = await deps.store(data, image, key, generation, nil, started)
             guard deps.account() == started else {
                 deps.refund(reservation)
                 return .gated
