@@ -16,7 +16,9 @@ final class AuditPrivacyTests: XCTestCase {
 
     @MainActor
     func testAccountCleanupRemovesLocalTrapsAndSpeedCaches() {
-        let store = MemoryKeyValueStore()
+        let suite = UUID().uuidString
+        let store = UserDefaults(suiteName: suite)!
+        defer { store.removePersistentDomain(forName: suite) }
         let cameras = SpeedCameraService(reportStore: store)
         cameras.reportSpeedTrap(at: CLLocation(latitude: 40, longitude: -74))
         XCTAssertNotNil(store.data(forKey: "drive.reportedSpeedTraps"))
