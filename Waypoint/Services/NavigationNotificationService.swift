@@ -19,6 +19,8 @@ final class NavigationNotificationService {
     /// as long as its warning and a road alert's until the next turn.
     private static let cameraIdentifier = "com.danielguzman.waypoint.cameraAlert"
     private static let roadAlertIdentifier = "com.danielguzman.waypoint.roadAlert"
+    /// The subway ride's timetable reminder, set ahead by `LiveActivityService`.
+    nonisolated static let scheduledExitIdentifier = "navigation.scheduledExit"
 
     enum Kind {
         case turn, roadAlert, speedTrapReport, camera
@@ -146,11 +148,62 @@ final class NavigationNotificationService {
         remove(.camera)
     }
 
+    /// At launch: whatever a killed or force-quit run left behind (a delivered turn, a reminder
+    /// still pending for a ride long over) is not about any trip now.
+    func clearLeftovers() {
+        clear()
+        let ids = [Self.scheduledExitIdentifier]
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
     private func remove(_ kind: Kind) {
         sequences[kind, default: 0] += 1
         let ids = [Self.identifier(for: kind)]
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+    }
+}
+
+/// Shows the scheduled-exit reminder when it fires with the app in front (iOS otherwise drops it,
+/// while the ride already counts as warned). Every other notification goes to the delegate that
+/// was set before, if any, unchanged.
+final class ForegroundNotificationPresenter: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
+    static let shared = ForegroundNotificationPresenter()
+    /// The delegate this one stands in front of. Held strongly: the center holds its delegate
+    /// weakly, and it no longer holds that one.
+    private var next: (any UNUserNotificationCenterDelegate)?
+
+    @MainActor
+    static func install() {
+        let center = UNUserNotificationCenter.current()
+        guard center.delegate !== shared else { return }
+        shared.next = center.delegate
+        center.delegate = shared
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if notification.request.identifier == NavigationNotificationService.scheduledExitIdentifier {
+            completionHandler([.banner, .sound])
+        } else if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:))) {
+            next.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
+        } else {
+            completionHandler([])
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        if let next, next.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))) {
+            next.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
+        } else {
+            completionHandler()
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, openSettingsFor notification: UNNotification?) {
+        next?.userNotificationCenter?(center, openSettingsFor: notification)
     }
 }
 

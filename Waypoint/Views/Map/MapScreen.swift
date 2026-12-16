@@ -201,6 +201,7 @@ struct MapScreen: View {
     @State private var showsConnectionLab = false
     @State private var isReportingIncident = false
     @State private var showingTransitDetails = false
+    @State private var lastActivityRide: TransitRideStatus?
     @State private var liveActivity = LiveActivityService()
     /// Live Activity updates are rate-limited by the system and cost real battery, so this
     /// throttles how often a GPS-fix-driven update actually pushes new content — a step-advance
@@ -721,15 +722,18 @@ struct MapScreen: View {
                         let course = location.course >= 0 ? location.course : nil
                         Task { await laneGuidance.refresh(for: navigationViewModel, course: course) }
                     }
-                    if Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
+                    let ride = navigationViewModel.activityRide
+                    if ride != lastActivityRide || Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
                         lastLiveActivityUpdate = Date()
                         let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
                         let minutes = navigationViewModel.remainingMinutes
+                        lastActivityRide = ride
                         liveActivity.update(
                             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                             remainingMinutes: minutes,
                             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                            arrivalDate: arrival
+                            arrivalDate: arrival,
+                            ride: ride, rideKey: navigationViewModel.currentRideKey
                         )
                         NavigationWidgetDataStore.publish(
                             .init(arrivalDate: arrival, remainingMinutes: minutes)
@@ -868,6 +872,30 @@ struct MapScreen: View {
         // (`VoiceGuidanceService.observeTripMute`) and writes its own at once (`isMuted`).
         // Replayed at the next render, one undid a CarPlay tap and the other missed a mute and
         // unmute made between two renders.
+        // Underground no fix comes to drive the trip: every 5 s the timetable may move the rider
+        // onto the next ride (`NavigationViewModel.timetableSegmentPosition`), the exit reminder
+        // follows the ride, and the Live Activity shows what changed.
+        .task(id: TransitWatch(generation: navigationViewModel.tripGeneration,
+                               isTransit: navigationViewModel.isActive && !(navigationViewModel.route?.transitSteps.isEmpty ?? true))) {
+            guard navigationViewModel.isActive, !(navigationViewModel.route?.transitSteps.isEmpty ?? true) else { return }
+            while !Task.isCancelled {
+                navigationViewModel.refreshTimetablePlacement()
+                await liveActivity.refreshReminder(navigationViewModel.exitSchedule,
+                                                   lastFix: navigationViewModel.lastUsableFix)
+                guard !Task.isCancelled, navigationViewModel.isActive else { return }
+                let ride = navigationViewModel.activityRide
+                if ride != lastActivityRide {
+                    lastActivityRide = ride
+                    liveActivity.update(
+                        instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
+                        remainingMinutes: navigationViewModel.remainingMinutes,
+                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
+                        arrivalDate: Date().addingTimeInterval(navigationViewModel.remainingTime),
+                        ride: ride, rideKey: navigationViewModel.currentRideKey)
+                }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
             roadMatchRetries = 0
@@ -2458,12 +2486,14 @@ struct MapScreen: View {
                     }
                     let arrival = Date().addingTimeInterval(route.travelTime)
                     let minutes = TripDuration.minutes(seconds: route.travelTime)
+                    lastActivityRide = navigationViewModel.activityRide
                     liveActivity.start(
                         destinationName: name,
                         instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
                         remainingMinutes: minutes,
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                        arrivalDate: arrival
+                        arrivalDate: arrival,
+                        ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
                     )
                     NavigationWidgetDataStore.publish(.init(arrivalDate: arrival, remainingMinutes: minutes))
                     lastLiveActivityUpdate = Date()
@@ -2717,11 +2747,13 @@ struct MapScreen: View {
         // away rather than waiting out the normal GPS-driven throttle window.
         let arrival = Date().addingTimeInterval(newRoute.travelTime)
         let minutes = TripDuration.minutes(seconds: newRoute.travelTime)
+        lastActivityRide = navigationViewModel.activityRide
         liveActivity.update(
             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
             remainingMinutes: minutes,
             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-            arrivalDate: arrival
+            arrivalDate: arrival,
+            ride: lastActivityRide, rideKey: navigationViewModel.currentRideKey
         )
         NavigationWidgetDataStore.publish(
             .init(arrivalDate: arrival, remainingMinutes: minutes)
@@ -4406,6 +4438,12 @@ struct MapScreen: View {
             }
         }
     }
+}
+
+/// Restarts the transit timetable watch for each trip, and when a reroute adds or drops rides.
+private struct TransitWatch: Equatable {
+    let generation: Int
+    let isTransit: Bool
 }
 
 /// The time label drawn on each route line; tapping it selects that route.
