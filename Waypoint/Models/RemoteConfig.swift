@@ -441,13 +441,24 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     /// Kova's own hosts or Apple's App Store/TestFlight, with no credentials or odd port. Anything
     /// else is dropped when the config is read, so a mistyped or hijacked switch can't send people
     /// to a phishing page, a plain-http one or another app's URL scheme.
-    static func webURL(_ s: String) -> URL? {
+    static func webURL(_ s: String) -> URL? { webURL(s, purpose: .tower) }
+
+    enum LinkPurpose { case tower, place, phone }
+
+    static func webURL(_ s: String, purpose: LinkPurpose) -> URL? {
+        if purpose == .phone {
+            let digits = s.filter { !" ()-. ".contains($0) }
+            let number = digits.hasPrefix("+") ? digits.dropFirst() : digits[...]
+            guard (1...20).contains(number.count), number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            return URL(string: "tel:\(digits)")
+        }
         let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: trimmed),
               components.scheme?.lowercased() == "https",
               components.user == nil, components.password == nil,
               components.port == nil || components.port == 443,
-              let host = components.host?.lowercased(), isAllowedLinkHost(host),
+              let host = components.host?.lowercased(), !host.isEmpty,
+              purpose == .place || isAllowedLinkHost(host),
               let url = components.url
         else { return nil }
         return url

@@ -300,7 +300,7 @@ final class SpeedLimitService {
     private static let segmentCache = DiskCache<[CachedSegment]>(
         name: "speed-limits",
         ttl: 30 * 24 * 3600,
-        retention: 90 * 24 * 3600
+        retention: 90 * 24 * 3600, accountBound: true
     )
 
     /// ~1.1km of latitude. Small enough that a short trip doesn't drag in half a borough, big
@@ -586,6 +586,7 @@ final class SpeedLimitService {
         }
 
         var known: [RoadSegment] = []
+        let generation = AccountSession.generation
         var needed: [Source: [String]] = [:]
         var cacheHits = 0
         var requested = 0
@@ -632,7 +633,7 @@ final class SpeedLimitService {
                 // and any expired copy still on disk is put back, because in a dead zone a
                 // two-month-old limit beats no limit at all.
                 if answer.isComplete {
-                    await Self.store(answer.segments, forTiles: batch, from: source)
+                    await Self.store(answer.segments, forTiles: batch, from: source, since: generation)
                 } else {
                     fetched += await Self.staleSegments(forTiles: batch, from: source)
                 }
@@ -683,7 +684,7 @@ final class SpeedLimitService {
     /// The empty entries matter: a stretch with no posted limit in either source is a real answer,
     /// and without recording it, that stretch re-asks Overpass on every single drive — the exact
     /// cost this cache exists to remove.
-    private static func store(_ segments: [RoadSegment], forTiles tiles: [String], from source: Source) async {
+    private static func store(_ segments: [RoadSegment], forTiles tiles: [String], from source: Source, since generation: Int) async {
         var byTile: [String: [CachedSegment]] = [:]
         for key in tiles { byTile[key] = [] }
 
@@ -697,7 +698,7 @@ final class SpeedLimitService {
             for key in touched where byTile[key] != nil { byTile[key]?.append(cacheable) }
         }
 
-        for (key, value) in byTile { await segmentCache.store(value, forKey: source.key(forTile: key)) }
+        for (key, value) in byTile { await segmentCache.store(value, forKey: source.key(forTile: key), since: generation) }
     }
 
     /// Throws away the prefetched table without clearing the sign.
@@ -862,7 +863,7 @@ final class SpeedLimitService {
     // Keep the original response so restoring it preserves geometry and source priority through
     // the same parser. Separate from whole-tile OSM/DOT coverage: a match covers only its trace.
     private static let mapboxCache = DiskCache<Data>(
-        name: "mapbox-speed-limits-v1", ttl: 30 * 24 * 3600, retention: 90 * 24 * 3600
+        name: "mapbox-speed-limits-v1", ttl: 30 * 24 * 3600, retention: 90 * 24 * 3600, accountBound: true
     )
 
     /// Reuse only the exact ordered trace sent to Mapbox, including its six-decimal precision
@@ -877,6 +878,7 @@ final class SpeedLimitService {
     /// matches for up to 90 days, just like the existing posted-limit tile cache.
     func mapboxSegments(along samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
         guard samples.count >= 2, !Task.isCancelled else { return [] }
+        let generation = AccountSession.generation
         let key = Self.mapboxMatchingCacheKey(for: samples)
         let cached = await matchingCache.cached(forKey: key)
         guard !Task.isCancelled else { return [] }
@@ -895,7 +897,7 @@ final class SpeedLimitService {
             // Never record an error, malformed reply or unknown limit as month-long coverage.
             // A successful empty response still clears this trip's result, rather than reviving
             // old limits that the provider may have removed.
-            if !segments.isEmpty { await matchingCache.store(data, forKey: key) }
+            if !segments.isEmpty { await matchingCache.store(data, forKey: key, since: generation) }
             return segments
         } catch {
             return Task.isCancelled ? [] : fallback

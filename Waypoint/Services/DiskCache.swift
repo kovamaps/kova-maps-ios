@@ -36,6 +36,10 @@ actor DiskCache<Value: Codable> {
     private let ttl: TimeInterval
     private let retention: TimeInterval
     private var memory: [String: Entry] = [:]
+    private let entryLimit: Int
+    private let byteLimit: Int
+    private var sizes: [String: Int] = [:]
+    private var bytes = 0
     private var loaded = false
     /// Coalesces writes — see `schedulePersist()`.
     private var pendingWrite: Task<Void, Never>?
@@ -59,7 +63,10 @@ actor DiskCache<Value: Codable> {
     /// older build left under this name.
     init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention,
          persistent: Bool = true, accountBound: Bool = false,
+         entryLimit: Int = 2048, byteLimit: Int = 16 * 1024 * 1024,
          cacheEpoch: @escaping @Sendable () -> UUID? = { AccountStore.persistedCacheEpoch() }) {
+        self.entryLimit = max(1, entryLimit)
+        self.byteLimit = max(1, byteLimit)
         self.cacheEpoch = cacheEpoch
         self.entriesEpoch = accountBound ? cacheEpoch() : nil
         self.name = name
@@ -87,7 +94,7 @@ actor DiskCache<Value: Codable> {
     func removeAll() -> Bool {
         pendingWrite?.cancel()
         pendingWrite = nil
-        memory = [:]
+        resetEntries()
         loaded = true
         // Older builds kept some of today's memory-only caches on disk.
         guard let diskLocation else { return false }
@@ -129,9 +136,40 @@ actor DiskCache<Value: Codable> {
         storeCurrent(value, forKey: key)
     }
 
+    private func resetEntries() {
+        memory.removeAll()
+        sizes.removeAll()
+        bytes = 0
+    }
+
+    // One encoded singleton includes the escaped key and separator. Reserve space
+    // for the account envelope and evict oldest writes before the next flush.
+    private func insert(_ entry: Entry, forKey key: String) {
+        guard let size = try? JSONEncoder().encode([key: entry]).count,
+              size + 80 <= byteLimit else { return }
+        bytes -= sizes.updateValue(size, forKey: key) ?? 0
+        memory[key] = entry
+        bytes += size
+        if memory.count > entryLimit || bytes + 80 > byteLimit {
+            for old in memory.sorted(by: { $0.value.cachedAt < $1.value.cachedAt }) {
+                guard memory.count > entryLimit || bytes + 80 > byteLimit else { break }
+                memory.removeValue(forKey: old.key)
+                bytes -= sizes.removeValue(forKey: old.key) ?? 0
+            }
+        }
+    }
+
+    private func restore(_ entries: [String: Entry]) {
+        for (key, entry) in entries.sorted(by: { $0.value.cachedAt > $1.value.cachedAt }).prefix(entryLimit)
+            where isWorthKeeping(entry) {
+            insert(entry, forKey: key)
+        }
+        if memory.count < entries.count { schedulePersist() }
+    }
+
     private func storeCurrent(_ value: Value, forKey key: String) {
         loadIfNeeded()
-        memory[key] = Entry(value: value, cachedAt: Date())
+        insert(Entry(value: value, cachedAt: Date()), forKey: key)
         schedulePersist()
     }
 
@@ -139,6 +177,7 @@ actor DiskCache<Value: Codable> {
         followAccount()
         loadIfNeeded()
         guard memory.removeValue(forKey: key) != nil else { return }
+        bytes -= sizes.removeValue(forKey: key) ?? 0
         schedulePersist()
     }
 
@@ -190,7 +229,7 @@ actor DiskCache<Value: Codable> {
         entriesEpoch = epoch
         pendingWrite?.cancel()
         pendingWrite = nil
-        memory.removeAll()
+        resetEntries()
         loaded = sameEpoch
     }
 
@@ -216,12 +255,17 @@ actor DiskCache<Value: Codable> {
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
-        guard let fileURL, let data = try? Data(contentsOf: fileURL) else { return }
+        guard let fileURL else { return }
+        if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > byteLimit {
+            _ = CacheMaintenance.remove(fileURL)
+            return
+        }
+        guard let data = try? Data(contentsOf: fileURL) else { return }
         if accountBound {
             guard let entriesEpoch,
                   let scoped = try? JSONDecoder().decode(ScopedEntries.self, from: data),
                   scoped.epoch == entriesEpoch else { return }
-            memory = scoped.entries.filter { isWorthKeeping($0.value) }
+            restore(scoped.entries)
             return
         }
         guard let decoded = try? JSONDecoder().decode([String: Entry].self, from: data) else {
@@ -233,7 +277,7 @@ actor DiskCache<Value: Codable> {
         // Keep expired-but-recent entries: they're no longer fresh enough to serve while the
         // network is up, but they're what makes the app work at all without one. Dropping them
         // at the TTL meant a relaunch threw away every place card the user had already opened.
-        memory = decoded.filter { isWorthKeeping($0.value) }
+        restore(decoded)
     }
 
     private func persist() {
