@@ -88,7 +88,11 @@ final class DirectionsViewModel {
     /// two saved to): the app's settings, or a test's own suite.
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    private let carHandoff: CarHandoff
+    private var returningToParkedCar = false
+
+    init(defaults: UserDefaults = .standard, carHandoff: CarHandoff = .shared) {
+        self.carHandoff = carHandoff
         self.defaults = defaults
         mode = Mode.preferred(defaults) ?? .automobile
         avoidTolls = defaults.bool(forKey: Preferences.avoidTollsKey)
@@ -656,7 +660,11 @@ final class DirectionsViewModel {
     private let transitService = GoogleTransitService()
     private let bicycleService = BicycleRoutesService()
 
-    func start(destination: MKMapItem, from origin: CLLocation?) {
+    func start(destination result: SearchResult, from origin: CLLocation?) {
+        start(destination: result.mapItem, from: origin, returningToCar: result.isParkedCar)
+    }
+
+    func start(destination: MKMapItem, from origin: CLLocation?, returningToCar: Bool = false) {
         ridePreviewID &+= 1
         // Every new trip opens in the preferred mode; switching modes on one trip doesn't
         // change the preference, the way Apple Maps keeps the two apart.
@@ -681,13 +689,18 @@ final class DirectionsViewModel {
         self.origin = origin
         if isNewTrip, let preferred = Mode.preferred(defaults) {
             if preferred != mode { mode = preferred }
-        } else if mode == .ride {
+        } else if mode == .ride || returningToParkedCar {
             // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not
             // one that replaces the destination mid-preview (from Siri, a widget or a search).
             mode = Mode.preferred(defaults) ?? .automobile
         }
-        // Directions asked for on the phone: the car screen previews the same trip.
-        CarHandoff.shared.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
+        // The return walk stays on the phone and never changes the preferred travel mode.
+        returningToParkedCar = returningToCar
+        if returningToCar {
+            mode = .walking
+        } else {
+            carHandoff.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
+        }
         suppressesCalculation = false
         scheduleCalculation()
     }
@@ -769,7 +782,8 @@ final class DirectionsViewModel {
         // The countries go first, so nothing the mode change does can start a lookup for the
         // trip being closed (it couldn't anyway: `destination` is already nil).
         resetRideCountry()
-        if mode == .ride { mode = Mode.preferred(defaults) ?? .automobile }
+        if mode == .ride || returningToParkedCar { mode = Mode.preferred(defaults) ?? .automobile }
+        returningToParkedCar = false
     }
 
     func addStop(_ item: MKMapItem) {

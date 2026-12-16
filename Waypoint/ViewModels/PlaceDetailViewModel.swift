@@ -73,6 +73,11 @@ final class PlaceDetailViewModel {
 
         defer { if generation == loadGeneration { isLoading = false } }
 
+        if result.isParkedCar {
+            place = DetailedPlace(mapItem: result.mapItem)
+            return
+        }
+
         // A tapped building's address: Apple's own answer is the card, at no cost.
         if result.isAddress {
             var card = DetailedPlace(mapItem: result.mapItem, addressLine: result.addressLine)
