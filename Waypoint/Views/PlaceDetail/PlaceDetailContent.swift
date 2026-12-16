@@ -92,6 +92,11 @@ struct PlaceDetailContent: View {
                             .padding(.horizontal)
                             .bleedsThroughHorizontalSafeArea()
                             .padding(.top, 16)
+                        // A parked car is a pin, not a place to keep in a list.
+                        if !result.isParkedCar {
+                            CollectionsButton(result: result)
+                                .padding(.horizontal)
+                        }
                         // Photos straight under the actions, the way Google Maps leads with
                         // them — below the stats they were a scroll away on a short card.
                         if let photos = place.photos, !photos.isEmpty {
@@ -154,6 +159,7 @@ struct PlaceDetailContent: View {
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+                            if !result.isParkedCar { CollectionsButton(result: result) }
                             appleCardPrompt
                             Text(errorMessage)
                                 .font(.subheadline)
@@ -182,6 +188,11 @@ struct PlaceDetailContent: View {
         }
         .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
+            if result.isParkedCar {
+                lookAroundScene = nil
+                await viewModel.load(for: result)
+                return
+            }
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
             let isKnown = knownPlace?.isFromGoogle == true
             if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
@@ -924,7 +935,7 @@ struct PlaceDetailContent: View {
 
     private func openDirections() {
         if let stopAction { return stopAction() }
-        directionsViewModel.start(destination: result.mapItem, from: currentLocation)
+        directionsViewModel.start(destination: result, from: currentLocation)
     }
 }
 

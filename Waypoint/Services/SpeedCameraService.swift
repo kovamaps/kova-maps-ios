@@ -12,8 +12,11 @@ import OSLog
 ///    OSM records where the pole is and often which way it faces (`direction`); it never records
 ///    beam width or reach, so those are the type's typical coverage — see `SpeedCamera`.
 /// 2. **This driver's own reports** of mobile speed traps. Nothing public maps those because
-///    they move, so they stay on this phone and expire after a couple of hours rather than
-///    haunting a road the police left at lunchtime.
+///    they move. The marker here is kept on this phone and expires after a couple of hours
+///    rather than haunting a road the police left at lunchtime. `MapScreen.reportSpeedTrap`
+///    also files the report through `TrafficReportsService` (kind, coordinates and, signed in,
+///    the account ID), so other drivers see it for the same two hours as any traffic report.
+///    Neither happens where camera warnings are illegal (`CameraWarningLaw`).
 ///
 /// 3. **Toll points** from OSM too: cashless gantries (`highway=toll_gantry`, or the device of an
 ///    `enforcement=toll` relation) and plazas (`barrier=toll_booth`).

@@ -43,8 +43,12 @@ Status: `[ ]` todo · `[~]` in progress · `[x]` done
       even "Add Stop") drew a grip and none did anything. Apple uses drag-to-reorder; these rows
       live in a plain VStack rather than a List, so a menu is the honest interim.
 
-- [~] **Transit detail sheet outruns its data.** Built against Google's rich transit legs;
-      MapKit's transit data is far thinner, so parts of the sheet have nothing to fill them.
+- [x] **Transit detail sheet outruns its data.** Every row now comes from Google's transit
+      legs (lines, headsigns, agency, vehicle, times, stop counts, walk steps), the bundled MTA
+      stop lists, or the MTA live feeds (departures for the first ride, alerts per ride), and a
+      row with no source is left out. Walks are built in travel order and include the walk to
+      the destination; the fare reads Google's `nanos`. No ADA/elevator data is bundled, so the
+      sheet shows none beyond what the MTA alerts feed says.
 
 - [ ] **UI test suite is NOT green.** The unit suite (`WaypointTests`) passes. This is the UI
       suite, last full run 2026-08-12: 15 passed, 6 failed. Failures:

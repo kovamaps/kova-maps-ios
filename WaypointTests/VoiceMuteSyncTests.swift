@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreLocation
 import XCTest
 @testable import Waypoint
@@ -36,6 +37,33 @@ final class VoiceMuteSyncTests: XCTestCase {
         let voice = VoiceGuidanceService()
         voice.alertsOnly = true
         return voice
+    }
+
+    func testClosingGateKeepsCurrentTurnAndQueuedToll() {
+        var queue = VoiceGuidanceService.PromptQueue()
+        let turn = AVSpeechUtterance(string: "Turn left")
+        let toll = AVSpeechUtterance(string: "Toll plaza ahead")
+        queue.append(turn, isEnforcement: false)
+        queue.append(AVSpeechUtterance(string: "Camera"), isEnforcement: NavigationAlert.camera(.redLight).isEnforcement)
+        queue.append(toll, isEnforcement: NavigationAlert.camera(.tollBooth).isEnforcement)
+        queue.append(AVSpeechUtterance(string: "Trap"), isEnforcement: NavigationAlert.speedTrapReport.isEnforcement)
+        XCTAssertFalse(queue.dropEnforcement())
+        XCTAssertTrue(queue.current === turn)
+        XCTAssertTrue(queue.finish(ObjectIdentifier(turn)))
+        XCTAssertTrue(queue.current === toll)
+        XCTAssertTrue(queue.finish(ObjectIdentifier(toll)))
+        XCTAssertNil(queue.current)
+    }
+
+    func testCancellingCurrentEnforcementSpeechCannotSkipTheFollowingTurn() {
+        var queue = VoiceGuidanceService.PromptQueue()
+        let camera = AVSpeechUtterance(string: "Camera ahead")
+        let turn = AVSpeechUtterance(string: "Turn right")
+        queue.append(camera, isEnforcement: NavigationAlert.camera(.fixedRadar).isEnforcement)
+        queue.append(turn, isEnforcement: false)
+        XCTAssertTrue(queue.dropEnforcement())
+        XCTAssertFalse(queue.finish(ObjectIdentifier(camera)))
+        XCTAssertTrue(queue.current === turn)
     }
 
     private func setVoiceGuidance(on: Bool) {

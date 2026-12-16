@@ -90,7 +90,13 @@ struct UserDataLocation {
     let accounts: KeyValueStore
 
     static var live: UserDataLocation {
-        UserDataLocation(guest: NSUbiquitousKeyValueStore.default, accounts: UserDefaults.standard)
+        #if DEBUG
+        // UI tests: signed-out places stay on the device and start empty (`DebugFreshState`).
+        if let sandbox = DebugFreshState.userDataStore {
+            return UserDataLocation(guest: sandbox, accounts: UserDefaults.standard)
+        }
+        #endif
+        return UserDataLocation(guest: NSUbiquitousKeyValueStore.default, accounts: UserDefaults.standard)
     }
 
     func store(for scope: UserDataScope) -> KeyValueStore {
@@ -106,6 +112,7 @@ enum UserDataVault {
     static let migrationFlag = "com.danielguzman.waypoint.userData.perAccount.v1"
     /// Where the car was left (`ParkedCarStore`), per scope like the places, on this device only.
     static let parkedCarKey = "waypoint.parkedCar"
+    static let pendingArrivalKey = "waypoint.pendingAirportArrival"
 
     static func syncBaseKey(for accountID: String) -> String {
         "com.danielguzman.waypoint.syncBase.\(accountID)"
@@ -299,6 +306,8 @@ enum UserDataVault {
     /// Removes the account's parked-car pin from this device. Never held over a sign-out, even
     /// when its places are: a pin isn't something the server is waiting to receive.
     static func clearParkedCar(_ accountID: String, location: UserDataLocation = .live) {
-        location.accounts.removeObject(forKey: UserDataScope.account(accountID).key(parkedCarKey))
+        let scope = UserDataScope.account(accountID)
+        location.accounts.removeObject(forKey: scope.key(parkedCarKey))
+        location.accounts.removeObject(forKey: scope.key(pendingArrivalKey))
     }
 }

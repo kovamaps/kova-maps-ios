@@ -23,6 +23,54 @@ struct ParkedCarStoreTests {
                    timestamp: Date().addingTimeInterval(-age))
     }
 
+    @Test func airportParkingRequiresExplicitChoiceAndCurrentSession() throws {
+        let settings = defaults()
+        let store = ParkedCarStore(store: InMemoryStore(), defaults: settings)
+        store.park(at: fix().coordinate)
+        let previous = store.parkedCar
+        let terminal = CLLocation(latitude: 40.6442, longitude: -73.7826)
+        func arrival(_ location: CLLocation?, session: Int = AccountSession.generation) throws -> AirportArrival {
+            try #require(AirportArrival(destination: terminal.coordinate, fix: location, session: session,
+                                        venues: KnownVenue.bundled))
+        }
+        let parked = try arrival(terminal)
+        #expect(store.parkedCar == previous)
+        let missing = try arrival(nil)
+        let oldAccount = try arrival(terminal, session: -1)
+        #expect(!missing.saveParking(in: store))
+        #expect(!oldAccount.saveParking(in: store))
+        settings.set(false, forKey: ParkedCarStore.rememberParkingKey)
+        #expect(!parked.saveParking(in: store))
+        #expect(store.parkedCar == previous)
+        settings.set(true, forKey: ParkedCarStore.rememberParkingKey)
+        #expect(parked.saveParking(in: store))
+        #expect(store.parkedCar?.latitude == terminal.coordinate.latitude)
+    }
+
+    @Test func delayedAirportChoicePersistsOnlyAFixFreshAtArrival() throws {
+        let backing = InMemoryStore()
+        let settings = defaults()
+        let store = ParkedCarStore(store: backing, defaults: settings)
+        let captured = Date().addingTimeInterval(-600)
+        let terminal = CLLocationCoordinate2D(latitude: 40.6442, longitude: -73.7826)
+        let session = AccountSession.generation
+        func arrival(age: TimeInterval) throws -> AirportArrival {
+            let location = CLLocation(coordinate: terminal, altitude: 0, horizontalAccuracy: 10,
+                                      verticalAccuracy: 0, timestamp: captured.addingTimeInterval(-age))
+            return try #require(AirportArrival(destination: terminal, fix: location, session: session,
+                                               venues: KnownVenue.bundled, capturedAt: captured))
+        }
+        let stale = try arrival(age: 300)
+        #expect(!stale.saveParking(in: store))
+        let valid = try arrival(age: 299)
+        #expect(!store.tripEnded(mode: .automobile, at: valid.fix, startedUnder: session))
+        #expect(valid.saveParking(in: store))
+        let saved = try #require(ParkedCarStore(store: backing, defaults: settings).parkedCar)
+        #expect(saved.latitude == terminal.latitude)
+        #expect(saved.longitude == terminal.longitude)
+        #expect(saved.parkedAt == captured)
+    }
+
     @Test func drivingTripEndParksTheCarAndPersists() {
         let backing = InMemoryStore()
         let store = ParkedCarStore(store: backing, defaults: defaults())

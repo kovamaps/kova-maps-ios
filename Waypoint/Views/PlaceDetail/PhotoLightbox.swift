@@ -111,8 +111,9 @@ struct PhotoLightbox: View {
         // The X's target already reaches 6pt below the circle; this keeps the pager starting a
         // little below that, so the target never sits over the pager's double-tap and pinch.
         .padding(.bottom, 8)
-        // The whole strip is the header's, so a near miss of the X isn't handed to anything else.
-        .contentShape(Rectangle())
+        // Keep the hit shape on the button. A shape on this stack makes the single-photo
+        // viewer report the entire strip as Close, with its activation point in empty space.
+        .accessibilityElement(children: .contain)
     }
 }
 

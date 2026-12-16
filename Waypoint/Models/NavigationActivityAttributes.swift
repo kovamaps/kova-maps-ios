@@ -12,7 +12,18 @@ struct NavigationActivityAttributes: ActivityAttributes, Sendable {
         var remainingMinutes: Int
         var remainingDistanceText: String
         var arrivalDate: Date
+        var ride: TransitRideStatus? = nil
     }
 
     let destinationName: String
+}
+
+struct TransitRideStatus: Codable, Hashable, Sendable {
+    let line: String
+    let exit: String
+    let stops: Int?
+
+    var estimatedExit: Date? = nil
+
+    var getOffNext: Bool { stops == 1 }
 }

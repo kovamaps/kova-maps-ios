@@ -20,7 +20,7 @@ enum GooglePlacesError: Error {
 /// Cost shape: billed once per place card actually opened, not per keystroke, and served from an
 /// in-memory cache on repeat opens — which is what keeps this far cheaper than the original
 /// all-Google setup, where autocomplete and routing were the real spend.
-struct GooglePlacesService {
+struct GooglePlacesService: NearbyPlaceSearching {
     /// Requested in one shot because Google bills the Details call by field tier, not per field:
     /// splitting these across two calls would cost more, not less.
     /// The dining and payment fields (`takeout`, `restroom`, `paymentOptions` and the like) already

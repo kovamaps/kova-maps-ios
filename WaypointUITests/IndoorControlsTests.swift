@@ -4,6 +4,22 @@ import XCTest
 /// directory from "Browse", pick a place, then change floor from the floor button.
 /// Opens at JFK Terminal 4, which ships bundled, so it doesn't wait on Overpass.
 final class IndoorControlsTests: XCTestCase {
+    func testAirportArrivalWhileCarOwnsMap() {
+        let app = XCUIApplication.underTest()
+        app.launchArguments += ["-WaypointDebugCarConnected", "YES", "-WaypointDebugAirportArrival", "YES"]
+        app.launch()
+        let actions = app.descendants(matching: .any)
+        XCTAssertTrue(actions["I parked here"].firstMatch.waitForExistence(timeout: 30))
+        // Relaunch with the car still connected and no fixture to supply the arrival.
+        app.terminate()
+        app.launchArguments = ["-UITests", "YES", "-WaypointDebugCarConnected", "YES"]
+        app.launch()
+        let dropOff = actions["Dropped off · Find a gate"].firstMatch
+        XCTAssertTrue(dropOff.waitForExistence(timeout: 30))
+        dropOff.tap()
+        XCTAssertTrue(actions["indoorDirectoryRow"].firstMatch.waitForExistence(timeout: 30))
+    }
+
     func testBrowseDirectoryAndFloorButton() {
         let app = XCUIApplication.underTest()
         app.launchArguments += ["-WaypointDebugCamera", "40.6442,-73.7826,600"]

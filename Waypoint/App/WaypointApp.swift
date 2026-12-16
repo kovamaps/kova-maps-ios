@@ -16,12 +16,19 @@ struct WaypointApp: App {
     @State private var confirmsDriveHome = false
 
     init() {
+        #if DEBUG
+        // UI tests: forget what the previous test left (see `DebugFreshState`).
+        DebugFreshState.applyIfRequested()
+        #endif
         Preferences.migrate()
         // Before any favorites or recents store opens: moves a signed-in person's places to
         // their own copy (see `UserDataScope`).
         UserDataVault.migrateIfNeeded()
         // Whose trip and Home the widget may show (see `NavigationWidgetDataStore.setOwner`).
         NavigationWidgetDataStore.setOwner(UserDataScope.current.widgetOwner, newSession: false)
+        // No trip runs yet: a turn or exit reminder left by a killed run is stale.
+        NavigationNotificationService.shared.clearLeftovers()
+        ForegroundNotificationPresenter.install()
         // Location-bearing files are kept encrypted until the phone's first unlock.
         FileProtection.protectAppDirectories()
         // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about

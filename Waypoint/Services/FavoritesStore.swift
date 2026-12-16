@@ -116,7 +116,8 @@ final class FavoritesStore {
         PlaceIdentity(
             title: result.title, subtitle: result.subtitle, isAddress: result.isAddress,
             address: result.isAddress ? result.addressLine : nil,
-            latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)
+            latitude: result.coordinate.latitude, longitude: result.coordinate.longitude,
+            isBikeStation: result.isBikeStation)
     }
 
     /// Whether unsaving `favorite` from a star must be confirmed first: it holds Home or Work, or a
@@ -150,7 +151,8 @@ final class FavoritesStore {
                     latitude: result.coordinate.latitude,
                     longitude: result.coordinate.longitude,
                     isAddress: result.isAddress ? true : nil,
-                    address: result.isAddress ? result.addressLine : nil
+                    address: result.isAddress ? result.addressLine : nil,
+                    isBikeStation: result.isBikeStation ? true : nil
                 )
             )
         }

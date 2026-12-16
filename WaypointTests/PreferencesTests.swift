@@ -163,17 +163,34 @@ struct PreferencesTests {
 
     @Test func eachCameraTypeFollowsItsGroupsSwitch() {
         let defaults = makeDefaults()
-        #expect(SpeedCamera.CameraType.allCases.allSatisfy { Preferences.alerts(for: $0, defaults) })
+        #expect(SpeedCamera.CameraType.allCases.allSatisfy { Preferences.alerts(for: $0, defaults, enforcementAllowed: true) })
         defaults.set(false, forKey: Preferences.tollAlertsKey)
-        #expect(!Preferences.alerts(for: .tollGantry, defaults))
-        #expect(!Preferences.alerts(for: .tollBooth, defaults))
-        #expect(Preferences.alerts(for: .redLight, defaults))
+        #expect(!Preferences.alerts(for: .tollGantry, defaults, enforcementAllowed: true))
+        #expect(!Preferences.alerts(for: .tollBooth, defaults, enforcementAllowed: true))
+        #expect(Preferences.alerts(for: .redLight, defaults, enforcementAllowed: true))
         defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
-        #expect(!Preferences.alerts(for: .speedTrap, defaults))
-        #expect(!Preferences.alerts(for: .averageSpeed, defaults))
-        #expect(Preferences.anyCameraAlerts(defaults), "traffic cameras still on")
+        #expect(!Preferences.alerts(for: .speedTrap, defaults, enforcementAllowed: true))
+        #expect(!Preferences.alerts(for: .averageSpeed, defaults, enforcementAllowed: true))
+        #expect(Preferences.anyCameraAlerts(defaults, enforcementAllowed: true), "traffic cameras still on")
         defaults.set(false, forKey: Preferences.showsTrafficCamerasKey)
-        #expect(!Preferences.anyCameraAlerts(defaults))
+        #expect(!Preferences.anyCameraAlerts(defaults, enforcementAllowed: true))
+    }
+
+    /// Where camera warnings are illegal, enforcement is off whatever the stored switch says;
+    /// tolls and webcams keep their own switches, and the stored choice is untouched.
+    @Test func enforcementAlertsNeedALegalCountry() {
+        let defaults = makeDefaults()
+        for type in SpeedCamera.CameraType.allCases {
+            let expected = CameraAlertGroup(type) != .enforcement
+            #expect(Preferences.alerts(for: type, defaults, enforcementAllowed: false) == expected, "\(type)")
+        }
+        #expect(!Preferences.showsSpeedTraps(defaults, enforcementAllowed: false))
+        #expect(Preferences.showsSpeedTraps(defaults, enforcementAllowed: true))
+        #expect(Preferences.speedCameraAlerts(defaults), "the stored choice is kept for a legal country")
+        defaults.set(false, forKey: Preferences.tollAlertsKey)
+        defaults.set(false, forKey: Preferences.showsTrafficCamerasKey)
+        #expect(Preferences.anyCameraAlerts(defaults, enforcementAllowed: true))
+        #expect(!Preferences.anyCameraAlerts(defaults, enforcementAllowed: false))
     }
 
     @Test func voiceVolumeStepsUpAndAudioPausingIsOptional() {

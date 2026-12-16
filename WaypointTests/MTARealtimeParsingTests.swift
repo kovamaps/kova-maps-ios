@@ -2,12 +2,14 @@ import XCTest
 @testable import Waypoint
 
 /// Offline tests for the GTFS-RT and alerts parsers, against tiny hand-built fixtures.
-final class MTARealtimeParsingTests: XCTestCase {
-    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+protocol MTAFeedFixture {}
+
+extension MTAFeedFixture {
+    var now: Date { Date(timeIntervalSince1970: 1_800_000_000) }
 
     // MARK: Minimal protobuf encoder for fixtures
 
-    private func varint(_ value: UInt64) -> [UInt8] {
+    func varint(_ value: UInt64) -> [UInt8] {
         var v = value, out: [UInt8] = []
         repeat {
             var byte = UInt8(v & 0x7F); v >>= 7
@@ -16,23 +18,49 @@ final class MTARealtimeParsingTests: XCTestCase {
         } while v != 0
         return out
     }
-    private func field(_ n: Int, _ v: UInt64) -> [UInt8] { varint(UInt64(n << 3)) + varint(v) }
-    private func field(_ n: Int, _ bytes: [UInt8]) -> [UInt8] { varint(UInt64(n << 3 | 2)) + varint(UInt64(bytes.count)) + bytes }
-    private func field(_ n: Int, _ s: String) -> [UInt8] { field(n, Array(s.utf8)) }
+    func field(_ n: Int, _ v: UInt64) -> [UInt8] { varint(UInt64(n << 3)) + varint(v) }
+    func field(_ n: Int, _ bytes: [UInt8]) -> [UInt8] { varint(UInt64(n << 3 | 2)) + varint(UInt64(bytes.count)) + bytes }
+    func field(_ n: Int, _ s: String) -> [UInt8] { field(n, Array(s.utf8)) }
 
-    private func stop(_ id: String, departs offset: TimeInterval?, arrives arrivalOffset: TimeInterval? = nil) -> [UInt8] {
+    func stop(_ id: String, departs offset: TimeInterval?, arrives arrivalOffset: TimeInterval? = nil) -> [UInt8] {
         var b = field(4, id)
         if let arrivalOffset { b += field(2, field(2, UInt64(now.timeIntervalSince1970 + arrivalOffset))) }
         if let offset { b += field(3, field(2, UInt64(now.timeIntervalSince1970 + offset))) }
         return field(2, b)
     }
-    private func trip(route: String, stops: [[UInt8]]) -> [UInt8] {
-        let update = field(1, field(5, route)) + stops.flatMap { $0 }
+    func trip(route: String, stops: [[UInt8]], id: String? = nil, day: String = "20261212",
+              assigned: Bool? = true, cancelled: Bool = false) -> [UInt8] {
+        var descriptor = field(5, route)
+        if let id { descriptor += field(1, id) + field(3, day) }
+        if let assigned { descriptor += field(1001, field(2, assigned ? 1 : 0)) }
+        if cancelled { descriptor += field(4, 3) }
+        let update = field(1, descriptor) + stops.flatMap { $0 }
         return field(2, field(1, "e") + field(3, update))
     }
-    private func feed(headerAge: TimeInterval, trips: [[UInt8]]) -> Data {
+    func feed(headerAge: TimeInterval, trips: [[UInt8]]) -> Data {
         let header = field(1, "2.0") + field(3, UInt64(now.timeIntervalSince1970 - headerAge))
         return Data(field(1, header) + trips.flatMap { $0 })
+    }
+}
+
+final class MTARealtimeParsingTests: XCTestCase, MTAFeedFixture {
+    func testNextStationIsIndependentOfPlannedExit() throws {
+        let train = trip(route: "6X", stops: [stop("619S", departs: 90), stop("620S", departs: 140),
+                                              stop("621S", departs: 210, arrives: 200)])
+        let data = feed(headerAge: 5, trips: [train])
+        let parsed = try XCTUnwrap(MTARealtimeService.parseTrips(data)?.trips.first)
+        let ride = try XCTUnwrap(parsed.ride(boarding: "619", exit: "621"))
+        XCTAssertEqual(ride.nextStation, "620")
+        XCTAssertEqual(ride.arrival, now.addingTimeInterval(200))
+        XCTAssertNil(parsed.ride(boarding: "619", exit: "622"))
+    }
+
+    func testUnassignedAndUnconfirmedTrainsAreNotLiveDepartures() {
+        let stops = [stop("M11S", departs: 60), stop("M22S", departs: 300)]
+        let data = feed(headerAge: 0, trips: [trip(route: "J", stops: stops, assigned: false),
+                                              trip(route: "J", stops: stops, assigned: nil)])
+        XCTAssertEqual(MTARealtimeService.parseDepartures(data, routeID: "J", boarding: "M11",
+                                                          exit: "M22", now: now)?.times, [])
     }
 
     // MARK: Departures
@@ -113,6 +141,24 @@ final class MTARealtimeParsingTests: XCTestCase {
         """
         let alerts = try XCTUnwrap(MTARealtimeService.parseAlerts(Data(json.utf8), routeID: "6", stations: ["619", "635"], now: now))
         XCTAssertEqual(alerts, ["6 trains skip 33 St", "Elevator out at 14 St"])
+    }
+
+    func testElevatorAlertsUseActivePeriodsEvenWithAnOlderFeedAndLineOnlySelectors() {
+        let t = Int(now.timeIntervalSince1970)
+        let json = """
+        {"header":{"timestamp":\(t - 300)},"entity":[
+          {"alert":{"informed_entity":[{"route_id":"6"}],
+                    "header_text":{"translation":[{"text":"Elevator unavailable on the 6"}]}}},
+          {"alert":{"informed_entity":[{"stop_id":"635S"}],
+                    "header_text":{"translation":[{"text":"Elevator outage at 14 St"}]}}},
+          {"alert":{"informed_entity":[{"route_id":"6"}],"active_period":[{"end":\(t - 1)}],
+                    "header_text":{"translation":[{"text":"Elevator out of service"}]}}}
+        ]}
+        """
+        let data = Data(json.utf8)
+        XCTAssertEqual(MTARealtimeService.parseAlerts(data, routeID: "6X", stations: ["635"], now: now),
+                       ["Elevator unavailable on the 6", "Elevator outage at 14 St"])
+        XCTAssertEqual(MTARealtimeService.parseAlerts(data, routeID: "L", stations: ["L01"], now: now), [])
     }
 
     func testBrokenAlertsPayloadIsNil() {

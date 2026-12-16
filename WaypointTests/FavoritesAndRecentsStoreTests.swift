@@ -26,6 +26,20 @@ private func makeResult(title: String, latitude: Double = 37.0, longitude: Doubl
 /// Each distinct place gets its own spot, so the fixtures don't lean on how the star tells
 /// places apart (`PlaceIdentity.starMatch`, tested in `UserDataScopeTests`).
 struct FavoritesStoreTests {
+    @Test func savedBikeStationReopensLocallyAfterReload() throws {
+        let backing = InMemoryKeyValueStore()
+        let place = makeResult(title: "Bike share · Broadway & W 25 St", latitude: 40.742, longitude: -73.989)
+        var dock = place
+        dock.isBikeStation = true
+        FavoritesStore(store: backing).toggle(dock)
+        let reloaded = FavoritesStore(store: backing)
+        let favorite = try #require(reloaded.favorites.first)
+        #expect(SearchViewModel.reopened(favorite).isBikeStation)
+        #expect(favorite.withNewID().isBikeStation == true)
+        #expect(reloaded.isFavorite(dock))
+        #expect(!reloaded.isFavorite(place))
+    }
+
     @Test func homeAndWorkAreExclusiveAndLeadTheList() {
         let backing = InMemoryKeyValueStore()
         let store = FavoritesStore(store: backing)

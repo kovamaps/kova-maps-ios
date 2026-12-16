@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import UserNotifications
 import XCTest
 @testable import Waypoint
 
@@ -367,5 +368,396 @@ final class TransitProgressTests: XCTestCase {
 
         XCTAssertEqual(navigation.nextStopName, trip.stops.last?.stop.name, "Fulton St is next")
         XCTAssertEqual(navigation.stopsUntilExit, 1)
+        XCTAssertEqual(navigation.activityRide, TransitRideStatus(line: "J", exit: "Fulton St", stops: 1))
+        navigation.reroute(to: trip.route)
+        XCTAssertEqual(navigation.activityRide?.stops, 1, "Rerouting rematches the current fix")
+        navigation.reroute(to: RouteOption(coordinates: trip.route.coordinates, travelTime: 900,
+                                           distanceMeters: 8000, summary: "Walk", transitSteps: []))
+        XCTAssertNil(navigation.activityRide, "The replacement route has no rides")
+        navigation.end()
+        XCTAssertNil(navigation.activityRide)
+    }
+
+    func testTransferDoesNotCountStationsFromTheLaterRide() throws {
+        let trip = try flushingToFultonOnTheJ()
+        let points = trip.route.coordinates
+        let ride = try XCTUnwrap(trip.route.transitSteps.first)
+        var route = RouteOption(coordinates: points + points, travelTime: 3000, distanceMeters: 16000,
+                                summary: "Two rides", transitSteps: [ride, ride])
+        route.transitSegments = trip.route.transitSegments + [
+            TransitSegment(coordinates: points, range: points.count..<(2 * points.count),
+                           isWalk: false, lineLabel: "J", providerColor: nil, isSubway: true, rideIndex: 1)
+        ]
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: points.last!)
+        let point = points[points.count - 2]
+        navigation.update(with: CLLocation(latitude: point.latitude, longitude: point.longitude))
+        XCTAssertEqual(navigation.currentTransitSegment?.rideIndex, 0)
+        XCTAssertEqual(navigation.activityRide?.stops, 1)
+    }
+
+    func testIncompleteGeometryDoesNotAnnounceExit() throws {
+        let trip = try flushingToFultonOnTheJ()
+        var route = trip.route
+        let points = route.coordinates
+        route.transitSegments = [
+            TransitSegment(coordinates: Array(points.suffix(2)), range: (points.count - 2)..<points.count,
+                           isWalk: false, lineLabel: "J", providerColor: nil, isSubway: true, rideIndex: 0)
+        ]
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: points.last!)
+        let point = points[points.count - 2]
+        navigation.update(with: CLLocation(latitude: point.latitude, longitude: point.longitude))
+        XCTAssertEqual(navigation.activityRide, TransitRideStatus(line: "J", exit: "Fulton St", stops: nil))
+    }
+
+    func testUndergroundStartUsesTimetableWithoutInventingObservedProgress() throws {
+        let trip = try flushingToFultonOnTheJ()
+        let coordinates = trip.stops.map(\.stop.coordinate)
+        var ride = trip.route.transitSteps[0]
+        ride.departureISO = Formatters.iso8601.string(from: Date().addingTimeInterval(-300))
+        ride.arrivalISO = Formatters.iso8601.string(from: Date().addingTimeInterval(60))
+        var route = RouteOption(coordinates: coordinates, travelTime: 600, distanceMeters: 8000,
+                                summary: "J", transitSteps: [ride])
+        route.transitSegments = [TransitSegment(coordinates: coordinates, range: coordinates.indices,
+                                               isWalk: false, lineLabel: "J", providerColor: nil,
+                                               isSubway: true, rideIndex: 0)]
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Fulton", destinationCoordinate: try XCTUnwrap(coordinates.last))
+        XCTAssertNotNil(navigation.activityRide?.estimatedExit)
+        XCTAssertNil(navigation.activityRide?.stops)
+        XCTAssertNil(navigation.currentLocation)
+        navigation.end()
+        XCTAssertNil(navigation.exitSchedule)
+    }
+
+    func testScheduledExitRequiresLostFix() {
+        let now = Date()
+        let plan = ExitSchedule(line: "J", exit: "Fulton", departure: now.addingTimeInterval(-300),
+                                arrival: now.addingTimeInterval(90))
+        XCTAssertFalse(plan.isDue(at: now.addingTimeInterval(-1), fix: nil))
+        XCTAssertFalse(plan.isDue(at: now, fix: now))
+        XCTAssertTrue(plan.isDue(at: now, fix: now.addingTimeInterval(-45)))
+        XCTAssertTrue(plan.isDue(at: now, fix: nil))
+        XCTAssertFalse(plan.isDue(at: plan.arrival, fix: nil))
+        XCTAssertFalse(plan.estimate.getOffNext)
+    }
+
+    func testEstimatedAlertDoesNotSilenceObservedGetOffNext() {
+        let now = Date()
+        let plan = ExitSchedule(line: "J", exit: "Fulton", departure: now.addingTimeInterval(-300),
+                                arrival: now.addingTimeInterval(90))
+        var alerts = RideAlerts()
+        XCTAssertEqual(alerts.consume(plan.estimate, key: plan.key), .estimated)
+        XCTAssertNil(alerts.consume(plan.estimate, key: plan.key), "One estimate per ride")
+        XCTAssertEqual(alerts.consume(.init(line: "J", exit: "Fulton", stops: 1), key: plan.key), .observed,
+                       "Back above ground, the measured \"Get off next\" still alerts")
+        XCTAssertNil(alerts.consume(.init(line: "J", exit: "Fulton", stops: 1), key: plan.key))
+        // After "Get off next", a lost fix doesn't add an estimate for the same ride.
+        var observedFirst = RideAlerts()
+        XCTAssertEqual(observedFirst.consume(.init(line: "J", exit: "Fulton", stops: 1), key: plan.key), .observed)
+        XCTAssertNil(observedFirst.consume(plan.estimate, key: plan.key))
+    }
+
+    func testExitAlertOncePerRideDespiteRegressionAndReroute() {
+        let arrival = Date()
+        var alerts = RideAlerts()
+        let key = RideKey(line: "J", exit: "Fulton St", arrival: arrival)
+        let next = TransitRideStatus(line: "J", exit: "Fulton St", stops: 1)
+        let earlier = TransitRideStatus(line: "J", exit: "Fulton St", stops: 2)
+        XCTAssertNil(alerts.consume(earlier, key: key))
+        XCTAssertEqual(alerts.consume(next, key: key), .observed)
+        XCTAssertNil(alerts.consume(earlier, key: key))
+        XCTAssertNil(alerts.consume(next, key: key), "A GPS regression and recovery doesn't repeat it")
+        XCTAssertNil(alerts.consume(nil, key: nil))
+        // A reroute renumbers the legs and refreshes the timetable a little: the same train.
+        let rerouted = RideKey(line: "J", exit: "Fulton St", arrival: arrival.addingTimeInterval(60))
+        XCTAssertNil(alerts.consume(next, key: rerouted))
+        XCTAssertNil(alerts.consume(next, key: RideKey(line: "J", exit: "Fulton St", arrival: nil)))
+        // Another ride: a different exit, or the same trip an hour later.
+        XCTAssertEqual(alerts.consume(.init(line: "J", exit: "Broad St", stops: 1),
+                                      key: RideKey(line: "J", exit: "Broad St", arrival: arrival)), .observed)
+        XCTAssertEqual(alerts.consume(next, key: RideKey(line: "J", exit: "Fulton St",
+                                                         arrival: arrival.addingTimeInterval(3600))), .observed)
+    }
+
+    // MARK: Timetable placement underground
+
+    private func timed(_ ride: TransitStep, departure: Date, arrival: Date) -> TransitStep {
+        var ride = ride
+        ride.departureISO = Formatters.iso8601.string(from: departure)
+        ride.arrivalISO = Formatters.iso8601.string(from: arrival)
+        return ride
+    }
+
+    /// The same route and legs with other rides.
+    private func withRides(_ route: RouteOption, _ rides: [TransitStep]) -> RouteOption {
+        var copy = RouteOption(coordinates: route.coordinates, travelTime: route.travelTime,
+                               distanceMeters: route.distanceMeters, summary: route.summary, transitSteps: rides)
+        copy.transitSegments = route.transitSegments
+        return copy
+    }
+
+    private func fix(_ coordinate: CLLocationCoordinate2D, at time: Date, accuracy: Double = 5) -> CLLocation {
+        CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 5, timestamp: time)
+    }
+
+    /// Whole seconds, as the ISO timetable carries them.
+    private var wholeSecondNow: Date { Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.down)) }
+
+    func testWalkingIntoTheStationMovesOnToTheRideByTimetable() throws {
+        let trip = try flushingToFultonOnTheJ()
+        var now = wholeSecondNow
+        let departure = now.addingTimeInterval(30), arrival = now.addingTimeInterval(600)
+        let route = withRides(trip.route, [timed(trip.route.transitSteps[0], departure: departure, arrival: arrival)])
+        let navigation = NavigationViewModel()
+        navigation.clock = { now }
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: route.coordinates.last!)
+        navigation.update(with: fix(route.coordinates[1], at: now))
+        XCTAssertNil(navigation.currentRide, "On the walk to the platform")
+        XCTAssertEqual(navigation.upcomingRide?.displayLine, "J")
+        XCTAssertNil(navigation.exitSchedule)
+
+        // Down the stairs: no more usable fixes, and the train has left.
+        now = now.addingTimeInterval(60)
+        navigation.update(with: fix(route.coordinates[2], at: now, accuracy: 1_500))
+        XCTAssertEqual(navigation.currentRide?.arrivalStop, "Fulton St", "The timetable puts the rider on the train")
+        let plan = try XCTUnwrap(navigation.exitSchedule)
+        XCTAssertEqual(plan.arrival, arrival)
+        XCTAssertEqual(navigation.currentRideKey, plan.key)
+        XCTAssertNil(navigation.activityRide?.stops, "Progress stopped on the walk: no measured stop count")
+        XCTAssertNil(navigation.nextStopName)
+        XCTAssertNil(navigation.activityRide?.estimatedExit, "Not yet time to warn")
+        navigation.refreshTimetablePlacement()
+        XCTAssertNotNil(navigation.timetablePlacement)
+
+        now = plan.warning.addingTimeInterval(1)
+        XCTAssertEqual(navigation.activityRide?.estimatedExit, arrival)
+
+        navigation.end()
+        XCTAssertNil(navigation.exitSchedule)
+        XCTAssertNil(navigation.currentRide)
+    }
+
+    func testFreshFixOnTheWalkKeepsTheWalkThoughTheTrainLeft() throws {
+        let trip = try flushingToFultonOnTheJ()
+        var now = wholeSecondNow
+        let route = withRides(trip.route, [timed(trip.route.transitSteps[0], departure: now.addingTimeInterval(-60),
+                                                 arrival: now.addingTimeInterval(600))])
+        let navigation = NavigationViewModel()
+        navigation.clock = { now }
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: route.coordinates.last!)
+        navigation.update(with: fix(route.coordinates[1], at: now))
+        XCTAssertNil(navigation.currentRide, "Still seen walking: the train went without them")
+        now = now.addingTimeInterval(30)
+        XCTAssertNil(navigation.currentRide)
+        now = now.addingTimeInterval(30)
+        XCTAssertNotNil(navigation.currentRide, "Fixes stopped for 45 s: the timetable decides")
+    }
+
+    func testUndergroundTransferMovesOnToTheSecondRide() throws {
+        let trip = try flushingToFultonOnTheJ()
+        let points = trip.route.coordinates
+        let first = trip.route.transitSteps[0]
+        var now = wholeSecondNow
+        let ride0 = timed(first, departure: now.addingTimeInterval(-900), arrival: now.addingTimeInterval(-300))
+        let ride1 = timed(TransitStep(lineName: "A", lineShortName: "A", vehicle: "SUBWAY",
+                                      departureStop: "Fulton St", arrivalStop: "Broadway Junction",
+                                      numStops: 9, headsign: nil, color: nil),
+                          departure: now.addingTimeInterval(-60), arrival: now.addingTimeInterval(900))
+        var route = RouteOption(coordinates: points + points, travelTime: 3000, distanceMeters: 16000,
+                                summary: "Two rides", transitSteps: [ride0, ride1])
+        route.transitSegments = trip.route.transitSegments + [
+            TransitSegment(coordinates: points, range: points.count..<(2 * points.count),
+                           isWalk: false, lineLabel: "A", providerColor: nil, isSubway: true, rideIndex: 1)
+        ]
+        let navigation = NavigationViewModel()
+        navigation.clock = { now }
+        navigation.start(route: route, destinationName: "Broadway Junction", destinationCoordinate: points.last!)
+        XCTAssertEqual(navigation.currentTransitSegment?.rideIndex, 1, "The first ride is over by the timetable")
+        XCTAssertEqual(navigation.currentRide?.displayLine, "A")
+        XCTAssertEqual(navigation.exitSchedule?.exit, "Broadway Junction")
+
+        now = now.addingTimeInterval(-200)
+        XCTAssertEqual(navigation.currentTransitSegment?.rideIndex, 0, "Before the A leaves, still on the J")
+    }
+
+    func testStopCountMismatchGivesNoCount() throws {
+        let trip = try flushingToFultonOnTheJ()
+        let ride = trip.route.transitSteps[0]
+        let route = withRides(trip.route, [TransitStep(lineName: ride.lineName, lineShortName: ride.lineShortName, vehicle: ride.vehicle,
+                                          departureStop: ride.departureStop, arrivalStop: ride.arrivalStop,
+                                          numStops: trip.stops.count + 1, headsign: ride.headsign, color: nil,
+                                          departureCoordinate: ride.departureCoordinate)])
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: route.coordinates.last!)
+        let point = route.coordinates[route.coordinates.count - 2]
+        navigation.update(with: CLLocation(latitude: point.latitude, longitude: point.longitude))
+        XCTAssertNotNil(navigation.currentRide)
+        XCTAssertNil(navigation.stopsUntilExit, "An express (or mismatched) ride gets no stop count")
+        XCTAssertNil(navigation.nextStopName)
+        XCTAssertEqual(navigation.activityRide, TransitRideStatus(line: "J", exit: "Fulton St", stops: nil))
+    }
+
+    func testStaleFixHidesTheMeasuredStopCount() throws {
+        let trip = try flushingToFultonOnTheJ()
+        var now = wholeSecondNow
+        let navigation = NavigationViewModel()
+        navigation.clock = { now }
+        navigation.start(route: trip.route, destinationName: "Fulton St", destinationCoordinate: trip.route.coordinates.last!)
+        navigation.update(with: fix(trip.route.coordinates[trip.route.coordinates.count - 2], at: now))
+        XCTAssertEqual(navigation.stopsUntilExit, 1)
+        now = now.addingTimeInterval(50)
+        XCTAssertNil(navigation.stopsUntilExit, "Fixes stopped: no count shown as if measured")
+        XCTAssertNil(navigation.activityRide?.stops)
+        XCTAssertNotNil(navigation.currentRide, "Still on the ride")
+    }
+
+    func testRerouteRenumberingKeepsTheRideKey() throws {
+        let trip = try flushingToFultonOnTheJ()
+        var now = wholeSecondNow
+        let ride = timed(trip.route.transitSteps[0], departure: now.addingTimeInterval(-300), arrival: now.addingTimeInterval(300))
+        let route = withRides(trip.route, [ride])
+        let navigation = NavigationViewModel()
+        navigation.clock = { now }
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: route.coordinates.last!)
+        navigation.update(with: fix(route.coordinates[route.coordinates.count - 2], at: now))
+        let key = try XCTUnwrap(navigation.currentRideKey)
+        var alerts = RideAlerts()
+        XCTAssertEqual(alerts.consume(navigation.activityRide, key: key), .observed)
+
+        // The rebuilt route lists a bus first, so the J is now leg 1, with a fresher timetable.
+        let bus = TransitStep(lineName: "B38", lineShortName: "B38", vehicle: "BUS", departureStop: "X",
+                              arrivalStop: "Y", numStops: 3, headsign: nil, color: nil)
+        var rerouted = withRides(route, [bus, timed(ride, departure: now.addingTimeInterval(-300),
+                                                    arrival: now.addingTimeInterval(360))])
+        rerouted.transitSegments = route.transitSegments.map {
+            var segment = $0
+            segment.rideIndex = segment.rideIndex.map { $0 + 1 }
+            return segment
+        }
+        now = now.addingTimeInterval(1)
+        navigation.reroute(to: rerouted)
+        XCTAssertEqual(navigation.currentTransitSegment?.rideIndex, 1)
+        let after = try XCTUnwrap(navigation.currentRideKey)
+        XCTAssertTrue(after.isSameRide(as: key))
+        XCTAssertEqual(navigation.activityRide?.getOffNext, true)
+        XCTAssertNil(alerts.consume(navigation.activityRide, key: after), "No second \"Get off next\" after the reroute")
+    }
+
+    // MARK: Exit reminder
+
+    @MainActor
+    private final class FakeReminderCenter: ExitReminderCenter {
+        var status: UNAuthorizationStatus? = .authorized
+        var lookups = 0
+        var added: [UNNotificationRequest] = []
+        var removedPending = 0
+        var removedDelivered = 0
+
+        func authorizationStatus() async -> UNAuthorizationStatus? {
+            lookups += 1
+            return status
+        }
+        func add(_ request: UNNotificationRequest) { added.append(request) }
+        func removePending(_ identifier: String) { removedPending += 1 }
+        func removeDelivered(_ identifier: String) { removedDelivered += 1 }
+    }
+
+    private func plan(warningIn seconds: TimeInterval) -> ExitSchedule {
+        let now = Date()
+        return ExitSchedule(line: "J", exit: "Fulton St", departure: now.addingTimeInterval(-600),
+                            arrival: now.addingTimeInterval(seconds + 90))
+    }
+
+    func testReminderIsScheduledOnceAndPermissionLookedUpOnce() async throws {
+        let center = FakeReminderCenter()
+        let service = LiveActivityService(center: center, notificationsEnabled: { true })
+        let plan = plan(warningIn: 300)
+        await service.refreshReminder(plan, lastFix: Date())
+        XCTAssertEqual(center.added.count, 1)
+        let request = try XCTUnwrap(center.added.first)
+        XCTAssertEqual(request.identifier, NavigationNotificationService.scheduledExitIdentifier)
+        XCTAssertEqual(request.content.interruptionLevel, .timeSensitive)
+        let interval = try XCTUnwrap((request.trigger as? UNTimeIntervalNotificationTrigger)?.timeInterval)
+        XCTAssertEqual(interval, 300, accuracy: 2)
+        XCTAssertEqual(service.scheduled, plan)
+
+        for _ in 0..<3 { await service.refreshReminder(plan, lastFix: Date()) }
+        XCTAssertEqual(center.added.count, 1, "Unchanged plan: nothing set again")
+        XCTAssertEqual(center.lookups, 1, "Permission isn't polled on every tick")
+    }
+
+    func testReminderSetWhenPermissionLookupTimesOut() async {
+        let center = FakeReminderCenter()
+        center.status = nil
+        let service = LiveActivityService(center: center, notificationsEnabled: { true })
+        await service.refreshReminder(plan(warningIn: 300), lastFix: nil)
+        XCTAssertEqual(center.added.count, 1)
+    }
+
+    func testNoReminderWhenDeniedOrTurnedOffOrFixesKeepComing() async {
+        let denied = FakeReminderCenter()
+        denied.status = .denied
+        let refused = LiveActivityService(center: denied, notificationsEnabled: { true })
+        let ride = plan(warningIn: 300)
+        await refused.refreshReminder(ride, lastFix: nil)
+        await refused.refreshReminder(ride, lastFix: nil)
+        XCTAssertTrue(denied.added.isEmpty)
+        XCTAssertEqual(denied.lookups, 1, "Not asked again every 5 s for the same ride")
+
+        let off = FakeReminderCenter()
+        await LiveActivityService(center: off, notificationsEnabled: { false }).refreshReminder(plan(warningIn: 300), lastFix: nil)
+        XCTAssertTrue(off.added.isEmpty)
+        XCTAssertEqual(off.lookups, 0)
+
+        // A fix now, the warning in 20 s: fixes would still be fresh then, so progress decides.
+        let fresh = FakeReminderCenter()
+        let service = LiveActivityService(center: fresh, notificationsEnabled: { true })
+        await service.refreshReminder(plan(warningIn: 300), lastFix: nil)
+        XCTAssertEqual(fresh.added.count, 1)
+        let soon = plan(warningIn: 20)
+        await service.refreshReminder(soon, lastFix: Date())
+        XCTAssertNil(service.scheduled, "The earlier reminder is cancelled")
+        XCTAssertEqual(fresh.added.count, 1)
+        XCTAssertGreaterThan(fresh.removedPending, 0)
+    }
+
+    func testFiredReminderCountsAsTheEstimateButNotAsGetOffNext() async {
+        let center = FakeReminderCenter()
+        let service = LiveActivityService(center: center, notificationsEnabled: { true })
+        let plan = plan(warningIn: 10)
+        await service.refreshReminder(plan, lastFix: nil)
+        XCTAssertEqual(center.added.count, 1)
+        let later = plan.warning.addingTimeInterval(1)
+        XCTAssertNil(service.alert(for: plan.estimate, key: plan.key, now: later), "The reminder already warned")
+        XCTAssertNil(service.scheduled)
+        XCTAssertEqual(service.alert(for: .init(line: "J", exit: "Fulton St", stops: 1), key: plan.key, now: later),
+                       .observed)
+        await service.refreshReminder(plan, lastFix: nil, now: later)
+        XCTAssertEqual(center.added.count, 1, "Not set again for the warned ride")
+    }
+
+    func testLeavingTheRideOrEndingCancelsTheReminder() async {
+        let center = FakeReminderCenter()
+        let service = LiveActivityService(center: center, notificationsEnabled: { true })
+        let plan = plan(warningIn: 300)
+        await service.refreshReminder(plan, lastFix: nil)
+        XCTAssertNotNil(service.scheduled)
+        // Walking out (no ride) cancels it, even with no Live Activity running.
+        service.update(instruction: "Walk", remainingMinutes: 5, remainingDistanceText: "1 km",
+                       arrivalDate: Date(), ride: nil, rideKey: nil)
+        XCTAssertNil(service.scheduled)
+
+        await service.refreshReminder(plan, lastFix: nil)
+        XCTAssertNotNil(service.scheduled)
+        let pending = center.removedPending
+        service.end()
+        XCTAssertNil(service.scheduled)
+        XCTAssertGreaterThan(center.removedPending, pending)
+        XCTAssertEqual(center.removedDelivered, 1)
+        // A new trip starts with a clean slate: the same ride can be reminded again.
+        await service.refreshReminder(plan, lastFix: nil)
+        XCTAssertNotNil(service.scheduled)
     }
 }

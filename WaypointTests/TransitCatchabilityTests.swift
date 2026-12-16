@@ -16,4 +16,11 @@ final class TransitCatchabilityTests: XCTestCase {
         XCTAssertNil(TransitCatchability.message(walkMinutes: 5, departures: []))
         XCTAssertNil(TransitCatchability.message(walkMinutes: -1, departures: [10]))
     }
+
+    /// A trip that starts at the station: no walk, only the two minutes to get in.
+    func testNoWalkFirstNeedsOnlyTheTimeToEnter() {
+        XCTAssertEqual(TransitCatchability.message(walkMinutes: 0, departures: [1, 3, 9]),
+                       "Leave now · catch the train in 3 min (2 min to enter)")
+    }
 }
+

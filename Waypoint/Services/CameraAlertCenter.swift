@@ -62,13 +62,29 @@ final class CameraAlertCenter {
         flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated { self?.dropTollsIfSwitchedOff() }
         }
+        // The country gate can close between fixes (a geocoder answer): a speed-camera warning
+        // up, and its Lock Screen notification, go at once. Tolls stay.
+        gateObserver = NotificationCenter.default.addObserver(forName: CameraWarningRegion.gateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dropWarningsNoLongerAllowed() }
+        }
     }
 
     deinit {
         if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
+        if let gateObserver { NotificationCenter.default.removeObserver(gateObserver) }
     }
 
     @ObservationIgnored nonisolated(unsafe) private var flagObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var gateObserver: NSObjectProtocol?
+
+    func dropWarningsNoLongerAllowed() {
+        // Shared reports can be on the Lock Screen even with no local camera ahead.
+        if !CameraWarningRegion.enforcementWarningsAllowedNow { notifications.clearSpeedTrapReport() }
+        if let current, !Preferences.alerts(for: current.camera.type) {
+            self.current = nil
+            endNotification()
+        }
+    }
 
     private func dropTollsIfSwitchedOff() {
         if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) {
@@ -79,8 +95,8 @@ final class CameraAlertCenter {
     }
 
     /// Speaks (and, backgrounded, posts) a warning, noting the notification it posted.
-    private func announce(_ text: String) {
-        if let posted = notifications.postingCameraAlert({ navigation.onAlert?(text) }) {
+    private func announce(_ text: String, type: SpeedCamera.CameraType) {
+        if let posted = notifications.postingCameraAlert({ navigation.onAlert?(text, .camera(type)) }) {
             notificationSequence = posted
         }
     }
@@ -95,10 +111,14 @@ final class CameraAlertCenter {
     /// both screens is judged once. Judged from the trip's own position, direction and speed
     /// (on the route while matched), not the raw fix, so the phone and the car agree.
     func update(with location: CLLocation) {
+        // Speed-camera warnings follow the country the car is in (`CameraWarningLaw`); the
+        // car screen alone, with the phone's map never opened, keeps it current too.
+        CameraWarningRegion.shared.update(with: location)
         // Alerts switched off: the banner goes, but what was already said this trip is kept,
         // so switching them back on in a camera's zone does not say it again.
         guard Preferences.anyCameraAlerts() else { hideCurrent(); return }
         if trip != navigation.tripGeneration {
+            endNotification()
             // A new trip hears its cameras afresh.
             trip = navigation.tripGeneration
             announced = []
@@ -120,11 +140,11 @@ final class CameraAlertCenter {
         let alert = SpeedCameraAlertEvaluator.evaluate(location: judged, cameras: Self.alertable(cameras.cameras, navigation: navigation,
                                                                                                    speed: max(judged.speed, 0)),
                                                        alerting: { Preferences.alerts(for: $0) })
+        // A previously announced toll can replace an enforcement camera without posting
+        // a new notification. Don't leave the camera's notification attached to that toll.
+        if alert?.camera.id != current?.camera.id { endNotification() }
         if alert != current { current = alert }
-        guard let alert else {
-            endNotification()
-            return
-        }
+        guard let alert else { return }
         let id = alert.camera.id
         let points = alert.camera.points
         // The same rule as the merge: the same kind of toll (a plaza and a gantry beside it
@@ -134,17 +154,14 @@ final class CameraAlertCenter {
                 && points.contains { RadarGeometry.distance(from: said.point, to: $0) <= SpeedCameraService.tollMergeMeters }
         }
         if !announced.contains(id), !sameTollSaid {
-            // The last camera's notification goes with it, even when the next one's warning
-            // posts none (the phone in hand): it no longer describes what is ahead.
-            endNotification()
             announced.insert(id)
             if alert.camera.type.isToll { announcedTolls += points.map { ($0, alert.camera.type) } }
-            announce(Self.spokenWarning(for: alert))
+            announce(Self.spokenWarning(for: alert), type: alert.camera.type)
             Haptics.tap()
             for handler in onNewAlert.values { handler(alert) }
         } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(id) {
             overLimitAnnounced.insert(id)
-            announce("You're over the limit")
+            announce("You're over the limit", type: alert.camera.type)
         }
     }
 

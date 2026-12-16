@@ -243,6 +243,10 @@ struct TransitStep: Identifiable {
     var arrivalISO: String? = nil
     /// Where the ride boards, used to decide whether the bundled MTA data can describe it.
     var departureCoordinate: CLLocationCoordinate2D? = nil
+    /// Who runs the line ("MTA New York City Transit", "NJ Transit"), when the provider said.
+    var agency: String? = nil
+    /// The provider's own word for the vehicle ("Subway", "Bus", "Commuter train").
+    var vehicleName: String? = nil
 
     /// True only for rides that board in New York, the one place the bundled MTA lines, colours,
     /// station chains and live feeds apply. Elsewhere a line called "A" or a station called
@@ -367,11 +371,9 @@ extension MKRoute {
 }
 
 extension RouteOption {
-    /// Minutes of the first walking leg, when the route starts with one.
+    /// Minutes of the walk the route starts with, nil when it starts with a ride.
     var firstWalkMinutes: Int? {
-        for leg in transitLegs {
-            if case .walk(let minutes) = leg { return minutes }
-        }
+        if case .walk(let minutes)? = transitLegs.first { return minutes }
         return nil
     }
 

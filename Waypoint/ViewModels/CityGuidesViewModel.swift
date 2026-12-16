@@ -27,7 +27,11 @@ final class CityGuidesViewModel {
     private(set) var cityGuides: [CityGuide] = []
     private(set) var isLoading = false
 
-    private let service = GooglePlacesService()
+    private let service: any NearbyPlaceSearching
+
+    init(service: any NearbyPlaceSearching = NearbyPlaceSource.forGuides) {
+        self.service = service
+    }
     private var lastLoadedCenter: CLLocationCoordinate2D?
 
     private struct City {

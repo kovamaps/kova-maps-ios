@@ -232,6 +232,7 @@ private struct GuidePlaceRow: View {
             .contentShape(RoundedRectangle(cornerRadius: 26))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("guidePlaceRow")
     }
 }
 

@@ -26,7 +26,11 @@ final class GuidesViewModel {
     private(set) var guides: [Guide] = []
     private(set) var isLoading = false
 
-    private let service = GooglePlacesService()
+    private let service: any NearbyPlaceSearching
+
+    init(service: any NearbyPlaceSearching = NearbyPlaceSource.forGuides) {
+        self.service = service
+    }
     private var lastLoadedCenter: CLLocationCoordinate2D?
 
     /// Themes chosen to match the kinds of collection Apple surfaces, but each one maps to a
@@ -62,7 +66,8 @@ final class GuidesViewModel {
                         coordinate: coordinate,
                         radius: 4000,
                         maxResults: 12,
-                        primaryTypesOnly: true
+                        primaryTypesOnly: true,
+                        longLived: false
                     )) ?? []
                     return (index, places)
                 }

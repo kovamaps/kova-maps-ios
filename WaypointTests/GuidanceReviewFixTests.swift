@@ -550,8 +550,8 @@ final class CameraReviewFixTests: XCTestCase {
         let navigation = NavigationViewModel()
         navigation.coastsAutomatically = false
         let center = CameraAlertCenter(cameras: service, navigation: navigation)
-        var said: [String] = []
-        navigation.onAlert = { said.append($0) }
+        var said: [NavigationAlert] = []
+        navigation.onAlert = { _, alert in said.append(alert) }
         var t = Date()
         func fix() {
             t = t.addingTimeInterval(1)
@@ -567,7 +567,7 @@ final class CameraReviewFixTests: XCTestCase {
         service.holdAreaForTesting(a, key: keyA)
         fix()
         XCTAssertEqual(service.cameras.filter(\.type.isToll).count, 1)
-        XCTAssertEqual(said.count, 1, "one gantry, one warning")
+        XCTAssertEqual(said, [.camera(.tollGantry)], "one gantry, one warning")
     }
 
     func testTowerSwitchHidesTollsAndTrafficCameras() {
@@ -623,8 +623,8 @@ final class CameraReviewFixTests: XCTestCase {
         let navigation = NavigationViewModel()
         navigation.coastsAutomatically = false
         let center = CameraAlertCenter(cameras: service, navigation: navigation)
-        var said: [String] = []
-        navigation.onAlert = { said.append($0) }
+        var said: [NavigationAlert] = []
+        navigation.onAlert = { _, alert in said.append(alert) }
         var t = Date()
         func fix(metresEast: Double) {
             t = t.addingTimeInterval(1)
@@ -633,7 +633,7 @@ final class CameraReviewFixTests: XCTestCase {
                                            horizontalAccuracy: 5, verticalAccuracy: 5, course: 270, speed: 10, timestamp: t))
         }
         fix(metresEast: 20)
-        XCTAssertEqual(said.count, 1)
+        XCTAssertEqual(said, [.camera(.speedTrap)])
         fix(metresEast: 2_000)
         XCTAssertNil(center.current)
         fix(metresEast: 10)

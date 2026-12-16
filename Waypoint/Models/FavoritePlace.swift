@@ -22,6 +22,8 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     /// A saved address's full address (street, city and the rest): its card's street line when
     /// it reopens, and what tells "100 Main St" in one city from the same in another.
     var address: String? = nil
+    /// Reopen a saved dock locally, even after a sync or relaunch.
+    var isBikeStation: Bool? = nil
 
     enum Role: String, Codable, CaseIterable, Identifiable {
         case home, work
@@ -56,7 +58,7 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     /// (`PlaceIdentity`), so an import never takes one saved place for another.
     var identity: PlaceIdentity {
         PlaceIdentity(title: title, subtitle: subtitle, isAddress: isAddress == true, address: address,
-                      latitude: latitude, longitude: longitude)
+                      latitude: latitude, longitude: longitude, isBikeStation: isBikeStation == true)
     }
 
     /// The same saved place (`PlaceIdentity.isSameSavedPlace`): the strict rule, or two addresses
@@ -205,7 +207,7 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     func withNewID() -> FavoritePlace {
         FavoritePlace(id: UUID(), title: title, subtitle: subtitle, latitude: latitude, longitude: longitude,
                       customTitle: customTitle, emoji: emoji, colorHex: colorHex, role: role,
-                      isAddress: isAddress, address: address)
+                      isAddress: isAddress, address: address, isBikeStation: isBikeStation)
     }
 
     /// This exact place with the same details the person gave it (name, emoji, colour). What lets
@@ -244,6 +246,8 @@ struct PlaceIdentity {
     let address: String?
     let latitude: Double
     let longitude: Double
+
+    var isBikeStation = false
 
     static let sameAddressWithin: CLLocationDistance = 100
     /// A star's reach when either subtitle is empty (a map tap's): only the POI's own position
@@ -289,7 +293,7 @@ struct PlaceIdentity {
     /// address, within `sameAddressWithin` with a position on both, or with a position on
     /// neither. Never two titles however close, and never an empty subtitle for a filled one.
     func isSameNamedPlace(as other: PlaceIdentity) -> Bool {
-        guard isAddress == other.isAddress, title == other.title, subtitle == other.subtitle,
+        guard isAddress == other.isAddress && isBikeStation == other.isBikeStation, title == other.title, subtitle == other.subtitle,
               address == other.address, hasCoordinate == other.hasCoordinate
         else { return false }
         return !hasCoordinate || distance(to: other) <= Self.sameAddressWithin
@@ -306,7 +310,7 @@ struct PlaceIdentity {
     /// `sameSpotWithin` whose full addresses don't disagree (`isSameAddressSpot`: no provider place
     /// ID is stored to tell two businesses apart).
     func starMatch(for other: PlaceIdentity) -> StarMatch? {
-        guard isAddress == other.isAddress else { return nil }
+        guard isAddress == other.isAddress && isBikeStation == other.isBikeStation else { return nil }
         let positioned = hasCoordinate && other.hasCoordinate
         // Without a position on either side the distance is unknown, not zero: such a candidate
         // ranks after every one with a position (`StarMatch`).
@@ -398,7 +402,7 @@ struct PlaceIdentity {
     /// This exact place: the same name, subtitle, kind, full address and position. A nearby or
     /// renamed copy (`isSameSavedPlace`) isn't enough to clear a guest's own entry.
     func isExactly(_ other: PlaceIdentity) -> Bool {
-        title == other.title && subtitle == other.subtitle && isAddress == other.isAddress && address == other.address
+        title == other.title && subtitle == other.subtitle && isAddress == other.isAddress && isBikeStation == other.isBikeStation && address == other.address
             && hasCoordinate == other.hasCoordinate
             && (!hasCoordinate || distance(to: other) <= Self.exactlyWithin)
     }

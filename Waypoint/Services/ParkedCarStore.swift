@@ -45,7 +45,13 @@ final class ParkedCarStore {
     /// Settings toggle; on unless the person turns it off.
     static let rememberParkingKey = "waypoint.rememberParking"
 
-    private(set) var parkedCar: ParkedCar?
+    private var confirmedCar: ParkedCar?
+    private var tentativeCar: ParkedCar?
+    var parkedCar: ParkedCar? { tentativeCar ?? confirmedCar }
+
+    /// Keep the sheet alive for gate selection after the parking decision is resolved.
+    private(set) var airportArrival: AirportArrival?
+    private var pendingKey: String { scope.key(UserDataVault.pendingArrivalKey) }
     private(set) var scope: UserDataScope
     private let store: KeyValueStore
     private let defaults: UserDefaults
@@ -56,7 +62,8 @@ final class ParkedCarStore {
         self.init(store: store, defaults: defaults, scope: .guest, followsAccount: false)
     }
 
-    init(store: KeyValueStore, defaults: UserDefaults = .standard, scope: UserDataScope, followsAccount: Bool) {
+    init(store: KeyValueStore, defaults: UserDefaults = .standard, scope: UserDataScope, followsAccount: Bool,
+         notifications: NotificationCenter = .default) {
         self.store = store
         self.defaults = defaults
         self.scope = scope
@@ -64,8 +71,8 @@ final class ParkedCarStore {
         if store.data(forKey: Self.storageKey) != nil { store.removeObject(forKey: Self.storageKey) }
         load()
         if followsAccount {
-            scopeObserver = NotificationCenter.default.addObserver(forName: UserDataScope.didChange, object: nil,
-                                                                   queue: .main) { [weak self] note in
+            scopeObserver = notifications.addObserver(forName: UserDataScope.didChange, object: nil,
+                                                        queue: .main) { [weak self] note in
                 guard let next = note.object as? UserDataScope else { return }
                 MainActor.assumeIsolated { self?.switchScope(to: next) }
             }
@@ -74,13 +81,50 @@ final class ParkedCarStore {
 
     /// Opens another account's pin (or the guest's). Nothing is carried across.
     func switchScope(to next: UserDataScope) {
+        dismissArrival()
         guard next != scope else { return }
         scope = next
         load()
     }
 
     private func load() {
-        parkedCar = store.data(forKey: scope.key(Self.storageKey)).flatMap { try? JSONDecoder().decode(ParkedCar.self, from: $0) }
+        confirmedCar = store.data(forKey: scope.key(Self.storageKey)).flatMap { try? JSONDecoder().decode(ParkedCar.self, from: $0) }
+        guard let data = store.data(forKey: pendingKey) else { return }
+        guard Self.remembersParking(defaults),
+              let arrival = try? JSONDecoder().decode(AirportArrival.Pending.self, from: data).restore() else {
+            clearPending()
+            return
+        }
+        airportArrival = arrival
+        tentativeCar = arrival.tentativePin
+    }
+
+    func capture(_ arrival: AirportArrival) {
+        guard arrival.session == AccountSession.generation else { return }
+        dismissArrival()
+        airportArrival = arrival
+        guard Self.remembersParking(defaults) else { return }
+        tentativeCar = arrival.tentativePin
+        store.set(try? JSONEncoder().encode(AirportArrival.Pending(arrival)), forKey: pendingKey)
+    }
+
+    @discardableResult
+    func resolve(_ arrival: AirportArrival, parked: Bool) -> Bool {
+        guard airportArrival?.id == arrival.id else { return false }
+        let saved = parked && tentativeCar != nil && arrival.saveParking(in: self)
+        clearPending()
+        return saved
+    }
+
+    func dismissArrival() {
+        guard airportArrival != nil else { return }
+        clearPending()
+        airportArrival = nil
+    }
+
+    private func clearPending() {
+        tentativeCar = nil
+        store.removeObject(forKey: pendingKey)
     }
 
     static func remembersParking(_ defaults: UserDefaults = .standard) -> Bool {
@@ -104,12 +148,13 @@ final class ParkedCarStore {
 
     func park(at coordinate: CLLocationCoordinate2D, on date: Date = Date()) {
         let car = ParkedCar(latitude: coordinate.latitude, longitude: coordinate.longitude, parkedAt: date)
-        parkedCar = car
+        confirmedCar = car
         store.set(try? JSONEncoder().encode(car), forKey: scope.key(Self.storageKey))
     }
 
     func forget() {
-        parkedCar = nil
+        dismissArrival()
+        confirmedCar = nil
         store.removeObject(forKey: scope.key(Self.storageKey))
     }
 }
