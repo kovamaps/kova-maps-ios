@@ -135,6 +135,9 @@ final class CameraWarningRegion {
     private(set) var allowsEnforcementWarnings: Bool = CameraWarningRegion.enforcementWarningsAllowedNow {
         didSet { if mirrorsGlobal { Self.allowed.withLock { $0 = allowsEnforcementWarnings } } }
     }
+    /// True only when a geocoded answer in reach names a banned country, as opposed to the
+    /// rectangles merely erring on the side of caution.
+    private(set) var countryConfirmedBanned = false
 
     @ObservationIgnored private var answer: CameraWarningLaw.Answer?
     @ObservationIgnored private var lastFix: CLLocationCoordinate2D?
@@ -144,10 +147,19 @@ final class CameraWarningRegion {
     @ObservationIgnored var lookUpCountry: @MainActor (CLLocation) async throws -> String? = CameraWarningRegion.appleCountry
     @ObservationIgnored var deviceRegion: () -> String? = { Locale.current.region?.identifier }
     /// The least time between two geocodes: 10 s after an answer (130 km/h covers 360 m, inside
-    /// an answer's 1 km reach), 30 s after a failure so a failing lookup isn't hammered.
+    /// an answer's 1 km reach). Up to six a minute on a motorway inside a rectangle, above Apple's
+    /// one-a-minute guidance for moving users; accepted so an answer never lapses at speed.
     @ObservationIgnored var minimumLookupInterval: TimeInterval = 10
-    @ObservationIgnored var lookupInterval: TimeInterval = 30
+    /// The wait after a failed (or empty, at sea) lookup, so a failing geocoder isn't hammered;
+    /// cut to `minimumLookupInterval` while the current answer is about to run out.
+    @ObservationIgnored var failedLookupBackoff: TimeInterval = 30
+    /// A lookup still unanswered after this long is abandoned, so a hung request can't block the next.
+    @ObservationIgnored var lookupTimeout: TimeInterval = 15
+    /// Fixes vaguer than this are judged but never geocoded (a cell-tower fix at launch).
+    static let maximumLookupAccuracyMetres: CLLocationAccuracy = 500
+    @ObservationIgnored var now: () -> Date = Date.init
     @ObservationIgnored private var lastLookupFailed = false
+    @ObservationIgnored private var lookupGeneration = 0
 
     /// Only the shared instance speaks for `enforcementWarningsAllowedNow`; one made in a test
     /// keeps its answer to itself.
@@ -167,16 +179,35 @@ final class CameraWarningRegion {
         guard CLLocationCoordinate2DIsValid(coordinate) else { return }
         lastFix = coordinate
         decide()
-        let wait = lastLookupFailed ? lookupInterval : min(minimumLookupInterval, lookupInterval)
-        guard CameraWarningLaw.mightBeInBannedCountry(coordinate), lookup == nil,
-              Date().timeIntervalSince(lastLookup) >= wait else { return }
-        if let answer, answer.location.distance(from: location) <= CameraWarningLaw.relookupMetres { return }
-        lastLookup = Date()
+        guard CameraWarningLaw.mightBeInBannedCountry(coordinate),
+              location.horizontalAccuracy >= 0,
+              location.horizontalAccuracy <= Self.maximumLookupAccuracyMetres else { return }
+        let sinceLast = now().timeIntervalSince(lastLookup)
+        if lookup != nil {
+            guard sinceLast >= lookupTimeout else { return }
+            lookup?.cancel()   // hung: abandon it; its late answer is ignored by generation
+            lookup = nil
+            lastLookupFailed = true
+        }
+        let distanceFromAnswer = answer.map { $0.location.distance(from: location) }
+        if let distanceFromAnswer, distanceFromAnswer <= CameraWarningLaw.relookupMetres { return }
+        var wait = minimumLookupInterval
+        if lastLookupFailed {
+            // Retry soon if the current answer is nearly spent, else back off.
+            let nearlySpent = answer.map { distanceFromAnswer! >= CameraWarningLaw.reach(of: $0) - CameraWarningLaw.relookupMetres } ?? false
+            wait = nearlySpent ? minimumLookupInterval : failedLookupBackoff
+        }
+        guard sinceLast >= wait else { return }
+        lastLookup = now()
+        lookupGeneration += 1
+        let generation = lookupGeneration
         let asked = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         lookup = Task { [weak self] in
             guard let self else { return }
-            defer { self.lookup = nil }
-            guard let country = try? await self.lookUpCountry(asked) else {
+            let country = try? await self.lookUpCountry(asked)
+            guard generation == self.lookupGeneration, !Task.isCancelled else { return }
+            self.lookup = nil
+            guard let country else {
                 self.lastLookupFailed = true
                 // Failed: the rectangles keep deciding. Nowhere (nil without a throw) is also
                 // left to them, which is the cautious reading near a coast.
@@ -195,6 +226,13 @@ final class CameraWarningRegion {
     private func decide() {
         let next = CameraWarningLaw.allowsWarnings(at: lastFix, answer: answer, deviceRegion: deviceRegion())
         if next != allowsEnforcementWarnings { allowsEnforcementWarnings = next }
+        var confirmed = false
+        if let answer, let lastFix {
+            let here = CLLocation(latitude: lastFix.latitude, longitude: lastFix.longitude)
+            confirmed = CameraWarningLaw.forbidsWarnings(inCountry: answer.country)
+                && answer.location.distance(from: here) <= CameraWarningLaw.reach(of: answer)
+        }
+        if confirmed != countryConfirmedBanned { countryConfirmedBanned = confirmed }
     }
 
     private static func appleCountry(_ location: CLLocation) async throws -> String? {

@@ -103,9 +103,10 @@ struct NavigationSettingsView: View {
 
             Section {
                 // Hidden where warning of cameras is illegal (the stored choice comes back across
-                // the border), but never while it's off: a user who turned it off, then lost the
-                // country answer, must still be able to turn it back on.
-                if warningRegion.allowsEnforcementWarnings || !speedCameraAlerts {
+                // the border). While it's off and the country is only guessed from the rough
+                // outlines (no answer yet), it stays so it can be turned back on.
+                if warningRegion.allowsEnforcementWarnings
+                    || (!speedCameraAlerts && !warningRegion.countryConfirmedBanned) {
                     Toggle(isOn: $speedCameraAlerts) {
                         Label("Speed Cameras", systemImage: "camera.fill")
                     }

@@ -75,7 +75,8 @@ struct CameraWarningRegionTests {
     @Test func regionFollowsFixesAndGeocodes() async {
         let region = CameraWarningRegion()
         region.deviceRegion = { "US" }
-        region.lookupInterval = 0
+        region.failedLookupBackoff = 0
+        region.minimumLookupInterval = 0
         var asked: [CLLocationCoordinate2D] = []
         var answer: String? = "NL"
         region.lookUpCountry = { location in
@@ -138,11 +139,78 @@ struct CameraWarningRegionTests {
         #expect(asked == 10)
     }
 
+    /// The real timing rules, on a fake clock: 10 s minimum, no request within 300 m, a 30 s
+    /// back-off after a failure (cut short when the answer is nearly spent), and recovery.
+    @Test func lookupTimingFollowsTheClock() async {
+        let region = CameraWarningRegion()
+        region.deviceRegion = { "US" }
+        var clock = Date(timeIntervalSince1970: 1_000)
+        region.now = { clock }
+        var asked = 0
+        var fails = false
+        region.lookUpCountry = { _ in asked += 1; if fails { throw URLError(.notConnectedToInternet) }; return "NL" }
+        func at(_ metresNorth: Double) -> CLLocation {
+            CLLocation(latitude: Self.maastricht.latitude + metresNorth / 111_000, longitude: Self.maastricht.longitude)
+        }
+        region.update(with: at(0)); await region.settle()
+        #expect(asked == 1)
+        clock += 5
+        region.update(with: at(200)); await region.settle()
+        #expect(asked == 1, "within 300 m of the answer: no request")
+        clock += 3
+        region.update(with: at(400)); await region.settle()
+        #expect(asked == 1, "8 s after the last lookup: too soon")
+        clock += 2
+        fails = true
+        region.update(with: at(400)); await region.settle()
+        #expect(asked == 2)
+        #expect(region.allowsEnforcementWarnings, "the 400 m-old Dutch answer still holds")
+        clock += 10
+        region.update(with: at(500)); await region.settle()
+        #expect(asked == 2, "after a failure, back off while the answer has reach to spare")
+        clock += 10
+        region.update(with: at(750)); await region.settle()
+        #expect(asked == 3, "answer nearly spent: retry at the 10 s minimum")
+        fails = false
+        clock += 10
+        region.update(with: at(900)); await region.settle()
+        #expect(asked == 4)
+        #expect(region.allowsEnforcementWarnings)
+        clock += 10
+        region.update(with: at(1_250)); await region.settle()
+        #expect(asked == 5, "recovered: back to the 10 s minimum")
+    }
+
+    /// A vague fix is judged but not geocoded.
+    @Test func vagueFixesAreNotGeocoded() async {
+        let region = CameraWarningRegion()
+        region.deviceRegion = { "US" }
+        var asked = 0
+        region.lookUpCountry = { _ in asked += 1; return "NL" }
+        region.update(with: CLLocation(coordinate: Self.maastricht, altitude: 0, horizontalAccuracy: 1_500,
+                                       verticalAccuracy: -1, timestamp: .now))
+        await region.settle()
+        #expect(asked == 0)
+        #expect(!region.allowsEnforcementWarnings)
+    }
+
+    /// Only a geocoded answer confirms a ban; the rectangles alone don't.
+    @Test func onlyAnAnswerConfirmsABan() async {
+        let region = CameraWarningRegion()
+        region.deviceRegion = { "US" }
+        region.lookUpCountry = { _ in "DE" }
+        region.update(with: CLLocation(latitude: Self.berlin.latitude, longitude: Self.berlin.longitude))
+        #expect(!region.countryConfirmedBanned)
+        await region.settle()
+        #expect(region.countryConfirmedBanned)
+    }
+
     /// The geocoder answering nil without an error (at sea) leaves the rectangles deciding.
     @Test func nowhereLeavesTheRectanglesDeciding() async {
         let region = CameraWarningRegion()
         region.deviceRegion = { "US" }
-        region.lookupInterval = 0
+        region.failedLookupBackoff = 0
+        region.minimumLookupInterval = 0
         region.lookUpCountry = { _ in nil }
         region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
         await region.settle()
@@ -152,7 +220,8 @@ struct CameraWarningRegionTests {
     @Test func aFailedLookupStaysCautious() async {
         let region = CameraWarningRegion()
         region.deviceRegion = { "US" }
-        region.lookupInterval = 0
+        region.failedLookupBackoff = 0
+        region.minimumLookupInterval = 0
         region.lookUpCountry = { _ in throw LookupFailed() }
         region.update(with: CLLocation(latitude: Self.maastricht.latitude, longitude: Self.maastricht.longitude))
         await region.settle()
