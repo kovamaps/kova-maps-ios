@@ -114,7 +114,9 @@ final class ElevatorOutagesTests: XCTestCase {
         XCTAssertEqual(retained.linesByStation, report.linesByStation)
         XCTAssertNil(notice.current(at: report.expires))
         XCTAssertNil(ElevatorOutages.resolve(inventory: inventory, outages: outages, served: served, now: report.expires))
-        XCTAssertNil(ElevatorOutages.resolve(inventory: inventory, outages: outages, served: now.addingTimeInterval(31), now: now))
+        XCTAssertNil(ElevatorOutages.resolve(inventory: inventory, outages: outages, served: now.addingTimeInterval(301), now: now))
+        XCTAssertNotNil(ElevatorOutages.resolve(inventory: inventory, outages: outages, served: now.addingTimeInterval(120), now: now),
+                        "a phone clock two minutes slow still reads the report")
         XCTAssertNil(ElevatorOutages.resolve(inventory: inventory, outages: Data(), served: now, now: now))
     }
 

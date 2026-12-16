@@ -22,13 +22,16 @@ struct ElevatorOutages {
     // Allow a missed five-minute refresh without extending the lifetime of the original response.
     static let refreshInterval: TimeInterval = 5 * 60
     static let lifetime = 2 * refreshInterval
+    static let maximumClockSkew: TimeInterval = 5 * 60
 
     static func resolve(inventory: Data, outages: Data, served: Date, now: Date) -> Self? {
         // The equipment feed has no generation timestamp. Use its own HTTP Date, independently
         // of the subway service alerts and their active periods on the itinerary sheet.
         let decoder = JSONDecoder()
         let expires = min(served, now).addingTimeInterval(lifetime)
-        guard served.timeIntervalSince(now) <= 30, now < expires,
+        // A phone clock a few minutes behind the server's is common; only a Date further ahead
+        // than that is treated as nonsense.
+        guard served.timeIntervalSince(now) <= maximumClockSkew, now < expires,
               let equipment = try? decoder.decode([Equipment].self, from: inventory), !equipment.isEmpty,
               let rows = try? decoder.decode([Outage].self, from: outages) else { return nil }
 
