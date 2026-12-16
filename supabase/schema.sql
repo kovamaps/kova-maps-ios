@@ -248,6 +248,34 @@ on conflict (id) do nothing;
 -- or the orphan sweep) no longer counts against it. It is a brake on one caller, not a total.
 create schema if not exists kova_private;
 revoke all on schema kova_private from public, anon, authenticated;
+-- Standalone limits only. Serialize each sender's quota and use server timestamps.
+do $standalone$ begin
+    if to_regprocedure('kova_private.api_grants()') is null then
+        alter table public.sync_snapshots drop constraint if exists standalone_snapshot_size;
+        alter table public.sync_snapshots add constraint standalone_snapshot_size
+            check (octet_length(favorites::text) + octet_length(recents::text) <= 1048576) not valid;
+
+        create or replace function kova_private.limit_feedback_inserts()
+        returns trigger language plpgsql volatile security definer set search_path = '' as $body$
+        declare
+            sender uuid := new.user_id;
+        begin
+            perform pg_advisory_xact_lock(hashtextextended('feedback:' || coalesce(sender::text, 'anonymous'), 0));
+            new.created_at := clock_timestamp();
+            if (select count(*) from public.feedback
+                where user_id is not distinct from sender and created_at > new.created_at - interval '1 hour')
+                >= (case when sender is null then 30 else 10 end) then
+                raise exception 'Feedback limit reached' using errcode = '42501';
+            end if;
+            return new;
+        end $body$;
+        revoke all on function kova_private.limit_feedback_inserts() from public, anon, authenticated;
+        drop trigger if exists standalone_feedback_limit on public.feedback;
+        create trigger standalone_feedback_limit before insert on public.feedback
+            for each row execute function kova_private.limit_feedback_inserts();
+    end if;
+end $standalone$;
+
 create or replace function kova_private.limit_feedback_screenshot_uploads()
 returns trigger
 language plpgsql
@@ -290,7 +318,8 @@ do $screenshots$ begin
     else
         create policy "Anyone can upload feedback screenshots"
             on storage.objects for insert to anon, authenticated
-            with check (bucket_id = 'feedback-screenshots');
+            with check (bucket_id = 'feedback-screenshots'
+                and name ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}[.]jpg$');
         drop trigger if exists kova_limit_screenshot_uploads on storage.objects;
         create trigger kova_limit_screenshot_uploads before insert on storage.objects
             for each row when (new.bucket_id = 'feedback-screenshots')
@@ -1025,17 +1054,24 @@ do $limits$ begin
             p_south double precision, p_west double precision, p_north double precision, p_east double precision,
             p_max integer default 6000)
         returns jsonb
-        language sql stable
-        set search_path = public
+        language plpgsql stable
+        set search_path = ''
         as $$
-            select coalesce(jsonb_agg(jsonb_build_object('mph', t.mph, 'path', t.path, 'authoritative', t.authoritative)), '[]'::jsonb)
+        begin
+            if (p_south between -90 and 90 and p_north between p_south and 90
+                and p_west between -180 and 180 and p_east between p_west and 180
+                and p_north - p_south <= 1 and p_east - p_west <= 1) is not true then
+                raise exception 'Invalid speed limit box' using errcode = '22023';
+            end if;
+            return (select coalesce(jsonb_agg(jsonb_build_object('mph', t.mph, 'path', t.path, 'authoritative', t.authoritative)), '[]'::jsonb)
             from (
                 select s.mph, s.path, s.authoritative
                 from public.speed_limit_segments s
                 where box(point(s.west, s.south), point(s.east, s.north)) && box(point(p_west, p_south), point(p_east, p_north))
                 order by s.authoritative desc, s.id
-                limit least(greatest(p_max, 1), 8000)
-            ) t
+                limit least(greatest(coalesce(p_max, 6000), 1), 8000)
+            ) t);
+        end
         $$;
 
         grant execute on function public.speed_limits_in_box(double precision, double precision, double precision, double precision, integer)
