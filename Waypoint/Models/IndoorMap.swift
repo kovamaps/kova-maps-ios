@@ -413,7 +413,9 @@ struct OverpassIndoorResponse: Decodable {
         if tags["aeroway"] == "jet_bridge" { return "jet_bridge" }
         if let service = IndoorMapParsing.airportService(tags) { return service }
         if tags["highway"] == "elevator" { return "elevator" }
+        // Only the electronics repair kiosks the bundle imports carry a craft subtype.
         return tags["shop"] ?? tags["amenity"] ?? tags["room"]
+            ?? (tags["craft"] == "electronics_repair" ? "electronics_repair" : nil)
     }
 
     /// Shops, cafés and gates are usually mapped as single points rather than outlines.
@@ -424,6 +426,8 @@ struct OverpassIndoorResponse: Decodable {
         else if IndoorMapParsing.airportService(tags) != nil { kind = .amenity }
         else if (IndoorMapParsing.isPrivatePlace(tags) && tags["indoor"] == nil) || tags["shop"] == "mall" { return nil }
         else if tags["shop"] != nil { kind = .shop }
+        else if tags["craft"] == "electronics_repair", tags["indoor"] == "yes",
+                tags["name"] != nil, !IndoorMapParsing.isPrivate(tags) { kind = .shop }
         else if let amenity = tags["amenity"], IndoorMapParsing.noiseAmenities.contains(amenity) { return nil }
         else if IndoorMapParsing.landside(for: tags) != nil, tags["indoor"] == nil {
             guard !IndoorMapParsing.isPrivate(tags) else { return nil }

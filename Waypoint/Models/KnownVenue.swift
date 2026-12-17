@@ -208,6 +208,10 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 40.7270, longitude: -74.0355), radius: 180, kind: .mall),
         KnownVenue(name: "Roosevelt Field", shortName: "Roosevelt Field",
                    center: CLLocationCoordinate2D(latitude: 40.7395, longitude: -73.6130), radius: 320, kind: .mall),
+        KnownVenue(name: "City Point", shortName: "City Point",
+                   center: CLLocationCoordinate2D(latitude: 40.69098, longitude: -73.98293), radius: 105, kind: .mall),
+        KnownVenue(name: "Queens Place", shortName: "Queens Place",
+                   center: CLLocationCoordinate2D(latitude: 40.73575, longitude: -73.874), radius: 90, kind: .mall),
         KnownVenue(name: "Staten Island Mall", shortName: "SI Mall",
                    center: CLLocationCoordinate2D(latitude: 40.5810, longitude: -74.1660), radius: 320, kind: .mall),
         // The two largest US malls with their stores mapped on floors in OpenStreetMap (bundled
