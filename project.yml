@@ -36,6 +36,7 @@ targets:
         basedOnDependencyAnalysis: false
         inputFiles:
           - $(SRCROOT)/Scripts/check-release-secrets.sh
+          - $(SRCROOT)/Scripts/allowed-client-keys.txt
           - $(SRCROOT)/Secrets.xcconfig
         script: |
           if [ "$CONFIGURATION" = Release ]; then
