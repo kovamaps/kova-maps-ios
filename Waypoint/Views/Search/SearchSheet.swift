@@ -101,6 +101,7 @@ struct SearchSheet: View {
     /// Every sheet this view presents, as one value — see the `.sheet(item:)` below for why.
     enum ActiveSheet: Identifiable {
         case profile
+        case askKova
         case savedList(HomeList)
         case editFavorite(FavoritePlace)
         case guideDetail(GuidesViewModel.Guide)
@@ -108,6 +109,7 @@ struct SearchSheet: View {
 
         var id: String {
             switch self {
+            case .askKova: "askKova"
             case .profile: "profile"
             case .savedList(let list): "list-\(list.id)"
             case .editFavorite(let favorite): "favorite-\(favorite.id)"
@@ -371,6 +373,15 @@ struct SearchSheet: View {
         // the ones above it. Routing every sheet through a single enum removes the conflict.
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
+            case .askKova:
+                AskKovaSheet(signedIn: viewModel.syncCoordinator.isSignedIn,
+                             suggest: AskKova(proxy: .shared).suggest,
+                             signIn: { activeSheet = .profile }) { category in
+                    activeSheet = nil
+                    viewModel.clearCategory()
+                    viewModel.browseCategory(title: category.title, symbol: category.symbol,
+                                             includedTypes: category.types, near: currentLocation?.coordinate)
+                }
             case .profile:
                 ProfileSheet(coordinator: viewModel.syncCoordinator, favorites: viewModel.favoritesStore, recents: viewModel.recentsStore)
             case .savedList(let list):
@@ -816,6 +827,21 @@ struct SearchSheet: View {
                             )
                         }
                         .buttonStyle(.pressableRow)
+                    }
+                    // Only through Kova's server (not without Supabase, not on the direct route):
+                    // otherwise Ask Kova could never answer.
+                    if !isAddingFavorite, AskKova.isOffered(by: .shared) {
+                        Button {
+                            isFieldFocused = false
+                            activeSheet = .askKova
+                        } label: {
+                            Label(AskKovaSheet.title, systemImage: "sparkles")
+                                .font(.callout.weight(.semibold))
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 44)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .accessibilityIdentifier("askKova")
                     }
                 }
             }

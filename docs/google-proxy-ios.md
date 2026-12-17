@@ -39,6 +39,7 @@ unknown ones) and the field mask goes in the body as `fieldMask`.
 | Transit | `POST /routes` | `{ origin, destination, travelMode: TRANSIT, fieldMask, computeAlternativeRoutes: true, departureTime? \| arrivalTime? }` | `GoogleTransitService.fieldMask` |
 | Live bus arrivals (`MTABusRealtimeService`) | `POST /mta/bus-arrivals` | `{ line, stopId, maxVisits: 4 }` | — (MTA Bus Time, not Google: no budget, no pause; the server holds the MTA key) |
 | Bike | `POST /routes` | `{ origin, destination, intermediates?, travelMode: BICYCLE, fieldMask, computeAlternativeRoutes: <no stops>, polylineQuality: HIGH_QUALITY }` | `GoogleBicycleService.fieldMask` |
+| Ask Kova (`AskKova`), signed in only | `POST /gemini` | `{ model: gemini-3.1-flash-lite, systemInstruction, contents: [one user question], generationConfig: { temperature: 0, maxOutputTokens: 80 } }` | — (no redirects followed; never retried signed out; a 404 stops asking for an hour this launch; a refusal refunds the device budget) |
 
 `origin`, `destination` and intermediates are `{ location: { latLng: { latitude, longitude } } }`.
 `GoogleProxyTests.testFieldMasksStayOnTheProxyAllowlists` keeps every mask on the server's

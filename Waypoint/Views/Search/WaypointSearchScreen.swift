@@ -24,7 +24,13 @@ struct WaypointSearchScreen: View {
 
     @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
     @FocusState private var isFieldFocused: Bool
-    @State private var isShowingDepartures = false
+    /// The one sheet this page presents: SwiftUI only reliably honours one `.sheet` per view
+    /// (see `SearchSheet.ActiveSheet`), so Departures and Ask Kova share it.
+    private enum PageSheet: String, Identifiable {
+        case departures, askKova
+        var id: Self { self }
+    }
+    @State private var pageSheet: PageSheet?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -52,8 +58,19 @@ struct WaypointSearchScreen: View {
             isFieldFocused = true
         }
         // The map's own bottom sheet is never up while this page is, so this is the only sheet.
-        .sheet(isPresented: $isShowingDepartures) {
-            NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
+        .sheet(item: $pageSheet) { sheet in
+            switch sheet {
+            case .departures:
+                NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
+            case .askKova:
+                AskKovaSheet(signedIn: viewModel.syncCoordinator.isSignedIn,
+                             suggest: AskKova(proxy: .shared).suggest) { category in
+                    pageSheet = nil
+                    viewModel.clearCategory()
+                    viewModel.browseCategory(title: category.title, symbol: category.symbol,
+                                             includedTypes: category.types, near: currentLocation?.coordinate)
+                }
+            }
         }
         .onChange(of: viewModel.speechService.transcript) { _, newValue in
             guard viewModel.speechService.isRecording else { return }
@@ -192,8 +209,14 @@ struct WaypointSearchScreen: View {
                 },
                 onDepartures: {
                     isFieldFocused = false
-                    isShowingDepartures = true
-                }
+                    pageSheet = .departures
+                },
+                // Only when Kova's server can answer (not a direct-to-Google build, not without
+                // Supabase): otherwise Ask Kova could never answer.
+                onAsk: AskKova.isOffered(by: .shared) ? {
+                    isFieldFocused = false
+                    pageSheet = .askKova
+                } : nil
             )
         }
         .padding(.top, 8)

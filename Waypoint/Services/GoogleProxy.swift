@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import OSLog
+import Synchronization
 
 /// Every Google Maps Platform and MTA Bus Time call goes out through here, by one of two
 /// transports (`Transport`, chosen by `KOVA_SERVICE_ROUTE` in `Secrets.xcconfig`):
@@ -359,6 +360,88 @@ struct GoogleProxy: Sendable {
     private static let asciiToken = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 
     // MARK: - Sending
+
+    /// `POST /gemini` (Ask Kova): one question, only ever signed in. Never retried signed out,
+    /// never followed across a redirect, and refused without a request while the route is known
+    /// to be missing. A refusal from Kova's server gives the device budget back: Google wasn't
+    /// paid for it.
+    func gemini(question: String, instruction: String, gated: Bool, session: URLSession) async throws -> Data {
+        guard !Self.geminiRouteMissing() else { throw AskFailure.unavailable }
+        let started = AccountSession.generation
+        guard let caller = await caller(), !caller.token.isEmpty else { throw AskFailure.signIn }
+        try Self.stillSameAccount(since: started)
+        try Task.checkCancellation()
+        var request = try post("gemini", [
+            "model": "gemini-3.1-flash-lite",
+            "systemInstruction": ["parts": [["text": instruction]]],
+            "contents": [["role": "user", "parts": [["text": question]]]],
+            "generationConfig": ["temperature": 0, "maxOutputTokens": 80]
+        ])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 35
+        authorize(&request, bearer: caller.token)
+        var reservation: GoogleCallGate.Reservation?
+        if gated {
+            do { reservation = try GoogleCallGate.spend(.gemini, user: caller.userID) }
+            catch { throw Self.gateRefusal(user: caller.userID) }
+        }
+        let (data, response) = try await session.data(for: request, delegate: NoRedirect())
+        try Task.checkCancellation()
+        // Only this proxy's own answer counts; the account check (generation) drops a reply to
+        // a request made before a sign-out or switch.
+        guard let http = response as? HTTPURLResponse, isProxyResponse(http) else {
+            if let reservation { GoogleCallGate.refund(reservation) }
+            throw AskFailure.unavailable
+        }
+        try Self.stillSameAccount(since: started)
+        do {
+            try Self.check(http, api: .gemini, kind: .gemini, user: caller.userID, body: data)
+        } catch {
+            if let reservation { GoogleCallGate.refund(reservation) }
+            switch http.statusCode {
+            case 401, 403: throw AskFailure.signIn
+            case 429, 503: throw AskFailure.busy
+            case 404:
+                // No `/gemini` on this deployment: stop asking for an hour.
+                Self.markGeminiRouteMissing()
+                throw AskFailure.unavailable
+            default: throw AskFailure.unavailable
+            }
+        }
+        return data
+    }
+
+    /// Why the device gate said no: a pause the server set or today's budget spent read as
+    /// "busy"; Google switched off here (tests, Debug or simulator builds, Tower's kill switch)
+    /// as "unavailable".
+    static func gateRefusal(user: String) -> AskFailure {
+        if GoogleCallGate.isPaused(.gemini, user: user) { return .busy }
+        let open = GoogleCallGate.environmentAllowsGoogle && RemoteFlags.config.googleSpendOrDefault.enabled
+        return open ? .busy : .unavailable
+    }
+
+    /// Until when `/gemini` is treated as not deployed (a 404 from the proxy), this launch.
+    private static let geminiMissingUntil = Mutex<Date>(.distantPast)
+    static let geminiMissingBackoff: TimeInterval = 3600
+
+    static func geminiRouteMissing(now: Date = Date()) -> Bool {
+        geminiMissingUntil.withLock { now < $0 }
+    }
+
+    static func markGeminiRouteMissing(now: Date = Date()) {
+        geminiMissingUntil.withLock { $0 = now.addingTimeInterval(geminiMissingBackoff) }
+    }
+
+    /// Forgets a missing route (tests).
+    static func resetGeminiRoute() {
+        geminiMissingUntil.withLock { $0 = .distantPast }
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
 
     /// Sends a route through the gate and the proxy, and returns the body of a 2xx reply.
     ///

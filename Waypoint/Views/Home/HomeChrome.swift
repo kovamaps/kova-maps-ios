@@ -99,6 +99,9 @@ struct HomeCategoryChips: View {
     /// When set, a Departures chip leads the row and opens the nearby transit board. Only the
     /// search page passes it; the home screen's row stays categories only.
     var onDepartures: (() -> Void)? = nil
+    /// When set, an Ask Kova chip follows Departures (the search page passes it, and only when
+    /// Ask Kova can answer; home doesn't).
+    var onAsk: (() -> Void)? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -119,6 +122,21 @@ struct HomeCategoryChips: View {
                         .buttonStyle(.plain)
                         .accessibilityHint("Shows live subway and bus departures nearby")
                         .accessibilityIdentifier("departuresChip")
+                    }
+                    if let onAsk {
+                        Button {
+                            Haptics.tap()
+                            onAsk()
+                        } label: {
+                            Label(AskKovaSheet.title, systemImage: "sparkles")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("askKova")
                     }
                     ForEach(SearchCategory.all, id: \.title) { category in
                         let isActive = activeCategory == category.title
