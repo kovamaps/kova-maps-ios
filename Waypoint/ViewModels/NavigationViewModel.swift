@@ -752,10 +752,16 @@ final class NavigationViewModel {
 
     /// Shared by Live Activity creation and updates. Arrival steps can name the place too.
     var activityInstruction: String {
-        guard let instruction = currentStep?.instruction, !instruction.isEmpty,
-              destinationName.isEmpty || !instruction.localizedCaseInsensitiveContains(destinationName)
-        else { return "Follow the route" }
-        return instruction
+        guard let instruction = currentStep?.instruction, !instruction.isEmpty else { return "Follow the route" }
+        let name = destinationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return instruction }
+
+        // Check the characters outside the name so punctuation at either end still matches.
+        let literal = NSRegularExpression.escapedPattern(for: name.folding(options: .diacriticInsensitive, locale: nil))
+        let pattern = #"(?<!\w)"# + literal + #"(?!\w)"#
+        let step = instruction.folding(options: .diacriticInsensitive, locale: nil)
+        return step.range(of: pattern, options: [.regularExpression, .caseInsensitive]) == nil
+            ? instruction : "Follow the route"
     }
 
     var formattedArrival: String {

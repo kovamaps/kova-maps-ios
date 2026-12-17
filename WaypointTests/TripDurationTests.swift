@@ -52,10 +52,24 @@ final class TripDurationTests: XCTestCase {
 
     @MainActor
     func testActivityUpdatesExcludeDestinationEvenInArrivalSteps() {
-        let destination = "Private Office"
+        let cases: [(destination: String, step: String?, hidden: Bool)] = [
+            ("Private Office", nil, true),
+            ("Private Office", "Turn right", false),
+            ("Home", "Turn left onto Homestead Rd", false),
+            ("Park", "Continue onto Parkway", false),
+            ("Park", "Continue onto Westpark", false),
+            (" \t\n", "Turn left onto Main St", false),
+            ("  Home\n", "Arrive at hOmE", true),
+            ("Private Office", "Arrive at PRIVATE OFFICE", true),
+            ("Broadway", "Turn left onto Broadway", true),
+            ("Café (East)", "Arrive at CAFE (East).", true),
+            ("St. Mary's", "Arrive at St. Mary's Road", true),
+            ("St. Mary's", "Continue onto StX Mary's Road", false),
+            ("HQ", "Arrive at HQ", true)
+        ]
         let origin = CLLocationCoordinate2D(latitude: 40, longitude: -74)
         let end = CLLocationCoordinate2D(latitude: 40.5, longitude: -74)
-        for text in [nil, "Arrive at PRIVATE OFFICE", "Turn right"] {
+        for (destination, text, hidden) in cases {
             var route = RouteOption(coordinates: [origin, end], travelTime: 3600, distanceMeters: 55_000,
                                     summary: "Trip", transitSteps: [])
             route.steps = text.map { [RouteStep(instruction: $0, distanceMeters: 55_000)] } ?? []
@@ -64,8 +78,8 @@ final class TripDurationTests: XCTestCase {
             navigation.start(route: route, destinationName: destination, destinationCoordinate: end)
             let fix = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
             XCTAssertEqual(navigation.update(with: fix), .taken)
-            XCTAssertFalse(navigation.activityInstruction.localizedCaseInsensitiveContains(destination))
-            XCTAssertEqual(navigation.activityInstruction, text == "Turn right" ? "Turn right" : "Follow the route")
+            XCTAssertEqual(navigation.activityInstruction, hidden ? "Follow the route" : (text ?? ""),
+                           "Destination \(destination.debugDescription), step \(String(describing: text))")
         }
     }
 
