@@ -342,6 +342,9 @@ struct WaypointSearchScreen: View {
             }
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
         }
+        if FeatureFlags.liveSearch {
+            LivePOIRows(query: viewModel.queryText).id(viewModel.queryText)
+        }
         NYCPlaceRows(places: viewModel.offlinePlaces) { place in
             viewModel.selectResult(place.result())
             close()

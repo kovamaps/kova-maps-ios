@@ -24,4 +24,15 @@ enum FeatureFlags {
     #else
     static let liveETA = false
     #endif
+
+    /// Live NYC place search with Mapbox Search Box (#79): the "Search NYC live with Mapbox"
+    /// button in Search and the requests behind it. Search Box is billed per request, so it is
+    /// off in Release (TestFlight and the App Store) even though those builds carry an
+    /// `MBXAccessToken`, until the Mapbox plan and product terms are confirmed for release.
+    /// Offline NYC places and Google Places search are unaffected.
+    #if DEBUG
+    static let liveSearch = true
+    #else
+    static let liveSearch = false
+    #endif
 }
