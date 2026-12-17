@@ -17,4 +17,4 @@ body:
     attributes:
       label: Apps it touches
       multiple: true
-      options: [iOS (Mapbox), iOS (MapKit), CarPlay, Android, Web, Backend / Supabase]
+      options: [iOS (Mapbox), iOS (MapKit), CarPlay, Android (kova-maps-android), Web, Backend / Supabase]
