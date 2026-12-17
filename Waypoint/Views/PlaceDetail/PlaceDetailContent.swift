@@ -852,6 +852,9 @@ struct PlaceDetailContent: View {
                         detailRow(label: "Wheelchair access", value: wheelchair.capitalized,
                                   isLink: false, action: nil)
                     }
+                    Link("Overture Maps · Foursquare OS Places",
+                         destination: URL(string: "https://docs.overturemaps.org/attribution/")!)
+                        .font(.caption)
                     Link(NYCPlaces.attribution,
                          destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                         .font(.caption)
