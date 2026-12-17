@@ -706,7 +706,9 @@ Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), l
 | Delancey Street–Essex Street | 6786_-12332 | [−1](https://www.openstreetmap.org/way/514021982), [−2](https://www.openstreetmap.org/way/514021979) | 514021979, 514021982 |
 | Lexington Avenue–59th Street | 6793_-12328 | [−1](https://www.openstreetmap.org/way/907507584), [−2](https://www.openstreetmap.org/way/907507587), [−4](https://www.openstreetmap.org/way/907507583) | 907507583–907507587 |
 
-The west cell `6793_-12329` also bundles the four crossing Lexington Avenue platforms (907507583–907507586). It is a partial extract without the landside completeness flag. Refresh that cell alongside `6793_-12328` when updating the source ways. The app deduplicates by OSM ID.
+The four crossing Lexington Avenue platforms (907507583–907507586) reach about 30 m into the west cell `6793_-12329`. `6793_-12328` already carries them whole, so the west cell is not bundled: a built cell is final for the app, and a partial extract there would hide the rest of that cell (5th Avenue–59th Street and its shops) from R2 and Overpass.
+
+OpenStreetMap has no station building outline (`building=train_station` or `building=transportation`) for Canal Street or Lexington Avenue–59th Street, only platforms and stop areas. Both are listed in `KNOWN_GAPS` in `Scripts/indoor_inventory.py`, so `--check` doesn't fail on them; they show as a directory without a station outline until one is mapped. Delancey Street–Essex Street has one (way 812691071).
 
 These are partial station areas. Level numbers follow the source, including the gap at Lexington Avenue. The 200 m inventory radius is a lookup setting. It does not describe the station boundary. No transfer paths or accessible routes were inferred.
 

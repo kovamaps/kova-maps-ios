@@ -320,6 +320,10 @@ def apple_diff_summary(path):
 # Gaps in OpenStreetMap itself, known and reported in docs/indoor-audit.md, that `--check` doesn't fail on.
 KNOWN_GAPS = {
     ("Moynihan Train Hall", "outline"): "OSM maps the hall as an indoor=area; the Farley Building has no station tag",
+    # Underground subway complexes: OSM maps their platforms (indoor=area) and stop_area relations,
+    # but no building=train_station or building=transportation outline (checked 2026-12-17, 350 m).
+    ("Canal Street", "outline"): "OSM maps the platforms and stop areas only; no station building outline",
+    ("Lexington Avenue–59th Street", "outline"): "OSM maps the platforms and stop areas only; no station building outline",
 }
 
 
