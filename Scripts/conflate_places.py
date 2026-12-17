@@ -150,7 +150,7 @@ def merge(db, city, incoming):
         if action == "matched" and fields:
             stats["filled"] += 1
         db.execute("INSERT INTO contributions VALUES(?,?,?,?,?,?,?,?)",
-                   (target[0], row[0][9:], dataset, rid, root["version"], root["license"],
+                   (target[0], row[0][9:], dataset, rid, root.get("version"), root["license"],
                     raw_category, ",".join(fields)))
     db.execute("DELETE FROM places")
     db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)

@@ -32,7 +32,8 @@ struct NYCPlacesTests {
         await model.load(for: local.result())
         let card = try #require(model.place)
         #expect(card.id == local.id)
-        #expect(card.internationalPhoneNumber == "+12129418900")
+        #expect(local.phone == "+12129418900")
+        #expect(card.internationalPhoneNumber == "+1 212-941-8900")
         #expect(card.websiteUri == "http://www.thegreenwichhotel.com")
         #expect(card.currentOpeningHours == nil)
     }
