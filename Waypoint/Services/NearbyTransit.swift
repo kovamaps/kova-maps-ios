@@ -16,7 +16,8 @@ enum NearbyTransit {
             case nextStop(String)
             case toward(String)
         }
-        let destination: Destination
+        /// Nil when the feed names none: Kova's proxy sends no bus destinations.
+        let destination: Destination?
         let time: Date
     }
 
@@ -48,7 +49,7 @@ enum NearbyTransit {
     @concurrent static func load(stop: Stop, line: String, proxy: GoogleProxy? = .shared) async -> Board {
         guard !Task.isCancelled, stop.lines.contains(line) else { return .unavailable }
         if stop.bus {
-            guard let proxy else { return .unconfigured }
+            guard let proxy, MTABusRealtimeService.canFetch(with: proxy) else { return .unconfigured }
             guard let data = await MTABusRealtimeService.fetch(proxy: proxy, line: line, stopID: stop.id),
                   !Task.isCancelled else { return .unavailable }
             return busBoard(data, line: line, now: Date())
@@ -73,23 +74,47 @@ enum NearbyTransit {
         return Board.received(timestamp, predictions).current(at: now)
     }
 
-    // StopMonitoring is scoped to one line and physical stop by the existing proxy.
+    // StopMonitoring is scoped to one line and physical stop by the request. Two shapes reach
+    // here: Bus Time's full SIRI reply (direct, the default) and the proxy's trimmed one
+    // (`KOVA_SERVICE_ROUTE = proxy`), which keeps only each call's expected and aimed arrival.
     // AimedArrivalTime is scheduled, so never use it on this board.
     static func busBoard(_ data: Data, line: String, now: Date) -> Board {
         let dates = MTABusRealtimeService.BusDates()
         guard let delivery = MTABusRealtimeService.delivery(from: data),
               let monitor = delivery.StopMonitoringDelivery?.first,
-              monitor.ErrorCondition == nil, monitor.Status != false,
-              var timestamp = dates.parse(monitor.ResponseTimestamp ?? delivery.ResponseTimestamp),
-              let visits = monitor.MonitoredStopVisit else { return .unavailable }
+              !monitor.hasError, monitor.Status != false else { return .unavailable }
+        let visits = monitor.MonitoredStopVisit ?? []
+        // The proxy drops ResponseTimestamp and RecordedAtTime and shares an answer for at most
+        // 30 s, so without either the fetch time stands in for the reply's.
+        let timestamp = dates.parse(monitor.ResponseTimestamp ?? delivery.ResponseTimestamp)
+            ?? visits.compactMap { dates.parse($0.RecordedAtTime) }.max()
+            ?? now
         var predictions = [Prediction]()
+        var unreadable = 0, stale = 0
         for visit in visits {
-            guard let journey = visit.MonitoredVehicleJourney, journey.Monitored != false,
-                  let destination = journey.DestinationName, !destination.isEmpty,
-                  let call = journey.MonitoredCall,
-                  let time = dates.parse(call.ExpectedDepartureTime) ?? dates.parse(call.ExpectedArrivalTime) else { continue }
-            if let recorded = dates.parse(visit.RecordedAtTime) { timestamp = min(timestamp, recorded) }
-            predictions.append(Prediction(line: line, destination: .toward(destination), time: time))
+            guard let journey = visit.MonitoredVehicleJourney, let call = journey.MonitoredCall else {
+                unreadable += 1
+                continue
+            }
+            // An untracked bus, or one with only its schedule, has no live departure to show.
+            guard journey.Monitored != false else { continue }
+            guard let time = dates.parse(call.ExpectedDepartureTime) ?? dates.parse(call.ExpectedArrivalTime) else {
+                if dates.parse(call.AimedArrivalTime) == nil { unreadable += 1 }
+                continue
+            }
+            // A bus that hasn't reported its position lately is dropped on its own; the others stay.
+            if let recorded = dates.parse(visit.RecordedAtTime),
+               timestamp.timeIntervalSince(recorded) > MTARealtimeService.staleAfter {
+                stale += 1
+                continue
+            }
+            let destination = journey.DestinationName?.value.map(Prediction.Destination.toward)
+            predictions.append(Prediction(line: line, destination: destination, time: time))
+        }
+        if predictions.isEmpty, !visits.isEmpty {
+            // Buses were listed but none could be read: that's not "nothing due".
+            if unreadable == visits.count { return .unavailable }
+            if stale > 0, stale + unreadable == visits.count { return .stale }
         }
         return Board.received(timestamp, predictions).current(at: now)
     }

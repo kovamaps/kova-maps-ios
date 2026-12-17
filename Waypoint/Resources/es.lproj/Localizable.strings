@@ -43,6 +43,7 @@
 "Toward" = "Hacia";
 "Next stop" = "Próxima parada";
 "Updated" = "Actualizado";
+"Shows live subway and bus departures nearby" = "Muestra las salidas de metro y autobús en tiempo real cerca de ti";
 /* END Nearby Departures (#67) */
 
 /* MARK: - Live ETA (#73) */

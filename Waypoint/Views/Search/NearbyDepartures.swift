@@ -129,6 +129,8 @@ private struct DepartureTimes: View {
                             case .nextStop(let name):
                                 Text("Next stop").font(.caption).foregroundStyle(.secondary)
                                 Text(verbatim: name)
+                            case nil:
+                                EmptyView()
                             }
                         }
                         Spacer()

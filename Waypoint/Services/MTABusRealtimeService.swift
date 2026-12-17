@@ -32,7 +32,7 @@ final class MTABusRealtimeService {
     private(set) var arrivals: [Arrival] = []
 
     private let proxy: GoogleProxy?
-    var isConfigured: Bool { proxy.map { !$0.isDirect || $0.directKeys?.mta != nil } ?? false }
+    var isConfigured: Bool { proxy.map(Self.canFetch(with:)) ?? false }
 
     init(proxy: GoogleProxy? = GoogleProxy.shared) {
         self.proxy = proxy
@@ -58,12 +58,23 @@ final class MTABusRealtimeService {
         lastFetch = Date()
     }
 
+    /// Bus Time is configured: through Kova's proxy, or direct with an MTA key.
+    nonisolated static func canFetch(with proxy: GoogleProxy) -> Bool {
+        !proxy.isDirect || proxy.directKeys?.mta != nil
+    }
+
     nonisolated static func fetch(proxy: GoogleProxy, line: String, stopID: String) async -> Data? {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource = 12
-        let session = URLSession(configuration: config)
+        let session = fetchSession()
         defer { session.invalidateAndCancel() }
         return try? await proxy.busArrivals(line: line, stopID: stopID, session: session)
+    }
+
+    /// One request's session: `GoogleProxy.busTimeSession`'s settings (a direct call's URL
+    /// carries the key, so nothing is cached or stored) with a 12 s limit on the whole fetch.
+    nonisolated static func fetchSession() -> URLSession {
+        let configuration = GoogleProxy.busTimeSession.configuration
+        configuration.timeoutIntervalForResource = 12
+        return URLSession(configuration: configuration)
     }
 
     func load(line: String, boardingStopID: String) async {
@@ -130,6 +141,10 @@ final class MTABusRealtimeService {
         try? JSONDecoder().decode(SiriFeed.self, from: data).Siri.ServiceDelivery
     }
 
+    /// The fields the nearby departures board added are read leniently (`try?`), so a shape the
+    /// board doesn't expect never fails the whole decode and takes the ride ETA's arrivals with it.
+    /// Kova's proxy (`KOVA_SERVICE_ROUTE = proxy`) sends only each call's expected and aimed
+    /// arrival and stops away; a direct call gets Bus Time's full SIRI reply.
     struct SiriFeed: Decodable {
         let Siri: SiriBody
 
@@ -137,22 +152,73 @@ final class MTABusRealtimeService {
         struct Delivery: Decodable {
             let ResponseTimestamp: String?
             let StopMonitoringDelivery: [StopMonitoring]?
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                ResponseTimestamp = try? c.decodeIfPresent(String.self, forKey: .ResponseTimestamp)
+                StopMonitoringDelivery = try c.decodeIfPresent([StopMonitoring].self, forKey: .StopMonitoringDelivery)
+            }
+            private enum CodingKeys: String, CodingKey { case ResponseTimestamp, StopMonitoringDelivery }
         }
         struct StopMonitoring: Decodable {
-            struct Failure: Decodable {}
-            let ErrorCondition: Failure?
+            /// Bus Time reports a bad stop or line here, whatever shape the condition takes.
+            let hasError: Bool
             let Status: Bool?
             let ResponseTimestamp: String?
             let MonitoredStopVisit: [Visit]?
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                hasError = c.contains(.ErrorCondition) && (try? c.decodeNil(forKey: .ErrorCondition)) != true
+                Status = try? c.decodeIfPresent(Bool.self, forKey: .Status)
+                ResponseTimestamp = try? c.decodeIfPresent(String.self, forKey: .ResponseTimestamp)
+                MonitoredStopVisit = try c.decodeIfPresent([Visit].self, forKey: .MonitoredStopVisit)
+            }
+            private enum CodingKeys: String, CodingKey { case ErrorCondition, Status, ResponseTimestamp, MonitoredStopVisit }
         }
         struct Visit: Decodable {
             let RecordedAtTime: String?
             let MonitoredVehicleJourney: Journey?
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                RecordedAtTime = try? c.decodeIfPresent(String.self, forKey: .RecordedAtTime)
+                MonitoredVehicleJourney = try c.decodeIfPresent(Journey.self, forKey: .MonitoredVehicleJourney)
+            }
+            private enum CodingKeys: String, CodingKey { case RecordedAtTime, MonitoredVehicleJourney }
         }
         struct Journey: Decodable {
             let Monitored: Bool?
-            let DestinationName: String?
+            /// SIRI v2 (what both the app and the proxy ask for) sends `["Pier"]`; v1 sends `"Pier"`.
+            let DestinationName: Text?
             let MonitoredCall: Call?
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                Monitored = try? c.decodeIfPresent(Bool.self, forKey: .Monitored)
+                DestinationName = try? c.decodeIfPresent(Text.self, forKey: .DestinationName)
+                MonitoredCall = try c.decodeIfPresent(Call.self, forKey: .MonitoredCall)
+            }
+            private enum CodingKeys: String, CodingKey { case Monitored, DestinationName, MonitoredCall }
+        }
+
+        /// A SIRI text: a string, a list of strings, or `{"value": …}` objects. The first
+        /// non-empty one wins; anything else is no text, never a decoding failure.
+        struct Text: Decodable {
+            let value: String?
+
+            init(from decoder: Decoder) throws {
+                struct Tagged: Decodable { let value: String }
+                let c = try decoder.singleValueContainer()
+                let candidates: [String] = (try? c.decode(String.self)).map { [$0] }
+                    ?? (try? c.decode([String].self))
+                    ?? (try? c.decode([Tagged].self)).map { $0.map(\.value) }
+                    ?? (try? c.decode(Tagged.self)).map { [$0.value] }
+                    ?? []
+                value = candidates.lazy
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty }
+            }
         }
 
         struct Call: Decodable {
@@ -160,6 +226,17 @@ final class MTABusRealtimeService {
             let ExpectedArrivalTime: String?
             let AimedArrivalTime: String?
             let Extensions: CallExtensions?
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                ExpectedDepartureTime = try? c.decodeIfPresent(String.self, forKey: .ExpectedDepartureTime)
+                ExpectedArrivalTime = try c.decodeIfPresent(String.self, forKey: .ExpectedArrivalTime)
+                AimedArrivalTime = try c.decodeIfPresent(String.self, forKey: .AimedArrivalTime)
+                Extensions = try c.decodeIfPresent(CallExtensions.self, forKey: .Extensions)
+            }
+            private enum CodingKeys: String, CodingKey {
+                case ExpectedDepartureTime, ExpectedArrivalTime, AimedArrivalTime, Extensions
+            }
         }
 
         struct CallExtensions: Decodable { let Distances: Distances? }
