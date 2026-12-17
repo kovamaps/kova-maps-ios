@@ -211,12 +211,15 @@ struct NavigationBottomBar: View {
                     }
                     shareETARow(compact: compact)
                     rowDivider(compact: compact)
-                    LiveETARow(compact: compact, service: .shared) {
-                        let trip = NavigationViewModel.shared
-                        guard trip.isActive, !trip.hasAnnouncedArrival, trip.accountSession == AccountSession.generation else { return nil }
-                        return Date().addingTimeInterval(trip.remainingTime)
+                    // Hidden in Release until the Live ETA backend (kova-web #52) is deployed.
+                    if FeatureFlags.liveETA {
+                        LiveETARow(compact: compact, service: .shared) {
+                            let trip = NavigationViewModel.shared
+                            guard trip.isActive, !trip.hasAnnouncedArrival, trip.accountSession == AccountSession.generation else { return nil }
+                            return Date().addingTimeInterval(trip.remainingTime)
+                        }
+                        rowDivider(compact: compact)
                     }
-                    rowDivider(compact: compact)
                     if isDriving {
                         // Speed traps are one of the incidents on its card.
                         actionRow(compact: compact, icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
@@ -323,7 +326,8 @@ struct NavigationBottomBar: View {
                     .scaledFont(size: compact ? 20 : 28, relativeTo: .title3)
                     .foregroundStyle(.green)
                     .frame(width: compact ? 30 : 40)
-                Text("Share ETA Once")
+                // "Once" only reads right beside the live option.
+                Text(FeatureFlags.liveETA ? LocalizedStringKey("Share ETA Once") : LocalizedStringKey("Share ETA"))
                     .font(compact ? .body : .title2.weight(.medium))
                     .foregroundStyle(.primary)
                 Spacer()

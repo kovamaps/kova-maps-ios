@@ -77,7 +77,9 @@ final class LiveETATests: XCTestCase {
         }
 
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        func service() -> LiveETA { LiveETA(backend: self, defaults: defaults) { self.owner } }
+        func service(refreshCooldown: TimeInterval = 0) -> LiveETA {
+            LiveETA(backend: self, defaults: defaults, refreshCooldown: refreshCooldown) { self.owner }
+        }
     }
 
     func testCancelDuringCreationOrInSheet() async {
@@ -235,5 +237,38 @@ final class LiveETATests: XCTestCase {
             XCTAssertEqual(service.expired, !badToken)
             XCTAssertEqual(mock.updates, [nil])
         }
+    }
+
+    func testResumeInsideTheRefreshCooldownWaitsForTheMinuteTick() async {
+        let mock = Mock(), service = mock.service(refreshCooldown: 10), eta = Date().addingTimeInterval(600)
+        service.start { eta }
+        await service.waitForRequests()
+        service.finished(id: mock.id, sent: true)
+        // Coming back from the share sheet lands well inside update_eta's ten-second window.
+        service.resume()
+        await service.waitForRequests()
+        XCTAssertTrue(mock.updates.isEmpty)
+        XCTAssertFalse(service.delayed)
+        XCTAssertTrue(service.sharing)
+        // A stop is never held back by the cooldown.
+        service.stop()
+        await service.waitForRequests()
+        XCTAssertEqual(mock.updates, [nil])
+    }
+
+    func testSignOutWaitsOnlyBrieflyForAStalledRevoke() async {
+        let mock = Mock(), service = mock.service()
+        service.start { Date().addingTimeInterval(600) }
+        await service.waitForRequests()
+        mock.pauseRevoke = true
+        let started = Date()
+        await service.beforeSignOut(deadline: .milliseconds(200))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        XCTAssertFalse(service.sharing)
+        XCTAssertTrue(service.stopping)
+        XCTAssertEqual(mock.revokeIDs, [mock.id])
+        mock.release?.resume()
+        await service.waitForRequests()
+        XCTAssertFalse(service.stopping)
     }
 }
