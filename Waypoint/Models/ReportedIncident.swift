@@ -68,19 +68,25 @@ struct ReportedIncident: Identifiable {
     /// take back a report you didn't make, and knowing which is yours is the difference between
     /// "I said that" and "somebody said that."
     let isMine: Bool
+    let reporterCount: Int?
+
+    var steersRoutes: Bool {
+        !isStale && kind != .slowTraffic && kind != .speedTrap && (isMine || (reporterCount ?? 0) >= 2)
+    }
 
     init(
         id: UUID = UUID(),
         kind: Kind,
         coordinate: CLLocationCoordinate2D,
         reportedAt: Date = Date(),
-        isMine: Bool = true
+        isMine: Bool = true, reporterCount: Int? = nil
     ) {
         self.id = id
         self.kind = kind
         self.coordinate = coordinate
         self.reportedAt = reportedAt
         self.isMine = isMine
+        self.reporterCount = reporterCount
     }
 
     /// Reports go stale fast — a lane that was blocked an hour ago usually isn't. Anything older

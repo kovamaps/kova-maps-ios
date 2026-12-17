@@ -44,6 +44,18 @@ final class DirectionsViewModel {
         /// so it isn't a way to travel the card should open on, as in Apple Maps.
         static var preferable: [Mode] { allCases.filter { $0 != .ride } }
 
+        /// The tabs the Directions card shows. Ride only while `FeatureFlags.rideHailing` is on
+        /// (Debug builds); Release shows Drive, Walk, Transit and Bike.
+        static func available(rideHailing: Bool = FeatureFlags.rideHailing) -> [Mode] {
+            rideHailing ? allCases : preferable
+        }
+
+        /// `mode`, or Drive when it's a tab that isn't shown: whatever asks for a hidden Ride
+        /// (a saved trip, a test hook, a future deep link) lands on Drive instead.
+        static func allowed(_ mode: Mode, rideHailing: Bool = FeatureFlags.rideHailing) -> Mode {
+            available(rideHailing: rideHailing).contains(mode) ? mode : .automobile
+        }
+
         /// The saved preference, or nil when it's missing or not one Settings offers.
         static func preferred(_ defaults: UserDefaults = .standard) -> Mode? {
             Mode(rawValue: defaults.string(forKey: Preferences.preferredTravelModeKey) ?? "")
@@ -66,8 +78,23 @@ final class DirectionsViewModel {
         var usesRoadCamera: Bool { self == .automobile || self == .cycling }
     }
 
+    /// The selected tab. Every write goes through `Mode.allowed`, so with Ride hidden nothing can
+    /// select it, and none of Ride's country lookups (all of which check for `.ride`) ever run.
     var mode: Mode {
+        get { selectedMode }
+        set { selectedMode = Mode.allowed(newValue, rideHailing: ridesEnabled) }
+    }
+
+    /// The tabs this card shows (see `Mode.available`).
+    var availableModes: [Mode] { Mode.available(rideHailing: ridesEnabled) }
+
+    /// Whether the Ride tab is offered. `FeatureFlags.rideHailing` unless a test turns it off;
+    /// nothing can turn it on where the flag is off, so a Release build never offers it.
+    let ridesEnabled: Bool
+
+    private var selectedMode: Mode {
         didSet {
+            let mode = selectedMode
             if mode != oldValue { ridePreviewID &+= 1 }
             // Off Ride, nothing needs a country: what's queued or waiting to retry goes (answers
             // so far are kept for coming back).
@@ -91,10 +118,12 @@ final class DirectionsViewModel {
     private let carHandoff: CarHandoff
     private var returningToParkedCar = false
 
-    init(defaults: UserDefaults = .standard, carHandoff: CarHandoff = .shared) {
+    init(defaults: UserDefaults = .standard, carHandoff: CarHandoff = .shared,
+         rideHailing: Bool = FeatureFlags.rideHailing) {
         self.carHandoff = carHandoff
         self.defaults = defaults
-        mode = Mode.preferred(defaults) ?? .automobile
+        ridesEnabled = FeatureFlags.rideHailing && rideHailing
+        selectedMode = Mode.preferred(defaults) ?? .automobile
         avoidTolls = defaults.bool(forKey: Preferences.avoidTollsKey)
         avoidHighways = defaults.bool(forKey: Preferences.avoidHighwaysKey)
     }
@@ -658,6 +687,20 @@ final class DirectionsViewModel {
         if routeCache.count >= 12 { routeCache.removeAll() }
         routeCache[key] = (Date(), routeOptions, selectedRouteID)
     }
+    // Only the synchronous setup in start reads this. Keep ordinary starts (including
+    // handoffs) independent of the last trip and of the user's preferred mode.
+    @ObservationIgnored private var repeatingTrip: RecentTrip?
+
+    func repeatTrip(_ trip: RecentTrip, from location: CLLocation?) {
+        guard trip.valid else { return }
+        repeatingTrip = trip
+        defer { repeatingTrip = nil }
+        let origin = location.flatMap {
+            $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate) ? $0 : nil
+        }
+        start(destination: trip.destination.item(named: trip.name), from: origin)
+    }
+
     private let routesService = AppleRoutesService()
     private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
@@ -690,7 +733,17 @@ final class DirectionsViewModel {
         // route to the old one.
         self.destination = destination
         self.origin = origin
-        if isNewTrip, let preferred = Mode.preferred(defaults) {
+        if let trip = repeatingTrip, let savedMode = trip.mode {
+            // Leaving now. The route cache stays: its key holds the origin, stops, mode and
+            // times, so it can only answer for this same trip, and then only for two minutes.
+            departureDate = nil
+            arrivalDate = nil
+            mode = savedMode
+            // History keeps no stop names; numbered, so the card and the map tell them apart.
+            stops = trip.stops.enumerated().map { index, stop in
+                RouteStop(mapItem: stop.item(named: String(localized: "Stop \(index + 1)")))
+            }
+        } else if isNewTrip, let preferred = Mode.preferred(defaults) {
             if preferred != mode { mode = preferred }
         } else if mode == .ride || returningToParkedCar {
             // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not

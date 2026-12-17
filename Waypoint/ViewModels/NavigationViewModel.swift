@@ -36,7 +36,11 @@ final class NavigationViewModel {
     /// The one trip in progress, shared by the phone screen and the car screen. Each used to
     /// make its own, so a trip started on one was invisible to the other and ending it on one
     /// left the other still guiding. Tests make their own instances.
-    static let shared = NavigationViewModel()
+    static let shared = NavigationViewModel(history: .shared)
+
+    /// Where arrivals are remembered (Settings > Privacy & Data), if anywhere. Tests pass their
+    /// own or none.
+    private let history: TripHistory?
 
     /// Which screen started the trip, so the other one knows to set itself up for it.
     enum Origin: Equatable { case phone, carPlay }
@@ -309,6 +313,9 @@ final class NavigationViewModel {
     /// One identity per entry of `intermediateStops`, in the same order, so a stop that has to
     /// come off again is that stop and not another at the same place.
     @ObservationIgnored private var stopIDs: [UUID] = []
+    /// Stops already behind the car when a reroute dropped them from `intermediateStops`, in
+    /// trip order. Trip history saves these with the rest, so a repeated trip keeps every stop.
+    @ObservationIgnored private var passedStops: [CLLocationCoordinate2D] = []
     /// Counts changes to the stops. A route worked out for one set of stops is good only while
     /// this has not moved.
     private(set) var itineraryRevision = 0
@@ -391,6 +398,7 @@ final class NavigationViewModel {
 
     private var announcedUpcomingForStep: Int?
     private var announcedImmediateForStep = -1
+    private var historySession: UUID?
     private(set) var hasAnnouncedArrival = false
     private var lastRerouteRequest: Date = .distantPast
 
@@ -734,6 +742,28 @@ final class NavigationViewModel {
         return location.distance(from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)) < 40
     }
 
+    func resume(_ trip: ActiveTripStore.SavedTrip, location: CLLocation?, startActivity: () -> Void) {
+        start(route: trip.route, destinationName: trip.destinationName,
+              destinationCoordinate: trip.destination.coordinate,
+              intermediateStops: trip.stops.map(\.coordinate), mode: .restoring(trip.travelMode))
+        if let location { update(with: location) }
+        if isActive { startActivity() }
+    }
+
+    /// Shared by Live Activity creation and updates. Arrival steps can name the place too.
+    var activityInstruction: String {
+        guard let instruction = currentStep?.instruction, !instruction.isEmpty else { return "Follow the route" }
+        let name = destinationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return instruction }
+
+        // Check the characters outside the name so punctuation at either end still matches.
+        let literal = NSRegularExpression.escapedPattern(for: name.folding(options: .diacriticInsensitive, locale: nil))
+        let pattern = #"(?<!\w)"# + literal + #"(?!\w)"#
+        let step = instruction.folding(options: .diacriticInsensitive, locale: nil)
+        return step.range(of: pattern, options: [.regularExpression, .caseInsensitive]) == nil
+            ? instruction : "Follow the route"
+    }
+
     var formattedArrival: String {
         Date().addingTimeInterval(remainingTime)
             .formatted(date: .omitted, time: .shortened)
@@ -757,12 +787,15 @@ final class NavigationViewModel {
         origin: Origin = .phone,
         mode: DirectionsViewModel.Mode = .automobile
     ) {
+        if self === Self.shared { LiveETA.shared.stop() }
         // A Settings voice sample stops as any trip starts, from the phone or the car.
         VoicePreview.cutOff(handingOver: false)
         parking.dismissArrival()
         self.origin = origin
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
+        historySession = history?.session
         travelMode = mode.startsNavigation ? mode : .automobile
+        rerouter.cancelTrip()
         tripGeneration += 1
         accountSession = AccountSession.generation
         // The trip's one mute state starts here, from Settings' Voice Guidance, once for both
@@ -786,6 +819,7 @@ final class NavigationViewModel {
         self.destinationCoordinate = destinationCoordinate
         stopIDs = intermediateStops.map { _ in UUID() }
         self.intermediateStops = intermediateStops
+        passedStops = []
         completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
@@ -889,8 +923,9 @@ final class NavigationViewModel {
     let parking: ParkedCarStore
     var airportArrival: AirportArrival? { parking.airportArrival }
 
-    init(parking: ParkedCarStore = .shared) {
+    init(parking: ParkedCarStore = .shared, history: TripHistory? = nil) {
         self.parking = parking
+        self.history = history
     }
 
     /// Phone and CarPlay both end the same drive. An early end at an airport
@@ -913,10 +948,14 @@ final class NavigationViewModel {
     }
 
     func end() {
+        if self === Self.shared { LiveETA.shared.stop() }
+        rerouter.cancelTrip()
         route = nil
         destinationName = ""
+        historySession = nil
         stopIDs = []
         intermediateStops = []
+        passedStops = []
         // Nothing is waiting on a route once the trip is over.
         pendingStops = []
         completedStopCount = 0
@@ -948,6 +987,7 @@ final class NavigationViewModel {
     func reroute(to newRoute: RouteOption) {
         // The new route was computed through the stops still ahead, so the list we count against
         // has to start from those too — otherwise the next reroute counts the wrong ones as done.
+        passedStops += intermediateStops.prefix(completedStopCount)
         stopIDs = Array(stopIDs.dropFirst(completedStopCount))
         intermediateStops = remainingStops
         completedStopCount = 0
@@ -2378,11 +2418,15 @@ final class NavigationViewModel {
             }
         }
         guard hasArrived, !hasAnnouncedArrival else { return }
+        if self === Self.shared { LiveETA.shared.stop() }
         hasAnnouncedArrival = true
         // Arrived: a stop still waiting for a route will not get one. Said, so the driver
         // knows it was not added.
         let dropped = pendingStops
         rollBack(stops: dropped)
+        // Before the announcement, so anything the arrival sets off already sees the trip.
+        history?.record(session: historySession, name: destinationName, destination: destinationCoordinate,
+                        stops: passedStops + intermediateStops, mode: travelMode)
         if !dropped.isEmpty { rerouter.reportStopsNotAdded(dropped.count) }
         onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
     }

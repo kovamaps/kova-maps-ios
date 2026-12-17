@@ -125,7 +125,9 @@ final class SpeedCameraService {
         self.session = session
         self.reportStore = reportStore
         self.now = now
-        reports = Self.loadReports(from: reportStore, now: now())
+        if !AccountStore.purgeIsPending(in: reportStore) {
+            reports = Self.loadReports(from: reportStore, now: now())
+        }
         publish()
         // Tower's switch flipped: the list made again at once, so tolls and webcams go (or come
         // back) while parked too, not on the next fix.
@@ -684,6 +686,12 @@ final class SpeedCameraService {
             }
             return cardinalBearings[token.uppercased()]
         }
+    }
+
+    func clearReports() {
+        reports.removeAll()
+        reportStore.removeObject(forKey: Self.reportsKey)
+        publish()
     }
 
     // MARK: Driver reports

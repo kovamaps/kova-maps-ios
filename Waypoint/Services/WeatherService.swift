@@ -34,11 +34,15 @@ final class WeatherService {
         }
     }
 
+    static func forecastCoordinate(_ coordinate: Double) -> String {
+        String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), coordinate)
+    }
+
     private func loadFallback(for location: CLLocation) async {
         var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")
         components?.queryItems = [
-            URLQueryItem(name: "latitude", value: String(location.coordinate.latitude)),
-            URLQueryItem(name: "longitude", value: String(location.coordinate.longitude)),
+            URLQueryItem(name: "latitude", value: Self.forecastCoordinate(location.coordinate.latitude)),
+            URLQueryItem(name: "longitude", value: Self.forecastCoordinate(location.coordinate.longitude)),
             URLQueryItem(name: "current", value: "temperature_2m,weather_code"),
             URLQueryItem(name: "temperature_unit", value: usesFahrenheit ? "fahrenheit" : "celsius"),
         ]
@@ -61,8 +65,8 @@ final class WeatherService {
     private func fetchAirQuality(for location: CLLocation) async -> Int? {
         var components = URLComponents(string: "https://air-quality-api.open-meteo.com/v1/air-quality")
         components?.queryItems = [
-            URLQueryItem(name: "latitude", value: String(location.coordinate.latitude)),
-            URLQueryItem(name: "longitude", value: String(location.coordinate.longitude)),
+            URLQueryItem(name: "latitude", value: Self.forecastCoordinate(location.coordinate.latitude)),
+            URLQueryItem(name: "longitude", value: Self.forecastCoordinate(location.coordinate.longitude)),
             URLQueryItem(name: "current", value: "us_aqi"),
         ]
         guard let url = components?.url,

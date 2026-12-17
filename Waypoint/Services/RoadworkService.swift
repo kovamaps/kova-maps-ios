@@ -6,7 +6,8 @@ import OSLog
 /// Statewide payloads are fetched and parsed on a worker actor so multi-megabyte feeds cannot stall the map.
 @MainActor @Observable
 final class RoadworkService {
-    private(set) var events: [RoadworkEvent] = []
+    private var snapshots: [RoadworkSnapshot] = []
+    var events: [RoadworkEvent] { snapshots.flatMap { $0.active(at: Date()) } }
     private let worker = RoadworkFeedWorker()
     private var lastRefresh = Date.distantPast
     private var lastCentre: CLLocationCoordinate2D?
@@ -20,52 +21,76 @@ final class RoadworkService {
     func refreshIfNeeded(near coordinate: CLLocationCoordinate2D) async {
         // Switched off from Kova Tower: drop what's showing rather than keep stale closures.
         guard RemoteFlags.allows(.incidentFeeds) else {
-            events = []
+            snapshots = []
             return
         }
         if let inFlight {
             await inFlight.value
             return
         }
-        events = events.filter { $0.isActive() && Self.distance($0.coordinate, coordinate) <= 40_000 }
-        if let lastCentre, Date().timeIntervalSince(lastRefresh) < 600,
+        snapshots = snapshots.compactMap { $0.near(coordinate) }
+        if let lastCentre, Date().timeIntervalSince(lastRefresh) < 30,
            Self.distance(lastCentre, coordinate) <= 3_000 { return }
         lastCentre = coordinate
         lastRefresh = Date()
         let task = Task {
             await RoadworkFeedDirectory.shared.refreshIfNeeded()
             let feeds = RoadworkFeedDirectory.shared.feeds.filter { $0.enabled && $0.format == "wzdx" && $0.covers(coordinate) }
-            var nearby: [RoadworkEvent] = []
+            var nearby: [RoadworkSnapshot] = []
             for feed in feeds {
-                let parsed = await worker.events(for: feed)
-                nearby += parsed.filter { $0.isActive() && Self.distance($0.coordinate, coordinate) <= 40_000 }
+                let latest = await worker.events(for: feed)
+                let snapshot = latest ?? snapshots.first { $0.url == feed.url }
+                if let filtered = snapshot?.near(coordinate) { nearby.append(filtered) }
             }
-            events = nearby
-            Logger.roadwork.info("Roadwork: \(nearby.count) nearby events from \(feeds.count) feeds")
+            guard RemoteFlags.allows(.incidentFeeds) else { snapshots = []; return }
+            snapshots = nearby
+            Logger.roadwork.info("Roadwork: \(self.events.count) nearby events from \(feeds.count) feeds")
         }
         inFlight = task
         await task.value
         inFlight = nil
     }
 
-    private static func distance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+    fileprivate nonisolated static func distance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
         CLLocation(latitude: a.latitude, longitude: a.longitude)
             .distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
     }
 }
 
+/// Keep the original success time even when a retry serves the disk copy.
+struct RoadworkSnapshot: Sendable {
+    static let retention: TimeInterval = 86_400
+    let url: String
+    let fetchedAt: Date
+    let events: [RoadworkEvent]
+
+    func active(at now: Date) -> [RoadworkEvent] {
+        guard now.timeIntervalSince(fetchedAt) < Self.retention else { return [] }
+        return events.filter { $0.isActive(now: now) }
+    }
+
+    func near(_ coordinate: CLLocationCoordinate2D, now: Date = Date()) -> Self? {
+        let nearby = active(at: now).filter { RoadworkService.distance($0.coordinate, coordinate) <= 40_000 }
+        return nearby.isEmpty ? nil : Self(url: url, fetchedAt: fetchedAt, events: nearby)
+    }
+}
+
 /// Cache raw snapshots, not filtered points, so moving into another part of a state costs no download.
 private actor RoadworkFeedWorker {
-    private let cache = DiskCache<Data>(name: "roadwork-wzdx", ttl: 600, retention: 86_400)
-    private var attempts: [String: Date] = [:]
+    private let cache = DiskCache<Data>(name: "roadwork-wzdx", ttl: 600, retention: RoadworkSnapshot.retention)
+    private var retries: [String: RoadworkRetry] = [:]
 
-    func events(for feed: RoadworkFeedDirectory.Feed) async -> [RoadworkEvent] {
+    func events(for feed: RoadworkFeedDirectory.Feed) async -> RoadworkSnapshot? {
         let cached = await cache.cached(forKey: feed.url)
-        let throttled = Date().timeIntervalSince(attempts[feed.url] ?? .distantPast) < 600
-        if cached?.isFresh == true || throttled {
-            return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) } ?? []
+        func fallback() -> RoadworkSnapshot? {
+            guard let cached, let parsed = try? RoadworkEvent.parse(cached.value, source: feed.name, sourceID: feed.url)
+            else { return nil }
+            return RoadworkSnapshot(url: feed.url, fetchedAt: cached.cachedAt, events: parsed)
         }
-        attempts[feed.url] = Date()
+        let throttled = Date() < (retries[feed.url]?.nextAttempt ?? .distantPast)
+        if cached?.isFresh == true || throttled {
+            return fallback()
+        }
         do {
             guard let url = URL(string: feed.url) else { throw URLError(.badURL) }
             var request = URLRequest(url: url)
@@ -73,12 +98,25 @@ private actor RoadworkFeedWorker {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
             let parsed = try RoadworkEvent.parse(data, source: feed.name, sourceID: feed.url)
+            retries[feed.url] = nil
             await cache.store(data, forKey: feed.url)
             Logger.roadwork.info("\(feed.name, privacy: .public): parsed \(parsed.count) events")
-            return parsed
+            return RoadworkSnapshot(url: feed.url, fetchedAt: Date(), events: parsed)
         } catch {
+            retries[feed.url, default: RoadworkRetry()].failed(at: Date())
             Logger.roadwork.error("\(feed.name, privacy: .public) failed: \(error.localizedDescription)")
-            return cached.flatMap { try? RoadworkEvent.parse($0.value, source: feed.name, sourceID: feed.url) } ?? []
+            return fallback()
         }
+    }
+}
+
+/// Allow a quick recovery after a dropped connection, then back off to the feed TTL.
+struct RoadworkRetry: Sendable {
+    private(set) var nextAttempt = Date.distantPast
+    private var delay: TimeInterval = 30
+
+    mutating func failed(at now: Date) {
+        nextAttempt = now.addingTimeInterval(delay)
+        delay = min(600, delay * 2)
     }
 }

@@ -56,6 +56,21 @@ enum MTASubwayData {
         return merged
     }()
 
+    // Keep platform groups separate here. The map merges nearby station IDs for display.
+    static let boardingStations: [Station] = {
+        var stops = [String: Stop]()
+        var lines = [String: Set<String>]()
+        for (route, directions) in patterns where subwayRoutes.contains(route) {
+            for stop in directions.values.flatMap(\.stops) {
+                stops[stop.id] = stop
+                lines[stop.id, default: []].insert(MTARealtimeService.baseRoute(route))
+            }
+        }
+        return stops.values.map {
+            Station(id: $0.id, name: $0.name, coordinate: $0.coordinate, lines: lines[$0.id, default: []].sorted())
+        }
+    }()
+
     /// Every subway station, deduplicated across the lines that serve it.
     ///
     /// The browse map needs stations, not rides: Apple names each stop along a line and shows

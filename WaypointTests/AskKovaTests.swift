@@ -30,6 +30,18 @@ final class AskKovaTests: XCTestCase {
         XCTAssertEqual(result.map(\.title), ["Coffee", "EV Charging"])
     }
 
+    /// A direct-to-Google build (`KOVA_SERVICE_ROUTE = direct`) has no Kova account to ask as:
+    /// the chip stays hidden, and a stray call fails as unavailable without a request.
+    func testDirectRouteNeverOffersOrSends() async throws {
+        StubbedURLProtocol.handler = { _ in XCTFail("no request on the direct route"); return (500, Data()) }
+        let direct = GoogleProxy.direct(.init(google: "g", mta: nil, bundleID: "b"))
+        XCTAssertFalse(AskKova.isOffered(by: direct))
+        XCTAssertFalse(AskKova.isOffered(by: nil))
+        XCTAssertTrue(AskKova.isOffered(by: .signedIn("fixture")))
+        do { _ = try await client(direct).suggest("coffee"); XCTFail() }
+        catch AskFailure.unavailable {}
+    }
+
     func testLimitAndTerminalPeriod() async throws {
         StubbedURLProtocol.handler = { _ in XCTFail(); return (500, Data()) }
         do { _ = try await client(.signedIn("fixture")).suggest(String(repeating: "a", count: 501)); XCTFail() }

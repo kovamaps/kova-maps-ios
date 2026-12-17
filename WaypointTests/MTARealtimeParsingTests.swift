@@ -102,6 +102,29 @@ final class MTARealtimeParsingTests: XCTestCase, MTAFeedFixture {
         XCTAssertNil(MTARealtimeService.feedURL(routeID: "B43"))
     }
 
+    func testNearbyBoardKeepsBothDirectionsButNotCancelledUnassignedSkippedOrTerminatingTrips() throws {
+        let boarding = stop("619S", departs: 120)
+        let next = stop("620S", departs: 240)
+        let skipped = field(2, field(4, "621S") + field(5, 1))
+        let data = feed(headerAge: 10, trips: [
+            trip(route: "6", stops: [boarding, skipped, next]),
+            trip(route: "6X", stops: [stop("619N", departs: 90), stop("618N", departs: 160)]),
+            // Terminates here: no later served stop.
+            trip(route: "6", stops: [boarding]),
+            // Assigned but cancelled: only the cancellation can drop it.
+            trip(route: "6", stops: [stop("619S", departs: 30), next], cancelled: true),
+            // Not yet assigned to a train, or assignment unknown.
+            trip(route: "6", stops: [stop("619S", departs: 45), next], assigned: false),
+            trip(route: "6", stops: [stop("619S", departs: 50), next], assigned: nil)
+        ])
+        let board = NearbyTransit.subwayBoard(data, line: "6", stop: "619", now: now,
+                                               names: ["620": "South", "618": "North", "621": "Skipped"])
+        XCTAssertEqual(board, .received(now.addingTimeInterval(-10), [
+            .init(line: "6X", destination: .nextStop("North"), time: now.addingTimeInterval(90)),
+            .init(line: "6", destination: .nextStop("South"), time: now.addingTimeInterval(120))
+        ]))
+    }
+
     // MARK: Staleness
 
     func testStatusFromFeedAge() {

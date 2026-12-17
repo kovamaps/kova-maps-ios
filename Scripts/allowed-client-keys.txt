@@ -1,0 +1,17 @@
+# Keys that may ship inside the app, by SHA-256 fingerprint (never the key itself).
+# Read by Scripts/check-release-secrets.sh. Any other *_API_KEY value, and any other Google
+# AIza… key anywhere in the bundle, still fails the check.
+#
+# Only list a key here once it is locked down at its provider:
+#   - Google: Cloud Console project "Waypoint iOS" → Credentials → "Maps Platform API Key":
+#     Application restriction "iOS apps" (com.danielguzman.waypoint.mapbox, plus the MapKit
+#     app com.danielguzman.waypoint), API restriction Places API (New) + Routes API only.
+#   - MTA Bus Time keys can't be restricted (read-only public transit data, per-key quota).
+#
+# Fingerprint a key without echoing it:
+#   sed -nE 's/^GOOGLE_PLACES_API_KEY *= *//p' Secrets.xcconfig | tr -d '[:space:]' | shasum -a 256
+# Rotating a key: add the new line, ship, then delete the old line.
+#
+# <setting name> sha256:<hex>
+GOOGLE_PLACES_API_KEY sha256:ecaca8dac572bad5bdc15e923e5802cc0fe81c84bc82b34c93e0943b9cc0f558
+MTA_BUS_TIME_API_KEY sha256:598b9ede9cccc79244188aca3603d6f7ab65491b9f543ccdbc2efb586acb9507

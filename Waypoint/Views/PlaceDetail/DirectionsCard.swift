@@ -392,7 +392,7 @@ struct DirectionsCard: View {
 
     private var modePicker: some View {
         HStack(spacing: 2) {
-            ForEach(DirectionsViewModel.Mode.allCases, id: \.self) { mode in
+            ForEach(viewModel.availableModes, id: \.self) { mode in
                 ModeButton(mode: mode, isSelected: viewModel.mode == mode, namespace: modeNamespace) {
                     guard viewModel.mode != mode else { return }
                     Haptics.select()
@@ -585,6 +585,8 @@ struct DirectionsCard: View {
     }
 
     private func refreshInstalledRideApps() {
+        // With Ride hidden (Release builds), Uber and Lyft are never asked about.
+        guard viewModel.ridesEnabled else { installedRideApps = []; return }
         #if DEBUG
         // UI tests stand in for installed apps (`-WaypointRideInstalled uber,lyft`); a simulator
         // has neither, so their Open rows fail and show Try Again.

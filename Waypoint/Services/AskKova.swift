@@ -10,8 +10,17 @@ struct AskKova: Sendable {
     var session: URLSession = .shared
     var gated = true
 
+    /// Whether the app may offer Ask Kova at all. It only ever goes through Kova's server
+    /// (`/gemini` needs a signed-in Kova account), so a build without Supabase, or one that calls
+    /// Google directly (`KOVA_SERVICE_ROUTE = direct`), hides it rather than show a chip that can
+    /// never answer.
+    static func isOffered(by proxy: GoogleProxy?) -> Bool {
+        guard let proxy else { return false }
+        return !proxy.isDirect
+    }
+
     func suggest(_ question: String) async throws -> [SearchCategory] {
-        guard let proxy, proxy.baseURL.scheme == "https" else { throw AskFailure.unavailable }
+        guard let proxy, Self.isOffered(by: proxy), proxy.baseURL.scheme == "https" else { throw AskFailure.unavailable }
         guard Self.accepts(question) else { throw AskFailure.noMatch }
         let choices = SearchCategory.all.map(\.title).joined(separator: ", ")
         let instruction = """

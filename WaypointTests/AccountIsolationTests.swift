@@ -112,6 +112,109 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertFalse(r.coordinator.isChangingAccount)
     }
 
+    func testCollectionsAreScopedAndDeletedOnlyWithTheirOwner() async throws {
+        let r = rig(backend: StubBackend(), signedIn: alice)
+        let owner = PlaceCollections(scope: .account(alice.id), defaults: flags)
+        owner.saveName("Alice")
+        for scope in [UserDataScope.guest, .account(bob.id)] {
+            let other = PlaceCollections(scope: scope, defaults: flags)
+            XCTAssertTrue(other.lists.isEmpty)
+            other.saveName("Other")
+        }
+        r.coordinator.clearDeviceCopy(of: alice)
+        owner.saveName("Stale edit")
+        let reopened = PlaceCollections(scope: .account(alice.id), defaults: flags)
+        XCTAssertEqual(reopened.lists.map(\.name), ["Alice"])
+        r.accountStore.signIn(alice)
+        try await r.coordinator.deleteAccount()
+        XCTAssertTrue(PlaceCollections(scope: .account(alice.id), defaults: flags).lists.isEmpty)
+        for scope in [UserDataScope.guest, .account(bob.id)] {
+            XCTAssertEqual(PlaceCollections(scope: scope, defaults: flags).lists.map(\.name), ["Other"])
+        }
+    }
+
+    func testCollectionMembershipAndReopening() throws {
+        let store = PlaceCollections(scope: .guest, defaults: flags)
+        let address = FavoritePlace(id: UUID(), title: "10 Main St", subtitle: "Queens",
+                                    latitude: 40.7, longitude: -73.9, role: .home,
+                                    isAddress: true, address: "10 Main St, Queens")
+        let saved = FavoritePlace(collectionPlace: SearchViewModel.reopened(address))
+        XCTAssertNil(saved.role)
+        XCTAssertTrue(saved.isSamePlace(as: address))
+        store.saveName("   ")
+        store.saveName(" Trip ", including: saved)
+        store.saveName("trip")
+        store.saveName("Weekend")
+        XCTAssertEqual(store.lists.map(\.name), ["Trip", "Weekend"])
+        let first = try XCTUnwrap(store.lists.first?.id)
+        let second = try XCTUnwrap(store.lists.last?.id)
+        store.set(saved, in: second, included: true)
+        store.set(FavoritePlace(collectionPlace: SearchViewModel.reopened(saved)), in: second, included: true)
+        store.saveName("Trip", id: second)
+        XCTAssertEqual(store.lists.last?.name, "Weekend")
+        store.saveName("Walk", id: second)
+        store.set(saved, in: first, included: false)
+        XCTAssertTrue(store.lists[0].places.isEmpty)
+        store.delete(first)
+        let loaded = PlaceCollections(scope: .guest, defaults: flags)
+        XCTAssertEqual(loaded.lists.map(\.name), ["Walk"])
+        XCTAssertEqual(loaded.lists.first?.places, [saved])
+        XCTAssertEqual(SearchViewModel.reopened(saved).addressLine, address.address)
+    }
+
+    func testCollectionSnapshotsKeepBikeDocksAndMatchLikeTheStar() throws {
+        let store = PlaceCollections(scope: .guest, defaults: flags)
+        // A dock reopens as a dock (no Google lookup), and stays apart from a shop of its name.
+        let dock = FavoritePlace(id: UUID(), title: "W 52 St & 6 Ave", subtitle: "Citi Bike",
+                                 latitude: 40.7612, longitude: -73.9790, isBikeStation: true)
+        let savedDock = FavoritePlace(collectionPlace: SearchViewModel.reopened(dock))
+        XCTAssertEqual(savedDock.isBikeStation, true)
+        XCTAssertTrue(SearchViewModel.reopened(savedDock).isBikeStation)
+        store.saveName("Rides", including: savedDock)
+        let rides = try XCTUnwrap(store.lists.first)
+        let shop = FavoritePlace(id: UUID(), title: dock.title, subtitle: dock.subtitle,
+                                 latitude: dock.latitude, longitude: dock.longitude)
+        XCTAssertNil(rides.member(FavoritePlace(collectionPlace: SearchViewModel.reopened(shop))))
+        // Saved from a map tap (no subtitle), found again from Search 15 m away: the same entry.
+        let tapped = FavoritePlace(id: UUID(), title: "Joe's Pizza", subtitle: "",
+                                   latitude: 40.7306, longitude: -73.9894)
+        store.set(tapped, in: rides.id, included: true)
+        let searched = FavoritePlace(id: UUID(), title: "Joe's Pizza", subtitle: "Pizza restaurant",
+                                     latitude: 40.73073, longitude: -73.9894)
+        XCTAssertEqual(store.lists.first?.member(searched)?.id, tapped.id)
+        store.set(searched, in: rides.id, included: true)
+        XCTAssertEqual(store.lists.first?.places.count, 2)
+        // Unticking removes the matched entry, not a copy that was never saved.
+        let member = try XCTUnwrap(store.lists.first?.member(searched))
+        store.set(member, in: rides.id, included: false)
+        XCTAssertEqual(store.lists.first?.places.map(\.id), [savedDock.id])
+    }
+
+    func testCollectionNamesAreTrimmedAndCapped() {
+        let store = PlaceCollections(scope: .guest, defaults: flags)
+        let long = "  " + String(repeating: "a", count: 200) + "  "
+        XCTAssertTrue(store.validName(long))
+        store.saveName(long)
+        XCTAssertEqual(store.lists.first?.name.count, PlaceCollections.maxNameLength)
+        // The cap counts toward uniqueness: the same first 60 characters is the same name.
+        XCTAssertFalse(store.validName(String(repeating: "A", count: 61)))
+        XCTAssertEqual(PlaceCollections.cleaned(String(repeating: "b", count: 59) + "  c"),
+                       String(repeating: "b", count: 59))
+    }
+
+    func testCollectionsNeverOverwriteUnreadableOrNewerData() {
+        let key = UserDataScope.guest.key(PlaceCollections.key)
+        let stale = PlaceCollections(scope: .guest, defaults: flags)
+        let bytes = Data("unreadable".utf8)
+        flags.set(bytes, forKey: key)
+        stale.saveName("Lost")
+        XCTAssertTrue(stale.unavailable)
+        let broken = PlaceCollections(scope: .guest, defaults: flags)
+        broken.saveName("Lost")
+        XCTAssertTrue(broken.unavailable)
+        XCTAssertEqual(flags.data(forKey: key), bytes)
+    }
+
     func testDeletionOfTheOpenAccountSignsItOut() async throws {
         let backend = StubBackend()
         let r = rig(backend: backend, signedIn: alice)
@@ -1210,8 +1313,9 @@ final class PhotoProxyOriginTests: XCTestCase {
 // MARK: - MTA Bus Time through the proxy
 
 final class BusTimeProxyTests: XCTestCase {
-    func testTheAppHoldsNoMTAKeyAndAsksTheProxy() throws {
-        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "MTA_BUS_TIME_API_KEY"))
+    /// Through the proxy no MTA key is sent (a direct build calls Bus Time itself:
+    /// `DirectTransportTests`).
+    func testTheProxyRequestCarriesNoMTAKey() throws {
         let request = try GoogleProxy.test.busArrivalsRequest(line: "B43", stopID: "MTA_305287", bearer: nil)
         XCTAssertEqual(request.url?.absoluteString, "https://test-ref.supabase.co/functions/v1/google/mta/bus-arrivals")
         XCTAssertEqual(request.httpMethod, "POST")
@@ -2031,6 +2135,20 @@ final class ForeignSessionTests: XCTestCase {
         }
         let both = try await read()
         XCTAssertEqual(both, [mine: true, masked: false, unmasked: false])
+
+        let probes = RequestLog()
+        StubbedURLProtocol.handler = { request in
+            if request.url?.query?.contains("reporter_count") == true {
+                probes.append(request)
+                return (400, Data(#"{"code":"42703","message":"unknown column reporter_count"}"#.utf8))
+            }
+            return (200, Data("[\(row(mine, me))]".utf8))
+        }
+        let legacy = try await read()
+        XCTAssertEqual(legacy, [mine: true])
+        let again = try await read()
+        XCTAssertEqual(again, legacy)
+        XCTAssertEqual(probes.count, 1)
 
         let selects = RequestLog()
         StubbedURLProtocol.handler = { request in

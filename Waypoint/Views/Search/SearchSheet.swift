@@ -245,6 +245,13 @@ struct SearchSheet: View {
                                     viewModel.selectBikeStation(item)
                                 }
                             }
+                            // Completed trips, when the person turned history on (#64).
+                            RecentTripsSection { trip in
+                                isFieldFocused = false
+                                isSearching = false
+                                viewModel.clearSelection()
+                                directionsViewModel.repeatTrip(trip, from: currentLocation)
+                            }
                             // Waypoint's photo-led search home — glass recents, Near You
                             // carousel, trending grid. See SearchHome.swift.
                             SearchHomeSections(
@@ -334,7 +341,10 @@ struct SearchSheet: View {
         // The place card rests at the same partial height as the home card — Apple Maps reuses
         // the one middle stop for both, so a single pull from either goes to full screen.
         .onChange(of: isSearching) { _, searching in
-            if !searching { detent = .home }
+            if !searching {
+                viewModel.speechService.stop()
+                detent = .home
+            }
         }
         .onChange(of: viewModel.selectedResult) { _, _ in
             detent = .home
@@ -717,7 +727,7 @@ struct SearchSheet: View {
                 }
             }
             Button {
-                Task { await viewModel.toggleVoiceSearch() }
+                viewModel.toggleVoiceSearch()
             } label: {
                 Image(systemName: viewModel.speechService.isRecording ? "mic.fill" : "mic")
                     .foregroundStyle(viewModel.speechService.isRecording ? Color.red : Color.secondary)
@@ -818,8 +828,9 @@ struct SearchSheet: View {
                         }
                         .buttonStyle(.pressableRow)
                     }
-                    // No proxy configured (no Supabase in this build): Ask Kova could never answer.
-                    if !isAddingFavorite, GoogleProxy.shared != nil {
+                    // Only through Kova's server (not without Supabase, not on the direct route):
+                    // otherwise Ask Kova could never answer.
+                    if !isAddingFavorite, AskKova.isOffered(by: .shared) {
                         Button {
                             isFieldFocused = false
                             activeSheet = .askKova
@@ -899,6 +910,12 @@ struct SearchSheet: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
+            NYCPlaceRows(places: viewModel.offlinePlaces) { place in
+                isFieldFocused = false
+                isSearching = false
+                viewModel.selectResult(place.result())
+                handleSelectionForFavorites()
             }
         }
     }

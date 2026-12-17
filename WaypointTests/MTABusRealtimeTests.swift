@@ -37,6 +37,16 @@ final class MTABusRealtimeTests: XCTestCase {
         XCTAssertEqual(arrivals[1].time.timeIntervalSince(now), 540, accuracy: 1)
     }
 
+    /// The departures board's fixtures: Bus Time's direct SIRI v2 reply (array names) and the
+    /// proxy's trimmed one both still decode for the ride ETA.
+    func testRideETADecodesTheDirectAndProxyShapes() throws {
+        let now = Date(timeIntervalSince1970: 1767225600)
+        let direct = try XCTUnwrap(MTABusRealtimeService.arrivals(from: Data(NearbyTransitTests.directSIRI.utf8), now: now))
+        XCTAssertEqual(direct.map(\.stopsAway), [1, 2])
+        let proxied = try XCTUnwrap(MTABusRealtimeService.arrivals(from: Data(NearbyTransitTests.proxyTrimmed.utf8), now: now))
+        XCTAssertEqual(proxied.map(\.stopsAway), [1, 2, nil], "the ride ETA still falls back to the schedule")
+    }
+
     func testStopWithNoServiceDecodesToNoArrivalsRatherThanFailing() throws {
         let empty = Data(#"{"Siri":{"ServiceDelivery":{"StopMonitoringDelivery":[]}}}"#.utf8)
         XCTAssertEqual(MTABusRealtimeService.arrivals(from: empty, now: Date())?.count, 0)

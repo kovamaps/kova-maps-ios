@@ -18,6 +18,8 @@ struct SearchResult: Identifiable, Equatable {
     /// GBFS supplies the exact dock name and position for this local card.
     var isBikeStation = false
 
+    var nycPlace: NYCPlace? = nil
+
     static func == (lhs: SearchResult, rhs: SearchResult) -> Bool {
         lhs.id == rhs.id
     }

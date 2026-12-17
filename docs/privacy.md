@@ -18,7 +18,7 @@ Kova Maps is a maps and navigation app for iPhone, made by Daniel Lantigua ("I",
 ### Location
 With your permission, Kova Maps uses your device's precise location to center the map, find places near you, give directions, show speed limits, warn you about cameras and tolls, and guide you during navigation. If you allow "Always" access, location keeps updating while the app is in the background, **but only during active turn-by-turn navigation**. It stops when the trip ends. You can change location access at any time in **Settings > Privacy & Security > Location Services > Kova Maps**.
 
-Kova Maps does not keep a history of where you've been. Some features do send location to Kova's server (a Supabase project I run):
+Kova Maps does not keep a history of where you've been, unless you turn on Remember Completed Trips (see Recent trips below), which stays on your device. Some features do send location to Kova's server (a Supabase project I run):
 
 - **Searches and directions** go to Google through Kova's server, which holds the Google key. Those requests include your location or route points, and, if you're signed in, your account token; with Share Install Count on, they also carry a random install ID (see below).
 - **Camera and toll lookups** send a box about 6 km across around you, not your exact position, to Kova's server (cameras from city and state open data) and to OpenStreetMap's Overpass servers.
@@ -29,6 +29,9 @@ Kova's server uses these requests to answer them and to apply usage limits, not 
 
 ### Searches, Favorites, and Recents
 Search text is sent to the search providers listed below to find results. Places you save as Favorites and your recent searches are stored on your device and synced between your own Apple devices through your iCloud account (Apple's iCloud key-value storage, which I can't read).
+
+### Recent trips (optional, off by default)
+If you turn on **Remember Completed Trips** in Settings > Privacy & Data, Kova Maps keeps up to 10 trips you completed with turn-by-turn navigation, so you can start them again from Search. For each one it keeps the destination's name and position, the stops on the route and the travel mode. It doesn't keep where you started, the path you took or when you travelled. Trips you end before arriving aren't kept. This list stays **only on your device**: it isn't backed up, synced or sent anywhere, and iOS may remove it to free up storage. Each account on the device, and the signed-out guest, has its own list.
 
 ### Voice search
 If you use voice search, Kova Maps uses the microphone and Apple's Speech framework to turn your speech into a search query. Apple may process the audio on its servers to do this, under [Apple's privacy policy](https://www.apple.com/legal/privacy/). Kova Maps doesn't record or store the audio.
@@ -75,7 +78,7 @@ Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](http
 
 ## 3. How long information is kept
 
-- **On your device:** until you delete it, sign out, or delete the app.
+- **On your device:** until you delete it, sign out, or delete the app. Recent trips also go when you turn Remember Completed Trips off.
 - **Account data on Kova's server:** until you delete your account. Deletion is immediate and permanent.
 - **Feedback you send while signed in:** until you delete your account, when it's deleted with it. A screenshot attached to it is removed from storage right after the deletion, or by the next cleanup run if storage can't be reached then. Feedback sent while signed out isn't linked to any account, so it can't be found to delete it this way: email [SUPPORT EMAIL] and describe it.
 - **Sign in with Apple:** when you delete an account that uses Sign in with Apple, the server asks Apple to revoke Kova's access. If Apple can't be reached, it keeps trying for up to 30 days, then deletes the stored Apple token anyway. You can always remove Kova yourself in Settings > [your name] > Sign-In & Security > Sign in with Apple.
@@ -83,8 +86,9 @@ Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](http
 
 ## 4. Your choices and rights
 
-- **Delete your account:** Profile > Delete Account. This permanently deletes the account, its Favorites and Recents backup, your traffic and speed trap reports, and the feedback you sent while signed in (with its screenshots). It also removes the account's Favorites and Recents, and its widget trip, from your device. If Sign in with Apple is linked to the account, Apple asks you to confirm first.
-- **Sign out** at any time. The account's Favorites and Recents leave your device and come back from the server when you sign in again (places that never reached the server are kept on the device for that account, for up to 30 days). Places you saved while signed out stay.
+- **Delete your account:** Profile > Delete Account. This permanently deletes the account, its Favorites and Recents backup, your traffic and speed trap reports, and the feedback you sent while signed in (with its screenshots). It also removes the account's Favorites and Recents, its widget trip and its recent trips from your device. If Sign in with Apple is linked to the account, Apple asks you to confirm first.
+- **Recent trips:** swipe a trip in Search to delete it, or use Clear Recent Trips or turn off Remember Completed Trips in Settings > Privacy & Data to delete them all.
+- **Sign out** at any time. The account's recent trips are deleted from your device and Remember Completed Trips turns off for it. The account's Favorites and Recents leave your device and come back from the server when you sign in again (places that never reached the server are kept on the device for that account, for up to 30 days). Places you saved while signed out stay.
 - **Turn off permissions** (location, microphone, speech recognition) in iOS Settings. The features that need them stop working, and the rest of the app keeps working.
 - **Ask a question or make a request** about your data by emailing [SUPPORT EMAIL]. I'll respond within 30 days.
 

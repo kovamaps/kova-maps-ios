@@ -8,10 +8,32 @@ final class SearchViewModel {
     var queryText: String = "" {
         didSet {
             completerService.updateQuery(queryText)
+            if queryText != oldValue { updateOfflinePlaces() }
             // Typing a search outdates a building's address still on its way: landing, it would
             // open over the search and replace what was typed. (A card's own title, set as it
             // opens, comes after its lookup has finished.)
             if queryText != oldValue, buildingLookup != nil, queryText != selectedResult?.title { cancelBuildingLookup() }
+        }
+    }
+
+    private(set) var offlinePlaces: [NYCPlace] = []
+    @ObservationIgnored private var offlineTask: Task<Void, Never>?
+
+    private func updateOfflinePlaces() {
+        offlineTask?.cancel()
+        offlinePlaces = []
+        let query = queryText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let center = lastRegionCenter
+        guard query.count >= 3 else { return }
+        if let center, !(40.2...41.2).contains(center.latitude) || !(-74.6 ... -73.3).contains(center.longitude) {
+            return
+        }
+        offlineTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(175))
+            guard !Task.isCancelled else { return }
+            let matches = await NYCPlaces.shared.search(query, near: center)
+            guard !Task.isCancelled else { return }
+            self?.offlinePlaces = matches
         }
     }
 
@@ -239,6 +261,7 @@ final class SearchViewModel {
         regionUpdateTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
+            if !queryText.isEmpty, selectedResult == nil { updateOfflinePlaces() }
             await nearbyService.refresh(around: region)
         }
     }
@@ -296,12 +319,12 @@ final class SearchViewModel {
         Task { await cityGuides.loadIfNeeded(around: center) }
     }
 
-    func toggleVoiceSearch() async {
-        if speechService.isRecording {
+    func toggleVoiceSearch() {
+        if speechService.isSessionActive {
             speechService.stop()
         } else {
             queryText = ""
-            await speechService.start()
+            speechService.start()
         }
     }
 

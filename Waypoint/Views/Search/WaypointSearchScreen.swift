@@ -16,13 +16,21 @@ struct WaypointSearchScreen: View {
     let onClose: () -> Void
     /// Picked "route" on a suggestion: resolve it, then go straight to directions.
     let onRoute: (SearchResult) -> Void
+    /// Picked a completed trip (`TripHistory`): fresh directions to it, with its stops and mode.
+    var onRepeatTrip: (RecentTrip) -> Void = { _ in }
 
     var isWideLayout = false
     var duoSearchTopInset: CGFloat = 0
 
     @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
     @FocusState private var isFieldFocused: Bool
-    @State private var isAskingKova = false
+    /// The one sheet this page presents: SwiftUI only reliably honours one `.sheet` per view
+    /// (see `SearchSheet.ActiveSheet`), so Departures and Ask Kova share it.
+    private enum PageSheet: String, Identifiable {
+        case departures, askKova
+        var id: Self { self }
+    }
+    @State private var pageSheet: PageSheet?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -33,7 +41,10 @@ struct WaypointSearchScreen: View {
         .measuresHorizontalSafeArea()
         .overlay(alignment: .topLeading) { searchAreaChip }
         // Near you is for this search only: the map behind takes over again once the page closes.
-        .onDisappear { viewModel.setSearchesNearMe(false, location: nil) }
+        .onDisappear {
+            viewModel.speechService.stop()
+            viewModel.setSearchesNearMe(false, location: nil)
+        }
         .background {
             // The map stays faintly visible behind the page — the glass needs something to
             // refract, and it keeps you anchored to where you're searching.
@@ -46,13 +57,19 @@ struct WaypointSearchScreen: View {
             try? await Task.sleep(for: .milliseconds(250))
             isFieldFocused = true
         }
-        .sheet(isPresented: $isAskingKova) {
-            AskKovaSheet(signedIn: viewModel.syncCoordinator.isSignedIn,
-                         suggest: AskKova(proxy: .shared).suggest) { category in
-                isAskingKova = false
-                viewModel.clearCategory()
-                viewModel.browseCategory(title: category.title, symbol: category.symbol,
-                                         includedTypes: category.types, near: currentLocation?.coordinate)
+        // The map's own bottom sheet is never up while this page is, so this is the only sheet.
+        .sheet(item: $pageSheet) { sheet in
+            switch sheet {
+            case .departures:
+                NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
+            case .askKova:
+                AskKovaSheet(signedIn: viewModel.syncCoordinator.isSignedIn,
+                             suggest: AskKova(proxy: .shared).suggest) { category in
+                    pageSheet = nil
+                    viewModel.clearCategory()
+                    viewModel.browseCategory(title: category.title, symbol: category.symbol,
+                                             includedTypes: category.types, near: currentLocation?.coordinate)
+                }
             }
         }
         .onChange(of: viewModel.speechService.transcript) { _, newValue in
@@ -160,7 +177,7 @@ struct WaypointSearchScreen: View {
                             .accessibilityLabel("Clear search")
                         }
                         Button {
-                            Task { await viewModel.toggleVoiceSearch() }
+                            viewModel.toggleVoiceSearch()
                         } label: {
                             Image(systemName: viewModel.speechService.isRecording ? "waveform" : "mic")
                                 .symbolEffect(.variableColor.iterative, isActive: viewModel.speechService.isRecording)
@@ -179,19 +196,28 @@ struct WaypointSearchScreen: View {
             }
             .padding(.horizontal, 16)
 
-            HomeCategoryChips(activeCategory: viewModel.activeCategory, onSelect: { category in
-                isFieldFocused = false
-                viewModel.browseCategory(
-                    title: category.title,
-                    symbol: category.symbol,
-                    includedTypes: category.types,
-                    near: currentLocation?.coordinate
-                )
-            }, onAsk: GoogleProxy.shared == nil ? nil : {
-                // No proxy configured (no Supabase in this build): Ask Kova could never answer.
-                isFieldFocused = false
-                isAskingKova = true
-            })
+            HomeCategoryChips(
+                activeCategory: viewModel.activeCategory,
+                onSelect: { category in
+                    isFieldFocused = false
+                    viewModel.browseCategory(
+                        title: category.title,
+                        symbol: category.symbol,
+                        includedTypes: category.types,
+                        near: currentLocation?.coordinate
+                    )
+                },
+                onDepartures: {
+                    isFieldFocused = false
+                    pageSheet = .departures
+                },
+                // Only when Kova's server can answer (not a direct-to-Google build, not without
+                // Supabase): otherwise Ask Kova could never answer.
+                onAsk: AskKova.isOffered(by: .shared) ? {
+                    isFieldFocused = false
+                    pageSheet = .askKova
+                } : nil
+            )
         }
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -262,6 +288,12 @@ struct WaypointSearchScreen: View {
                     }
                 }
             }
+            // Only when the person turned history on and has completed a trip (#64).
+            RecentTripsCard { trip in
+                onRepeatTrip(trip)
+                close()
+            }
+            .clearsReservedRegions()
             if !viewModel.recentsStore.recents.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("RECENT SEARCHES").font(.caption.weight(.bold)).foregroundStyle(.secondary)
@@ -282,6 +314,10 @@ struct WaypointSearchScreen: View {
                 }
                 .padding(14)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+            }
+            CollectionsButton { place in
+                viewModel.selectFavorite(place)
+                close()
             }
             let nearby = SearchHomeSections.unique(viewModel.discover.suggestedPlaces)
             let trending = SearchHomeSections.unique(viewModel.discover.trendingRestaurants)
@@ -314,7 +350,7 @@ struct WaypointSearchScreen: View {
 
     @ViewBuilder private var suggestions: some View {
         sectionTitle("Search results")
-        if viewModel.suggestions.isEmpty {
+        if viewModel.suggestions.isEmpty && viewModel.offlinePlaces.isEmpty {
             emptyState("Find a place", detail: "Try a place name, street address or neighborhood. Suggestions appear here as you type.", symbol: "magnifyingglass")
         } else {
             LazyVStack(spacing: 0) {
@@ -328,6 +364,10 @@ struct WaypointSearchScreen: View {
                 }
             }
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+        }
+        NYCPlaceRows(places: viewModel.offlinePlaces) { place in
+            viewModel.selectResult(place.result())
+            close()
         }
         if let error = viewModel.errorMessage {
             Text(error).font(.callout).foregroundStyle(.secondary)
@@ -423,7 +463,7 @@ struct WaypointSearchScreen: View {
     /// picking something keeps the category browse, so its pins stay on the map.
     private func close(clearing: Bool = false) {
         isFieldFocused = false
-        if viewModel.speechService.isRecording { viewModel.speechService.stop() }
+        viewModel.speechService.stop()
         if clearing {
             viewModel.clearCategory(clearingQuery: true)
             viewModel.queryText = ""

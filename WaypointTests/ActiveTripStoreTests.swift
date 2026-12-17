@@ -31,6 +31,15 @@ final class ActiveTripStoreTests: XCTestCase {
 
         let restored = try XCTUnwrap(store.resumableTrip())
 
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var activities: [String] = []
+        navigation.resume(restored, location: nil) {
+            XCTAssertTrue(navigation.isActive)
+            XCTAssertEqual(navigation.remainingMinutes, TripDuration.minutes(seconds: route.travelTime))
+            activities.append(navigation.destinationName)
+        }
+        XCTAssertEqual(activities, ["Prospect Park"])
         XCTAssertEqual(restored.destinationName, "Prospect Park")
         XCTAssertEqual(restored.stops.count, 1)
         XCTAssertEqual(restored.coordinates.count, route.coordinates.count)

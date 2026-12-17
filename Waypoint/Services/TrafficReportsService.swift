@@ -49,7 +49,7 @@ final class TrafficReportsService {
     var blockedCoordinates: [CLLocationCoordinate2D] {
         // Slow traffic is worth knowing about and worth announcing, but it isn't a reason to send
         // someone the long way round — that's what the traffic-aware ETA is already for.
-        reports.filter { $0.kind != .slowTraffic && $0.kind != .speedTrap }.map(\.coordinate)
+        reports.filter(\.steersRoutes).map(\.coordinate)
     }
 
     /// Files a report. It lands on this map immediately whether or not the network cooperates —
@@ -138,7 +138,7 @@ final class TrafficReportsService {
                 kind: kind,
                 coordinate: CLLocationCoordinate2D(latitude: row.latitude, longitude: row.longitude),
                 reportedAt: row.createdAt,
-                isMine: row.isMine
+                isMine: row.isMine, reporterCount: row.reporterCount
             )
         }
 
@@ -148,7 +148,7 @@ final class TrafficReportsService {
         // block of it.
         let local = reports.filter { incident in
             incident.isMine && !remote.contains {
-                $0.kind == incident.kind && Self.metres(from: $0.coordinate, to: incident.coordinate) < 60
+                $0.isMine && $0.kind == incident.kind && Self.metres(from: $0.coordinate, to: incident.coordinate) < 60
             }
         }
         reports = (local + remote)

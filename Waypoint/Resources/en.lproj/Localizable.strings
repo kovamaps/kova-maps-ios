@@ -1,0 +1,70 @@
+/* MARK: - Recent Trips (#64) */
+"Recent Trips" = "Recent Trips";
+"RECENT TRIPS" = "RECENT TRIPS";
+"Show Less" = "Show Less";
+"Show All Trips" = "Show All Trips";
+"Get new directions from your location" = "Get new directions from your location";
+"Delete" = "Delete";
+"· 1 stop" = "· 1 stop";
+"· %lld stops" = "· %lld stops";
+"1 stop" = "1 stop";
+"%lld stops" = "%lld stops";
+"Stop %lld" = "Stop %lld";
+"Drive" = "Drive";
+"Walk" = "Walk";
+"Bike" = "Bike";
+"Transit" = "Transit";
+"Remember Completed Trips" = "Remember Completed Trips";
+"Clear Recent Trips" = "Clear Recent Trips";
+"Clear recent trips?" = "Clear recent trips?";
+"Keep up to 10 destinations, stops and travel modes on this device. Turning this off clears them. Your starting point and path are never saved." = "Keep up to 10 destinations, stops and travel modes on this device. Turning this off clears them. Your starting point and path are never saved.";
+/* END Recent Trips (#64) */
+
+/* MARK: - Nearby Departures (#67) */
+"Departures" = "Departures";
+"MTA departures" = "MTA departures";
+"Service" = "Service";
+"Subway" = "Subway";
+"Bus" = "Bus";
+"Use map center" = "Use map center";
+"Location unavailable. Showing stops near the map center." = "Location unavailable. Showing stops near the map center.";
+"Allow location access in Settings or move the map to New York City." = "Allow location access in Settings or move the map to New York City.";
+"No MTA stops within 1.2 km. Try another part of New York City." = "No MTA stops within 1.2 km. Try another part of New York City.";
+"Stop" = "Stop";
+"Line" = "Line";
+"Finding stops…" = "Finding stops…";
+"Done" = "Done";
+"Checking departures…" = "Checking departures…";
+"MTA estimates refresh every 45 seconds while open." = "MTA estimates refresh every 45 seconds while open.";
+"MTA data is out of date. Waiting for new predictions." = "MTA data is out of date. Waiting for new predictions.";
+"MTA predictions unavailable. Trying again soon." = "MTA predictions unavailable. Trying again soon.";
+"Bus Time is not configured. Subway departures are still available." = "Bus Time is not configured. Subway departures are still available.";
+"No upcoming departures reported." = "No upcoming departures reported.";
+"Toward" = "Toward";
+"Next stop" = "Next stop";
+"Updated" = "Updated";
+"Shows live subway and bus departures nearby" = "Shows live subway and bus departures nearby";
+/* END Nearby Departures (#67) */
+
+/* MARK: - Live ETA (#73) */
+"Share ETA" = "Share ETA";
+"Share ETA Once" = "Share ETA Once";
+"Cancel Live ETA" = "Cancel Live ETA";
+"Stop Sharing" = "Stop Sharing";
+"Live Share ETA" = "Live Share ETA";
+"Stop pending. The link may still work until Kova reconnects or it expires." = "Stop pending. The link may still work until Kova reconnects or it expires.";
+"Updates paused. Kova will retry." = "Updates paused. Kova will retry.";
+"Live ETA unavailable. You can still share a one-time ETA." = "Live ETA unavailable. You can still share a one-time ETA.";
+"Link expired — share a new one" = "Link expired — share a new one";
+"Live ETA is on" = "Live ETA is on";
+"Sign in to share live updates." = "Sign in to share live updates.";
+"Share live ETA?" = "Share live ETA?";
+"Create Link" = "Create Link";
+"Cancel" = "Cancel";
+"Anyone with the link can see your arrival time, updated about every minute. Your location, destination and name stay private. Sharing stops on arrival or when navigation ends. Offline, the last estimate may remain visible until one hour after your original ETA." = "Anyone with the link can see your arrival time, updated about every minute. Your location, destination and name stay private. Sharing stops on arrival or when navigation ends. Offline, the last estimate may remain visible until one hour after your original ETA.";
+/* END Live ETA (#73) */
+/* MARK: - Data licences: offline NYC places (#108) */
+"Floor plans, rooms, gates, stores and their floors, and the offline NYC places in Search: © OpenStreetMap contributors. The data is available under the Open Database License. The bundled indoor files and NYCPlaces.sqlite (the offline index of New York City places, with names, categories, opening hours, phone numbers, websites and wheelchair access) are derivative databases of OpenStreetMap, offered under the same licence. Use Share NYCPlaces.sqlite below to get a copy of the places database as a SQLite file." = "Floor plans, rooms, gates, stores and their floors, and the offline NYC places in Search: © OpenStreetMap contributors. The data is available under the Open Database License. The bundled indoor files and NYCPlaces.sqlite (the offline index of New York City places, with names, categories, opening hours, phone numbers, websites and wheelchair access) are derivative databases of OpenStreetMap, offered under the same licence. Use Share NYCPlaces.sqlite below to get a copy of the places database as a SQLite file.";
+"Indoor maps of airports, malls and stations, and the offline NYC places in Search, are built from these sources. Each row holds the credit and the full licence text the data comes under." = "Indoor maps of airports, malls and stations, and the offline NYC places in Search, are built from these sources. Each row holds the credit and the full licence text the data comes under.";
+"Share %@" = "Share %@";
+/* END Data licences (#108) */

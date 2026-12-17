@@ -29,6 +29,7 @@ final class PlaceDetailViewModel {
     /// looking it up again: the lookup is a paid request, and by name alone "bp" can miss.
     func adopt(_ known: DetailedPlace) {
         guard place?.id != known.id else { return }
+        loadGeneration &+= 1
         reviewsTask?.cancel()
         reviewsTask = nil
         errorMessage = nil
@@ -78,6 +79,11 @@ final class PlaceDetailViewModel {
             return
         }
 
+        if let local = result.nycPlace {
+            place = DetailedPlace(mapItem: result.mapItem, nycPlace: local)
+            return
+        }
+
         // A tapped building's address: Apple's own answer is the card, at no cost.
         if result.isAddress {
             var card = DetailedPlace(mapItem: result.mapItem, addressLine: result.addressLine)
@@ -111,7 +117,7 @@ final class PlaceDetailViewModel {
                     try await googleService.details(name: result.title, coordinate: result.coordinate)
                 }
                 // A lookup this card moved on from (another place tapped) doesn't overwrite it.
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, generation == loadGeneration else { return }
                 place = found
                 return
             } catch {
@@ -125,10 +131,10 @@ final class PlaceDetailViewModel {
 
         do {
             let found = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             place = found
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             errorMessage = "Couldn't load place details."
         }
     }
@@ -140,7 +146,9 @@ final class PlaceDetailViewModel {
     func loadReviews() {
         guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return }
         reviewsTask = Task { [googleService] in
-            if let merged = try? await googleService.reviews(for: place), self.place?.id == merged.id {
+            let merged = try? await googleService.reviews(for: place)
+            guard !Task.isCancelled else { return }
+            if let merged, self.place?.id == merged.id {
                 self.place = merged
             }
             reviewsTask = nil

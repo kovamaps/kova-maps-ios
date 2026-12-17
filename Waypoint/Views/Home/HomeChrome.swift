@@ -96,13 +96,33 @@ struct HomeSearchPill: View {
 struct HomeCategoryChips: View {
     let activeCategory: String?
     let onSelect: (SearchCategory) -> Void
-    /// Shows an Ask Kova chip first in the row (the search page passes it; home doesn't).
+    /// When set, a Departures chip leads the row and opens the nearby transit board. Only the
+    /// search page passes it; the home screen's row stays categories only.
+    var onDepartures: (() -> Void)? = nil
+    /// When set, an Ask Kova chip follows Departures (the search page passes it, and only when
+    /// Ask Kova can answer; home doesn't).
     var onAsk: (() -> Void)? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
+                    if let onDepartures {
+                        Button {
+                            Haptics.tap()
+                            onDepartures()
+                        } label: {
+                            Label("Departures", systemImage: "tram.fill")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows live subway and bus departures nearby")
+                        .accessibilityIdentifier("departuresChip")
+                    }
                     if let onAsk {
                         Button {
                             Haptics.tap()
@@ -280,6 +300,12 @@ struct YouTabView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    CollectionsButton { place in
+                        searchViewModel.selectFavorite(place)
+                        onShowOnMap()
+                    }
+                }
                 Section("Saved") {
                     if searchViewModel.favoritesStore.favorites.isEmpty {
                         ContentUnavailableView(

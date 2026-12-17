@@ -125,7 +125,7 @@ private struct PhotoAuthorCredit: View {
     var body: some View {
         let name = author.displayName ?? ""
         Group {
-            if let uri = author.uri, let url = URL(string: uri) {
+            if let uri = author.uri, let url = RemoteConfig.webURL(uri, purpose: .place) {
                 Link(destination: url) { Text("Photo: \(name)").underline() }
             } else {
                 Text("Photo: \(name)")
