@@ -280,6 +280,12 @@ def query(box, timeout=25):
     """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause is the bundle's own)."""
     b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
     return (f"[out:json][timeout:{timeout}];("
+            f"way[aeroway=jet_bridge][level]({b});"
+            f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
+            f"node[indoor][description=\"Airport security checkpoint\"]({b});"
+            f"nwr[aeroway~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
+            f"nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
+            f"nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"way[indoor]({b});nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
@@ -311,12 +317,35 @@ def landside(tags):
             or tags.get("railway") == "station" or tags.get("public_transport") == "station")
 
 
+def airport_service(tags):
+    """Only explicit passenger services. A security office or a bag drop isn't one."""
+    if tags.get("access") in ("private", "no", "permit"):
+        return None
+    for key in ("aeroway", "amenity", "room"):
+        if tags.get(key) in ("security_check", "security_checkpoint"):
+            return "security_check"
+        if tags.get(key) in ("baggage_claim", "baggage_reclaim"):
+            return "baggage_claim"
+    if tags.get("indoor") in ("room", "area", "yes"):
+        if tags.get("name") in ("Baggage Claim", "Baggage Reclaim"):
+            return "baggage_claim"
+        if tags.get("description") == "Airport security checkpoint":
+            return "security_check"
+    if tags.get("amenity") == "dog_toilet" and tags.get("location") == "indoor" and "level" in tags:
+        return "dog_toilet"
+    return None
+
+
 def wanted(kind, tags):
     """The same picks as `query`, for data from OpenStreetMap's own API, and the bundle filter.
 
     Mirrors IndoorMapParsing: outlines first (a station building stays an outline even unnamed),
     then gates, then what's outside, then what's on a floor.
     """
+    if airport_service(tags):
+        return True
+    if tags.get("aeroway") == "jet_bridge":
+        return kind == "way" and "level" in tags
     floored = "level" in tags or "repeat_on" in tags
     place = (tags.get("aeroway") == "terminal" or tags.get("building") in ("train_station", "transportation")
              or tags.get("shop") == "mall" or is_hall(tags))
@@ -385,6 +414,11 @@ def apply_level_fixes(elements):
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
+    raw = element.get("tags") or {}
+    if airport_service(raw):
+        for key in ("location", "source", "description"):
+            if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
+                tags[key] = raw[key]
     fixed = NAME_FIXES.get((element["type"], element["id"]))
     if fixed and "name" in tags:
         tags["name"] = fixed
@@ -401,6 +435,9 @@ def compact(element):
         if len(element.get("geometry") or []) < 2:
             return None
         out["geometry"] = rounded(element["geometry"])
+        # Preserve exact gate-to-bridge topology without treating the bridge level as a gate floor.
+        if tags.get("aeroway") == "jet_bridge" and element.get("nodes"):
+            out["nodes"] = element["nodes"]
     else:
         members = [{"role": m.get("role") or "", "geometry": rounded(m["geometry"])}
                    for m in element.get("members") or []

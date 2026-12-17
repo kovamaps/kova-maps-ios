@@ -108,6 +108,10 @@ def classify(el):
     if t.get("access") in ("private", "no", "permit") and ("shop" in t or "amenity" in t) and not fv.landside(t) \
             and "indoor" not in t:
         return None
+    if fv.airport_service(t):
+        return "amenity"
+    if t.get("aeroway") == "jet_bridge":
+        return "bridge"
     if t.get("aeroway") == "gate":
         return "gate"
     if t.get("highway") == "elevator":
@@ -205,7 +209,7 @@ def inventory():
             if k == "footprint":
                 outlines.append(t.get("name") or f"(unnamed {el['type']} {el['id']})")
                 continue
-            if k in ("landside", "wall"):
+            if k in ("landside", "wall", "bridge"):
                 continue
             for f in fl:
                 per_level[f][k] += 1
