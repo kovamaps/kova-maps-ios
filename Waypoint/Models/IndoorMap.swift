@@ -362,7 +362,9 @@ struct OverpassIndoorResponse: Decodable {
         }
         if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
         if tags["highway"] == "elevator" { return "elevator" }
-        return tags["shop"] ?? tags["amenity"] ?? tags["room"] ?? tags["craft"]
+        // Only the electronics repair kiosks the bundle imports carry a craft subtype.
+        return tags["shop"] ?? tags["amenity"] ?? tags["room"]
+            ?? (tags["craft"] == "electronics_repair" ? "electronics_repair" : nil)
     }
 
     /// Shops, cafés and gates are usually mapped as single points rather than outlines.

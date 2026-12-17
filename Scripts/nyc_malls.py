@@ -53,6 +53,7 @@ def merge(cells, elements):
     boxes = {rc: fv.cell_box(*rc) for rc in rows}
     # Existing cells may contain enriched names or deliberately pruned levels.
     canonical = {k: e for rc in OVERLAY for k, e in rows.get(rc, {}).items()}
+    si_mall = inv.venue_areas()["Staten Island Mall"][1]
     for raw in elements:
         el = fv.compact(raw)
         if not el:
@@ -72,7 +73,7 @@ def merge(cells, elements):
                 if not inv.floors(tags):
                     continue
                 if rc == SI_CENTER:
-                    if not inv.venue_areas()["Staten Island Mall"][1](*inv.centre(el)):
+                    if not si_mall(*inv.centre(el)):
                         continue
                 elif not any(inv.metres(inv.centre(el), fv.VENUES[name]) <= inv.POINT_RADIUS[name]
                              for name in AUDIT):

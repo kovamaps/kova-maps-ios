@@ -230,4 +230,16 @@ final class NYCMallTests: XCTestCase {
         XCTAssertEqual(lift.subtype, "elevator")
         XCTAssertEqual(IndoorViewModel.floorValues(in: kiosks + [lift]), [0])
     }
+
+    func testOnlyElectronicsRepairCraftBecomesASubtype() throws {
+        func room(_ id: Int, craft: String) -> String {
+            #"{"type":"way","id":\#(id),"tags":{"indoor":"room","level":"0","craft":"\#(craft)"},"geometry":"#
+                + #"[{"lat":0,"lon":0},{"lat":0,"lon":0.001},{"lat":0.001,"lon":0.001},{"lat":0,"lon":0}]}"#
+        }
+        let json = #"{"elements":["# + room(1, craft: "electronics_repair") + "," + room(2, craft: "carpenter") + "]}"
+        let rooms = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(rooms.first { $0.id == 1 }?.subtype, "electronics_repair")
+        let other = try XCTUnwrap(rooms.first { $0.id == 2 })
+        XCTAssertNil(other.subtype)
+    }
 }
