@@ -19,7 +19,7 @@ free monthly caps (Essentials 10k, Pro 5k, Enterprise 1k per SKU).
 | Autocomplete / geocoding / driving / walking | — | — | **MapKit / Mapbox** (free / already paid) | — | no Google calls |
 
 Text Search Enterprise + Atmosphere is **not** made by this iOS build (id-only mask). It matches
-the Android edition (`android/*` branches, `PlacesService.kt` `searchText` with rating/photos/hours)
+the Android app in [`kovamaps/kova-maps-android`](https://github.com/kovamaps/kova-maps-android) (`PlacesService.kt` `searchText` with rating/photos/hours)
 and the unmerged iOS branch `fix/explore-poi-tap-mapbox` (natural-language search). Those need
 the same treatment before they ship; the Cloud Console quotas the user is adding are the backstop.
 

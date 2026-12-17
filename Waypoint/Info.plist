@@ -31,11 +31,6 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>uber</string>
-		<string>lyft</string>
-	</array>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Kova Maps uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
