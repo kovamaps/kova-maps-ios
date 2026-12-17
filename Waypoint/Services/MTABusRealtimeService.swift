@@ -7,10 +7,12 @@ import OSLog
 /// different protocol with a different shape, which is why wiring buses into the subway realtime
 /// path would have produced wrong times rather than no times.
 ///
-/// Bus Time needs a key, which stays on Kova's server: requests go through the proxy's
-/// `POST /mta/bus-arrivals` (`GoogleProxy.busArrivals`), which adds it. Without the proxy (no
-/// Supabase configured) or when it can't answer, the service stays silent and bus rides keep
-/// their scheduled times, rather than showing an error for something the rider can't act on.
+/// Bus Time needs a key. With `KOVA_SERVICE_ROUTE` direct (the default while Kova's server lacks
+/// the route) the app calls Bus Time itself with `MTA_BUS_TIME_API_KEY`; with `proxy`, requests go
+/// through the proxy's `POST /mta/bus-arrivals`, which adds the server's key (both through
+/// `GoogleProxy.busArrivals`). Without either, or when it can't answer, the service stays silent
+/// and bus rides keep their scheduled times, rather than showing an error for something the rider
+/// can't act on.
 @MainActor
 @Observable
 final class MTABusRealtimeService {
@@ -30,7 +32,7 @@ final class MTABusRealtimeService {
     private(set) var arrivals: [Arrival] = []
 
     private let proxy: GoogleProxy?
-    var isConfigured: Bool { proxy != nil }
+    var isConfigured: Bool { proxy.map { !$0.isDirect || $0.directKeys?.mta != nil } ?? false }
 
     init(proxy: GoogleProxy? = GoogleProxy.shared) {
         self.proxy = proxy
@@ -57,7 +59,7 @@ final class MTABusRealtimeService {
     }
 
     func load(line: String, boardingStopID: String) async {
-        guard let proxy else { return }
+        guard let proxy, isConfigured else { return }
 
         let key = "\(line)|\(boardingStopID)"
         if key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }

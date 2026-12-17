@@ -3,7 +3,8 @@
 #   sh Scripts/test-check-release-secrets.sh
 set -u
 cd "$(dirname "$0")/.."
-check=Scripts/check-release-secrets.sh
+real_check=Scripts/check-release-secrets.sh
+check=$real_check
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 failures=0
@@ -14,8 +15,11 @@ jwt() { # a JWT-shaped token whose payload has the given role (unsigned: only th
 }
 fake_google="AIza$(printf 'x%.0s' $(seq 1 35))"
 
-expect() { # expect pass|fail <name> <config text>
-    printf '%s\n' 'SUPABASE_URL = abcdefghijkl.supabase.co' 'SUPABASE_ANON_KEY = sb_publishable_abcdefghijkl' "${4-MAPBOX_ACCESS_TOKEN = pk.eyJ1IjoieCJ9.abc}" "$3" > "$dir/Secrets.xcconfig"
+# Every config starts as a proxy build; a case that sets KOVA_SERVICE_ROUTE itself overrides it
+# (the last setting wins, as in Xcode), and `route=` drops it.
+route='KOVA_SERVICE_ROUTE = proxy'
+expect() { # expect pass|fail <name> <config text> [<Mapbox line>]
+    printf '%s\n' 'SUPABASE_URL = abcdefghijkl.supabase.co' 'SUPABASE_ANON_KEY = sb_publishable_abcdefghijkl' "$route" "${4-MAPBOX_ACCESS_TOKEN = pk.eyJ1IjoieCJ9.abc}" "$3" > "$dir/Secrets.xcconfig"
     if sh "$check" --config "$dir/Secrets.xcconfig" >/dev/null 2>&1; then got=pass; else got=fail; fi
     if [ "$got" = "$1" ]; then echo "ok   $2"; else echo "FAIL $2 (expected $1, got $got)"; failures=$((failures + 1)); fi
 }
@@ -58,5 +62,96 @@ for app in Clean Leaky KeyFile PemInside; do
     want=fail; [ "$app" = Clean ] && want=pass
     if [ "$got" = "$want" ]; then echo "ok   $app.app"; else echo "FAIL $app.app (expected $want, got $got)"; failures=$((failures + 1)); fi
 done
+
+# Allowlisted restricted keys. The real script only ever reads Scripts/allowed-client-keys.txt,
+# so these cases run an isolated copy of it next to an allowlist of made-up fingerprints.
+allowed_google="AIza$(printf 'a%.0s' $(seq 1 35))"
+allowed_mta="0123abcd-0000-4000-8000-000000000000"
+sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
+isolated() { # isolated <name> <allowlist text>: a copy of the script beside that allowlist
+    mkdir -p "$dir/$1/Scripts"
+    cp "$real_check" "$dir/$1/Scripts/check-release-secrets.sh"
+    printf '%s\n' "$2" > "$dir/$1/Scripts/allowed-client-keys.txt"
+    printf '%s' "$dir/$1/Scripts/check-release-secrets.sh"
+}
+test_allowlist="GOOGLE_PLACES_API_KEY sha256:$(sha "$allowed_google")
+MTA_BUS_TIME_API_KEY sha256:$(sha "$allowed_mta")"
+check=$(isolated allowed "$test_allowlist")
+expect pass "allowlisted Google and MTA keys" "GOOGLE_PLACES_API_KEY = $allowed_google
+MTA_BUS_TIME_API_KEY = $allowed_mta
+KOVA_SERVICE_ROUTE = direct"
+expect fail "another Google key under the allowed name" "GOOGLE_PLACES_API_KEY = $fake_google"
+expect fail "another MTA key under the allowed name" "MTA_BUS_TIME_API_KEY = real-looking-key"
+expect fail "allowed Google key under another name" "OTHER_API_KEY = $allowed_google"
+expect fail "allowed key next to a second Google key" "GOOGLE_PLACES_API_KEY = $allowed_google
+SOMETHING = $fake_google"
+expect fail "allowlist doesn't excuse a service role key" "SUPABASE_SERVICE_ROLE_KEY = $allowed_mta"
+mkdir -p "$dir/Direct.app" "$dir/DirectLeaky.app"
+cp "$dir/Clean.app/Info.plist" "$dir/Direct.app/Info.plist"
+plutil -insert GOOGLE_PLACES_API_KEY -string "$allowed_google" "$dir/Direct.app/Info.plist"
+plutil -insert MTA_BUS_TIME_API_KEY -string "$allowed_mta" "$dir/Direct.app/Info.plist"
+cp "$dir/Direct.app/Info.plist" "$dir/DirectLeaky.app/Info.plist"
+printf '%s' "$fake_google" > "$dir/DirectLeaky.app/config.txt"
+for app in Direct DirectLeaky; do
+    if sh "$check" --app "$dir/$app.app" >/dev/null 2>&1; then got=pass; else got=fail; fi
+    want=fail; [ "$app" = Direct ] && want=pass
+    if [ "$got" = "$want" ]; then echo "ok   $app.app"; else echo "FAIL $app.app (expected $want, got $got)"; failures=$((failures + 1)); fi
+done
+
+# The route: a direct (or blank) build must carry the allowlisted Google key, or the app quietly
+# falls back to Kova's proxy (build 88's 404s). Proxy must be said out loud.
+expect pass "route left blank with the allowlisted key means direct" "KOVA_SERVICE_ROUTE = 
+GOOGLE_PLACES_API_KEY = $allowed_google"
+route=''
+expect pass "route never set, with the allowlisted key" "GOOGLE_PLACES_API_KEY = $allowed_google"
+route='KOVA_SERVICE_ROUTE = proxy'
+expect fail "direct with only the MTA key" "KOVA_SERVICE_ROUTE = direct
+MTA_BUS_TIME_API_KEY = $allowed_mta"
+expect fail "unknown route, even with the allowlisted key" "KOVA_SERVICE_ROUTE = drect
+GOOGLE_PLACES_API_KEY = $allowed_google"
+check=$real_check
+expect pass "proxy without keys" ""
+expect pass "proxy, any case and spacing" "KOVA_SERVICE_ROUTE =  Proxy "
+expect fail "direct without a Google key" "KOVA_SERVICE_ROUTE = direct"
+expect fail "blank route without a Google key" "KOVA_SERVICE_ROUTE = "
+route=''
+expect fail "route never set and no Google key" ""
+route='KOVA_SERVICE_ROUTE = proxy'
+expect fail "direct with a placeholder Google key" "KOVA_SERVICE_ROUTE = direct
+GOOGLE_PLACES_API_KEY = YOUR_RESTRICTED_GOOGLE_MAPS_KEY"
+expect fail "direct with an unexpanded Google key" "KOVA_SERVICE_ROUTE = direct
+GOOGLE_PLACES_API_KEY = \$(GOOGLE_PLACES_API_KEY)"
+expect fail "direct with a Google key that isn't allowlisted" "KOVA_SERVICE_ROUTE = direct
+GOOGLE_PLACES_API_KEY = $fake_google"
+expect fail "unknown route" "KOVA_SERVICE_ROUTE = kova"
+# What ci_post_clone.sh writes when Xcode Cloud has none of the optional variables.
+route=''
+expect fail "Xcode Cloud with KOVA_SERVICE_ROUTE and the keys never set" "GOOGLE_IOS_CLIENT_ID = 
+GOOGLE_IOS_URL_SCHEME = 
+KOVA_SERVICE_ROUTE = 
+GOOGLE_PLACES_API_KEY = 
+MTA_BUS_TIME_API_KEY = "
+route='KOVA_SERVICE_ROUTE = proxy'
+
+# Nothing outside the committed allowlist file can widen it.
+printf '%s\n' "$test_allowlist" > "$dir/substitute.txt"
+printf '%s\n' 'SUPABASE_URL = abcdefghijkl.supabase.co' 'SUPABASE_ANON_KEY = sb_publishable_abcdefghijkl' \
+    'MAPBOX_ACCESS_TOKEN = pk.eyJ1IjoieCJ9.abc' 'KOVA_SERVICE_ROUTE = direct' "GOOGLE_PLACES_API_KEY = $allowed_google" > "$dir/Secrets.xcconfig"
+if KOVA_ALLOWED_KEYS="$dir/substitute.txt" sh "$real_check" --config "$dir/Secrets.xcconfig" >/dev/null 2>&1; then
+    echo "FAIL KOVA_ALLOWED_KEYS can't substitute the allowlist (expected fail, got pass)"; failures=$((failures + 1))
+else
+    echo "ok   KOVA_ALLOWED_KEYS can't substitute the allowlist"
+fi
+secret_value="not-a-real-secret-value"
+check=$(isolated other-secret "$test_allowlist
+OTHER_SECRET_API_KEY sha256:$(sha "$secret_value")")
+expect fail "an allowlisted *SECRET*_API_KEY name still fails" "OTHER_SECRET_API_KEY = $secret_value"
+expect fail "an allowlist naming another setting fails even a clean build" ""
+check=$(isolated other-google "OTHER_API_KEY sha256:$(sha "$fake_google")")
+expect fail "an unapproved Google key under an allowlisted other name" "OTHER_API_KEY = $fake_google"
+check=$(isolated malformed "$test_allowlist
+GOOGLE_PLACES_API_KEY $allowed_google")
+expect fail "an allowlist line that isn't a fingerprint" ""
+check=$real_check
 
 [ "$failures" -eq 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
