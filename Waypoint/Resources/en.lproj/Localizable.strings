@@ -1,11 +1,15 @@
 /* MARK: - Recent Trips (#64) */
 "Recent Trips" = "Recent Trips";
+"RECENT TRIPS" = "RECENT TRIPS";
 "Show Less" = "Show Less";
 "Show All Trips" = "Show All Trips";
 "Get new directions from your location" = "Get new directions from your location";
 "Delete" = "Delete";
 "· 1 stop" = "· 1 stop";
 "· %lld stops" = "· %lld stops";
+"1 stop" = "1 stop";
+"%lld stops" = "%lld stops";
+"Stop %lld" = "Stop %lld";
 "Drive" = "Drive";
 "Walk" = "Walk";
 "Bike" = "Bike";

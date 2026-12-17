@@ -62,12 +62,13 @@ enum NearbyTransit {
     // A board has no exit station. Use the next served stop on each actual trip,
     // including express trips and short turns, instead of guessing a terminus.
     static func subwayBoard(_ data: Data, line: String, stop: String, now: Date, names: [String: String]) -> Board {
-        guard let feed = MTARealtimeService.parseRides(data, boarding: stop, exit: nil),
-              let timestamp = feed.feedTimestamp else { return .unavailable }
-        let predictions = feed.rides.compactMap { ride -> Prediction? in
-            guard MTARealtimeService.baseRoute(ride.line) == MTARealtimeService.baseRoute(line),
-                  let next = ride.nextStation, let name = names[next] else { return nil }
-            return Prediction(line: ride.line, destination: .nextStop(name), time: ride.board)
+        guard let feed = MTARealtimeService.parseTrips(data),
+              let timestamp = feed.timestamp else { return .unavailable }
+        let base = MTARealtimeService.baseRoute(line)
+        let predictions = feed.trips.compactMap { trip -> Prediction? in
+            guard MTARealtimeService.baseRoute(trip.line) == base,
+                  let ride = trip.departure(boarding: stop), let name = names[ride.nextStation] else { return nil }
+            return Prediction(line: trip.line, destination: .nextStop(name), time: ride.board)
         }
         return Board.received(timestamp, predictions).current(at: now)
     }

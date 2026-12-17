@@ -135,6 +135,7 @@ final class FeedbackService {
     private let now: () -> Date
     /// The account open now (stamped on each report as its writer).
     private let currentAccountID: () -> String?
+    private var sendGeneration = AccountSession.generation
     private(set) var lastSend: Date?
     private var flushing = false
 
@@ -152,7 +153,7 @@ final class FeedbackService {
 
     /// Seconds until another send is allowed, or 0.
     var cooldownRemaining: Int {
-        guard let lastSend else { return 0 }
+        guard sendGeneration == AccountSession.generation, let lastSend else { return 0 }
         let left = Self.minimumInterval - now().timeIntervalSince(lastSend)
         return left > 0 ? Int(left.rounded(.up)) : 0
     }
@@ -167,6 +168,7 @@ final class FeedbackService {
         }
         let wait = cooldownRemaining
         if wait > 0 { return .rateLimited(secondsLeft: wait) }
+        sendGeneration = started
         lastSend = now()
 
         if sender.isConfigured, !NetworkMonitor.isOffline {
@@ -178,6 +180,7 @@ final class FeedbackService {
             }
         }
         guard AccountSession.generation == started else {
+            if sendGeneration == started { lastSend = nil }
             return .failed("The account changed while sending your report. Please try again.")
         }
         do {

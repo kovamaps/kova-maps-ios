@@ -99,10 +99,20 @@ if mode == '--config':
     settings = {}
     with open(target, encoding='utf-8') as f:
         for line in f:
-            line = line.split('//', 1)[0] if not re.match(r'^\s*\w+\s*=\s*https?:', line) else line
+            line = line.split('//', 1)[0]
             m = re.match(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$', line)
             if m:
                 settings[m.group(1)] = m.group(2)
+    host = unescape(settings.get('SUPABASE_URL', ''))
+    key = unescape(settings.get('SUPABASE_ANON_KEY', ''))
+    placeholder = re.compile(r'your[_-]|_here|placeholder|example[.]|changeme|replace[_-]?me', re.I)
+    if not re.fullmatch(r'(https://)?[a-zA-Z0-9-]+(?:[.][a-zA-Z0-9-]+)+/?', host) or placeholder.search(host):
+        problems.append('Required SUPABASE_URL is missing, invalid or a placeholder')
+    token = unescape(settings.get('MAPBOX_ACCESS_TOKEN', ''))
+    if not re.fullmatch(r'pk[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+', token) or placeholder.search(token):
+        problems.append('Required MAPBOX_ACCESS_TOKEN is missing, invalid or a placeholder')
+    if not key or key == 'sb_publishable_' or placeholder.search(key):
+        problems.append('Required SUPABASE_ANON_KEY is missing or a placeholder')
     check_settings(settings, os.path.basename(target))
     raw = open(target, 'rb').read()
     scan_bytes(raw, os.path.basename(target))

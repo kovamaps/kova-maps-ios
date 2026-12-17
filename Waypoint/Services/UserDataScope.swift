@@ -90,7 +90,13 @@ struct UserDataLocation {
     let accounts: KeyValueStore
 
     static var live: UserDataLocation {
-        UserDataLocation(guest: NSUbiquitousKeyValueStore.default, accounts: UserDefaults.standard)
+        #if DEBUG
+        // UI tests: signed-out places stay on the device and start empty (`DebugFreshState`).
+        if let sandbox = DebugFreshState.userDataStore {
+            return UserDataLocation(guest: sandbox, accounts: UserDefaults.standard)
+        }
+        #endif
+        return UserDataLocation(guest: NSUbiquitousKeyValueStore.default, accounts: UserDefaults.standard)
     }
 
     func store(for scope: UserDataScope) -> KeyValueStore {
@@ -106,6 +112,7 @@ enum UserDataVault {
     static let migrationFlag = "com.danielguzman.waypoint.userData.perAccount.v1"
     /// Where the car was left (`ParkedCarStore`), per scope like the places, on this device only.
     static let parkedCarKey = "waypoint.parkedCar"
+    static let pendingArrivalKey = "waypoint.pendingAirportArrival"
 
     static func syncBaseKey(for accountID: String) -> String {
         "com.danielguzman.waypoint.syncBase.\(accountID)"
@@ -285,13 +292,15 @@ enum UserDataVault {
             .flatMap { try? JSONDecoder().decode([RecentSearch].self, from: $0) } ?? []
     }
 
-    /// Removes an account's copy from this device: its favorites and recents, its sync base and
-    /// where its car was parked. (The coordinator also clears the widget's App Group keys.) The
+    /// Removes an account's copy from this device: its favorites and recents, its sync base,
+    /// where its car was parked and its recent trips. (The coordinator also clears the widget's App Group keys.) The
     /// server copy is untouched; signing in again pulls the places back.
     static func clearAccount(_ accountID: String, location: UserDataLocation = .live, flags: UserDefaults = .standard) {
         let scope = UserDataScope.account(accountID)
         for base in dataKeys { location.accounts.removeObject(forKey: scope.key(base)) }
         clearParkedCar(accountID, location: location)
+        // Its completed trips (`TripHistory`), which never leave the device either.
+        TripHistory.erase(account: accountID, defaults: location.accounts)
         flags.removeObject(forKey: syncBaseKey(for: accountID))
         releaseHeld(accountID, flags: flags)
     }
@@ -299,6 +308,8 @@ enum UserDataVault {
     /// Removes the account's parked-car pin from this device. Never held over a sign-out, even
     /// when its places are: a pin isn't something the server is waiting to receive.
     static func clearParkedCar(_ accountID: String, location: UserDataLocation = .live) {
-        location.accounts.removeObject(forKey: UserDataScope.account(accountID).key(parkedCarKey))
+        let scope = UserDataScope.account(accountID)
+        location.accounts.removeObject(forKey: scope.key(parkedCarKey))
+        location.accounts.removeObject(forKey: scope.key(pendingArrivalKey))
     }
 }

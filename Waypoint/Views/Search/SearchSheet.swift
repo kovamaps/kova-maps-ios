@@ -237,6 +237,21 @@ struct SearchSheet: View {
                             categoryResultsSection
                         } else if viewModel.queryText.isEmpty {
                             tipSection
+                            if !isAddingFavorite, let center = viewModel.lastRegionCenter ?? currentLocation?.coordinate,
+                               CitiBikeSection.covers(center) {
+                                CitiBikeSection(center: center) { item in
+                                    isFieldFocused = false
+                                    isSearching = false
+                                    viewModel.selectBikeStation(item)
+                                }
+                            }
+                            // Completed trips, when the person turned history on (#64).
+                            RecentTripsSection { trip in
+                                isFieldFocused = false
+                                isSearching = false
+                                viewModel.clearSelection()
+                                directionsViewModel.repeatTrip(trip, from: currentLocation)
+                            }
                             // Waypoint's photo-led search home — glass recents, Near You
                             // carousel, trending grid. See SearchHome.swift.
                             SearchHomeSections(
@@ -326,7 +341,10 @@ struct SearchSheet: View {
         // The place card rests at the same partial height as the home card — Apple Maps reuses
         // the one middle stop for both, so a single pull from either goes to full screen.
         .onChange(of: isSearching) { _, searching in
-            if !searching { detent = .home }
+            if !searching {
+                viewModel.speechService.stop()
+                detent = .home
+            }
         }
         .onChange(of: viewModel.selectedResult) { _, _ in
             detent = .home
@@ -702,7 +720,7 @@ struct SearchSheet: View {
                 }
             }
             Button {
-                Task { await viewModel.toggleVoiceSearch() }
+                viewModel.toggleVoiceSearch()
             } label: {
                 Image(systemName: viewModel.speechService.isRecording ? "mic.fill" : "mic")
                     .foregroundStyle(viewModel.speechService.isRecording ? Color.red : Color.secondary)

@@ -7,10 +7,16 @@ import SwiftUI
 /// the turn banner. A driver picks one of five things; that fits in two rows.
 struct IncidentReportCard: View {
     let isSharing: Bool
+    /// The tiles offered: every kind, less Speed Trap where warning of police checks is illegal.
+    var kinds: [ReportedIncident.Kind] = ReportedIncident.Kind.allCases
     let onPick: (ReportedIncident.Kind) -> Void
     let onClose: () -> Void
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+
+    static func kinds(showsSpeedTraps: Bool) -> [ReportedIncident.Kind] {
+        ReportedIncident.Kind.allCases.filter { showsSpeedTraps || $0 != .speedTrap }
+    }
 
     var body: some View {
         ZStack {
@@ -36,7 +42,7 @@ struct IncidentReportCard: View {
                 }
 
                 LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(ReportedIncident.Kind.allCases, id: \.self) { kind in
+                    ForEach(kinds, id: \.self) { kind in
                         Button {
                             onPick(kind)
                         } label: {

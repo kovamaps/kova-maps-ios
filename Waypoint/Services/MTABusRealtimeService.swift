@@ -38,6 +38,23 @@ final class MTABusRealtimeService {
 
     private var lastFetch: Date = .distantPast
     private var lastKey: String?
+    private var generation = 0
+
+    func beginRequest(key: String) -> Int {
+        if lastKey != key {
+            arrivals = []
+            lastFetch = .distantPast
+        }
+        lastKey = key
+        generation += 1
+        return generation
+    }
+
+    func accept(_ parsed: [Arrival], key: String, request: Int) {
+        guard key == lastKey, request == generation, !Task.isCancelled else { return }
+        arrivals = parsed
+        lastFetch = Date()
+    }
 
     nonisolated static func fetch(proxy: GoogleProxy, line: String, stopID: String) async -> Data? {
         let config = URLSessionConfiguration.ephemeral
@@ -52,8 +69,7 @@ final class MTABusRealtimeService {
 
         let key = "\(line)|\(boardingStopID)"
         if key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
-        lastKey = key
-        lastFetch = Date()
+        let request = beginRequest(key: key)
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
         guard let data = await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID) else {
@@ -65,7 +81,7 @@ final class MTABusRealtimeService {
             Logger.navigation.error("Bus Time response didn't decode for \(line)")
             return
         }
-        arrivals = parsed
+        accept(parsed, key: key, request: request)
     }
 
     /// Split out from `load` so the part that can actually be wrong — SIRI's nesting, its two

@@ -3,6 +3,30 @@ import MapKit
 import Observation
 import SwiftUI
 
+/// Keep the source alongside the spoken text so both screens can withdraw just the
+/// enforcement warnings if the country changes.
+enum NavigationAlert: Equatable {
+    case road
+    case speedTrapReport
+    case camera(SpeedCamera.CameraType)
+
+    var isEnforcement: Bool {
+        switch self {
+        case .road: false
+        case .speedTrapReport: true
+        case .camera(let type): CameraAlertGroup(type) == .enforcement
+        }
+    }
+
+    var isAllowed: Bool {
+        switch self {
+        case .road: true
+        case .speedTrapReport: Preferences.showsSpeedTraps()
+        case .camera(let type): Preferences.alerts(for: type) && (!type.isToll || RemoteFlags.allows(.tollTrafficCameras))
+        }
+    }
+}
+
 /// Drives in-app turn-by-turn navigation: follow-camera, live ETA countdown,
 /// current maneuver banner, step advancement, spoken announcements, and automatic
 /// rerouting when the driver drifts off the calculated path.
@@ -12,7 +36,11 @@ final class NavigationViewModel {
     /// The one trip in progress, shared by the phone screen and the car screen. Each used to
     /// make its own, so a trip started on one was invisible to the other and ending it on one
     /// left the other still guiding. Tests make their own instances.
-    static let shared = NavigationViewModel()
+    static let shared = NavigationViewModel(history: .shared)
+
+    /// Where arrivals are remembered (Settings > Privacy & Data), if anywhere. Tests pass their
+    /// own or none.
+    private let history: TripHistory?
 
     /// Which screen started the trip, so the other one knows to set itself up for it.
     enum Origin: Equatable { case phone, carPlay }
@@ -285,6 +313,9 @@ final class NavigationViewModel {
     /// One identity per entry of `intermediateStops`, in the same order, so a stop that has to
     /// come off again is that stop and not another at the same place.
     @ObservationIgnored private var stopIDs: [UUID] = []
+    /// Stops already behind the car when a reroute dropped them from `intermediateStops`, in
+    /// trip order. Trip history saves these with the rest, so a repeated trip keeps every stop.
+    @ObservationIgnored private var passedStops: [CLLocationCoordinate2D] = []
     /// Counts changes to the stops. A route worked out for one set of stops is good only while
     /// this has not moved.
     private(set) var itineraryRevision = 0
@@ -309,7 +340,7 @@ final class NavigationViewModel {
     /// Fired with the exact phrase to speak. Formatting (distance, wording) lives here so the
     /// speech service stays a dumb "speak this string" wrapper.
     var onAnnouncement: ((String) -> Void)?
-    var onAlert: ((String) -> Void)?
+    var onAlert: ((String, NavigationAlert) -> Void)?
     var isWalking = false
     /// Fired when the driver has drifted far enough from the route that it should be
     /// recalculated, or a stop was added mid-trip via search-along-route. Either way this view
@@ -357,7 +388,9 @@ final class NavigationViewModel {
     private var lastDrawPoint: MKMapPoint?
     /// Every station the trip's rides call at, pinned to its point on the route, so "next stop"
     /// and "how many left" are comparisons against progress rather than searches.
-    private var rideStops: [RideStop] = []
+    private var rideStops: [Int: [RideStop]] = [:]
+    /// Each ride's scheduled departure and arrival, parsed once per route rather than per render.
+    @ObservationIgnored private var rideTimes: [Int: (departure: Date?, arrival: Date?)] = [:]
 
     /// Incidents already spoken for this trip, so a jam doesn't get announced on every fix for
     /// the two minutes it takes to reach it.
@@ -365,6 +398,7 @@ final class NavigationViewModel {
 
     private var announcedUpcomingForStep: Int?
     private var announcedImmediateForStep = -1
+    private var historySession: UUID?
     private(set) var hasAnnouncedArrival = false
     private var lastRerouteRequest: Date = .distantPast
 
@@ -428,6 +462,13 @@ final class NavigationViewModel {
     }
 
     private(set) var currentLocation: CLLocation?
+
+    /// A stale first fix can seed routing, but only an accepted fix can place a report.
+    func speedTrapLocation(browsing: CLLocation?) -> CLLocation? {
+        guard isActive else { return browsing }
+        return lastFixAt == nil ? nil : currentLocation
+    }
+
     /// Metres a second, worked out from the fixes when the fix itself has no speed.
     private(set) var currentSpeed: Double?
 
@@ -542,9 +583,62 @@ final class NavigationViewModel {
     /// along-the-road figure that belongs on the banner.
     private(set) var distanceToNextManeuver: Double?
 
-    /// The leg of a transit trip the rider is on right now.
+    /// A usable fix this recent places the rider by route progress. Older (underground, where
+    /// only vague cell or Wi-Fi fixes come, if any), the timetable places them instead.
+    nonisolated static let freshFixSeconds: TimeInterval = 45
+    /// How long after a ride's scheduled arrival the timetable still keeps the rider on it: trains
+    /// run a little late, and the walk after it is not started early.
+    nonisolated static let scheduledArrivalGrace: TimeInterval = 120
+
+    /// When the last fix accurate enough to match arrived (vague fixes never count).
+    var lastUsableFix: Date? { lastUsableFixAt }
+
+    /// Whether a usable fix has come within `freshFixSeconds` of `now`.
+    func hasFreshFix(at now: Date) -> Bool {
+        lastUsableFixAt.map { now.timeIntervalSince($0) < Self.freshFixSeconds } ?? false
+    }
+
+    /// Bumped by `refreshTimetablePlacement()` whenever the timetable moves the rider, so views
+    /// reading the current leg redraw underground, where no fix arrives to trigger it.
+    private(set) var timetablePlacement: Int?
+
+    /// Re-reads where the timetable puts the rider; called on a timer while a transit trip runs.
+    func refreshTimetablePlacement() {
+        let placement = timetableSegmentPosition(at: clock())
+        if placement != timetablePlacement { timetablePlacement = placement }
+    }
+
+    /// Without a fresh usable fix, the position in `transitSegments` the timetable puts the rider
+    /// at: the latest ride (at or ahead of route progress) whose scheduled departure has passed,
+    /// or the walk after it once its scheduled arrival (plus `scheduledArrivalGrace`) has. nil
+    /// while fixes come, or when no ride ahead has left yet: then progress decides.
+    private func timetableSegmentPosition(at now: Date) -> Int? {
+        guard isActive, !hasAnnouncedArrival, let route, !hasFreshFix(at: now) else { return nil }
+        let segments = route.transitSegments
+        let progressPosition = segments.firstIndex { $0.range.contains(progressIndex) } ?? 0
+        var placement: Int?
+        for position in segments.indices where position >= progressPosition {
+            guard let rideIndex = segments[position].rideIndex else { continue }
+            guard let departure = rideTimes[rideIndex]?.departure, departure <= now else { break }
+            if let arrival = rideTimes[rideIndex]?.arrival, now >= arrival.addingTimeInterval(Self.scheduledArrivalGrace),
+               segments.indices.contains(position + 1), segments[position + 1].rideIndex == nil {
+                placement = position + 1
+            } else {
+                placement = position
+            }
+        }
+        return placement
+    }
+
+    /// The leg of a transit trip the rider is on right now: by route progress while usable fixes
+    /// come, by the timetable without them (see `timetableSegmentPosition`), so walking into a
+    /// station or changing trains underground still moves the trip on to the next ride.
     var currentTransitSegment: TransitSegment? {
-        route?.transitSegments.first { $0.range.contains(progressIndex) }
+        guard let segments = route?.transitSegments else { return nil }
+        // Read so a view showing the leg redraws when the timer moves it.
+        _ = timetablePlacement
+        if let position = timetableSegmentPosition(at: clock()) { return segments[position] }
+        return segments.first { $0.range.contains(progressIndex) }
     }
 
     /// The train or bus you're actually on, or nil while you're walking.
@@ -558,23 +652,64 @@ final class NavigationViewModel {
     /// ride is behind you and all that's left is the walk to the door.
     var upcomingRide: TransitStep? {
         guard let route else { return nil }
+        let from = currentTransitSegment?.range.lowerBound ?? progressIndex
         let next = route.transitSegments
-            .first { $0.range.lowerBound > progressIndex && $0.rideIndex != nil }
+            .first { $0.range.lowerBound > from && $0.rideIndex != nil }
         guard let index = next?.rideIndex, route.transitSteps.indices.contains(index) else { return nil }
         return route.transitSteps[index]
     }
 
-    /// The station the train is pulling into next, from the MTA's own stop sequence for the
-    /// line. nil off the subway, or for a ride whose ends the bundled data couldn't match — an
-    /// unnamed next stop is better than a guessed one.
-    var nextStopName: String? {
-        rideStops.first { $0.index > progressIndex }?.name
+    private var currentRideStops: [RideStop] {
+        guard let index = currentTransitSegment?.rideIndex else { return [] }
+        return rideStops[index] ?? []
     }
 
-    /// Stops between here and where you get off, the one you're pulling into included.
+    /// The ride the rider is on, by service rather than by its place in the itinerary: a reroute
+    /// renumbers the legs, but the same train keeps its line, exit and scheduled arrival.
+    var currentRideKey: RideKey? {
+        guard let ride = currentRide else { return nil }
+        let arrival = currentTransitSegment?.rideIndex.flatMap { rideTimes[$0]?.arrival }
+        return RideKey(line: ride.displayLine, exit: ride.arrivalStop, arrival: arrival)
+    }
+
+    /// What the Live Activity shows for the ride. Without a fresh usable fix there is no measured
+    /// stop count (progress stopped where fixes did), so `stops` is nil and, once the warning is
+    /// due, the timetable's estimated exit is shown instead.
+    var activityRide: TransitRideStatus? {
+        guard isActive, let ride = currentRide else { return nil }
+        let now = clock()
+        let schedule = exitSchedule
+        let estimate = schedule?.isDue(at: now, fix: lastUsableFixAt) == true
+        return TransitRideStatus(line: ride.displayLine, exit: ride.arrivalStop,
+                                 stops: estimate ? nil : stopsUntilExit,
+                                 estimatedExit: estimate ? schedule?.arrival : nil)
+    }
+
+    /// The timetable for the subway ride the rider is on, for the estimated exit warning.
+    var exitSchedule: ExitSchedule? {
+        guard isActive, !hasAnnouncedArrival, let ride = currentRide,
+              ride.vehicle.uppercased() == "SUBWAY",
+              let index = currentTransitSegment?.rideIndex,
+              let departure = rideTimes[index]?.departure, let arrival = rideTimes[index]?.arrival,
+              arrival > departure else { return nil }
+        return ExitSchedule(line: ride.displayLine, exit: ride.arrivalStop,
+                            departure: departure, arrival: arrival)
+    }
+
+    /// The station the train is pulling into next, from the MTA's own stop sequence for the
+    /// line. nil off the subway, for a ride whose ends the bundled data couldn't match, or
+    /// without a fresh usable fix (underground, progress is where fixes stopped) — an unnamed
+    /// next stop is better than a guessed one.
+    var nextStopName: String? {
+        guard hasFreshFix(at: clock()) else { return nil }
+        return currentRideStops.first { $0.index > progressIndex }?.name
+    }
+
+    /// Stops between here and where you get off, the one you're pulling into included. nil
+    /// without a fresh usable fix: a count from where fixes stopped is not a measured one.
     var stopsUntilExit: Int? {
-        guard currentRide != nil else { return nil }
-        let ahead = rideStops.filter { $0.index > progressIndex }
+        guard currentRide != nil, hasFreshFix(at: clock()) else { return nil }
+        let ahead = currentRideStops.filter { $0.index > progressIndex }
         return ahead.isEmpty ? nil : ahead.count
     }
 
@@ -607,6 +742,28 @@ final class NavigationViewModel {
         return location.distance(from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)) < 40
     }
 
+    func resume(_ trip: ActiveTripStore.SavedTrip, location: CLLocation?, startActivity: () -> Void) {
+        start(route: trip.route, destinationName: trip.destinationName,
+              destinationCoordinate: trip.destination.coordinate,
+              intermediateStops: trip.stops.map(\.coordinate), mode: .restoring(trip.travelMode))
+        if let location { update(with: location) }
+        if isActive { startActivity() }
+    }
+
+    /// Shared by Live Activity creation and updates. Arrival steps can name the place too.
+    var activityInstruction: String {
+        guard let instruction = currentStep?.instruction, !instruction.isEmpty else { return "Follow the route" }
+        let name = destinationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return instruction }
+
+        // Check the characters outside the name so punctuation at either end still matches.
+        let literal = NSRegularExpression.escapedPattern(for: name.folding(options: .diacriticInsensitive, locale: nil))
+        let pattern = #"(?<!\w)"# + literal + #"(?!\w)"#
+        let step = instruction.folding(options: .diacriticInsensitive, locale: nil)
+        return step.range(of: pattern, options: [.regularExpression, .caseInsensitive]) == nil
+            ? instruction : "Follow the route"
+    }
+
     var formattedArrival: String {
         Date().addingTimeInterval(remainingTime)
             .formatted(date: .omitted, time: .shortened)
@@ -632,9 +789,12 @@ final class NavigationViewModel {
     ) {
         // A Settings voice sample stops as any trip starts, from the phone or the car.
         VoicePreview.cutOff(handingOver: false)
+        parking.dismissArrival()
         self.origin = origin
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
+        historySession = history?.session
         travelMode = mode.startsNavigation ? mode : .automobile
+        rerouter.cancelTrip()
         tripGeneration += 1
         accountSession = AccountSession.generation
         // The trip's one mute state starts here, from Settings' Voice Guidance, once for both
@@ -658,6 +818,7 @@ final class NavigationViewModel {
         self.destinationCoordinate = destinationCoordinate
         stopIDs = intermediateStops.map { _ in UUID() }
         self.intermediateStops = intermediateStops
+        passedStops = []
         completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
@@ -758,11 +919,41 @@ final class NavigationViewModel {
         }
     }
 
+    let parking: ParkedCarStore
+    var airportArrival: AirportArrival? { parking.airportArrival }
+
+    init(parking: ParkedCarStore = .shared, history: TripHistory? = nil) {
+        self.parking = parking
+        self.history = history
+    }
+
+    /// Phone and CarPlay both end the same drive. An early end at an airport
+    /// destination must not replace a return pin with a roadside location.
+    func finishParking(at location: CLLocation?, replacingTrip: Bool = false) {
+        guard isActive, accountSession == AccountSession.generation else { return }
+        if travelMode == .automobile,
+           let arrival = AirportArrival(destination: destinationCoordinate, fix: location,
+                                        session: accountSession, venues: VenueDirectory.shared.venues) {
+            guard !replacingTrip else { return }
+            if hasAnnouncedArrival || hasArrived || arrival.fix != nil {
+                parking.capture(arrival)
+            }
+            // A fix too far from the airport for the prompt (an off-site lot such as JFK's
+            // Lot 9, or a drive ended early on the way) parks where the car is, as any drive does.
+            if arrival.fix == nil { parking.tripEnded(mode: travelMode, at: location, startedUnder: accountSession) }
+            return
+        }
+        parking.tripEnded(mode: travelMode, at: location, startedUnder: accountSession)
+    }
+
     func end() {
+        rerouter.cancelTrip()
         route = nil
         destinationName = ""
+        historySession = nil
         stopIDs = []
         intermediateStops = []
+        passedStops = []
         // Nothing is waiting on a route once the trip is over.
         pendingStops = []
         completedStopCount = 0
@@ -777,7 +968,9 @@ final class NavigationViewModel {
         // The next trip's first fixes may carry no speed: not this trip's last.
         currentSpeed = nil
         stepIndices = []
-        rideStops = []
+        rideStops = [:]
+        rideTimes = [:]
+        timetablePlacement = nil
         lastDrawPoint = nil
         matchedCoordinate = nil
         matchedCourse = nil
@@ -792,6 +985,7 @@ final class NavigationViewModel {
     func reroute(to newRoute: RouteOption) {
         // The new route was computed through the stops still ahead, so the list we count against
         // has to start from those too — otherwise the next reroute counts the wrong ones as done.
+        passedStops += intermediateStops.prefix(completedStopCount)
         stopIDs = Array(stopIDs.dropFirst(completedStopCount))
         intermediateStops = remainingStops
         completedStopCount = 0
@@ -943,7 +1137,8 @@ final class NavigationViewModel {
     /// them are worth saying out loud and when.
     func warnAbout(_ incidents: [ReportedIncident]) {
         for incident in incidents {
-            warnOnce(id: incident.id.uuidString, coordinate: incident.coordinate, message: incident.kind.spokenWarning)
+            warnOnce(id: incident.id.uuidString, coordinate: incident.coordinate, message: incident.kind.spokenWarning,
+                     alert: incident.kind == .speedTrap ? .speedTrapReport : .road)
         }
     }
 
@@ -954,13 +1149,13 @@ final class NavigationViewModel {
         }
     }
 
-    private func warnOnce(id: String, coordinate: CLLocationCoordinate2D, message: String) {
+    private func warnOnce(id: String, coordinate: CLLocationCoordinate2D, message: String, alert: NavigationAlert = .road) {
         guard isActive, !mapPoints.isEmpty, !warnedIncidents.contains(id),
               let along = distanceAlongRouteRemaining(at: coordinate) else { return }
         let metresAhead = remainingDistance - along
-        guard metresAhead > 0, metresAhead < 800 else { return }
+        guard metresAhead > 0, metresAhead < 800, alert.isAllowed else { return }
         warnedIncidents.insert(id)
-        onAlert?(message)
+        onAlert?(message, alert)
     }
 
     /// Metres of route left from the point on the line nearest a coordinate, or nil when that
@@ -2226,6 +2421,9 @@ final class NavigationViewModel {
         // knows it was not added.
         let dropped = pendingStops
         rollBack(stops: dropped)
+        // Before the announcement, so anything the arrival sets off already sees the trip.
+        history?.record(session: historySession, name: destinationName, destination: destinationCoordinate,
+                        stops: passedStops + intermediateStops, mode: travelMode)
         if !dropped.isEmpty { rerouter.reportStopsNotAdded(dropped.count) }
         onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
     }
@@ -2338,12 +2536,25 @@ final class NavigationViewModel {
     private func cacheGeometry(of route: RouteOption) {
         geometry = RouteGeometry(route.coordinates)
         geometryRevision += 1
+        cacheRideTimes(of: route)
         guard mapPoints.count > 1 else {
             stepIndices = []
             return
         }
         cacheStepIndices(of: route)
         cacheRideStops(of: route)
+    }
+
+    /// Parses each ride's scheduled times once, for the timetable placement and exit warning.
+    private func cacheRideTimes(of route: RouteOption) {
+        func date(_ raw: String?) -> Date? {
+            raw.flatMap { Formatters.iso8601.date(from: $0) ?? Formatters.iso8601FractionalSeconds.date(from: $0) }
+        }
+        rideTimes = [:]
+        for (index, ride) in route.transitSteps.enumerated() {
+            rideTimes[index] = (date(ride.departureISO), date(ride.arrivalISO))
+        }
+        timetablePlacement = nil
     }
 
     /// Pins each station of each ride to its point on the route.
@@ -2354,7 +2565,7 @@ final class NavigationViewModel {
     /// spelling) contribute nothing rather than a guess, which is why `nextStopName` is optional
     /// rather than falling back to something plausible-sounding.
     private func cacheRideStops(of route: RouteOption) {
-        rideStops = []
+        rideStops = [:]
         for segment in route.transitSegments {
             guard let rideIndex = segment.rideIndex,
                   route.transitSteps.indices.contains(rideIndex) else { continue }
@@ -2365,12 +2576,19 @@ final class NavigationViewModel {
                 to: ride.arrivalStop
             ) else { continue }
 
+            // Missing or collapsed stations can make an earlier stop look like the exit.
+            // Only count a complete ordered sequence consistent with the provider. An express
+            // ride skips stations the line's stop list has, so its counts differ and it gets no
+            // stop count and no "Get off next": only the timetable's estimated exit, underground.
+            guard ride.numStops == nil || ride.numStops == stops.count else { continue }
+            var matched: [RideStop] = []
             for stop in stops {
-                guard let index = nearestIndex(to: stop.stop.coordinate, within: segment.range) else { continue }
-                rideStops.append(RideStop(name: stop.stop.name, index: index))
+                guard let index = nearestIndex(to: stop.stop.coordinate, within: segment.range),
+                      index > (matched.last?.index ?? -1) else { break }
+                matched.append(RideStop(name: stop.stop.name, index: index))
             }
+            if matched.count == stops.count { rideStops[rideIndex] = matched }
         }
-        rideStops.sort { $0.index < $1.index }
     }
 
     /// Nearest route point to a coordinate, searched only inside one leg — a station name can

@@ -120,8 +120,9 @@ enum PlacePhoto {
     /// The cache key for a place's photo at a width. The photo name is left out, so the same
     /// photo reached from a shelf (with a name) and from a matched search row (without) is one
     /// entry and one purchase.
-    static func cacheURL(placeID: String, width: Int) -> URL {
-        URL(string: "\(scheme)://place/\(placeID)?w=\(width)")!
+    static func cacheURL(placeID: String, width: Int) -> URL? {
+        guard isSafeID(placeID) else { return nil }
+        return URL(string: "\(scheme)://place/\(placeID)?w=\(width)")
     }
 
     /// Google place ids are long URL-safe tokens ("ChIJ…"). An Apple-built place uses its name

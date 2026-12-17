@@ -111,6 +111,7 @@ final class IndoorViewModel {
     /// same cell (the airport recognised from Mapbox's tiles after the cell loaded) loads again.
     private var lastLandside = false
     private var loadGeneration = 0
+    private(set) var isLoadingDirectory = false
     private var venueID: Int64?
     private var venueBoundary: [CLLocationCoordinate2D] = []
 
@@ -559,6 +560,7 @@ final class IndoorViewModel {
             loadGeneration += 1
             loadTask?.cancel()
             loadTask = nil
+            isLoadingDirectory = false
             refreshTask?.cancel()
             lastCell = nil
             reset()
@@ -578,6 +580,7 @@ final class IndoorViewModel {
             let generation = loadGeneration
             loadTask?.cancel()
             refreshTask?.cancel()
+            isLoadingDirectory = true
             loadTask = Task { [service] in
                 let neighbours = IndoorMapService.neighbours(of: cell)
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
@@ -624,6 +627,7 @@ final class IndoorViewModel {
                 await cdnNeighbours
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 await show()
+                if generation == self.loadGeneration { self.isLoadingDirectory = false }
             }
         } else {
             let generation = loadGeneration

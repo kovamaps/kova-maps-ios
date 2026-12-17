@@ -14,6 +14,8 @@ import UIKit
 /// later means replacing this file and the auth call site, not the coordinator.
 final class SupabaseBackend: AccountBackend, Sendable {
     static let shared = SupabaseBackend()
+    // Probe once per backend lifetime. A relaunch discovers newly deployed columns.
+    private let missingReporterCount = OSAllocatedUnfairLock(initialState: false)
 
     /// The SDK client (for Auth: signing in, the stored session, refreshing it) and what the
     /// app's own requests are built from. `nil` until `SUPABASE_URL`/`SUPABASE_ANON_KEY` in
@@ -508,7 +510,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
         minLongitude: Double,
         maxLongitude: Double,
         since: Date
-    ) async throws -> [(id: UUID, kind: String, latitude: Double, longitude: Double, createdAt: Date, isMine: Bool)] {
+    ) async throws -> [(id: UUID, kind: String, latitude: Double, longitude: Double, createdAt: Date, isMine: Bool, reporterCount: Int?)] {
         let bound = try await forAnyCaller()
         func query(_ columns: String) async throws -> [TrafficReportRow] {
             try bound.checkCurrent()
@@ -530,13 +532,24 @@ final class SupabaseBackend: AccountBackend, Sendable {
         // marked as the caller's.
         let rows: [TrafficReportRow]
         do {
-            rows = try await query("id,user_id,kind,latitude,longitude,created_at")
+            let columns = "id,user_id,kind,latitude,longitude,created_at"
+            if missingReporterCount.withLock({ $0 }) {
+                rows = try await query(columns)
+            } else {
+                do {
+                    rows = try await query(columns + ",reporter_count")
+                } catch let error as PostgrestError where Self.isColumnRefused(error) {
+                    if error.message.contains("user_id") { throw error }
+                    missingReporterCount.withLock { $0 = true }
+                    rows = try await query(columns)
+                }
+            }
         } catch let error as PostgrestError where Self.isColumnRefused(error) {
             rows = try await query("id,kind,latitude,longitude,created_at")
         }
         let me = bound.userID
         return rows.map { row in
-            (row.id, row.kind, row.latitude, row.longitude, row.createdAt, Self.isMine(reporter: row.userID, me: me))
+            (row.id, row.kind, row.latitude, row.longitude, row.createdAt, Self.isMine(reporter: row.userID, me: me), row.reporterCount)
         }
     }
 
@@ -980,6 +993,7 @@ private struct ClientHourReport: Encodable, Sendable {
 /// A report as read back. `userID` is the caller's own id on their reports and the zero UUID on
 /// everyone else's; it is only ever compared, never shown or kept.
 private struct TrafficReportRow: Decodable {
+    let reporterCount: Int?
     let id: UUID
     let userID: String?
     let kind: String
@@ -990,6 +1004,7 @@ private struct TrafficReportRow: Decodable {
     enum CodingKeys: String, CodingKey {
         case id
         case userID = "user_id"
+        case reporterCount = "reporter_count"
         case kind
         case latitude
         case longitude
