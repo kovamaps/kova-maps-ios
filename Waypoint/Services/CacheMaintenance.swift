@@ -66,11 +66,12 @@ enum CacheMaintenance {
     }
 
     /// The caches that hold places someone looked at: place cards, nearby lists, transit and bike
-    /// routes, menu-photo verdicts and Kova's street places. Road data (cameras, lanes, speed
-    /// limits, signals, tree cover, floor plans) says nothing about a person and stays.
+    /// routes, menu-photo verdicts and Kova's street places. Speed-limit tile and trace keys
+    /// can reveal the route from the trip origin.
     static let placeDataCaches: Set<String> = [
         "details-v2", "details-by-id-v2", "details-ids-v1", "details-misses-v1", "nearby", "nearby-longlived",
         "transit-routes", "bicycle-routes", "menu-photo-verdicts",
+        "speed-limits", "mapbox-speed-limits-v1",
         "street-places", "street-places-empty-until",
     ]
 
@@ -80,6 +81,7 @@ enum CacheMaintenance {
     /// order as `clear()`), then the photos and the URL cache that photo responses pass through.
     @discardableResult
     static func clearPlaceData() async -> Bool {
+        await SpeedCameraService.shared.clearReports()
         let files = Set(placeDataCaches.map { DiskCache<Int>.fileName(for: $0) })
         let opened = DiskCacheRegistry.registeredFileNames
         let clearedUnopened = await Task.detached(priority: .utility) {

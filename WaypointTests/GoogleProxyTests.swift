@@ -26,11 +26,13 @@ final class GoogleProxyTests: XCTestCase {
         super.tearDown()
     }
 
-    func testTheAppShipsNoGoogleKey() {
-        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "GOOGLE_PLACES_API_KEY"))
+    /// A build may carry the restricted Google key only as the direct route's setting
+    /// (`KOVA_SERVICE_ROUTE = direct`); which key is allowed is the release check's job
+    /// (`Scripts/allowed-client-keys.txt`).
+    func testAGoogleKeyInTheAppIsOnlyTheDirectRoutesSetting() {
         let plist = Bundle.main.infoDictionary ?? [:]
-        for (key, value) in plist {
-            XCTAssertFalse("\(value)".hasPrefix("AIza"), "\(key) looks like a Google API key")
+        for (key, value) in plist where "\(value)".hasPrefix("AIza") {
+            XCTAssertEqual(key, GoogleProxy.googleKeySetting, "\(key) looks like a Google API key")
         }
     }
 

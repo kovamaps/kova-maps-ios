@@ -78,6 +78,14 @@ final class TripRerouter {
     /// The latest scheduled retry (stale answer, or no fix to judge one by), waiting to ask.
     @ObservationIgnored private var retryTask: Task<Void, Never>?
 
+    func cancelTrip() {
+        runTask?.cancel()
+        retryTask?.cancel()
+        staleChainToken = UUID()
+        isRunning = false
+        isQueued = false
+    }
+
     init(navigation: NavigationViewModel) { owner = navigation }
 
     /// `keepIfUnchanged`: an off-route request from the trip itself. If the answer's first few
@@ -160,6 +168,7 @@ final class TripRerouter {
             guard let self else { return }
             let started = self.owner?.clock() ?? Date()
             let route = await Self.withTimeout(Self.fetchTimeout, sleep: self.sleep) { await self.fetch(request) }
+            guard !Task.isCancelled else { return }
             self.isRunning = false
             SpeedLimitService.diag("reroute answer \(reason) \(route == nil ? "none" : "route") in \(String(format: "%.1f", (self.owner?.clock() ?? Date()).timeIntervalSince(started)))s")
             guard let navigation = self.owner else { return }
@@ -273,19 +282,26 @@ final class TripRerouter {
                             sleep: @escaping @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
                             _ work: @escaping @MainActor () async -> RouteOption?) async -> RouteOption? {
         let gate = TimeoutGate()
-        let answer = await withCheckedContinuation { (continuation: CheckedContinuation<TimeoutGate.Answer, Never>) in
-            MainActor.assumeIsolated {
-                gate.continuation = continuation
-                gate.work = Task { @MainActor in
-                    let route = await work()
-                    gate.finish(TimeoutGate.Answer(route: route))
+        let answer = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<TimeoutGate.Answer, Never>) in
+                MainActor.assumeIsolated {
+                    gate.continuation = continuation
+                    gate.work = Task { @MainActor in
+                        let route = await work()
+                        gate.finish(TimeoutGate.Answer(route: route))
+                    }
+                    gate.timer = Task { @MainActor in
+                        await sleep(seconds)
+                        guard !Task.isCancelled else { return }
+                        gate.work?.cancel()
+                        gate.finish(TimeoutGate.Answer(route: nil))
+                    }
                 }
-                gate.timer = Task { @MainActor in
-                    await sleep(seconds)
-                    guard !Task.isCancelled else { return }
-                    gate.work?.cancel()
-                    gate.finish(TimeoutGate.Answer(route: nil))
-                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                gate.work?.cancel()
+                gate.finish(TimeoutGate.Answer(route: nil))
             }
         }
         return answer.route

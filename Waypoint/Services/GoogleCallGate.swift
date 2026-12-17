@@ -17,7 +17,9 @@ import Synchronization
 ///   can't take place cards or transit away);
 /// - Kova's proxy refused that API (429 for one of its budgets, 401, 503): paused for the
 ///   server's `Retry-After`, for everyone or only for the caller the refused budget covers
-///   (`PauseScope`). The app holds no Google key, so there is no key refusal to track.
+///   (`PauseScope`). A `KOVA_SERVICE_ROUTE = direct` build holds a restricted Google key, and
+///   Google's own refusals (401, 429, 503) pause the same way through `GoogleProxy.check`; there
+///   is no separate pause for a refused key.
 ///
 /// A "no" throws `GooglePlacesError.disabled`, which every caller already treats like Google
 /// being unreachable: the shelves, search-along-route and place cards fall back to MapKit, and

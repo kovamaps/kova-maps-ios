@@ -109,6 +109,8 @@ final class GreenCoverService {
         }
     }
 
+    nonisolated static func isBare(status: Int) -> Bool { status == 404 }
+
     private enum Answer: Sendable { case patch(GreenPatch), bare, failed }
 
     /// The tile from the disk cache or its file, drawn. Runs off the main actor: drawing one
@@ -121,9 +123,9 @@ final class GreenCoverService {
         } else {
             guard let (data, response) = try? await session.data(from: TreeCoverService.fileURL(x: tile.x, y: tile.y)),
                   let http = response as? HTTPURLResponse else { return .failed }
-            if (400..<500).contains(http.statusCode) { return .bare }
+            if isBare(status: http.statusCode) { return .bare }
             guard (200..<300).contains(http.statusCode) else { return .failed }
-            guard let decoded = try? JSONDecoder().decode(TreeCoverTile.self, from: data) else { return .bare }
+            guard let decoded = try? JSONDecoder().decode(TreeCoverTile.self, from: data) else { return .failed }
             row = decoded
             if !decoded.mask.isEmpty || decoded.trees != nil { await TreeCoverService.cache.store(decoded, forKey: key) }
         }

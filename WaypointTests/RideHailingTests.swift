@@ -631,6 +631,26 @@ struct RideHailingTests {
         directions.stop()
     }
 
+    /// The editor's open state lives on the trip, not the card: Add Stop swaps the card out and
+    /// back, and a rebuilt card has to find the editor as it was left.
+    @Test func theStopsEditorKeepsItsStateAcrossCardRebuilds() {
+        let directions = makeDirections()
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        #expect(!directions.showsStopEditor, "A trip opens with the editor closed")
+
+        directions.addStop(place("Coffee", 40.74, -73.99))
+        #expect(directions.showsStopEditor, "Adding a stop opens the editor, so the new stop shows")
+
+        // Closed with a stop in it: nothing reopens it on its own.
+        directions.showsStopEditor = false
+        directions.mode = .walking
+        #expect(!directions.showsStopEditor)
+
+        directions.showsStopEditor = true
+        directions.stop()
+        #expect(!directions.showsStopEditor, "The next trip opens with the editor closed")
+    }
+
     @Test func rideRouteCacheKeyIgnoresStopsTimesAndAvoidances() throws {
         let directions = makeDirections()
         let here = CLLocation(latitude: 40.70, longitude: -74.00)
@@ -1207,10 +1227,12 @@ struct RideHailingTests {
         #expect(!directions.consumeEndedForCarTrip())
     }
 
-    @Test func infoPlistListsBothSchemesForCanOpenURL() {
+    /// The schemes are added by a Debug-only build script, with the Ride tab; a Release build
+    /// (where `FeatureFlags.rideHailing` is off) declares neither.
+    @Test func infoPlistListsBothSchemesOnlyWhileRideIsOn() {
         let schemes = Bundle.main.object(forInfoDictionaryKey: "LSApplicationQueriesSchemes") as? [String] ?? []
         for provider in RideProvider.allCases {
-            #expect(schemes.contains(provider.appScheme))
+            #expect(schemes.contains(provider.appScheme) == FeatureFlags.rideHailing)
         }
     }
 }

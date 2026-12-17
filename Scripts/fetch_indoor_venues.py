@@ -51,7 +51,7 @@ VENUES = {
     # Malls and stations with real floor plans in OSM. Kings Plaza, Queens Center, American Dream,
     # Garden State Plaza, Palisades, Cross County, Westchester Airport and the ferry terminals were
     # tried and have no indoor data worth shipping yet.
-    "Staten Island Mall": (40.5810, -74.1660), "Roosevelt Field": (40.7395, -73.6130),
+    "Roosevelt Field": (40.7395, -73.6130),
     "Newport Centre": (40.7270, -74.0355), "Jamaica Station": (40.6999, -73.8080),
     "Atlantic Terminal": (40.6843, -73.9772), "Macy's Herald Square": (40.7508, -73.9895),
     # Listed (KnownVenue.bundled) but had no bundled cell until the 2026-11-23 audit: 30 shops with floors.
@@ -132,6 +132,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "City Point": (40.69009, -73.98339, 40.69168, -73.98242),
+    "Queens Place": (40.73515, -73.87519, 40.73633, -73.87328),
+    "Staten Island Mall": (40.57937, -74.16763, 40.58438, -74.16329),
     "Dolphin Mall": (25.7845, -80.3850, 25.7912, -80.3765), "Dadeland Mall": (25.6878, -80.3160, 25.6936, -80.3092),
     "Brickell City Centre": (25.7660, -80.1953, 25.7689, -80.1920), "International Plaza": (27.9622, -82.5238, 27.9672, -82.5177),
     "Altamonte Mall": (28.6626, -81.3823, 28.6700, -81.3737), "Aventura Mall": (25.9527, -80.1478, 25.9615, -80.1378),
@@ -246,7 +249,7 @@ KEEP_TAGS = {
     # storeys a mall's outline has: indoor_enrich.py's pass 4 reads the venue's floor numbering
     # and whether a mall mapped on one floor really has one.
     # Recorded by record_gate_ways (the floors of the ways a gate stands on), for indoor_enrich.py.
-    "level:ways", "level:jet_bridge",
+    "level:ways", "level:jet_bridge", "conveying", "craft",
 }
 # Amenities with a floor that are clutter on a floor plan, not places people look for.
 NOISE_AMENITIES = {
@@ -280,9 +283,16 @@ def query(box, timeout=25):
     """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause is the bundle's own)."""
     b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
     return (f"[out:json][timeout:{timeout}];("
+            f"way[aeroway=jet_bridge][level]({b});"
+            f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
+            f"node[indoor][description=\"Airport security checkpoint\"]({b});"
+            f"nwr[aeroway~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
+            f"nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
+            f"nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"way[indoor]({b});nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
+            f"way[highway=elevator][level]({b});node[indoor=yes][craft=electronics_repair][name][level]({b});"
             # Bundle only: the floored ways each gate node stands on (`gate_way_floors`).
             f"node[aeroway=gate]({b});way(bn)[level];"
             f"way[aeroway=terminal]({b});way[building=train_station]({b});way[building=transportation]({b});"
@@ -310,12 +320,35 @@ def landside(tags):
             or tags.get("railway") == "station" or tags.get("public_transport") == "station")
 
 
+def airport_service(tags):
+    """Only explicit passenger services. A security office or a bag drop isn't one."""
+    if tags.get("access") in ("private", "no", "permit"):
+        return None
+    for key in ("aeroway", "amenity", "room"):
+        if tags.get(key) in ("security_check", "security_checkpoint"):
+            return "security_check"
+        if tags.get(key) in ("baggage_claim", "baggage_reclaim"):
+            return "baggage_claim"
+    if tags.get("indoor") in ("room", "area", "yes"):
+        if tags.get("name") in ("Baggage Claim", "Baggage Reclaim"):
+            return "baggage_claim"
+        if tags.get("description") == "Airport security checkpoint":
+            return "security_check"
+    if tags.get("amenity") == "dog_toilet" and tags.get("location") == "indoor" and "level" in tags:
+        return "dog_toilet"
+    return None
+
+
 def wanted(kind, tags):
     """The same picks as `query`, for data from OpenStreetMap's own API, and the bundle filter.
 
     Mirrors IndoorMapParsing: outlines first (a station building stays an outline even unnamed),
     then gates, then what's outside, then what's on a floor.
     """
+    if airport_service(tags):
+        return True
+    if tags.get("aeroway") == "jet_bridge":
+        return kind == "way" and "level" in tags
     floored = "level" in tags or "repeat_on" in tags
     place = (tags.get("aeroway") == "terminal" or tags.get("building") in ("train_station", "transportation")
              or tags.get("shop") == "mall" or is_hall(tags))
@@ -340,10 +373,12 @@ def wanted(kind, tags):
         return ("name" in tags or floored or tags.get("amenity") in ("taxi", "car_rental")
                 or tags.get("aeroway") == "passenger_pickup")
     if kind == "node":
+        if tags.get("indoor") == "yes" and tags.get("craft") == "electronics_repair" and tags.get("name"):
+            return floored and tags.get("access") not in ("private", "no", "permit")
         return (floored and ("shop" in tags or "amenity" in tags)) or ("level" in tags and tags.get("highway") == "elevator")
     return ("indoor" in tags
             or (floored and ("shop" in tags or "amenity" in tags))
-            or (kind == "way" and "level" in tags and tags.get("highway") == "steps"))
+            or (kind == "way" and "level" in tags and tags.get("highway") in ("steps", "elevator")))
 
 
 def rounded(points):
@@ -382,6 +417,11 @@ def apply_level_fixes(elements):
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
+    raw = element.get("tags") or {}
+    if airport_service(raw):
+        for key in ("location", "source", "description"):
+            if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
+                tags[key] = raw[key]
     fixed = NAME_FIXES.get((element["type"], element["id"]))
     if fixed and "name" in tags:
         tags["name"] = fixed
@@ -398,6 +438,9 @@ def compact(element):
         if len(element.get("geometry") or []) < 2:
             return None
         out["geometry"] = rounded(element["geometry"])
+        # Preserve exact gate-to-bridge topology without treating the bridge level as a gate floor.
+        if tags.get("aeroway") == "jet_bridge" and element.get("nodes"):
+            out["nodes"] = element["nodes"]
     else:
         members = [{"role": m.get("role") or "", "geometry": rounded(m["geometry"])}
                    for m in element.get("members") or []

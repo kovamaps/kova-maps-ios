@@ -11,6 +11,7 @@ import Observation
 final class DiscoverViewModel {
     private(set) var trendingRestaurants: [DetailedPlace] = []
     private(set) var suggestedPlaces: [DetailedPlace] = []
+    private var loadGeneration = 0
     private(set) var isLoading = false
 
     private let service = GooglePlacesService()
@@ -22,14 +23,16 @@ final class DiscoverViewModel {
     private(set) var isUsingFallbackData = false
 
     func loadIfNeeded(around coordinate: CLLocationCoordinate2D) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        isLoading = false
         // Skip refetching if we already loaded for a nearby center (~500m).
         if let last = lastLoadedCenter, last.distance(to: coordinate) < 500,
            !trendingRestaurants.isEmpty {
             return
         }
-        lastLoadedCenter = coordinate
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
 
         async let trending = (try? service.searchNearby(
             includedTypes: ["restaurant"], coordinate: coordinate, radius: 2500, maxResults: 8
@@ -40,6 +43,7 @@ final class DiscoverViewModel {
         )) ?? []
 
         var (t, s) = await (trending, suggested)
+        guard !Task.isCancelled, generation == loadGeneration else { return }
 
         // Google can be unavailable for reasons that have nothing to do with this code — an
         // expired key, billing lapsing, or the Places API being switched off in Cloud Console
@@ -55,11 +59,13 @@ final class DiscoverViewModel {
                 includedTypes: ["cafe"], coordinate: coordinate, radius: 2000, maxResults: 8
             )) ?? []
             (t, s) = await (fallbackTrending, fallbackSuggested)
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             isUsingFallbackData = !(t.isEmpty && s.isEmpty)
         } else {
             isUsingFallbackData = false
         }
 
+        lastLoadedCenter = coordinate
         trendingRestaurants = t
         suggestedPlaces = s
     }

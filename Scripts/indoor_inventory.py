@@ -25,7 +25,7 @@ FOOD = {"restaurant", "cafe", "fast_food", "bar", "pub", "food_court", "ice_crea
 # Radii the app lists the point venues with (KnownVenue.bundled); 200 m where it has none.
 POINT_RADIUS = {
     "Grand Central": 230, "Oculus": 170, "Brookfield Place": 200, "Fulton Center": 90, "Penn Station": 220,
-    "Moynihan Train Hall": 120, "Port Authority": 160, "Hudson Yards": 140, "Staten Island Mall": 320,
+    "Moynihan Train Hall": 120, "Port Authority": 160, "Hudson Yards": 140,
     "Roosevelt Field": 320, "Newport Centre": 180, "Jamaica Station": 160, "Atlantic Terminal": 150,
     "Macy's Herald Square": 110, "Columbus Circle": 110,
 }
@@ -36,7 +36,7 @@ KIND = {**{k: "airport" for k in fv.AIRPORTS}, **{k: "mall" for k in fv.MALLS}, 
         "Delancey Street–Essex Street": "station",
         "Grand Central": "station", "Oculus": "mall", "Brookfield Place": "mall", "Fulton Center": "station",
         "Penn Station": "station", "Moynihan Train Hall": "station", "Port Authority": "station",
-        "Hudson Yards": "mall", "Staten Island Mall": "mall", "Roosevelt Field": "mall", "Newport Centre": "mall",
+        "Hudson Yards": "mall", "Roosevelt Field": "mall", "Newport Centre": "mall",
         "Jamaica Station": "station", "Atlantic Terminal": "station", "Macy's Herald Square": "mall",
         "Columbus Circle": "mall"}
 
@@ -111,12 +111,18 @@ def classify(el):
     if t.get("access") in ("private", "no", "permit") and ("shop" in t or "amenity" in t) and not fv.landside(t) \
             and "indoor" not in t:
         return None
+    if fv.airport_service(t):
+        return "amenity"
+    if t.get("aeroway") == "jet_bridge":
+        return "bridge"
     if t.get("aeroway") == "gate":
         return "gate"
     if t.get("highway") == "elevator":
         return "elevator"
     if t.get("highway") == "steps":
         return "stairs"
+    if el["type"] == "node" and t.get("craft") == "electronics_repair" and t.get("indoor") == "yes":
+        return "shop"
     if "shop" in t:
         return "shop" if (el["type"] == "node" or closed(el)) else None
     if fv.landside(t) and "indoor" not in t:
@@ -206,7 +212,7 @@ def inventory():
             if k == "footprint":
                 outlines.append(t.get("name") or f"(unnamed {el['type']} {el['id']})")
                 continue
-            if k in ("landside", "wall"):
+            if k in ("landside", "wall", "bridge"):
                 continue
             for f in fl:
                 per_level[f][k] += 1
