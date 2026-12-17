@@ -329,10 +329,14 @@ final class StreetPlacesViewModel {
         self.cache = cache ?? (search == nil ? Self.sharedCache : nil)
     }
 
+    private var loadGeneration = 0
+
     /// Street places are off (or the map too far out): nothing is searched or drawn, and what the
     /// map showed before (a route, a venue, further out) says nothing about the street when it
     /// comes back, so it's read afresh. Reads still arriving from before are ignored.
     func stop() {
+        loadGeneration += 1
+        loading.removeAll()
         stoppedAt = ProcessInfo.processInfo.systemUptime
         shown = nil
         retry?.cancel()
@@ -465,7 +469,14 @@ final class StreetPlacesViewModel {
 
     private func load(_ job: Job, gap: TimeInterval) {
         loading.insert(job)
+        let generation = loadGeneration
+        let started = AccountSession.generation
         Task {
+            defer {
+                if generation == loadGeneration, started != AccountSession.generation {
+                    loading.remove(job)
+                }
+            }
             let cell = job.cell
             let found: [IndoorPOI]?
             if let saved = await cache?.value(forKey: job.cacheKey) {
@@ -474,8 +485,10 @@ final class StreetPlacesViewModel {
                 found = saved.map(\.poi)
             } else if let until = await emptyCache?.value(forKey: job.cacheKey), until > Date() {
                 found = []
+                guard generation == loadGeneration, started == AccountSession.generation else { return }
                 emptyUntil[job] = until
             } else {
+                guard generation == loadGeneration, started == AccountSession.generation else { return }
                 // A real search: spaced from the last (closer for ground on screen), and held
                 // back while searches are paused after a failure.
                 searchTimes.removeAll { Date().timeIntervalSince($0) >= budget.window }
@@ -493,7 +506,6 @@ final class StreetPlacesViewModel {
                 deferred[job] = nil
                 lastRequest = Date()
                 searchTimes.append(lastRequest)
-                let started = AccountSession.generation
                 found = await search(job.center, job.radius)
                 // A failed search isn't remembered; an empty square (a park, the river) is, for
                 // a day, so it costs no search next time.
@@ -502,6 +514,7 @@ final class StreetPlacesViewModel {
                     else { await cache?.store(found.map(SavedPlace.init), forKey: job.cacheKey, since: started) }
                 }
             }
+            guard generation == loadGeneration, started == AccountSession.generation else { return }
             loading.remove(job)
             guard let found else {
                 // Refused, offline or throttled: tried again later, backing off, rather than

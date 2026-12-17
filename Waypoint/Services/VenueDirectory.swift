@@ -15,6 +15,7 @@ final class VenueDirectory {
 
     private(set) var venues: [KnownVenue] = KnownVenue.bundled
     private var refreshed = false
+    private var refreshing = false
 
     private init() {
         if let stored = Self.loadStored() { merge(stored) }
@@ -22,8 +23,9 @@ final class VenueDirectory {
 
     /// Fetches the table once per launch; the stored copy covers launches without a network.
     func refreshIfNeeded() async {
-        guard !refreshed else { return }
-        refreshed = true
+        guard !refreshed, !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
         guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
               let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
               !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
@@ -41,6 +43,7 @@ final class VenueDirectory {
             }
             let rows = try JSONDecoder().decode([Row].self, from: data)
             let remote = rows.compactMap(\.venue)
+            refreshed = true
             merge(remote)
             Self.store(data)
             Logger.navigation.info("Venue list: \(remote.count, privacy: .public) from the table, \(self.venues.count, privacy: .public) in all")

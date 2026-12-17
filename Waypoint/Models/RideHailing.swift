@@ -28,7 +28,8 @@ enum RideProvider: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// The URL scheme the installed app answers to. Both are listed under
-    /// `LSApplicationQueriesSchemes` in Info.plist, or `canOpenURL` always says no.
+    /// `LSApplicationQueriesSchemes`, or `canOpenURL` always says no. A Debug-only build script in
+    /// project.yml adds them, with the Ride tab (`FeatureFlags.rideHailing`); Release has neither.
     var appScheme: String { rawValue }
 
     /// The app's App Store page, for a phone without it. Carries nothing about the trip.
