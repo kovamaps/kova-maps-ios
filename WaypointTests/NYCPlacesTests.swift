@@ -63,5 +63,7 @@ struct NYCPlacesTests {
         #expect(place("+12125550123").displayPhone == "+1 212-555-0123")
         #expect(place(nil).displayPhone == nil)
         #expect(place("+4420").displayPhone == "+4420")
+        // The card's Call button dials the laid-out number.
+        #expect(RemoteConfig.webURL("+1 212-555-0123", purpose: .phone)?.absoluteString == "tel:+12125550123")
     }
 }
