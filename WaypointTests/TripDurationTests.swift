@@ -50,6 +50,25 @@ final class TripDurationTests: XCTestCase {
         XCTAssertEqual(TripDuration.minutes(seconds: -5), 1)
     }
 
+    @MainActor
+    func testActivityUpdatesExcludeDestinationEvenInArrivalSteps() {
+        let destination = "Private Office"
+        let origin = CLLocationCoordinate2D(latitude: 40, longitude: -74)
+        let end = CLLocationCoordinate2D(latitude: 40.5, longitude: -74)
+        for text in [nil, "Arrive at PRIVATE OFFICE", "Turn right"] {
+            var route = RouteOption(coordinates: [origin, end], travelTime: 3600, distanceMeters: 55_000,
+                                    summary: "Trip", transitSteps: [])
+            route.steps = text.map { [RouteStep(instruction: $0, distanceMeters: 55_000)] } ?? []
+            let navigation = NavigationViewModel()
+            navigation.coastsAutomatically = false
+            navigation.start(route: route, destinationName: destination, destinationCoordinate: end)
+            let fix = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
+            XCTAssertEqual(navigation.update(with: fix), .taken)
+            XCTAssertFalse(navigation.activityInstruction.localizedCaseInsensitiveContains(destination))
+            XCTAssertEqual(navigation.activityInstruction, text == "Turn right" ? "Turn right" : "Follow the route")
+        }
+    }
+
     /// The trip bar's own source: a trip whose route takes 80 minutes shows "1:20" over "hr".
     @MainActor
     func testNavigationShowsHoursOnALongTrip() {
@@ -60,7 +79,7 @@ final class TripDurationTests: XCTestCase {
         let navigation = NavigationViewModel()
         navigation.coastsAutomatically = false
         navigation.start(route: route, destinationName: "End", destinationCoordinate: route.coordinates.last!)
-        XCTAssertEqual(navigation.initialActivityInstruction, "Follow the route")
+        XCTAssertEqual(navigation.activityInstruction, "Follow the route")
         XCTAssertEqual(navigation.formattedRemainingDuration.value, "1:20")
         XCTAssertEqual(navigation.formattedRemainingDuration.label, "hr")
     }

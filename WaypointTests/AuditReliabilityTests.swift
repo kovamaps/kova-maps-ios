@@ -29,6 +29,27 @@ final class AuditReliabilityTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testSecondMicTapCancelsPendingAuthorization() async throws {
+        let model = SearchViewModel()
+        let service = model.speechService
+        var resume: CheckedContinuation<Bool, Never>?
+        let pending = try XCTUnwrap(service.start(speech: {
+            await withCheckedContinuation { resume = $0 }
+        }, microphone: {
+            XCTFail("A cancelled search must not ask for the microphone")
+            return false
+        }))
+        while resume == nil { await Task.yield() }
+        XCTAssertFalse(service.isRecording)
+        XCTAssertTrue(service.isSessionActive)
+        model.toggleVoiceSearch()
+        XCTAssertFalse(service.isSessionActive)
+        resume?.resume(returning: true)
+        await pending.value
+        XCTAssertTrue(pending.isCancelled)
+    }
+
     func testTransitCellCacheEvictsOldestAfter24DistinctCells() {
         var cache = TransitCellCache<Int>()
         let cells = (0...24).map { TransitNetwork.Cell(.init(latitude: Double($0), longitude: 0), size: 1) }

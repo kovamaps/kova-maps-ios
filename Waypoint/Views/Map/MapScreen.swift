@@ -342,7 +342,7 @@ struct MapScreen: View {
         }
     }
 
-    var body: some View {
+    private var mapContent: some View {
         ZStack {
             if carHasTheMap {
                 Color.black.ignoresSafeArea()
@@ -746,7 +746,7 @@ struct MapScreen: View {
                         let minutes = navigationViewModel.remainingMinutes
                         lastActivityRide = ride
                         liveActivity.update(
-                            instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
+                            instruction: navigationViewModel.activityInstruction,
                             remainingMinutes: minutes,
                             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
                             arrivalDate: arrival,
@@ -864,6 +864,15 @@ struct MapScreen: View {
         // Values that change many times a second (compass, sheet drag, map bearing) are
         // watched in views of their own; see `liveReadWatchers`.
         .background { liveReadWatchers }
+    }
+
+    var body: some View {
+        // Rotation can swap the inline card and sheet without dismissing search.
+        mapContent
+            .onChange(of: isSearchSheetPresented) { _, presented in
+                if !presented && !isShowingSearchScreen { searchViewModel.speechService.stop() }
+            }
+            .onDisappear { searchViewModel.speechService.stop() }
         // On iPhone Duo's closed screen the card is drawn here, in the window, instead of as a
         // system sheet: iOS keeps the vertical status rail over any partial sheet whatever the
         // app asks for, but honours the horizontal bar for in-window content (the search page
@@ -904,7 +913,7 @@ struct MapScreen: View {
                 if ride != lastActivityRide {
                     lastActivityRide = ride
                     liveActivity.update(
-                        instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
+                        instruction: navigationViewModel.activityInstruction,
                         remainingMinutes: navigationViewModel.remainingMinutes,
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
                         arrivalDate: Date().addingTimeInterval(navigationViewModel.remainingTime),
@@ -2757,7 +2766,7 @@ struct MapScreen: View {
         let minutes = TripDuration.minutes(seconds: newRoute.travelTime)
         lastActivityRide = navigationViewModel.activityRide
         liveActivity.update(
-            instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
+            instruction: navigationViewModel.activityInstruction,
             remainingMinutes: minutes,
             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
             arrivalDate: arrival,
@@ -2885,7 +2894,7 @@ struct MapScreen: View {
         lastActivityRide = navigationViewModel.activityRide
         liveActivity.start(
             destinationName: navigationViewModel.destinationName,
-            instruction: navigationViewModel.initialActivityInstruction,
+            instruction: navigationViewModel.activityInstruction,
             remainingMinutes: minutes,
             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
             arrivalDate: arrival,

@@ -750,8 +750,12 @@ final class NavigationViewModel {
         if isActive { startActivity() }
     }
 
-    var initialActivityInstruction: String {
-        currentStep?.instruction ?? "Follow the route"
+    /// Shared by Live Activity creation and updates. Arrival steps can name the place too.
+    var activityInstruction: String {
+        guard let instruction = currentStep?.instruction, !instruction.isEmpty,
+              destinationName.isEmpty || !instruction.localizedCaseInsensitiveContains(destinationName)
+        else { return "Follow the route" }
+        return instruction
     }
 
     var formattedArrival: String {

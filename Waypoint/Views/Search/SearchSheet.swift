@@ -362,7 +362,6 @@ struct SearchSheet: View {
                 detent = .directionsRest
             }
         }
-        .onDisappear { viewModel.speechService.stop() }
         .onChange(of: viewModel.speechService.transcript) { _, newValue in
             guard viewModel.speechService.isRecording else { return }
             viewModel.queryText = newValue

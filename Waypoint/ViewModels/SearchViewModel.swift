@@ -297,7 +297,7 @@ final class SearchViewModel {
     }
 
     func toggleVoiceSearch() {
-        if speechService.isRecording {
+        if speechService.isSessionActive {
             speechService.stop()
         } else {
             queryText = ""

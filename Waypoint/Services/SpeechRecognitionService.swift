@@ -33,6 +33,8 @@ final class SpeechRecognitionService {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
 
+    var isSessionActive: Bool { session.id != nil }
+
     private var session = SpeechSession()
     private var installedTap = false
 

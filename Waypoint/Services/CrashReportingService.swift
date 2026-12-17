@@ -182,11 +182,11 @@ extension CrashReportingService {
                 }
                 for cpu in payload.cpuExceptionDiagnostics ?? [] {
                     record(cpu, date: date, kind: .cpuException,
-                           summary: "\(cpu.totalCPUTime) CPU over \(cpu.totalSampledTime)", tree: cpu.callStackTree)
+                           summary: "\(cpu.totalCPUTime.formatted()) CPU over \(cpu.totalSampledTime.formatted())", tree: cpu.callStackTree)
                 }
                 for disk in payload.diskWriteExceptionDiagnostics ?? [] {
                     record(disk, date: date, kind: .diskWriteException,
-                           summary: "\(disk.totalWritesCaused) written", tree: disk.callStackTree)
+                           summary: "\(disk.totalWritesCaused.formatted()) written", tree: disk.callStackTree)
                 }
                 for hang in payload.hangDiagnostics ?? [] {
                     record(hang, date: date, kind: .hang,
