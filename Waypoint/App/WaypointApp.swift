@@ -21,6 +21,9 @@ struct WaypointApp: App {
         DebugFreshState.applyIfRequested()
         #endif
         Preferences.migrate()
+        #if KOVA_WATCH
+        WatchNavigation.shared.start()
+        #endif
         // Before any favorites or recents store opens: moves a signed-in person's places to
         // their own copy (see `UserDataScope`).
         UserDataVault.migrateIfNeeded()
