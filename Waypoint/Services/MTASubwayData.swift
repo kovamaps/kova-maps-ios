@@ -56,6 +56,21 @@ enum MTASubwayData {
         return merged
     }()
 
+    // Keep platform groups separate here. The map merges nearby station IDs for display.
+    static let boardingStations: [Station] = {
+        var stops = [String: Stop]()
+        var lines = [String: Set<String>]()
+        for (route, directions) in patterns where subwayRoutes.contains(route) {
+            for stop in directions.values.flatMap(\.stops) {
+                stops[stop.id] = stop
+                lines[stop.id, default: []].insert(MTARealtimeService.baseRoute(route))
+            }
+        }
+        return stops.values.map {
+            Station(id: $0.id, name: $0.name, coordinate: $0.coordinate, lines: lines[$0.id, default: []].sorted())
+        }
+    }()
+
     /// Every subway station, deduplicated across the lines that serve it.
     ///
     /// The browse map needs stations, not rides: Apple names each stop along a line and shows
@@ -235,6 +250,28 @@ enum MTASubwayData {
             return (pattern.stops[start].id, pattern.stops[end].id)
         }
         return nil
+    }
+
+    /// A partial station name can be useful for drawing a route but is too weak
+    /// for a transfer verdict. Allow reordered words, never a subset or a tie.
+    static func connectionStations(line: String, from: String, to: String) -> (boarding: String, exit: String)? {
+        guard let directions = patterns[normalizedLine(line)] else { return nil }
+        func tokens(_ name: String) -> [Substring] { normalized(name).split(separator: " ").sorted() }
+        let start = tokens(from), end = tokens(to)
+        guard !start.isEmpty, !end.isEmpty, start != end else { return nil }
+        var boarding = Set<String>(), exit = Set<String>()
+        for pattern in directions.values {
+            for stop in pattern.stops {
+                let name = tokens(stop.name)
+                if name == start { boarding.insert(stop.id) }
+                if name == end { exit.insert(stop.id) }
+            }
+        }
+        guard boarding.count == 1, exit.count == 1, let first = boarding.first, let last = exit.first,
+              first != last else { return nil }
+        // This identifies stations only. Direction and actual service are verified against
+        // ordered stops in the live trip where that matters (transfer predictions).
+        return (first, last)
     }
 
     /// The GTFS route id, normalised from whatever Google called the line.

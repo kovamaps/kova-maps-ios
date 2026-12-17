@@ -1,6 +1,0 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- A compass needle: Kova's mark. -->
-    <path android:fillColor="#FFFFFFFF" android:pathData="M54,22 L66,54 L54,48 L42,54 Z"/>
-    <path android:fillColor="#B3FFFFFF" android:pathData="M54,86 L42,54 L54,60 L66,54 Z"/>
-    <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="4" android:pathData="M54,54 m-30,0 a30,30 0 1,0 60,0 a30,30 0 1,0 -60,0"/>
-</vector>

@@ -218,7 +218,7 @@ final class PlacePhotoTests: XCTestCase {
 
     func testPhoneCacheHitSendsNothingAndSpendsNothing() async {
         let gate = Gate()
-        cache.put(PlacePhoto.cacheURL(placeID: placeID, width: 400))
+        cache.put(PlacePhoto.cacheURL(placeID: placeID, width: 400)!)
         let image = await makeLoader(gate: gate).load(placeURL)
         XCTAssertNotNil(image)
         XCTAssertTrue(network.requests.isEmpty)
@@ -226,7 +226,7 @@ final class PlacePhotoTests: XCTestCase {
     }
 
     func testLargerCachedCopyServesASmallerRequest() async {
-        cache.put(PlacePhoto.cacheURL(placeID: placeID, width: 800))
+        cache.put(PlacePhoto.cacheURL(placeID: placeID, width: 800)!)
         let image = await makeLoader().load(placeURL)
         XCTAssertNotNil(image)
         XCTAssertTrue(network.requests.isEmpty)
@@ -240,7 +240,7 @@ final class PlacePhotoTests: XCTestCase {
     }
 
     func testSmallerCachedCopyDoesNotServeALargerRequest() async {
-        cache.put(PlacePhoto.cacheURL(placeID: placeID, width: 400))
+        cache.put(PlacePhoto.cacheURL(placeID: placeID, width: 400)!)
         network.reply(endpoint, .init(status: 200, body: Self.png))
         let large = PlacePhoto.url(placeID: placeID, photoName: nil, maxWidthPx: 800)!
         _ = await makeLoader().load(large)
@@ -262,7 +262,7 @@ final class PlacePhotoTests: XCTestCase {
         XCTAssertEqual(components.queryItems, [URLQueryItem(name: "place", value: placeID), URLQueryItem(name: "w", value: "400")])
         XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "anon-key")
         XCTAssertNil(request.value(forHTTPHeaderField: "X-Goog-Api-Key"), "the Google key never goes to the endpoint")
-        XCTAssertTrue(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 400)))
+        XCTAssertTrue(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 400)!))
         XCTAssertEqual(gate.used(.photo), 1)
         // Second time: from the phone.
         _ = await loader.load(placeURL)
@@ -409,7 +409,7 @@ final class PlacePhotoTests: XCTestCase {
     func testTheServersMaxAgeLimitsHowLongThePhoneKeepsIt() async {
         network.reply(endpoint, .init(status: 200, body: Self.png, headers: ["Cache-Control": "public, max-age=3600"]))
         _ = await makeLoader().load(placeURL)
-        XCTAssertEqual(cache.maxAge(PlacePhoto.cacheURL(placeID: placeID, width: 400)), 3600)
+        XCTAssertEqual(cache.maxAge(PlacePhoto.cacheURL(placeID: placeID, width: 400)!), 3600)
     }
 
     func testAShortMaxAgeAgesTheFileOutOnTime() async throws {
@@ -417,7 +417,7 @@ final class PlacePhotoTests: XCTestCase {
         let dir = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first).appendingPathComponent(folder)
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = PhotoCache(folderName: folder, lifetime: { 14 * 86_400 })
-        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)
+        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)!
         await cache.store(Self.png, image: Self.image(), for: url, maxAge: 60)
         await cache.sweepExpired(now: Date().addingTimeInterval(61))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
@@ -750,7 +750,7 @@ final class PlacePhotoTests: XCTestCase {
         XCTAssertEqual(gate.spent(.photo), 0)
         XCTAssertEqual(gate.spent(.photoLookup), 1)
         XCTAssertEqual(gate.used(.photoLookup), 0, "the dropped lookup's spend is handed back")
-        XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)))
+        XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)!))
     }
 
     /// The account changes between two steps of one job (here, while the card's match is read):
@@ -800,7 +800,7 @@ final class PlacePhotoTests: XCTestCase {
         hold.release()
         let image = await job.value
         XCTAssertNil(image)
-        XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)))
+        XCTAssertFalse(cache.has(PlacePhoto.cacheURL(placeID: placeID, width: 200)!))
         XCTAssertEqual(gate.spent(.photo), 1)
         XCTAssertEqual(gate.used(.photo), 0)
     }
@@ -1028,7 +1028,7 @@ final class PlacePhotoTests: XCTestCase {
         let dir = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first).appendingPathComponent(folder)
         defer { try? FileManager.default.removeItem(at: dir) }
         let cache = PhotoCache(folderName: folder, lifetime: { 0 })
-        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)
+        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)!
         await cache.store(Self.png, image: Self.image(), for: url)
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         XCTAssertTrue(files.isEmpty)
@@ -1111,7 +1111,7 @@ final class PlacePhotoTests: XCTestCase {
         let folder = "kova-test-photos-\(UUID().uuidString)"
         let dir = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first).appendingPathComponent(folder)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)
+        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)!
         await PhotoCache(folderName: folder, lifetime: { 3600 }).store(Self.png, image: Self.image(), for: url)
         for file in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
             try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-7200)], ofItemAtPath: file.path)
@@ -1126,7 +1126,7 @@ final class PlacePhotoTests: XCTestCase {
     func testExpiredPhotosAreDeletedFromDisk() async throws {
         let folder = "kova-test-photos-\(UUID().uuidString)"
         let cache = PhotoCache(folderName: folder, lifetime: { 60 })
-        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)
+        let url = PlacePhoto.cacheURL(placeID: placeID, width: 400)!
         await cache.store(Self.png, image: Self.image(), for: url)
         let present = await cache.contains(url)
         XCTAssertTrue(present)

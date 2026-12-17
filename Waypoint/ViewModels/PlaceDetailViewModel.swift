@@ -12,6 +12,12 @@ final class PlaceDetailViewModel {
     /// in would bring photos, ratings and hours back.
     private(set) var signInForMore = false
 
+    #if DEBUG
+    private var usesFixturePhoto: Bool {
+        ClientCheckIn.isAutomatedRun && UserDefaults.standard.bool(forKey: "KovaStubPhotos")
+    }
+    #endif
+
     private let googleService = GooglePlacesService()
     private let appleService = ApplePlacesService()
 
@@ -23,6 +29,7 @@ final class PlaceDetailViewModel {
     /// looking it up again: the lookup is a paid request, and by name alone "bp" can miss.
     func adopt(_ known: DetailedPlace) {
         guard place?.id != known.id else { return }
+        loadGeneration &+= 1
         reviewsTask?.cancel()
         reviewsTask = nil
         errorMessage = nil
@@ -58,7 +65,19 @@ final class PlaceDetailViewModel {
         detailsTask = nil
         reviewsTask?.cancel()
         reviewsTask = nil
+        // A nearby business match could shift the directions destination away from the dock.
+        if result.isBikeStation {
+            place = DetailedPlace(mapItem: result.mapItem)
+            isLoading = false
+            return
+        }
+
         defer { if generation == loadGeneration { isLoading = false } }
+
+        if result.isParkedCar {
+            place = DetailedPlace(mapItem: result.mapItem)
+            return
+        }
 
         // A tapped building's address: Apple's own answer is the card, at no cost.
         if result.isAddress {
@@ -76,13 +95,24 @@ final class PlaceDetailViewModel {
             return
         }
 
+        #if DEBUG
+        // Exercise the real hero and lightbox controls with a locally drawn image. MapKit
+        // supplies the selected place, but has no photo metadata of its own.
+        if usesFixturePhoto {
+            place = DetailedPlace(mapItem: result.mapItem, photos: [
+                .init(name: "fixture", widthPx: 400, heightPx: 300, authorAttributions: nil)
+            ])
+            return
+        }
+        #endif
+
         if googleService.isConfigured {
             do {
                 let found = try await Self.retryingOnce {
                     try await googleService.details(name: result.title, coordinate: result.coordinate)
                 }
                 // A lookup this card moved on from (another place tapped) doesn't overwrite it.
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, generation == loadGeneration else { return }
                 place = found
                 return
             } catch {
@@ -96,10 +126,10 @@ final class PlaceDetailViewModel {
 
         do {
             let found = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             place = found
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             errorMessage = "Couldn't load place details."
         }
     }
@@ -111,7 +141,9 @@ final class PlaceDetailViewModel {
     func loadReviews() {
         guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return }
         reviewsTask = Task { [googleService] in
-            if let merged = try? await googleService.reviews(for: place), self.place?.id == merged.id {
+            let merged = try? await googleService.reviews(for: place)
+            guard !Task.isCancelled else { return }
+            if let merged, self.place?.id == merged.id {
                 self.place = merged
             }
             reviewsTask = nil
@@ -143,6 +175,11 @@ final class PlaceDetailViewModel {
     /// Only Google-sourced places carry photos; an Apple-sourced fallback has none, and this
     /// correctly returns nil for them rather than producing a dead URL.
     func photoURL(for photo: DetailedPlace.Photo, maxWidthPx: Int = 800) -> URL? {
-        googleService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
+        #if DEBUG
+        if usesFixturePhoto, let place, let coordinate = place.coordinate {
+            return PlacePhoto.url(matching: place.id, at: coordinate, maxWidthPx: maxWidthPx)
+        }
+        #endif
+        return googleService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
     }
 }

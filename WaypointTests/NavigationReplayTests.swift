@@ -481,6 +481,99 @@ final class NavigationReplayTests: XCTestCase {
         XCTAssertEqual(third - navigation.remainingDistance, 40, accuracy: 10)
     }
 
+    /// Trip history: a trip ended before arriving is not kept; one that arrives is, with its
+    /// stops, before the arrival is announced.
+    func testHistoryRequiresArrivalAndKeepsConfirmedStops() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let dir = URL.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let history = TripHistory(scope: .guest, directory: dir, defaults: defaults)
+        history.setEnabled(true)
+        let navigation = NavigationViewModel(history: history)
+        navigation.coastsAutomatically = false
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        navigation.start(route: r, destinationName: "Canceled", destinationCoordinate: at(500, 0))
+        navigation.end()
+        XCTAssertTrue(history.trips.isEmpty)
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 0),
+                         intermediateStops: [at(200, 0)])
+        var recordedAtAnnouncement: [String]?
+        navigation.onAnnouncement = { message in
+            if message.hasPrefix("You have arrived") {
+                recordedAtAnnouncement = history.trips.map(\.name)
+            }
+        }
+        for (t, east) in [(0.0, 400.0), (8, 480), (12, 481), (19, 481)] {
+            now = base.addingTimeInterval(t)
+            navigation.update(with: CLLocation(coordinate: at(east, 0), altitude: 0,
+                                               horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: t == 0 ? 10 : 0, timestamp: now))
+        }
+        navigation.end()
+        XCTAssertEqual(recordedAtAnnouncement, ["Garage"])
+        XCTAssertEqual(history.trips.map(\.name), ["Garage"])
+        XCTAssertEqual(history.trips.first?.stops, [.init(at(200, 0))])
+    }
+
+    /// A reroute drops the stops already behind the car from what is left to route; history
+    /// still keeps them, so a repeated trip goes through every stop, in order.
+    func testHistoryKeepsStopsPassedBeforeAReroute() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let dir = URL.temporaryDirectory.appendingPathComponent(suite)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let history = TripHistory(scope: .guest, directory: dir, defaults: defaults)
+        history.setEnabled(true)
+        func index(_ east: Double, in option: RouteOption) -> Int? {
+            let target = CLLocation(latitude: at(east, 0).latitude, longitude: at(east, 0).longitude)
+            return option.coordinates.firstIndex {
+                CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: target) < 6
+            }
+        }
+        let path = Path([(0, 0), (1_000, 0)])
+        var r = route(path, steps: [("Head east", 0, nil), ("Arrive", 1_000, nil)])
+        r.stopIndices = [try XCTUnwrap(index(200, in: r)), try XCTUnwrap(index(600, in: r))]
+        let navigation = NavigationViewModel(history: history)
+        navigation.coastsAutomatically = false
+        navigation.rerouter.fetch = { _ in nil }
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "Office", destinationCoordinate: at(1_000, 0),
+                         intermediateStops: [at(200, 0), at(600, 0)])
+        let fixes = trace(path, speed: { $0 < 66 ? 15 : 0 }, hz: 1, duration: 82)
+        var rerouted = false
+        for fix in fixes {
+            now = base.addingTimeInterval(fix.time)
+            if !rerouted, fix.time >= 22 {
+                XCTAssertEqual(navigation.remainingStops.count, 1, "the first stop is behind the car")
+                let rest = Path([(330, 0), (1_000, 0)])
+                var next = route(rest, steps: [("Head east", 0, nil), ("Arrive", rest.length, nil)])
+                next.stopIndices = [try XCTUnwrap(index(600, in: next))]
+                navigation.reroute(to: next)
+                XCTAssertEqual(navigation.intermediateStops.count, 1, "the reroute routes only what is ahead")
+                rerouted = true
+            }
+            navigation.update(with: fix.location)
+        }
+        XCTAssertTrue(rerouted)
+        XCTAssertTrue(navigation.hasAnnouncedArrival)
+        navigation.end()
+        XCTAssertEqual(history.trips.map(\.name), ["Office"])
+        XCTAssertEqual(history.trips.first?.stops, [.init(at(200, 0)), .init(at(600, 0))])
+    }
+
     /// Arrival in a parking garage: under 30 m of route left and stopped for ten seconds, with
     /// fixes far too vague for the usual check.
     func testArrivalWhenStoppedNearTheEndWhateverTheAccuracy() {

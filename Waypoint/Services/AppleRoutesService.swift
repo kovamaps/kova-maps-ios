@@ -66,10 +66,16 @@ struct AppleRoutesService {
             }
         }
         var legs: [[RouteOption]] = []
-        for task in legTasks {
-            let options = try await task.value
-            guard !options.isEmpty else { throw RouteError.noRoute }
-            legs.append(options)
+        defer { legTasks.forEach { $0.cancel() } }
+        try await withTaskCancellationHandler {
+            for task in legTasks {
+                try Task.checkCancellation()
+                let options = try await task.value
+                guard !options.isEmpty else { throw RouteError.noRoute }
+                legs.append(options)
+            }
+        } onCancel: {
+            legTasks.forEach { $0.cancel() }
         }
 
         let stopNames = stops.map { $0.name ?? "Stop" }

@@ -17,6 +17,7 @@ final class CurrentRoadService {
     private let geocoder = CLGeocoder()
     private var askedAt: CLLocation?
     private var askedOn = Date.distantPast
+    private var generation = 0
     private var inFlight = false
 
     nonisolated static let minimumMetres = 70.0
@@ -33,12 +34,13 @@ final class CurrentRoadService {
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         guard !inFlight, Self.isDue(movedMetres: askedAt.map { here.distance(from: $0) },
                                     sinceLast: Date().timeIntervalSince(askedOn)) else { return }
+        let request = generation
         inFlight = true
         askedAt = here
         askedOn = Date()
         Task { [weak self] in
             let road = try? await self?.geocoder.reverseGeocodeLocation(here).first?.thoroughfare
-            guard let self else { return }
+            guard let self, self.generation == request else { return }
             self.inFlight = false
             if let road, let cleaned = Self.cleaned(road), cleaned != self.name { self.name = cleaned }
         }
@@ -50,6 +52,9 @@ final class CurrentRoadService {
     }
 
     func reset() {
+        generation += 1
+        geocoder.cancelGeocode()
+        inFlight = false
         name = nil
         askedAt = nil
         askedOn = .distantPast

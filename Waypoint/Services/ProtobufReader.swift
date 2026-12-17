@@ -48,8 +48,8 @@ struct ProtobufReader {
         case 2:
             guard let length = readVarint() else { return nil }
             let start = index
+            guard length <= UInt64(end - start) else { return nil }
             let stop = start + Int(length)
-            guard stop <= end else { return nil }
             index = stop
             return (number, .bytes(start..<stop))
         case 5:
