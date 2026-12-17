@@ -10,8 +10,7 @@ import sqlite3
 import sys
 import unicodedata
 
-import duckdb
-from nyc_places import boundaries, phone, website, SHA
+from nyc_places import boundaries, phone, website, SHA, SNAPSHOT
 
 RELEASE = "2026-11-18.0"
 REMOTE = f"s3://overturemaps-us-west-2/release/{RELEASE}/theme=places/type=place/*"
@@ -50,6 +49,7 @@ def match(row, candidates):
 
 
 def extract(city, parquet):
+    import duckdb
     import shapely
     west, south, east, north = city.bounds
     with duckdb.connect() as conn:
@@ -107,7 +107,8 @@ def eligible(name, category, sources):
 
 
 def merge(db, city, incoming):
-    if db.execute("PRAGMA user_version").fetchone() != (1,):
+    if (db.execute("PRAGMA user_version").fetchone() != (SNAPSHOT,) or
+            db.execute("SELECT 1 FROM sqlite_master WHERE name='contributions'").fetchone()):
         raise ValueError("Expected a fresh OSM-only index")
     rows = [list(r) for r in db.execute("SELECT * FROM places ORDER BY rowid")]
     index = defaultdict(list)
@@ -154,7 +155,6 @@ def merge(db, city, incoming):
     db.execute("DELETE FROM places")
     db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
     db.execute("INSERT INTO places(places) VALUES('optimize')")
-    db.execute("PRAGMA user_version=2")
     return counts
 
 

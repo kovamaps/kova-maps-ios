@@ -12,10 +12,7 @@ import Observation
 /// available on the very next launch, at the cost of only proving *something* interrupted the
 /// previous run (crash, force-quit, or the OS killing it under memory pressure), not what.
 ///
-/// MetricKit's structured `DiagnosticReport`/`MetricManager` API (used here) needs iOS 27; this
-/// project's deployment target is iOS 26, so `isDetailedReportingAvailable` reports whether that
-/// detail is actually being collected on the current OS. `lastRunEndedCleanly` has no such floor
-/// — it's plain `UserDefaults` plumbing — so it still works on 26.
+/// iOS 26 delivers crash, hang, CPU and disk-write payloads through the retained MX subscriber.
 @MainActor
 @Observable
 final class CrashReportingService {
@@ -68,6 +65,8 @@ final class CrashReportingService {
     /// Shared from the Profile sheet, so a report can be sent on with its call stacks.
     let reportsFileURL: URL
 
+    @ObservationIgnored private var legacySubscriber: LegacySubscriber?
+
     private init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         reportsFileURL = documents.appendingPathComponent("crash-reports.json")
@@ -81,6 +80,11 @@ final class CrashReportingService {
         if #available(iOS 27.0, *) {
             isDetailedReportingAvailable = true
             Task { await self.observeDiagnostics() }
+        } else {
+            let subscriber = LegacySubscriber()
+            legacySubscriber = subscriber
+            MXMetricManager.shared.add(subscriber)
+            isDetailedReportingAvailable = true
         }
     }
 
@@ -164,5 +168,39 @@ final class CrashReportingService {
             reports.removeLast(reports.count - Self.maxStoredReports)
         }
         persist()
+    }
+}
+
+extension CrashReportingService {
+    private final class LegacySubscriber: NSObject, MXMetricManagerSubscriber {
+        nonisolated func didReceive(_ payloads: [MXDiagnosticPayload]) {
+            for payload in payloads {
+                let date = payload.timeStampEnd
+                for crash in payload.crashDiagnostics ?? [] {
+                    record(crash, date: date, kind: .crash,
+                           summary: crash.terminationReason ?? "Crash", tree: crash.callStackTree)
+                }
+                for cpu in payload.cpuExceptionDiagnostics ?? [] {
+                    record(cpu, date: date, kind: .cpuException,
+                           summary: "\(cpu.totalCPUTime.formatted()) CPU over \(cpu.totalSampledTime.formatted())", tree: cpu.callStackTree)
+                }
+                for disk in payload.diskWriteExceptionDiagnostics ?? [] {
+                    record(disk, date: date, kind: .diskWriteException,
+                           summary: "\(disk.totalWritesCaused.formatted()) written", tree: disk.callStackTree)
+                }
+                for hang in payload.hangDiagnostics ?? [] {
+                    record(hang, date: date, kind: .hang,
+                           summary: "Hung for \(hang.hangDuration)", tree: hang.callStackTree)
+                }
+            }
+        }
+
+        private nonisolated func record(_ diagnostic: MXDiagnostic, date: Date, kind: Report.Kind,
+                                        summary: String, tree: MXCallStackTree) {
+            let report = Report(id: UUID(), date: date, kind: kind, summary: summary,
+                                appVersion: diagnostic.applicationVersion, osVersion: diagnostic.metaData.osVersion,
+                                stack: String(data: tree.jsonRepresentation(), encoding: .utf8))
+            Task { @MainActor in CrashReportingService.shared.store(report) }
+        }
     }
 }

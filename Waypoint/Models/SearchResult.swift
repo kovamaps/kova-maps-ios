@@ -7,12 +7,16 @@ struct SearchResult: Identifiable, Equatable {
     /// A building's address from Apple's reverse lookup, not a business: its card shows the
     /// address as it is, with no Google lookup to pay for.
     var isAddress = false
+    /// A private, exact pin. Never resolve it to a nearby business or preview it on CarPlay.
+    var isParkedCar = false
     /// Tapped where the map already shows it (a building, the venue): the camera stays put.
     var keepsCamera = false
     /// The subtitle a favorite or recent was saved with, for one reopened from its list: its map
     /// item is built from the saved position alone, so without this the subtitle would be empty
     /// and the star couldn't tell it is the saved place (`PlaceIdentity`).
     var savedSubtitle: String? = nil
+    /// GBFS supplies the exact dock name and position for this local card.
+    var isBikeStation = false
 
     var nycPlace: NYCPlace? = nil
 

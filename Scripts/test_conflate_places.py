@@ -33,7 +33,7 @@ class ConflationTests(unittest.TestCase):
 
     def test_preserves_osm_and_tracks_only_fills(self):
         db = sqlite3.connect(":memory:")
-        db.executescript("""PRAGMA user_version=1;
+        db.executescript("""PRAGMA user_version=20261212;
             CREATE VIRTUAL TABLE places USING fts5(source,lat,lon,borough,name,category,
                 hours,phone,website,chair,iata);""")
         osm = fixture()
@@ -41,6 +41,9 @@ class ConflationTests(unittest.TestCase):
         db.execute("INSERT INTO places VALUES(?,?,?,?,?,?,?,?,?,?,?)", osm)
         item = (fixture(), [ROOT], "coffee_shop")
         counts = merge(db, City({}, "snapshot", ()), [item, item])
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (20261212,))
+        with self.assertRaises(ValueError):
+            merge(db, None, [])
         self.assertEqual(counts["Foursquare"]["filled"], 1)
         self.assertEqual(db.execute("SELECT source,hours,phone,website FROM places").fetchall(),
                          [("node/1", "24/7", "+12125550123", "https://original.org")])

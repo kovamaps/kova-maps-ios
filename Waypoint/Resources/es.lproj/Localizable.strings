@@ -1,0 +1,70 @@
+/* MARK: - Recent Trips (#64) */
+"Recent Trips" = "Viajes recientes";
+"RECENT TRIPS" = "VIAJES RECIENTES";
+"Show Less" = "Mostrar menos";
+"Show All Trips" = "Mostrar todos los viajes";
+"Get new directions from your location" = "Obtener nuevas indicaciones desde tu ubicación";
+"Delete" = "Eliminar";
+"· 1 stop" = "· 1 parada";
+"· %lld stops" = "· %lld paradas";
+"1 stop" = "1 parada";
+"%lld stops" = "%lld paradas";
+"Stop %lld" = "Parada %lld";
+"Drive" = "En auto";
+"Walk" = "A pie";
+"Bike" = "En bicicleta";
+"Transit" = "Transporte público";
+"Remember Completed Trips" = "Guardar viajes completados";
+"Clear Recent Trips" = "Borrar viajes recientes";
+"Clear recent trips?" = "¿Borrar los viajes recientes?";
+"Keep up to 10 destinations, stops and travel modes on this device. Turning this off clears them. Your starting point and path are never saved." = "Guarda hasta 10 destinos con sus paradas y medios de transporte en este dispositivo. Al desactivar esta opción se borran. El historial nunca guarda tu punto de partida ni el recorrido.";
+/* END Recent Trips (#64) */
+
+/* MARK: - Nearby Departures (#67) */
+"Departures" = "Salidas";
+"MTA departures" = "Salidas de la MTA";
+"Service" = "Servicio";
+"Subway" = "Metro";
+"Bus" = "Autobús";
+"Use map center" = "Usar el centro del mapa";
+"Location unavailable. Showing stops near the map center." = "Ubicación no disponible. Se muestran paradas cerca del centro del mapa.";
+"Allow location access in Settings or move the map to New York City." = "Permite el acceso a tu ubicación en Ajustes o mueve el mapa a Nueva York.";
+"No MTA stops within 1.2 km. Try another part of New York City." = "No hay paradas de la MTA a menos de 1,2 km. Prueba otra zona de Nueva York.";
+"Stop" = "Parada";
+"Line" = "Línea";
+"Finding stops…" = "Buscando paradas…";
+"Done" = "Listo";
+"Checking departures…" = "Consultando salidas…";
+"MTA estimates refresh every 45 seconds while open." = "Las estimaciones de la MTA se actualizan cada 45 segundos mientras esta vista está abierta.";
+"MTA data is out of date. Waiting for new predictions." = "Los datos de la MTA están desactualizados. Esperando nuevas estimaciones.";
+"MTA predictions unavailable. Trying again soon." = "Estimaciones de la MTA no disponibles. Se volverá a intentar pronto.";
+"Bus Time is not configured. Subway departures are still available." = "Bus Time no está configurado. Puedes consultar las salidas del metro.";
+"No upcoming departures reported." = "No se han anunciado próximas salidas.";
+"Toward" = "Hacia";
+"Next stop" = "Próxima parada";
+"Updated" = "Actualizado";
+"Shows live subway and bus departures nearby" = "Muestra las salidas de metro y autobús en tiempo real cerca de ti";
+/* END Nearby Departures (#67) */
+
+/* MARK: - Live ETA (#73) */
+"Share ETA" = "Compartir hora de llegada";
+"Share ETA Once" = "Compartir hora de llegada una vez";
+"Cancel Live ETA" = "Cancelar la hora de llegada en vivo";
+"Stop Sharing" = "Dejar de compartir";
+"Live Share ETA" = "Compartir hora de llegada en vivo";
+"Stop pending. The link may still work until Kova reconnects or it expires." = "Cancelación pendiente. El enlace puede funcionar hasta que Kova se reconecte o caduque.";
+"Updates paused. Kova will retry." = "Actualizaciones en pausa. Kova volverá a intentarlo.";
+"Live ETA unavailable. You can still share a one-time ETA." = "La hora en vivo no está disponible. Puedes compartir la hora de llegada una vez.";
+"Link expired — share a new one" = "El enlace caducó — comparte uno nuevo";
+"Live ETA is on" = "Hora de llegada en vivo activada";
+"Sign in to share live updates." = "Inicia sesión para compartir en vivo.";
+"Share live ETA?" = "¿Compartir la hora de llegada en vivo?";
+"Create Link" = "Crear enlace";
+"Cancel" = "Cancelar";
+"Anyone with the link can see your arrival time, updated about every minute. Your location, destination and name stay private. Sharing stops on arrival or when navigation ends. Offline, the last estimate may remain visible until one hour after your original ETA." = "Cualquier persona con el enlace puede ver tu hora de llegada, actualizada cada minuto aproximadamente. Tu ubicación, destino y nombre son privados. Dejas de compartir al llegar o finalizar la navegación. Sin conexión, la última estimación podría verse hasta una hora después de la hora de llegada original.";
+/* END Live ETA (#73) */
+/* MARK: - Data licences: offline NYC places (#108) */
+"Floor plans, rooms, gates, stores and their floors, and the offline NYC places in Search: © OpenStreetMap contributors. The data is available under the Open Database License. The bundled indoor files and NYCPlaces.sqlite (the offline index of New York City places, with names, categories, opening hours, phone numbers, websites and wheelchair access) are derivative databases of OpenStreetMap, offered under the same licence. Use Share NYCPlaces.sqlite below to get a copy of the places database as a SQLite file." = "Planos de pisos, salas, puertas, tiendas y sus plantas, y los lugares de Nueva York sin conexión en Buscar: © colaboradores de OpenStreetMap. Los datos están disponibles bajo la Open Database License. Los archivos de interiores incluidos y NYCPlaces.sqlite (el índice sin conexión de lugares de la ciudad de Nueva York, con nombres, categorías, horarios, teléfonos, sitios web y accesibilidad en silla de ruedas) son bases de datos derivadas de OpenStreetMap y se ofrecen bajo la misma licencia. Usa Compartir NYCPlaces.sqlite abajo para obtener una copia de la base de datos de lugares como archivo SQLite.";
+"Indoor maps of airports, malls and stations, and the offline NYC places in Search, are built from these sources. Each row holds the credit and the full licence text the data comes under." = "Los mapas de interiores de aeropuertos, centros comerciales y estaciones, y los lugares de Nueva York sin conexión en Buscar, se crean con estas fuentes. Cada fila incluye el crédito y el texto completo de la licencia de los datos.";
+"Share %@" = "Compartir %@";
+/* END Data licences (#108) */

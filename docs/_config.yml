@@ -1,3 +1,6 @@
 title: Waypoint
 description: Maps and navigation for iPhone.
 theme: jekyll-theme-minimal
+# Unpublished drafts stay in the repo, off the policy site.
+exclude:
+  - DRIVER_ALERTS_APP_STORE_DRAFT.md

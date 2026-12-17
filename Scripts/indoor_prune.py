@@ -42,7 +42,7 @@ import indoor_inventory as inv  # noqa: E402
 MAX_FLOORS = 4  # IndoorViewModel.maxFloorsSpanned
 # Never touched: gates keep every floor they're on, outlines' and street-level places' floors
 # aren't plan floors.
-UNTOUCHED = {None, "footprint", "landside", "gate"}
+UNTOUCHED = {None, "bridge", "footprint", "landside", "gate"}
 # A room or area named for nothing but a way up or down: "Escalator", "Emergency Stairs West".
 _SIDE = r"(emergency|east|west|north|south|main|central|[a-z]|\d+)"
 CONVEYANCE = re.compile(rf"^\s*({_SIDE}\s+)*(escalators?|elevators?|lifts?|stairs?|stairways?|stairwells?|steps)"
@@ -170,7 +170,7 @@ def named_place(el, kind=_UNSET):
     fl = inv.floors(t)
     if not fl or len(fl) > MAX_FLOORS:
         return False
-    if kind == "gate" or kind == "restroom":
+    if kind in ("gate", "restroom") or fv.airport_service(t):
         return True
     if kind in ("shop", "food", "amenity"):
         return bool(label(t))
@@ -186,7 +186,7 @@ def listed_floors(els, credited=lambda el, f: True, kind=None):
     every, specific = set(), set()
     for el in els:
         k = kind(el)
-        if k in (None, "footprint", "landside"):
+        if k in (None, "footprint", "landside", "bridge"):
             continue
         fl = [f for f in inv.floors(el.get("tags", {})) if credited(el, f)]
         every.update(fl)
@@ -298,8 +298,15 @@ class Bundle:
         centres = [inv.centre(el) for _, el in placed]
         for o in outlines:
             o.contents = [el for (_, el), c in zip(placed, centres) if o.holds(el, c)]
+        # Match IndoorViewModel.venueOutlines for the three anchors at Queens Place.
+        def queens_place(o):
+            return o.key == ("way", 280494570) and o.is_mall and len({
+                levels[0] for e in o.contents if inv.classify(e) == "shop" and e["tags"].get("name")
+                and len(levels := inv.floors(e["tags"])) == 1}) >= MIN_TENANTS
+
         self.outlines = [o for o in outlines
-                         if sum(self.kinds[(e["type"], e["id"])] != "elevator" for e in o.contents) >= MIN_CONTENTS
+                         if (queens_place(o) or sum(self.kinds[(e["type"], e["id"])] != "elevator"
+                                                    for e in o.contents) >= MIN_CONTENTS)
                          and (not o.is_mall or sum(mall_tenant(e, self.kinds[(e["type"], e["id"])]) for e in o.contents)
                               >= MIN_TENANTS)]
         self.outline_of = collections.defaultdict(list)

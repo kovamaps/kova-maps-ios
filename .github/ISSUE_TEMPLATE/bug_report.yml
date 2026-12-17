@@ -6,7 +6,7 @@ body:
     id: app
     attributes:
       label: App
-      options: [iOS (Mapbox), iOS (MapKit), CarPlay, Android, Web, Backend / Supabase]
+      options: [iOS (Mapbox), iOS (MapKit), CarPlay, Android (kova-maps-android), Web, Backend / Supabase]
     validations: {required: true}
   - type: input
     id: build

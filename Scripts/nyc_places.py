@@ -7,9 +7,10 @@ import sqlite3
 import sys
 from urllib.parse import urlsplit
 
-import osmium
-
 SHA = "d128278787dc1de8f9abfad52d2768b3051c610d1239236b9059a5c18e7ae7f1"
+# BBBike's listed update date for that snapshot, stored as PRAGMA user_version (YYYYMMDD) so the
+# app's attribution line reads the data's own date.
+SNAPSHOT = 20261212
 BOROUGHS = {8398124: "Manhattan", 9691750: "Brooklyn", 9691819: "Queens",
             9691916: "The Bronx", 9691948: "Staten Island"}
 TYPES = {
@@ -56,6 +57,7 @@ def fields(tags):
 
 
 def boundaries(path):
+    import osmium
     import shapely
     factory = osmium.geom.WKBFactory()
     areas = {}
@@ -75,6 +77,7 @@ def boundaries(path):
 
 
 def records(path):
+    import osmium
     import shapely
     areas, centers = boundaries(path)
     for source, x, y, data in centers:
@@ -114,7 +117,7 @@ def build(path, output):
         db.execute("CREATE VIRTUAL TABLE places USING fts5(source UNINDEXED, lat UNINDEXED, lon UNINDEXED, borough, name, category, hours UNINDEXED, phone UNINDEXED, website UNINDEXED, chair UNINDEXED, iata)")
         db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?,?,?,?,?)", records(path))
         db.execute("INSERT INTO places(places) VALUES('optimize')")
-        db.execute("PRAGMA user_version=1")
+        db.execute(f"PRAGMA user_version={SNAPSHOT}")
         db.commit()
         # A fresh file keeps SQLite header counters reproducible across rebuilds.
         with TemporaryDirectory(dir=Path(output).parent) as directory:

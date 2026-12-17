@@ -11,7 +11,7 @@ final class VoiceGuidanceService {
     /// `resetToPreference`); the speaker button during a trip changes it for that trip only.
     var isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey) {
         didSet {
-            if isMuted { synthesizer.stopSpeaking(at: .immediate) }
+            if isMuted { stop() }
             // The speaker button during a trip is that trip's choice: not undone by the reread.
             // Written to the trip's one mute state at once, not on the next render, so the other
             // screen's voice reads it right away (see `speak`).
@@ -41,6 +41,33 @@ final class VoiceGuidanceService {
     /// so a Voice Guidance change made in Settings with the car connected was missed.
     @ObservationIgnored private var trip: Int?
 
+    /// Only the first prompt is handed to AVSpeechSynthesizer. Its built-in queue can
+    /// only be stopped wholesale, which would lose turns behind an enforcement warning.
+    struct PromptQueue {
+        private var prompts: [(utterance: AVSpeechUtterance, isEnforcement: Bool)] = []
+        var current: AVSpeechUtterance? { prompts.first?.utterance }
+
+        mutating func append(_ utterance: AVSpeechUtterance, isEnforcement: Bool) {
+            prompts.append((utterance, isEnforcement))
+        }
+
+        /// A cancellation callback for a prompt already removed mustn't advance the next one.
+        mutating func finish(_ id: ObjectIdentifier) -> Bool {
+            guard let current, ObjectIdentifier(current) == id else { return false }
+            prompts.removeFirst()
+            return true
+        }
+
+        /// Returns whether the synthesizer itself needs stopping.
+        mutating func dropEnforcement() -> Bool {
+            let interrupt = prompts.first?.isEnforcement == true
+            prompts.removeAll { $0.isEnforcement }
+            return interrupt
+        }
+    }
+
+    @ObservationIgnored private var queue = PromptQueue()
+    @ObservationIgnored nonisolated(unsafe) private var gateObserver: NSObjectProtocol?
     private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private let speechDelegate = SpeechDelegate()
     /// Every audio-session call goes through this one queue: `setActive` can block (so it stays
@@ -53,8 +80,19 @@ final class VoiceGuidanceService {
     var alertsOnly = false
 
     init() {
-        speechDelegate.onUtteranceEnded = { [weak self] in
-            Task { @MainActor in self?.releaseSessionIfIdle() }
+        speechDelegate.onUtteranceEnded = { [weak self] id in
+            Task { @MainActor in
+                guard let self, self.queue.finish(id) else { return }
+                self.speakNext()
+            }
+        }
+        gateObserver = NotificationCenter.default.addObserver(forName: CameraWarningRegion.gateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !CameraWarningRegion.enforcementWarningsAllowedNow,
+                      self.queue.dropEnforcement() else { return }
+                self.synthesizer.stopSpeaking(at: .immediate)
+                self.speakNext()
+            }
         }
         synthesizer.delegate = speechDelegate
         // Made mid-trip (CarPlay reconnecting, the phone's map opened for the first time): it
@@ -82,11 +120,19 @@ final class VoiceGuidanceService {
         }
     }
 
-    func stop() {
-        synthesizer.stopSpeaking(at: .immediate)
+    deinit {
+        if let gateObserver { NotificationCenter.default.removeObserver(gateObserver) }
     }
 
-    func speak(_ text: String, isAlert: Bool = false) {
+    func stop() {
+        guard queue.current != nil else { return }
+        queue = PromptQueue()
+        synthesizer.stopSpeaking(at: .immediate)
+        releaseSession()
+    }
+
+    func speak(_ text: String, isAlert: Bool = false, isEnforcement: Bool = false) {
+        guard !isEnforcement || CameraWarningRegion.enforcementWarningsAllowedNow else { return }
         // Switched off from Kova Tower: nothing is spoken; the banner and the map carry on.
         guard RemoteFlags.allows(.voiceGuidance) else { return }
         if NavigationViewModel.shared.isActive {
@@ -102,13 +148,31 @@ final class VoiceGuidanceService {
         // A Settings voice sample never talks over a real prompt, muted or not.
         VoicePreview.cutOff(handingOver: speaks)
         guard speaks else { return }
+        let idle = queue.current == nil
+        queue.append(Self.utterance(for: text), isEnforcement: isEnforcement)
+        if idle { speakNext() }
+    }
+
+    @ObservationIgnored private var pendingSpeech = UUID()
+
+    private func speakNext() {
+        guard let utterance = queue.current else { releaseSession(); return }
         let options = Self.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
-        sessionQueue.async {
+        // The queue may be busy releasing a previous prompt. Never speak before
+        // activation returns, or resurrect a prompt cancelled while waiting.
+        let id = ObjectIdentifier(utterance)
+        let token = UUID()
+        pendingSpeech = token
+        sessionQueue.async { [weak self] in
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playback, mode: .voicePrompt, options: options)
             try? session.setActive(true)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingSpeech == token,
+                      let current = self.queue.current, ObjectIdentifier(current) == id else { return }
+                self.synthesizer.speak(current)
+            }
         }
-        synthesizer.speak(Self.utterance(for: text))
     }
 
     /// Music is always ducked under a prompt. Spoken audio (podcasts, audiobooks) is paused
@@ -148,8 +212,7 @@ final class VoiceGuidanceService {
     /// Ducking lasts for as long as this app's session is active, not for as long as it is
     /// making sound — so once the last queued prompt ends, the session has to be handed back or
     /// the driver's music stays quiet for the rest of the trip.
-    private func releaseSessionIfIdle() {
-        guard !synthesizer.isSpeaking else { return }
+    private func releaseSession() {
         sessionQueue.async {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
@@ -159,13 +222,13 @@ final class VoiceGuidanceService {
 /// AVSpeechSynthesizerDelegate needs an NSObject; kept apart so the service stays a plain
 /// `@Observable` class.
 private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
-    var onUtteranceEnded: (@Sendable () -> Void)?
+    var onUtteranceEnded: (@Sendable (ObjectIdentifier) -> Void)?
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        onUtteranceEnded?()
+        onUtteranceEnded?(ObjectIdentifier(utterance))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        onUtteranceEnded?()
+        onUtteranceEnded?(ObjectIdentifier(utterance))
     }
 }

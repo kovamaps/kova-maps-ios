@@ -1,8 +1,8 @@
 # Offline NYC places
 
-[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The derived database [NYCPlaces.sqlite](../Waypoint/NYCPlaces.sqlite) is available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), including attribution and share-alike. Each original row's source is its OSM type and ID, for example [node/6680633193](https://www.openstreetmap.org/node/6680633193). The offline search list and local cards link to the copyright notice.
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The derived database [NYCPlaces.sqlite](../Waypoint/NYCPlaces.sqlite) is available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), including attribution and share-alike. Each original row's source is its OSM type and ID, for example [node/6680633193](https://www.openstreetmap.org/node/6680633193). The offline search list and local cards link to the copyright notice. Settings → About → Acknowledgements → OpenStreetMap names NYCPlaces.sqlite as a derivative database (ODbL 4.3) and offers the bundled file itself through the share sheet (ODbL 4.6).
 
-[BBBike New York](https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf) was downloaded December 14, 2026 UTC, listed as updated December 12 at 16:57:54 UTC. The rolling URL changes. Keep the matching snapshot for regeneration. SHA-256 is `d128278787dc1de8f9abfad52d2768b3051c610d1239236b9059a5c18e7ae7f1`.
+[BBBike New York](https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf) was downloaded December 14, 2026 UTC, listed as updated December 12 at 16:57:54 UTC. The rolling URL changes. Keep the matching snapshot for regeneration. SHA-256 is `d128278787dc1de8f9abfad52d2768b3051c610d1239236b9059a5c18e7ae7f1`. The listed update date is stored as `PRAGMA user_version` (`20261212`), and the card's attribution line ("© OpenStreetMap contributors · ODbL · Dec 2026") reads its month and year from there.
 
 ## OSM baseline
 
@@ -60,6 +60,10 @@ Matches count source records linked to existing places, including earlier additi
 | meta | 29,650 | 8,188 | 3,119 | 2,057 | 2,322 | 8,153 | 3,113 |
 | Total | 60,124 | 10,506 | 4,052 | 2,599 | 3,042 | 10,433 | 4,045 |
 
+## Follow-up
+
+Only mall multipolygon relations are imported. Parks, museums and other venues mapped as multipolygon relations (for example large parks split into several outer ways) are missing and should be added in a later rebuild.
+
 ## Rebuild
 
 From the repository root with Python 3.9 and SQLite with FTS5, run in a virtual environment.
@@ -69,7 +73,7 @@ python -m pip install osmium==4.4.0 shapely==2.0.7 duckdb==1.4.5
 python Scripts/nyc_places.py /path/to/NewYork.osm.pbf
 python Scripts/conflate_places.py /path/to/NewYork.osm.pbf
 python -m unittest discover -s Scripts -p 'test_*places.py'
-sqlite3 Waypoint/NYCPlaces.sqlite 'PRAGMA integrity_check; SELECT borough,count(*),count(hours),count(phone),count(website),count(chair) FROM places GROUP BY borough;'
+sqlite3 Waypoint/NYCPlaces.sqlite 'PRAGMA integrity_check; PRAGMA user_version; SELECT borough,count(*),count(hours),count(phone),count(website),count(chair) FROM places GROUP BY borough;'
 ```
 
 Run both passes in order. The second pass reads S3 anonymously with DuckDB httpfs. An optional second argument accepts a local Parquet extract of the same release and bounding box with the original columns except geometry. Keep a copy because older releases expire. To reuse the merger, pass City the prepared area polygons, OSM snapshot digest and bounding box, and provide a fresh v1 index. Contact validation assumes North American numbers.

@@ -22,4 +22,19 @@ final class DataLicenceTests: XCTestCase {
         }
         XCTAssertEqual(Set(DataLicence.all.map(\.id)).count, DataLicence.all.count)
     }
+
+    /// ODbL 4.3 and 4.6: the offline places index is named as a derivative database and offered.
+    func testOfflinePlacesDatabaseIsNamedAndOffered() throws {
+        let osm = try XCTUnwrap(DataLicence.all.first { $0.id == "osm" })
+        XCTAssertTrue(osm.notice.contains("NYCPlaces.sqlite"))
+        let url = try XCTUnwrap(osm.databaseURL, "NYCPlaces.sqlite is missing from the bundle")
+        XCTAssertEqual(url.lastPathComponent, "NYCPlaces.sqlite")
+        XCTAssertNil(DataLicence.all.first { $0.id == "foursquare" }?.databaseURL)
+
+        // The Spanish notice must carry the same key, or Spanish readers see the English text.
+        let es = try XCTUnwrap(Bundle.main.path(forResource: "es", ofType: "lproj").flatMap(Bundle.init(path:)))
+        let spanish = es.localizedString(forKey: osm.notice, value: "missing", table: nil)
+        XCTAssertNotEqual(spanish, "missing")
+        XCTAssertTrue(spanish.contains("NYCPlaces.sqlite"))
+    }
 }
