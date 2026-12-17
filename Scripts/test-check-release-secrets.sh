@@ -59,4 +59,33 @@ for app in Clean Leaky KeyFile PemInside; do
     if [ "$got" = "$want" ]; then echo "ok   $app.app"; else echo "FAIL $app.app (expected $want, got $got)"; failures=$((failures + 1)); fi
 done
 
+# Allowlisted restricted keys (Scripts/allowed-client-keys.txt): exactly those values, under
+# exactly those names, pass; anything else still fails.
+allowed_google="AIza$(printf 'a%.0s' $(seq 1 35))"
+allowed_mta="0123abcd-0000-4000-8000-000000000000"
+sha() { printf '%s' "$1" | shasum -a 256 | cut -d' ' -f1; }
+printf 'GOOGLE_PLACES_API_KEY sha256:%s\nMTA_BUS_TIME_API_KEY sha256:%s\n' "$(sha "$allowed_google")" "$(sha "$allowed_mta")" > "$dir/allowed.txt"
+export KOVA_ALLOWED_KEYS="$dir/allowed.txt"
+expect pass "allowlisted Google and MTA keys" "GOOGLE_PLACES_API_KEY = $allowed_google
+MTA_BUS_TIME_API_KEY = $allowed_mta
+KOVA_SERVICE_ROUTE = direct"
+expect fail "another Google key under the allowed name" "GOOGLE_PLACES_API_KEY = $fake_google"
+expect fail "another MTA key under the allowed name" "MTA_BUS_TIME_API_KEY = real-looking-key"
+expect fail "allowed Google key under another name" "OTHER_API_KEY = $allowed_google"
+expect fail "allowed key next to a second Google key" "GOOGLE_PLACES_API_KEY = $allowed_google
+SOMETHING = $fake_google"
+expect fail "allowlist doesn't excuse a service role key" "SUPABASE_SERVICE_ROLE_KEY = $allowed_mta"
+mkdir -p "$dir/Direct.app" "$dir/DirectLeaky.app"
+cp "$dir/Clean.app/Info.plist" "$dir/Direct.app/Info.plist"
+plutil -insert GOOGLE_PLACES_API_KEY -string "$allowed_google" "$dir/Direct.app/Info.plist"
+plutil -insert MTA_BUS_TIME_API_KEY -string "$allowed_mta" "$dir/Direct.app/Info.plist"
+cp "$dir/Direct.app/Info.plist" "$dir/DirectLeaky.app/Info.plist"
+printf '%s' "$fake_google" > "$dir/DirectLeaky.app/config.txt"
+for app in Direct DirectLeaky; do
+    if sh "$check" --app "$dir/$app.app" >/dev/null 2>&1; then got=pass; else got=fail; fi
+    want=fail; [ "$app" = Direct ] && want=pass
+    if [ "$got" = "$want" ]; then echo "ok   $app.app"; else echo "FAIL $app.app (expected $want, got $got)"; failures=$((failures + 1)); fi
+done
+unset KOVA_ALLOWED_KEYS
+
 [ "$failures" -eq 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }

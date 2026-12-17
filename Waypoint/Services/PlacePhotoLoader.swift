@@ -273,7 +273,8 @@ actor PlacePhotoLoader {
         // A photo spend the endpoint's failed request kept (a 5xx the server may have paid for):
         // the fallback uses it instead of counting the same photo twice.
         var prepaid: GoogleCallGate.Reservation?
-        if config.photoEndpoint {
+        // The shared endpoint is a Kova server route: a direct build never uses it.
+        if config.photoEndpoint, deps.proxy?.isDirect != true {
             let endpointUp = endpointIsUp()
             if !endpointUp, endpointThrottled { return .gated }
             if endpointUp {

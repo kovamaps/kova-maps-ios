@@ -1,17 +1,20 @@
 #!/bin/sh
 # Refuses a build that would put a secret in the app. Everything compiled into an iOS app can be
 # read out of the .ipa, so only public values may go in: the Supabase publishable key (or the
-# legacy `anon` JWT), a Mapbox `pk.` token, the Google Sign-In client id. Google Maps Platform
-# and MTA Bus Time keys live on Kova's server (the `google` edge function), never here.
+# legacy `anon` JWT), a Mapbox `pk.` token, the Google Sign-In client id, and the specific
+# restricted keys fingerprinted in Scripts/allowed-client-keys.txt (the Google Maps Platform key
+# locked to this app's bundle IDs and to Places + Routes, and the MTA Bus Time key) that a
+# `KOVA_SERVICE_ROUTE = direct` build calls Google and MTA with. Any other key still fails.
 #
 #   Scripts/check-release-secrets.sh --config Secrets.xcconfig   before building (archive.sh, Xcode Cloud post-clone)
 #   Scripts/check-release-secrets.sh --app path/to/Waypoint.app  after archiving (archive.sh, Xcode Cloud post-xcodebuild)
 #
 # Exits non-zero, naming what it found (never printing the value), when:
-#   - a setting named like a server key (*_API_KEY, *SECRET*, *SERVICE_ROLE*) has a value;
+#   - a setting named like a server key (*_API_KEY, *SECRET*, *SERVICE_ROLE*) has a value, unless
+#     it is an *_API_KEY whose value's fingerprint is listed for that name in the allowlist;
 #   - SUPABASE_ANON_KEY is a `sb_secret_` key, a JWT whose role isn't `anon`, or anything else
 #     that isn't a publishable key;
-#   - the app holds a Google API key (AIza…), a Supabase secret key, a Mapbox secret token (sk.…),
+#   - the app holds a Google API key (AIza…) that isn't the allowlisted one, a Supabase secret key, a Mapbox secret token (sk.…),
 #     a JWT whose role isn't `anon`, or a private key (a PEM `BEGIN … PRIVATE KEY` block, such as
 #     a Sign in with Apple `.p8`, or any `.p8`/`.pem`/`.key` file), anywhere in the bundle.
 set -eu
@@ -22,11 +25,32 @@ if [ $# -ne 2 ] || { [ "$1" != "--config" ] && [ "$1" != "--app" ]; }; then
 fi
 [ -e "$2" ] || { echo "error: $2 not found" >&2; exit 2; }
 
-exec /usr/bin/env python3 -I - "$1" "$2" <<'PY'
-import base64, json, os, plistlib, re, sys
+allowlist="${KOVA_ALLOWED_KEYS:-$(dirname "$0")/allowed-client-keys.txt}"
 
-mode, target = sys.argv[1], sys.argv[2]
+exec /usr/bin/env python3 -I - "$1" "$2" "$allowlist" <<'PY'
+import base64, hashlib, json, os, plistlib, re, sys
+
+mode, target, allowlist_path = sys.argv[1], sys.argv[2], sys.argv[3]
 problems = []
+
+# name -> fingerprints of the restricted keys allowed in the app under that name.
+ALLOWED = {}
+if os.path.exists(allowlist_path):
+    for line in open(allowlist_path, encoding='utf-8'):
+        line = line.split('#', 1)[0].split()
+        if len(line) == 2 and line[0].endswith('_API_KEY') and re.fullmatch(r'sha256:[0-9a-f]{64}', line[1]):
+            ALLOWED.setdefault(line[0], set()).add(line[1][7:])
+
+def fingerprint(value):
+    if isinstance(value, str):
+        value = value.encode('utf-8')
+    return hashlib.sha256(value).hexdigest()
+
+def allowed(name, value):
+    return fingerprint(value) in ALLOWED.get(name, ())
+
+# Google keys anywhere in the bundle are fine only when they are the allowlisted Places key.
+ALLOWED_GOOGLE = ALLOWED.get('GOOGLE_PLACES_API_KEY', set())
 
 SERVER_KEY_NAME = re.compile(r'(_API_KEY$|SECRET|SERVICE_ROLE)', re.I)
 GOOGLE_KEY = re.compile(rb'AIza[0-9A-Za-z_\-]{35}')
@@ -76,13 +100,15 @@ def check_settings(settings, where):
         value = unescape(value)
         if name == 'SUPABASE_ANON_KEY':
             check_anon_key(value, where)
+        elif name.endswith('_API_KEY') and value and allowed(name, value):
+            continue
         elif SERVER_KEY_NAME.search(name) and value and not value.startswith('YOUR_'):
             problems.append(f'{where}: {name} has a value; server keys belong on the server')
         elif name == 'MAPBOX_ACCESS_TOKEN' and value.startswith('sk.'):
             problems.append(f'{where}: MAPBOX_ACCESS_TOKEN is a secret sk. token')
 
 def scan_bytes(data, where):
-    if GOOGLE_KEY.search(data):
+    if any(fingerprint(m) not in ALLOWED_GOOGLE for m in GOOGLE_KEY.findall(data)):
         problems.append(f'{where}: contains a Google API key (AIza…)')
     if SUPABASE_SECRET.search(data):
         problems.append(f'{where}: contains a Supabase secret key (sb_secret_…)')

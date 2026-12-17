@@ -95,6 +95,12 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>KOVA_SERVICE_ROUTE</key>
+	<string>$(KOVA_SERVICE_ROUTE)</string>
+	<key>GOOGLE_PLACES_API_KEY</key>
+	<string>$(GOOGLE_PLACES_API_KEY)</string>
+	<key>MTA_BUS_TIME_API_KEY</key>
+	<string>$(MTA_BUS_TIME_API_KEY)</string>
 	<key>SUPABASE_URL</key>
 	<string>$(SUPABASE_URL)</string>
 	<key>SUPABASE_ANON_KEY</key>

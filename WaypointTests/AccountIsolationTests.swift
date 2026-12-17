@@ -1313,8 +1313,9 @@ final class PhotoProxyOriginTests: XCTestCase {
 // MARK: - MTA Bus Time through the proxy
 
 final class BusTimeProxyTests: XCTestCase {
-    func testTheAppHoldsNoMTAKeyAndAsksTheProxy() throws {
-        XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "MTA_BUS_TIME_API_KEY"))
+    /// Through the proxy no MTA key is sent (a direct build calls Bus Time itself:
+    /// `DirectTransportTests`).
+    func testTheProxyRequestCarriesNoMTAKey() throws {
         let request = try GoogleProxy.test.busArrivalsRequest(line: "B43", stopID: "MTA_305287", bearer: nil)
         XCTAssertEqual(request.url?.absoluteString, "https://test-ref.supabase.co/functions/v1/google/mta/bus-arrivals")
         XCTAssertEqual(request.httpMethod, "POST")

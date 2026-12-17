@@ -27,8 +27,10 @@ umask 077
 : > Secrets.xcconfig
 # Break literal // with an empty xcconfig expansion so HTTPS URLs aren't comments.
 # Always write optional settings too: missing values must expand to empty strings.
-# No MTA or Google key: those stay on Kova's server (the proxy), never in the app.
-for name in MAPBOX_ACCESS_TOKEN SUPABASE_URL SUPABASE_ANON_KEY GOOGLE_IOS_CLIENT_ID GOOGLE_IOS_URL_SCHEME; do
+# GOOGLE_PLACES_API_KEY / MTA_BUS_TIME_API_KEY only for KOVA_SERVICE_ROUTE=direct, and only the
+# restricted keys in Scripts/allowed-client-keys.txt (the check below refuses any other).
+for name in MAPBOX_ACCESS_TOKEN SUPABASE_URL SUPABASE_ANON_KEY GOOGLE_IOS_CLIENT_ID GOOGLE_IOS_URL_SCHEME \
+            KOVA_SERVICE_ROUTE GOOGLE_PLACES_API_KEY MTA_BUS_TIME_API_KEY; do
     value=$(printenv "$name" || true)
     escaped=$(printf '%s' "$value" | sed 's@//@/$()/@g')
     printf '%s = %s\n' "$name" "$escaped" >> Secrets.xcconfig

@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Google Places, Google Routes (transit and bike) and MTA live buses work again: the app calls them directly with the restricted keys build 87 used, because the deployed Kova server doesn't have the proxy routes yet (build 88 got 404s). `KOVA_SERVICE_ROUTE = proxy` in `Secrets.xcconfig` switches back to Kova's proxy, whose code is unchanged. `Scripts/check-release-secrets.sh` now allows exactly the keys fingerprinted in `Scripts/allowed-client-keys.txt` and still refuses any other.
 - Discard unowned road caches, stop dismissed voice searches, expire stale detours and keep destinations out of fallback Live Activity instructions (#97).
 - Declare boot time and reject missing Supabase configuration before release (#85).
 - Driver Alerts (#61). In Navigation & Voice, the renamed **Driver Alerts** section explains which warnings appear on the map, when Voice Guidance speaks them and what location data leaves the phone. Camera and toll lookups send the surrounding area (about 6 km across) to OpenStreetMap’s Overpass servers and Kova’s server. Map and routing services may receive precise location.

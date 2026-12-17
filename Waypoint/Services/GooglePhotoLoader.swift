@@ -101,11 +101,11 @@ enum GooglePhotoLoader {
     /// The same photo at the bucket widths above this one (see `GooglePlacesService.photoWidth`).
     static func largerVariants(of url: URL) -> [URL] {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let width = components.queryItems?.first(where: { $0.name == GoogleProxy.photoWidthParameter })?.value.flatMap(Int.init)
+              let width = components.queryItems?.first(where: { GoogleProxy.photoWidthParameters.contains($0.name) })?.value.flatMap(Int.init)
         else { return [] }
         return GooglePlacesService.photoWidths.filter { $0 > width }.compactMap { larger in
             components.queryItems = components.queryItems?.map {
-                $0.name == GoogleProxy.photoWidthParameter ? URLQueryItem(name: $0.name, value: String(larger)) : $0
+                GoogleProxy.photoWidthParameters.contains($0.name) ? URLQueryItem(name: $0.name, value: String(larger)) : $0
             }
             return components.url
         }
