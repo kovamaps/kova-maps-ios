@@ -403,6 +403,7 @@ final class SupabaseBackend: AccountBackend, Sendable {
     /// returns (or throws, offline) nothing goes out with the old token.
     func signOut() async throws {
         guard let client else { return }
+        if self === Self.shared { await LiveETA.shared.beforeSignOut() }
         try await client.auth.signOut()
     }
 
@@ -1218,5 +1219,24 @@ final class OwnedSessionStorage: AuthLocalStorage, Sendable {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let user = (object["user"] as? [String: Any]) ?? ((object["session"] as? [String: Any])?["user"] as? [String: Any])
         return user?["id"] as? String
+    }
+}
+
+extension SupabaseBackend: ETABackend {
+    private func etaClient(owner: UUID) async throws -> PostgrestClient {
+        let bound = try await forApp()
+        try bound.checkCurrent()
+        guard bound.userID == owner else { throw SyncError.accountChanged }
+        return bound.rest
+    }
+
+    func createETA(owner: UUID, arrival: Date) async throws -> ETACreation {
+        let client = try await etaClient(owner: owner)
+        return try await client.rpc("create_eta", params: ["p_arrival": arrival.ISO8601Format()]).execute().value
+    }
+
+    func updateETA(owner: UUID, update: ETAUpdate) async throws -> Bool {
+        let client = try await etaClient(owner: owner)
+        return try await client.rpc("update_eta", params: update).execute().value
     }
 }
