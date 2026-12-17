@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- The Android app moved to its own repository, `kovamaps/kova-maps-android`, with its history, release tags and the `android/google-cost` branch (#83). `android/`, its release-secrets workflow and its `.gitignore` entries are removed here; AGENTS.md, `docs/google-cost.md`, the PR template and the issue forms point to the new repo.
 - Hide the Uber/Lyft Ride tab from Release builds (TestFlight, App Store) behind `FeatureFlags.rideHailing`, which is on only in Debug. Release has no Ride tab, no ride country or installed-app lookups and no `uber`/`lyft` query schemes; anything asking for Ride opens Drive (#101).
 - Discard unowned road caches, stop dismissed voice searches, expire stale detours and keep destinations out of fallback Live Activity instructions (#97).
 - Declare boot time and reject missing Supabase configuration before release (#85).
