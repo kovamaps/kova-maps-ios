@@ -13,4 +13,15 @@ enum FeatureFlags {
     #else
     static let rideHailing = false
     #endif
+
+    /// Live Share ETA during navigation: the row in the trip's bottom bar and the link refreshes
+    /// behind it. Off in Release until its backend is live: the `create_eta` and `update_eta` RPCs
+    /// and the `eta_shares` table come from kova-web PR #52 (a Supabase migration not yet
+    /// applied), and app.kovamaps.com/eta.html is not deployed. Flip this on once both are.
+    /// Share ETA Once is unaffected.
+    #if DEBUG
+    static let liveETA = true
+    #else
+    static let liveETA = false
+    #endif
 }

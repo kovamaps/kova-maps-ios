@@ -47,10 +47,10 @@
 /* END Nearby Departures (#67) */
 
 /* MARK: - Live ETA (#73) */
+"Share ETA" = "Share ETA";
 "Share ETA Once" = "Share ETA Once";
 "Cancel Live ETA" = "Cancel Live ETA";
 "Stop Sharing" = "Stop Sharing";
-"Retry Stop Sharing" = "Retry Stop Sharing";
 "Live Share ETA" = "Live Share ETA";
 "Stop pending. The link may still work until Kova reconnects or it expires." = "Stop pending. The link may still work until Kova reconnects or it expires.";
 "Updates paused. Kova will retry." = "Updates paused. Kova will retry.";
