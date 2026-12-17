@@ -18,15 +18,50 @@ final class AirportIndoorParsingTests: XCTestCase {
          "geometry":[{"lat":40,"lon":-74},{"lat":40,"lon":-73.999}]},
         {"type":"way","id":4,"tags":{"aeroway":"jet_bridge","access":"private","level":"3"},
          "geometry":[{"lat":40,"lon":-74},{"lat":40,"lon":-73.999}]},
-        {"type":"node","id":5,"lat":40,"lon":-74,"tags":{"aeroway":"gate","ref":"7","level":"3","level:inferred":"ways"}},
+        {"type":"node","id":5,"lat":40,"lon":-74,"tags":{"aeroway":"gate","ref":"7","level":"1"}},
         {"type":"node","id":6,"lat":40,"lon":-74,"tags":{"aeroway":"security_check","ref":"B"}}
         """)
-        XCTAssertEqual(records.map(\.levels), [[0], [0], [2], [3], [], []])
-        XCTAssertEqual(IndoorViewModel.floorValues(in: records), [0, 2])
+        XCTAssertEqual(records.map(\.levels), [[0], [0], [2], [3], [1], []])
+        XCTAssertEqual(IndoorViewModel.floorValues(in: records), [0, 1, 2], "a jet bridge's level is no floor")
         let rows = IndoorViewModel.mappedPlaces(in: records, isAirport: true)
         XCTAssertEqual(rows.map(\.category), [.baggage, .security, .security])
         XCTAssertEqual(rows.map(\.floors), [[0], [2], []])
         XCTAssertEqual(rows.last?.name, "Security Checkpoint B")
+    }
+
+    /// Only at JFK, LGA and EWR is an inferred gate floor a guess. Every gate keeps its floor in
+    /// the plan's floor list; elsewhere (MCO, PHL) nothing changes. Scripts/test_indoor_nyc_airports.py
+    /// checks the same fixture against the bundle script's floor list.
+    func testInferredGateFloorsAreGuessesOnlyAtNYCAirports() throws {
+        let gates = try features("""
+        {"type":"node","id":1,"lat":40.645,"lon":-73.78,"tags":{"aeroway":"gate","ref":"B22","level":"3","level:inferred":"ways"}},
+        {"type":"node","id":2,"lat":40.7735,"lon":-73.87,"tags":{"aeroway":"gate","ref":"C1","level":"2","level:inferred":"gates"}},
+        {"type":"node","id":3,"lat":40.69,"lon":-74.18,"tags":{"aeroway":"gate","ref":"A1","level":"1","level:inferred":"outline"}},
+        {"type":"node","id":4,"lat":40.645,"lon":-73.78,"tags":{"aeroway":"gate","ref":"B23","level":"1"}},
+        {"type":"node","id":5,"lat":28.43,"lon":-81.31,"tags":{"aeroway":"gate","ref":"1","level":"2","level:inferred":"ways"}},
+        {"type":"node","id":6,"lat":39.877,"lon":-75.24,"tags":{"aeroway":"gate","ref":"C16","level":"2","level:inferred":"gates"}},
+        {"type":"way","id":7,"tags":{"aeroway":"gate","ref":"B24","level":"3","level:inferred":"ways"},
+         "geometry":[{"lat":40.645,"lon":-73.78},{"lat":40.645,"lon":-73.7799}]}
+        """)
+        XCTAssertEqual(gates.map(\.levels), [[3], [2], [1], [1], [2], [2], [3]], "no inferred floor is dropped")
+        XCTAssertEqual(gates.map(\.floorIsGuess), [true, true, true, false, false, false, true])
+        XCTAssertEqual(IndoorViewModel.floorValues(in: gates), [1, 2, 3])
+        XCTAssertEqual(IndoorViewModel.floorValues(in: Array(gates[4...5])), [2], "MCO and PHL keep their gate floors")
+
+        let rows = IndoorViewModel.airportGates(in: gates)
+        XCTAssertEqual(rows.map(\.name), ["B22", "C1", "A1", "B23", "Gate 1", "C16", "B24"])
+        XCTAssertEqual(rows.map(\.floors), [[3], [2], [1], [1], [2], [2], [3]])
+        XCTAssertEqual(rows.map(\.floorIsGuess), [true, true, true, false, false, false, true])
+
+        // A gate mapped twice keeps its reported floor and drops its twin's guess.
+        let twins = try features("""
+        {"type":"node","id":1,"lat":40.645,"lon":-73.78,"tags":{"aeroway":"gate","ref":"B22","level":"3","level:inferred":"ways"}},
+        {"type":"node","id":2,"lat":40.6451,"lon":-73.78,"tags":{"aeroway":"gate","ref":"B22","level":"1"}}
+        """)
+        let twin = try XCTUnwrap(IndoorViewModel.airportGates(in: twins).first)
+        XCTAssertEqual(IndoorViewModel.airportGates(in: twins).count, 1)
+        XCTAssertEqual(twin.floors, [1])
+        XCTAssertFalse(twin.floorIsGuess)
     }
 
     func testGateLabelsReadLikeTheSign() {
@@ -562,6 +597,39 @@ final class BundledAirportCoverageTests: XCTestCase {
 
     /// JFK Terminal 4's centre is outside its walls, Terminal 5's is 500 m north: each Mapbox
     /// building is given to its own terminal, and only to it.
+    /// MCO's 110 gates all have inferred floors: they keep them, and its floor list is the
+    /// same as before NYC's rule (Scripts/test_indoor_nyc_airports.py checks the same list).
+    /// JFK's 31 inferred gate floors are guesses but still count toward its floors.
+    func testInferredGateFloorsOnlyBecomeGuessesAtNYCAirports() throws {
+        for (code, inferredCount, floorsListed, guess) in [("MCO", 110, [0.0, 2, 6], false), ("JFK", 31, [0.0, 1, 2, 3], true)] {
+            let (s, w, n, e) = try XCTUnwrap(boxes[code])
+            let first = IndoorMapService.Cell(.init(latitude: s, longitude: w)), last = IndoorMapService.Cell(.init(latitude: n, longitude: e))
+            var inferred: [Int64: [String: String]] = [:]
+            for row in first.row...last.row {
+                for column in first.column...last.column {
+                    let url = try XCTUnwrap(IndoorMapService.bundledURL(for: .init(row: row, column: column)))
+                    for element in try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).elements {
+                        guard let tags = element.tags, tags["aeroway"] == "gate", tags["level:inferred"] != nil,
+                              let lat = element.lat, let lon = element.lon, s...n ~= lat, w...e ~= lon else { continue }
+                        inferred[element.id] = tags
+                    }
+                }
+            }
+            XCTAssertEqual(inferred.count, inferredCount, code)
+            let all = try features(code)
+            let gates = all.filter { $0.kind == .gate && inferred[$0.id] != nil }
+            XCTAssertEqual(gates.count, inferredCount, code)
+            for gate in gates {
+                let tags = try XCTUnwrap(inferred[gate.id])
+                let mapped = IndoorMapParsing.levels(from: tags["level"]) + IndoorMapParsing.levels(from: tags["repeat_on"])
+                XCTAssertEqual(gate.levels, Array(Set(mapped)).sorted(), "\(code) gate \(gate.id)")
+                XCTAssertFalse(gate.levels.isEmpty, "\(code) gate \(gate.id)")
+                XCTAssertEqual(gate.floorIsGuess, guess, "\(code) gate \(gate.id)")
+            }
+            XCTAssertEqual(IndoorViewModel.floorValues(in: all), floorsListed, code)
+        }
+    }
+
     func testJFKTerminalsEachTakeTheirOwnMapboxBuilding() throws {
         let all = try features("JFK")
         let buildings = all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }

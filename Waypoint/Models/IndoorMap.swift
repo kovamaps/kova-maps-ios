@@ -28,6 +28,10 @@ struct IndoorFeature: Identifiable, Sendable {
     /// The OSM `shop` / `amenity` value, used to pick a point's icon and colour. For `.landside`,
     /// one of `IndoorMapParsing.Landside`'s raw values.
     var subtype: String? = nil
+    /// True for a gate whose floor was only inferred (`level:inferred`) at an airport whose gates
+    /// list just reported floors (`IndoorMapParsing.reportedGateFloorAirports`). The floor still
+    /// counts toward the plan's floors; the directory shows it as unconfirmed.
+    var floorIsGuess = false
 
     var centroid: CLLocationCoordinate2D {
         guard !coordinates.isEmpty else { return CLLocationCoordinate2D(latitude: 0, longitude: 0) }
@@ -172,11 +176,25 @@ enum IndoorMapParsing {
     /// Every floor a feature is on: its `level`, plus the floors it `repeat_on`s (a lift, a
     /// restroom stacked on each floor).
     static func floors(from tags: [String: String]) -> [Double] {
-        // A gate inferred from a jet bridge or neighbouring gates has no reported floor.
-        if tags["aeroway"] == "gate", tags["level:inferred"] != nil {
-            return levels(from: tags["repeat_on"])
+        Array(Set(levels(from: tags["level"]) + levels(from: tags["repeat_on"]))).sorted()
+    }
+
+    /// The NYC airports audited against OpenStreetMap in December 2026, as (south, west, north,
+    /// east): JFK, LGA and EWR, the boxes `Scripts/nyc_airports.py` merges (`BOUNDS`). There the
+    /// directory selects a gate's floor only when it was reported: a `level:inferred` floor (from
+    /// a jet bridge or neighbouring gates) is a guess. Gates elsewhere are unchanged.
+    static let reportedGateFloorAirports: [String: (south: Double, west: Double, north: Double, east: Double)] = [
+        "JFK": (40.635, -73.797, 40.652, -73.771),
+        "LGA": (40.767, -73.889, 40.779, -73.857),
+        "EWR": (40.680, -74.190, 40.700, -74.172),
+    ]
+
+    /// Whether a gate's floor is only a guess: inferred, at one of `reportedGateFloorAirports`.
+    static func gateFloorIsGuess(_ tags: [String: String], at point: CLLocationCoordinate2D) -> Bool {
+        guard tags["aeroway"] == "gate", tags["level:inferred"] != nil else { return false }
+        return reportedGateFloorAirports.values.contains {
+            ($0.south...$0.north).contains(point.latitude) && ($0.west...$0.east).contains(point.longitude)
         }
-        return Array(Set(levels(from: tags["level"]) + levels(from: tags["repeat_on"]))).sorted()
     }
 
     /// The gate's tag as an airport sign reads: "A1", "B22". Mappers write `name=Gate B22`,
@@ -371,7 +389,7 @@ struct OverpassIndoorResponse: Decodable {
         let closed = points.count >= 4 && first.lat == last.lat && first.lon == last.lon
         guard let kind = IndoorMapParsing.kind(for: tags, isClosed: closed) else { return nil }
         // Missing floor information stays unknown rather than inventing a ground floor.
-        return IndoorFeature(
+        var feature = IndoorFeature(
             id: element.id,
             kind: kind,
             name: kind == .gate ? IndoorMapParsing.gateLabel(for: tags) : IndoorMapParsing.placeName(for: tags),
@@ -380,6 +398,8 @@ struct OverpassIndoorResponse: Decodable {
             isArea: closed && kind != .wall && kind != .stairs,
             subtype: Self.subtype(kind: kind, tags: tags)
         )
+        feature.floorIsGuess = IndoorMapParsing.gateFloorIsGuess(tags, at: feature.centroid)
+        return feature
     }
 
     private static func subtype(kind: IndoorFeature.Kind, tags: [String: String]) -> String? {
@@ -423,7 +443,8 @@ struct OverpassIndoorResponse: Decodable {
             levels: levels,
             coordinates: [CLLocationCoordinate2D(latitude: lat, longitude: lon)],
             isArea: false,
-            subtype: subtype(kind: kind, tags: tags)
+            subtype: subtype(kind: kind, tags: tags),
+            floorIsGuess: IndoorMapParsing.gateFloorIsGuess(tags, at: CLLocationCoordinate2D(latitude: lat, longitude: lon))
         )
     }
 }

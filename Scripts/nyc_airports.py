@@ -43,7 +43,10 @@ def merge(cells, elements):
         kind = fv.airport_service(tags) or tags["aeroway"]
         if kind == "terminal" and not inv.closed(el):
             continue
-        lat, lon = inv.centre(el)
+        point = inv.centre(el)
+        if point is None:  # a way or node with no usable coordinates
+            continue
+        lat, lon = point
         for name, (s, w, n, e) in BOUNDS.items():
             if not (s <= lat <= n and w <= lon <= e):
                 continue

@@ -1024,7 +1024,7 @@ final class IndoorViewModel {
     }
 
     /// A place belongs to a terminal when it's inside the outline or within 150 m of its wall:
-    /// piers and gates are often drawn just outside (285 of 727 floor-tagged bundled gates).
+    /// piers and gates are often drawn just outside it.
     nonisolated static func belongs(_ coordinate: CLLocationCoordinate2D, to ring: [CLLocationCoordinate2D]) -> Bool {
         guard ring.count >= 4 else { return false }
         return contains(ring, coordinate) || boundaryDistance(ring, to: coordinate) < 150
@@ -1145,30 +1145,38 @@ final class IndoorViewModel {
             terminalOf[feature.id] = name
             return name
         }
-        var kept: [(feature: IndoorFeature, name: String, levels: Set<Double>, members: Set<Int64>)] = []
+        // A gate's floors come from its reported mappings; inferred ones (`floorIsGuess`) only
+        // when nothing reports one, and then the row's floor is a guess.
+        var kept: [(feature: IndoorFeature, name: String, levels: Set<Double>, guessed: Set<Double>, members: Set<Int64>)] = []
         for feature in features where feature.kind == .gate {
+            let levels = feature.floorIsGuess ? [] : Set(feature.levels)
+            let guessed = feature.floorIsGuess ? Set(feature.levels) : []
             guard let name = feature.name, !name.isEmpty else { continue }
             let here = CLLocation(latitude: feature.centroid.latitude, longitude: feature.centroid.longitude)
             if let twin = kept.firstIndex(where: { $0.name == name
                 && CLLocation(latitude: $0.feature.centroid.latitude, longitude: $0.feature.centroid.longitude).distance(from: here) < 150
                 && terminal(of: $0.feature) == terminal(of: feature) }) {
-                kept[twin].levels.formUnion(feature.levels)
+                kept[twin].levels.formUnion(levels)
+                kept[twin].guessed.formUnion(guessed)
                 kept[twin].members.insert(feature.id)
                 continue
             }
-            kept.append((feature, name, Set(feature.levels), [feature.id]))
+            kept.append((feature, name, levels, guessed, [feature.id]))
         }
         let counts = Dictionary(kept.map { ($0.name, 1) }, uniquingKeysWith: +)
-        return kept.map { feature, name, levels, members in
+        return kept.map { feature, name, levels, guessed, members in
             var label = name
             // The terminal it's in, else the nearest within 400 m (a pier mapped outside the
             // terminal's outline still belongs to it).
             if counts[name, default: 0] > 1, let terminal = terminal(of: feature) {
                 label = "\(name) · \(terminal)"
             }
-            let floors = levels.sorted()
-            return (IndoorPOI(id: "gate:\(feature.id)", name: label, category: .gate,
-                              level: floors.first, coordinate: feature.centroid, additionalLevels: floors), members)
+            let isGuess = levels.isEmpty && !guessed.isEmpty
+            let floors = (isGuess ? guessed : levels).sorted()
+            var gate = IndoorPOI(id: "gate:\(feature.id)", name: label, category: .gate,
+                                 level: floors.first, coordinate: feature.centroid, additionalLevels: floors)
+            gate.floorIsGuess = isGuess
+            return (gate, members)
         }
     }
 

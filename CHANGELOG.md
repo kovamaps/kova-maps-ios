@@ -5,8 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
-- Merge `experiment/mapbox-2` into the NYC airport coverage branch; resolved only the CHANGELOG conflict, keeping entries from both sides (#75).
-- Offline airport data now includes JFK Terminal 6, a JFK security checkpoint, Newark baggage claim, three indoor pet relief areas and 342 jet bridges across JFK, LaGuardia and Newark. The directory uses reported gate floors for selection and leaves inferred floors unconfirmed. [Coverage and attribution](docs/OPEN_MAP_DATA.md).
+- Offline airport data now includes JFK Terminal 6, a JFK security checkpoint, Newark baggage claim, three indoor pet relief areas and 342 jet bridges across JFK, LaGuardia and Newark. At these three airports the directory selects only reported gate floors and leaves inferred ones unconfirmed; floor lists everywhere are unchanged. [Coverage and attribution](docs/OPEN_MAP_DATA.md).
 - Discard unowned road caches, stop dismissed voice searches, expire stale detours and keep destinations out of fallback Live Activity instructions (#97).
 - Declare boot time and reject missing Supabase configuration before release (#85).
 - Driver Alerts (#61). In Navigation & Voice, the renamed **Driver Alerts** section explains which warnings appear on the map, when Voice Guidance speaks them and what location data leaves the phone. Camera and toll lookups send the surrounding area (about 6 km across) to OpenStreetMap’s Overpass servers and Kova’s server. Map and routing services may receive precise location.
