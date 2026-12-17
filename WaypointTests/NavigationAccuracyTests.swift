@@ -1,4 +1,5 @@
 import CoreLocation
+import Observation
 import MapKit
 import UserNotifications
 import XCTest
@@ -537,6 +538,37 @@ final class TransitProgressTests: XCTestCase {
         navigation.end()
         XCTAssertNil(navigation.exitSchedule)
         XCTAssertNil(navigation.currentRide)
+    }
+
+    func testWatchSeesTheTimetableBoardTheTrainWithoutAFix() throws {
+        let trip = try flushingToFultonOnTheJ()
+        var now = wholeSecondNow
+        let route = withRides(trip.route, [timed(trip.route.transitSteps[0], departure: now.addingTimeInterval(30),
+                                                 arrival: now.addingTimeInterval(600))])
+        let navigation = NavigationViewModel()
+        navigation.clock = { now }
+        navigation.start(route: route, destinationName: "Fulton St", destinationCoordinate: route.coordinates.last!)
+        navigation.update(with: fix(route.coordinates[1], at: now))
+        navigation.refreshTimetablePlacement()
+
+        let changed = expectation(description: "The watch republishes when the timetable moves the rider")
+        let walking = withObservationTracking { WatchTrip(navigation) } onChange: { changed.fulfill() }
+        XCTAssertNil(walking.line)
+        XCTAssertTrue(walking.isTransit)
+
+        // Down the stairs: no fix arrives, only the timetable timer runs.
+        now = now.addingTimeInterval(60)
+        navigation.refreshTimetablePlacement()
+        wait(for: [changed], timeout: 1)
+        let riding = WatchTrip(navigation)
+        XCTAssertEqual(riding.line, "J")
+        XCTAssertEqual(riding.exit, "Fulton St")
+        XCTAssertTrue(riding.subway)
+        let previous = WatchGuidance.plan(for: walking, previous: nil, started: now, newTrip: true, force: false, now: now)
+        let plan = WatchGuidance.plan(for: riding, previous: previous.send, started: now, newTrip: false,
+                                      force: false, now: now.addingTimeInterval(1))
+        XCTAssertNotNil(plan.send)
+        XCTAssertTrue(plan.heartbeat)
     }
 
     func testFreshFixOnTheWalkKeepsTheWalkThoughTheTrainLeft() throws {
