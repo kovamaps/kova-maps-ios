@@ -3,6 +3,11 @@ options:
   bundleIdPrefix: com.danielguzman
   deploymentTarget:
     iOS: "26.0"
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - es
+    - Base
   createIntermediateGroups: true
 
 packages:
@@ -26,6 +31,16 @@ settings:
 targets:
   Waypoint:
     type: application
+    preBuildScripts:
+      - name: Validate Release service settings
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Scripts/check-release-secrets.sh
+          - $(SRCROOT)/Secrets.xcconfig
+        script: |
+          if [ "$CONFIGURATION" = Release ]; then
+            sh "$SRCROOT/Scripts/check-release-secrets.sh" --config "$SRCROOT/Secrets.xcconfig"
+          fi
     platform: iOS
     deploymentTarget: "26.0"
     sources:

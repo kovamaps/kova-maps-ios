@@ -17,6 +17,9 @@ struct PrivacySettingsView: View {
     @State private var isConfirmingClearRecents = false
     @State private var isConfirmingClearCache = false
 
+    @State private var confirmingTrips = false
+    private let history = TripHistory.shared
+
     var body: some View {
         Form {
             Section {
@@ -32,6 +35,19 @@ struct PrivacySettingsView: View {
                 Text("Location")
             } footer: {
                 Text(location?.footer ?? "")
+            }
+
+            Section {
+                Toggle("Remember Completed Trips", isOn: Binding(
+                    get: { history.enabled }, set: { history.setEnabled($0) }
+                ))
+                Button("Clear Recent Trips", role: .destructive) { confirmingTrips = true }
+                    .disabled(history.trips.isEmpty)
+                    .confirmationDialog("Clear recent trips?", isPresented: $confirmingTrips, titleVisibility: .visible) {
+                        Button("Clear Recent Trips", role: .destructive) { history.clear() }
+                    }
+            } footer: {
+                Text("Keep up to 10 destinations, stops and travel modes on this device. Turning this off clears them. Your starting point and path are never saved.")
             }
 
             if let recents {

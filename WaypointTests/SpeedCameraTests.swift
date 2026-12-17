@@ -329,6 +329,44 @@ final class SpeedTrapReportTests: XCTestCase {
         )
     }
 
+    func testReportLocationIgnoresARefusedJumpAndAStaleStart() {
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        let here = fix(course: 0, speed: 10)
+        let end = CLLocationCoordinate2D(latitude: 40.71, longitude: -73.9)
+        XCTAssertEqual(navigation.speedTrapLocation(browsing: here), here)
+        navigation.start(route: RouteOption(coordinates: [here.coordinate, end], travelTime: 90, distanceMeters: 1_110,
+                                            summary: "", transitSteps: []), destinationName: "End", destinationCoordinate: end)
+        func fixAt(_ coordinate: CLLocationCoordinate2D, after seconds: TimeInterval) -> CLLocation {
+            CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                       course: 0, speed: 10, timestamp: here.timestamp.addingTimeInterval(seconds))
+        }
+        let stale = fixAt(here.coordinate, after: -300)
+        XCTAssertEqual(navigation.update(with: stale), .refused)
+        XCTAssertNil(navigation.speedTrapLocation(browsing: stale))
+        XCTAssertEqual(navigation.update(with: here), .taken)
+        let jump = fixAt(.init(latitude: 48.86, longitude: 2.35), after: 1)
+        XCTAssertEqual(navigation.update(with: jump), .refused)
+        XCTAssertEqual(navigation.speedTrapLocation(browsing: jump), here)
+    }
+
+    func testSharedTrapsAreDistinctFromOtherRoadAlerts() {
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        let here = fix(course: 0, speed: 10)
+        let end = CLLocationCoordinate2D(latitude: 40.71, longitude: -73.9)
+        let ahead = CLLocationCoordinate2D(latitude: 40.704, longitude: -73.9)
+        navigation.start(route: RouteOption(coordinates: [here.coordinate, end], travelTime: 90, distanceMeters: 1_110,
+                                            summary: "", transitSteps: []), destinationName: "End", destinationCoordinate: end)
+        navigation.update(with: here)
+        var alerts = [NavigationAlert]()
+        navigation.onAlert = { _, alert in alerts.append(alert) }
+        navigation.warnAbout([ReportedIncident(kind: .speedTrap, coordinate: ahead, isMine: false),
+                              ReportedIncident(kind: .hazard, coordinate: ahead, isMine: false)])
+        XCTAssertEqual(alerts, [.speedTrapReport, .road])
+        XCTAssertEqual(alerts.map { NavigationNotificationService.Kind(alert: $0) }, [.speedTrapReport, .roadAlert])
+    }
+
     func testAReportedTrapFacesBackAtTheTrafficItMeasures() throws {
         let service = SpeedCameraService(reportStore: MemoryStore())
         service.reportSpeedTrap(at: fix(course: 30, speed: 15))

@@ -27,6 +27,10 @@ final class AccountStore {
         var purgePending: Bool
     }
 
+    nonisolated static func purgeIsPending(in store: KeyValueStore) -> Bool {
+        savedAccount(in: store)?.purgePending ?? (store.data(forKey: storageKey) != nil)
+    }
+
     private var cacheEpoch = UUID()
     private(set) var purgePending = false
 

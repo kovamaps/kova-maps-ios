@@ -16,6 +16,8 @@ struct WaypointSearchScreen: View {
     let onClose: () -> Void
     /// Picked "route" on a suggestion: resolve it, then go straight to directions.
     let onRoute: (SearchResult) -> Void
+    /// Picked a completed trip (`TripHistory`): fresh directions to it, with its stops and mode.
+    var onRepeatTrip: (RecentTrip) -> Void = { _ in }
 
     var isWideLayout = false
     var duoSearchTopInset: CGFloat = 0
@@ -32,7 +34,10 @@ struct WaypointSearchScreen: View {
         .measuresHorizontalSafeArea()
         .overlay(alignment: .topLeading) { searchAreaChip }
         // Near you is for this search only: the map behind takes over again once the page closes.
-        .onDisappear { viewModel.setSearchesNearMe(false, location: nil) }
+        .onDisappear {
+            viewModel.speechService.stop()
+            viewModel.setSearchesNearMe(false, location: nil)
+        }
         .background {
             // The map stays faintly visible behind the page — the glass needs something to
             // refract, and it keeps you anchored to where you're searching.
@@ -150,7 +155,7 @@ struct WaypointSearchScreen: View {
                             .accessibilityLabel("Clear search")
                         }
                         Button {
-                            Task { await viewModel.toggleVoiceSearch() }
+                            viewModel.toggleVoiceSearch()
                         } label: {
                             Image(systemName: viewModel.speechService.isRecording ? "waveform" : "mic")
                                 .symbolEffect(.variableColor.iterative, isActive: viewModel.speechService.isRecording)
@@ -224,6 +229,36 @@ struct WaypointSearchScreen: View {
     private var browseContent: some View {
         VStack(alignment: .leading, spacing: 24) {
             sectionTitle("Find your next stop", subtitle: "A familiar place. Or somewhere new.")
+            if let car = ParkedCarStore.shared.parkedCar {
+                Button {
+                    viewModel.selectParkedCar(car)
+                    close()
+                } label: {
+                    HStack {
+                        Label("Parked Car", systemImage: "car.fill").font(.headline)
+                        Spacer()
+                        Text(car.parkedText).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 44)
+                    .padding(.horizontal)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+                .clearsReservedRegions()
+                .accessibilityHint("Show the saved parking location on the map")
+                .contextMenu {
+                    Button("Forget Parked Car", systemImage: "car.slash", role: .destructive) {
+                        ParkedCarStore.shared.forget()
+                    }
+                }
+            }
+            // Only when the person turned history on and has completed a trip (#64).
+            RecentTripsCard { trip in
+                onRepeatTrip(trip)
+                close()
+            }
+            .clearsReservedRegions()
             if !viewModel.recentsStore.recents.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("RECENT SEARCHES").font(.caption.weight(.bold)).foregroundStyle(.secondary)
@@ -245,13 +280,17 @@ struct WaypointSearchScreen: View {
                 .padding(14)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
             }
+            CollectionsButton { place in
+                viewModel.selectFavorite(place)
+                close()
+            }
             let nearby = SearchHomeSections.unique(viewModel.discover.suggestedPlaces)
             let trending = SearchHomeSections.unique(viewModel.discover.trendingRestaurants)
             if !nearby.isEmpty {
                 sectionTitle("Near you", subtitle: "Make a little discovery")
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(nearby.prefix(6)) { place in
-                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700))
+                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700), identifier: "searchNearbyCard")
                     }
                 }
             }
@@ -259,7 +298,7 @@ struct WaypointSearchScreen: View {
                 sectionTitle("Trending nearby")
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(trending.prefix(6)) { place in
-                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700))
+                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700), identifier: "searchTrendingCard")
                     }
                 }
             }
@@ -307,7 +346,7 @@ struct WaypointSearchScreen: View {
         } else {
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(SearchHomeSections.unique(viewModel.categoryResults)) { place in
-                    photoCard(place, url: viewModel.photoURL(forCategoryResult: place))
+                    photoCard(place, url: viewModel.photoURL(forCategoryResult: place), identifier: "categoryResultCard")
                 }
             }
             GoogleMapsAttribution()
@@ -325,7 +364,8 @@ struct WaypointSearchScreen: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
     }
 
-    private func photoCard(_ place: DetailedPlace, url: URL?) -> some View {
+    /// `identifier` names the shelf the card sits in, for UI tests.
+    private func photoCard(_ place: DetailedPlace, url: URL?, identifier: String) -> some View {
         Button {
             viewModel.selectDiscover(place)
             close()
@@ -360,6 +400,7 @@ struct WaypointSearchScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 
     // MARK: - Actions
@@ -383,7 +424,7 @@ struct WaypointSearchScreen: View {
     /// picking something keeps the category browse, so its pins stay on the map.
     private func close(clearing: Bool = false) {
         isFieldFocused = false
-        if viewModel.speechService.isRecording { viewModel.speechService.stop() }
+        viewModel.speechService.stop()
         if clearing {
             viewModel.clearCategory(clearingQuery: true)
             viewModel.queryText = ""
