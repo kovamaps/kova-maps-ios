@@ -28,7 +28,9 @@ umask 077
 # Break literal // with an empty xcconfig expansion so HTTPS URLs aren't comments.
 # Always write optional settings too: missing values must expand to empty strings.
 # GOOGLE_PLACES_API_KEY / MTA_BUS_TIME_API_KEY only for KOVA_SERVICE_ROUTE=direct, and only the
-# restricted keys in Scripts/allowed-client-keys.txt (the check below refuses any other).
+# restricted keys in Scripts/allowed-client-keys.txt (the check below refuses any other). With
+# KOVA_SERVICE_ROUTE unset or direct, the check also refuses a build without the Google key: set
+# KOVA_SERVICE_ROUTE=proxy in the workflow to build against Kova's server instead.
 for name in MAPBOX_ACCESS_TOKEN SUPABASE_URL SUPABASE_ANON_KEY GOOGLE_IOS_CLIENT_ID GOOGLE_IOS_URL_SCHEME \
             KOVA_SERVICE_ROUTE GOOGLE_PLACES_API_KEY MTA_BUS_TIME_API_KEY; do
     value=$(printenv "$name" || true)

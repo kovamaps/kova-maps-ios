@@ -62,8 +62,9 @@ enum GooglePhotoLoader {
             // Taken before the download, so a photo fetched across a Clear Cache is shown but
             // not stored: the clear would otherwise be undone by requests already on the way.
             let generation = await PhotoCache.shared.generation
-            // Only Kova's proxy gets the credentials, and only for its own URLs: a photo URL
-            // from an older build's cache (Google's own host) is not fetched at all.
+            // Credentials go only to the transport's own photo URLs (`GoogleProxy.owns`): Kova's
+            // proxy route, or with `KOVA_SERVICE_ROUTE = direct` Google's `…/media?maxWidthPx=`
+            // URL (the restricted key as a header). Any other cached URL is not fetched at all.
             guard let data = try? await proxy.fetch(url, caller: caller, since: started, session: session),
                   let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the

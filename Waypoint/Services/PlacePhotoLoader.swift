@@ -9,10 +9,11 @@ import UIKit
 /// In order, stopping at the first that answers:
 /// 1. The phone's photo cache (`PhotoCache`), at this width or a larger one, including a copy the
 ///    place card already downloaded straight from Google. Free; never asks the gate.
-/// 2. By default, Google through Kova's proxy (`GoogleProxy`, which holds the key), on the day's
-///    photo budget. The app has no Google key of its own.
-/// 3. Only with Tower's `google.photo_endpoint` on (off by default: not deployed, and Google's
-///    terms allow no shared photo cache today): the shared endpoint
+/// 2. Google through `GoogleProxy`, on the day's photo budget: straight to Google with the
+///    build's restricted key when `KOVA_SERVICE_ROUTE` is direct (the current default), or
+///    through Kova's proxy, which holds the key, when it is `proxy`.
+/// 3. Only on the proxy route, with Tower's `google.photo_endpoint` on (off by default: not
+///    deployed, and Google's terms allow no shared photo cache today): the shared endpoint
 ///    `GET <supabase>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>` first
 ///    (contract: kova-web docs/photo-cache.md), each answer counted against the budget, with
 ///    the proxy's plain photo route as the fallback when it fails (`photo_direct_fallback`, 60 a day).
@@ -33,7 +34,8 @@ actor PlacePhotoLoader {
         /// `.disabled` for one that pauses (401, 429, 503), `.requestFailed` for the rest.
         var check: @Sendable (HTTPURLResponse, GoogleCallGate.Kind, String?, Data) throws -> Void
         var config: @Sendable () -> RemoteConfig.GoogleSpend
-        /// Kova's Google proxy, or nil when the build has no backend (no Google calls at all then).
+        /// The Google transport (direct or Kova's proxy), or nil when the build has neither (no
+        /// Google calls at all then).
         var proxy: GoogleProxy?
         /// Who calls go as: the signed-in session's token and account, nil signed out.
         var caller: @Sendable () async -> GoogleProxy.Caller?
@@ -418,8 +420,10 @@ actor PlacePhotoLoader {
     /// A request to Kova's proxy: one of its routes, or one of its own photo URLs.
     enum ProxyCall: Sendable { case route(GoogleProxy.Route), photo(URL) }
 
-    /// Spends one `kind` (or uses `prepaid`), sends through Kova's proxy as the signed-in account
-    /// (signed out when there is none, or once more signed out after a 401 for a lapsed session),
+    /// Spends one `kind` (or uses `prepaid`), sends through `GoogleProxy`'s transport (straight to
+    /// Google with the restricted key on a direct build, with no Kova account; otherwise through
+    /// Kova's proxy as the signed-in account, signed out when there is none, or once more signed
+    /// out after a 401 for a lapsed session),
     /// and hands the spend back when the request was refused (nothing billed) or never left the
     /// phone. A timeout or dropped connection keeps it: it may have been billed. The proxy's
     /// refusals pause what its budget covers (`GoogleProxy.check`); a 429 on a lookup also rests

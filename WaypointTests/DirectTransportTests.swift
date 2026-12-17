@@ -30,6 +30,9 @@ final class DirectTransportTests: XCTestCase {
                                          bundleID: id), .kova, "an unexpanded setting is no key")
         XCTAssertEqual(GoogleProxy.route(info: ["GOOGLE_PLACES_API_KEY": "YOUR_RESTRICTED_GOOGLE_MAPS_KEY"], bundleID: id), .kova)
         XCTAssertEqual(GoogleProxy.route(info: ["GOOGLE_PLACES_API_KEY": key], bundleID: nil), .kova, "no bundle id, no iOS restriction")
+        XCTAssertEqual(GoogleProxy.route(info: ["KOVA_SERVICE_ROUTE": "kova", "GOOGLE_PLACES_API_KEY": key], bundleID: id),
+                       .direct(.init(google: key, mta: nil, bundleID: id)), "an unknown route is logged and read as blank")
+        XCTAssertEqual(GoogleProxy.route(info: ["KOVA_SERVICE_ROUTE": "kova"], bundleID: id), .kova)
     }
 
     func testGoogleRequestsCarryTheKeyAndBundleIDAndNoKovaCredential() async throws {
@@ -131,6 +134,16 @@ final class DirectTransportTests: XCTestCase {
         XCTAssertThrowsError(try GoogleProxy.directTest.directBusArrivalsRequest(line: "B43", stopID: "MTA_30&key=x"))
         let noMTA = GoogleProxy.direct(.init(google: "g", mta: nil, bundleID: "b"))
         XCTAssertThrowsError(try noMTA.directBusArrivalsRequest(line: "B43", stopID: "305287"))
+    }
+
+    func testTheKeyedBusTimeURLGoesThroughASessionThatKeepsNothing() {
+        let configuration = GoogleProxy.busTimeSession.configuration
+        XCTAssertNil(configuration.urlCache, "the keyed URL is never a cache key")
+        XCTAssertEqual(configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertNil(configuration.httpCookieStorage)
+        XCTAssertNil(configuration.urlCredentialStorage)
+        XCTAssertFalse(configuration.httpShouldSetCookies)
+        XCTAssertFalse(GoogleProxy.busTimeSession === URLSession.shared)
     }
 
     @MainActor

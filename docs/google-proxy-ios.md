@@ -5,7 +5,10 @@
 > `places.googleapis.com`, `routes.googleapis.com` and MTA Bus Time with the restricted keys in
 > `Scripts/allowed-client-keys.txt`, with the same bodies and field masks (the mask in
 > `X-Goog-FieldMask`), and sends no Kova credential. `proxy` is everything below. To go back:
-> set `KOVA_SERVICE_ROUTE = proxy`, delete the two key lines, rebuild.
+> set `KOVA_SERVICE_ROUTE = proxy`, delete the two key lines, rebuild. A Release build with the
+> route `direct` or blank and no allowlisted Google key is refused by
+> `Scripts/check-release-secrets.sh` (it would otherwise fall back to the proxy), as is any other
+> route value.
 
 The app holds no Google Maps Platform key. Places and Routes calls go to the Supabase edge
 function `google` (owned by kova-web: `supabase/functions/google`, contract in kova-web

@@ -98,12 +98,16 @@ struct GoogleProxy: Sendable {
     }()
 
     static let routeSetting = "KOVA_SERVICE_ROUTE"
+    static let knownRoutes: Set<String> = ["direct", "proxy"]
     static let googleKeySetting = "GOOGLE_PLACES_API_KEY"
     static let mtaKeySetting = "MTA_BUS_TIME_API_KEY"
 
     /// `KOVA_SERVICE_ROUTE`: `proxy` sends everything through Kova's server; `direct` (or blank,
     /// when a Google key is set) calls Google and MTA with the build's own keys. `direct` without
-    /// a Google key falls back to the proxy rather than turning Google features off.
+    /// a Google key falls back to the proxy rather than turning Google features off, and logs an
+    /// error; a Release build can't get there (`Scripts/check-release-secrets.sh` refuses it, and
+    /// any route other than direct, proxy or blank). An unknown value is read as blank and logged
+    /// as a fault.
     static func route(info: [String: Any], bundleID: String? = Bundle.main.bundleIdentifier) -> Transport {
         func value(_ key: String) -> String? {
             guard let raw = (info[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -111,7 +115,16 @@ struct GoogleProxy: Sendable {
             return raw
         }
         let setting = value(routeSetting)?.lowercased()
-        guard setting != "proxy", let google = value(googleKeySetting), let bundleID, !bundleID.isEmpty else { return .kova }
+        if let setting, !knownRoutes.contains(setting) {
+            Logger.places.fault("\(routeSetting, privacy: .public) = \(setting, privacy: .public) is not direct or proxy; read as blank")
+        }
+        if setting == "proxy" { return .kova }
+        guard let google = value(googleKeySetting), let bundleID, !bundleID.isEmpty else {
+            if setting == "direct" {
+                Logger.places.error("\(routeSetting, privacy: .public) = direct without \(googleKeySetting, privacy: .public) or a bundle id: using Kova's proxy")
+            }
+            return .kova
+        }
         return .direct(DirectKeys(google: google, mta: value(mtaKeySetting), bundleID: bundleID))
     }
 
@@ -390,23 +403,38 @@ struct GoogleProxy: Sendable {
         return request
     }
 
-    func busArrivals(line: String, stopID: String, session: URLSession = .shared) async throws -> Data {
+    /// `session` nil: `.shared` for the proxy, `busTimeSession` for a direct call.
+    func busArrivals(line: String, stopID: String, session: URLSession? = nil) async throws -> Data {
         if isDirect {
-            let (data, http) = try await perform(try directBusArrivalsRequest(line: line, stopID: stopID), session: session)
+            let (data, http) = try await perform(try directBusArrivalsRequest(line: line, stopID: stopID),
+                                                 session: session ?? Self.busTimeSession)
             guard http.statusCode == 200, http.url.map({ Self.sameOrigin($0, Self.busTimeURL) }) == true else {
                 throw GooglePlacesError.requestFailed(http.statusCode)
             }
             return data
         }
         let (data, http) = try await perform(try busArrivalsRequest(line: line, stopID: stopID, bearer: await caller()?.token),
-                                             session: session)
+                                             session: session ?? .shared)
         guard http.statusCode == 200, isProxyResponse(http) else { throw GooglePlacesError.requestFailed(http.statusCode) }
         return data
     }
 
+    /// Direct Bus Time calls carry the key in the URL, so they go through a session that keeps
+    /// nothing: ephemeral (no disk cache, cookies or credentials stored) and with no URL cache at
+    /// all, so the keyed URL isn't held even in memory as a cache key.
+    static let busTimeSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration)
+    }()
+
     /// MTA Bus Time's stop monitoring, as build 87 called it and as the proxy builds it: the
     /// line namespaced by operator, the stop as its bare code. Bus Time takes its key only as a
-    /// query parameter, so this URL is never logged or cached.
+    /// query parameter, so this URL is never logged or cached (`busTimeSession`).
     func directBusArrivalsRequest(line: String, stopID: String) throws -> URLRequest {
         guard let keys = directKeys, let mta = keys.mta else { throw GooglePlacesError.missingAPIKey }
         let stop = stopID.hasPrefix("MTA_") ? String(stopID.dropFirst(4)) : stopID

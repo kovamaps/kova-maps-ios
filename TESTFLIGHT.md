@@ -71,7 +71,7 @@ numbered list below is what only you can do, in order.
 |---|---|
 | `MAPBOX_ACCESS_TOKEN` | Map is blank for everyone. **Hard requirement.** |
 | Supabase pair | Sign-in/sync off. With `KOVA_SERVICE_ROUTE = proxy` also Google place data, transit/bike routes and live bus times (Apple-only fallbacks and scheduled bus times) |
-| `GOOGLE_PLACES_API_KEY` (direct route) | Falls back to the proxy route. The key must be the restricted one in `Scripts/allowed-client-keys.txt` or the archive is refused |
+| `GOOGLE_PLACES_API_KEY` (direct route) | A Release build is refused: with `KOVA_SERVICE_ROUTE` direct or blank (or never set) the key must be the restricted one in `Scripts/allowed-client-keys.txt`. Set `KOVA_SERVICE_ROUTE = proxy` to build without it. (A Debug build falls back to the proxy route.) |
 | `MTA_BUS_TIME_API_KEY` (direct route) | Scheduled bus times only |
 | Google client ID/scheme | Google login off (set both or neither) |
 
