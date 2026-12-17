@@ -42,6 +42,9 @@ ENDPOINTS = [
 USER_AGENT = "indoor-map-prefetch/1.0"
 
 VENUES = {
+    "Canal Street": (40.7188, -74.0008),
+    "Lexington Avenue–59th Street": (40.7627, -73.9677),
+    "Delancey Street–Essex Street": (40.7185, -73.9882),
     "Grand Central": (40.7527, -73.9772), "Oculus": (40.7114, -74.0112), "Brookfield Place": (40.7126, -74.0152),
     "Fulton Center": (40.7102, -74.0091), "Penn Station": (40.7506, -73.9935), "Moynihan Train Hall": (40.7517, -73.9963),
     "Port Authority": (40.7570, -73.9903), "Hudson Yards": (40.7537, -74.0011),

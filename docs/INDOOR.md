@@ -695,3 +695,26 @@ reshapes it to the Overpass format when the Overpass servers are down.
 Android and web read this code. Treat these as a contract and change them only with a note
 here: the cell size and file naming, the cell JSON format, the `venues` table columns, the
 `mapbox.indoor-v3` layer and property names, and the venue rules in sections 2 to 4.
+
+## Manhattan subway stations
+
+Data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), licensed under the [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Retrieved 2026-12-11 through the OSM map API. These links show representative indoor areas for each level. The cells also contain nearby features within the normal query margin.
+
+| Station | Cell | OSM levels | Station area ways |
+| --- | --- | --- | --- |
+| Canal Street | 6786_-12334 | [−1](https://www.openstreetmap.org/way/905665582), [−2](https://www.openstreetmap.org/way/905665587), [−3](https://www.openstreetmap.org/way/905665583) | 905665582–905665588 |
+| Delancey Street–Essex Street | 6786_-12332 | [−1](https://www.openstreetmap.org/way/514021982), [−2](https://www.openstreetmap.org/way/514021979) | 514021979, 514021982 |
+| Lexington Avenue–59th Street | 6793_-12328 | [−1](https://www.openstreetmap.org/way/907507584), [−2](https://www.openstreetmap.org/way/907507587), [−4](https://www.openstreetmap.org/way/907507583) | 907507583–907507587 |
+
+The four crossing Lexington Avenue platforms (907507583–907507586) reach about 30 m into the west cell `6793_-12329`. `6793_-12328` already carries them whole, so the west cell is not bundled: a built cell is final for the app, and a partial extract there would hide the rest of that cell (5th Avenue–59th Street and its shops) from R2 and Overpass.
+
+OpenStreetMap has no station building outline (`building=train_station` or `building=transportation`) for Canal Street or Lexington Avenue–59th Street, only platforms and stop areas. Both are listed in `KNOWN_GAPS` in `Scripts/indoor_inventory.py`, so `--check` doesn't fail on them; they show as a directory without a station outline until one is mapped. Delancey Street–Essex Street has one (way 812691071).
+
+These are partial station areas. Level numbers follow the source, including the gap at Lexington Avenue. The 200 m inventory radius is a lookup setting. It does not describe the station boundary. No transfer paths or accessible routes were inferred.
+
+To refresh from current OSM data, run the existing importer with Overture enrichment disabled. It rounds coordinates to six decimal places, prunes unnamed floors and copies core cells into the app bundle.
+
+```sh
+python3 Scripts/fetch_indoor_venues.py --refresh --osm-api --no-overture \
+  'Canal Street' 'Delancey Street–Essex Street' 'Lexington Avenue–59th Street'
+```

@@ -720,7 +720,8 @@ capacity all day), never by hand:
   At the Oculus one store's OSM level and the floor its address states read as one floor apart
   under that rule: one of the two is off by one, and nothing in either source says which.
 - **No outline in OSM**: Brookfield Place, Moynihan Train Hall (an `indoor=area`), Macy's Herald
-  Square: directory only, no plan (`indoor_inventory.py --check` lists them as known gaps).
+  Square, and the Canal Street and Lexington Avenue–59th Street subway complexes (platforms and
+  stop areas only): directory only, no plan (`indoor_inventory.py --check` lists them as known gaps).
 - **Bare floors** (places but no room outlines) at LGA, LAX, DFW, FLL, RSW, several malls: labels
   on an empty plan. Needs mapping in OSM.
 - **The CDN cells** (`kovamaps.com/indoor`): fixed on the `indoor/refresh-job` branch of
