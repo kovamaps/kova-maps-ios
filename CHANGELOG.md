@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Hide the Uber/Lyft Ride tab from Release builds (TestFlight, App Store) behind `FeatureFlags.rideHailing`, which is on only in Debug. Release has no Ride tab, no ride country or installed-app lookups and no `uber`/`lyft` query schemes; anything asking for Ride opens Drive (#101).
 - Discard unowned road caches, stop dismissed voice searches, expire stale detours and keep destinations out of fallback Live Activity instructions (#97).
 - Declare boot time and reject missing Supabase configuration before release (#85).
 - Driver Alerts (#61). In Navigation & Voice, the renamed **Driver Alerts** section explains which warnings appear on the map, when Voice Guidance speaks them and what location data leaves the phone. Camera and toll lookups send the surrounding area (about 6 km across) to OpenStreetMap’s Overpass servers and Kova’s server. Map and routing services may receive precise location.
