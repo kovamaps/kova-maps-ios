@@ -24,6 +24,7 @@ struct WaypointSearchScreen: View {
 
     @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
     @FocusState private var isFieldFocused: Bool
+    @State private var isShowingDepartures = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -49,6 +50,10 @@ struct WaypointSearchScreen: View {
             guard viewModel.activeCategory == nil else { return }
             try? await Task.sleep(for: .milliseconds(250))
             isFieldFocused = true
+        }
+        // The map's own bottom sheet is never up while this page is, so this is the only sheet.
+        .sheet(isPresented: $isShowingDepartures) {
+            NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
         }
         .onChange(of: viewModel.speechService.transcript) { _, newValue in
             guard viewModel.speechService.isRecording else { return }
@@ -174,15 +179,22 @@ struct WaypointSearchScreen: View {
             }
             .padding(.horizontal, 16)
 
-            HomeCategoryChips(activeCategory: viewModel.activeCategory) { category in
-                isFieldFocused = false
-                viewModel.browseCategory(
-                    title: category.title,
-                    symbol: category.symbol,
-                    includedTypes: category.types,
-                    near: currentLocation?.coordinate
-                )
-            }
+            HomeCategoryChips(
+                activeCategory: viewModel.activeCategory,
+                onSelect: { category in
+                    isFieldFocused = false
+                    viewModel.browseCategory(
+                        title: category.title,
+                        symbol: category.symbol,
+                        includedTypes: category.types,
+                        near: currentLocation?.coordinate
+                    )
+                },
+                onDepartures: {
+                    isFieldFocused = false
+                    isShowingDepartures = true
+                }
+            )
         }
         .padding(.top, 8)
         .padding(.bottom, 6)

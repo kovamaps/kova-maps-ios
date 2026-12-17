@@ -100,7 +100,6 @@ struct SearchSheet: View {
     @FocusState private var isFieldFocused: Bool
     /// Every sheet this view presents, as one value — see the `.sheet(item:)` below for why.
     enum ActiveSheet: Identifiable {
-        case departures
         case profile
         case savedList(HomeList)
         case editFavorite(FavoritePlace)
@@ -111,7 +110,6 @@ struct SearchSheet: View {
             switch self {
             case .profile: "profile"
             case .savedList(let list): "list-\(list.id)"
-            case .departures: "departures"
             case .editFavorite(let favorite): "favorite-\(favorite.id)"
             case .guideDetail(let guide): "guide-\(guide.id)"
             case .cityGuideDetail(let city): "city-\(city.id)"
@@ -395,8 +393,6 @@ struct SearchSheet: View {
                         viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
                     }
                 )
-            case .departures:
-                NearbyDepartures(location: currentLocation, mapCenter: viewModel.lastRegionCenter)
             case .editFavorite(let favorite):
                 EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
                     viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
@@ -789,19 +785,6 @@ struct SearchSheet: View {
             // makes them merge into one continuous piece of glass instead of six separate ones.
             GlassEffectContainer(spacing: 14) {
                 HStack(spacing: 10) {
-                    if !isAddingFavorite {
-                        Button {
-                            isFieldFocused = false
-                            activeSheet = .departures
-                        } label: {
-                            Label("Departures", systemImage: "tram.fill")
-                                .font(.callout.weight(.semibold))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-                                .glassEffect(.regular.interactive(), in: Capsule())
-                        }
-                        .buttonStyle(.pressableRow)
-                    }
                     ForEach(categories, id: \.title) { category in
                         Button {
                             Haptics.tap()

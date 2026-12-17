@@ -96,11 +96,30 @@ struct HomeSearchPill: View {
 struct HomeCategoryChips: View {
     let activeCategory: String?
     let onSelect: (SearchCategory) -> Void
+    /// When set, a Departures chip leads the row and opens the nearby transit board. Only the
+    /// search page passes it; the home screen's row stays categories only.
+    var onDepartures: (() -> Void)? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
+                    if let onDepartures {
+                        Button {
+                            Haptics.tap()
+                            onDepartures()
+                        } label: {
+                            Label("Departures", systemImage: "tram.fill")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows live subway and bus departures nearby")
+                        .accessibilityIdentifier("departuresChip")
+                    }
                     ForEach(SearchCategory.all, id: \.title) { category in
                         let isActive = activeCategory == category.title
                         Button {
