@@ -31,6 +31,9 @@ POINT_RADIUS = {
 }
 KIND = {**{k: "airport" for k in fv.AIRPORTS}, **{k: "mall" for k in fv.MALLS}, **{k: "station" for k in fv.STATIONS},
         **{k: "other" for k in fv.HALLS},
+        "Canal Street": "station",
+        "Lexington Avenue–59th Street": "station",
+        "Delancey Street–Essex Street": "station",
         "Grand Central": "station", "Oculus": "mall", "Brookfield Place": "mall", "Fulton Center": "station",
         "Penn Station": "station", "Moynihan Train Hall": "station", "Port Authority": "station",
         "Hudson Yards": "mall", "Roosevelt Field": "mall", "Newport Centre": "mall",
@@ -317,6 +320,10 @@ def apple_diff_summary(path):
 # Gaps in OpenStreetMap itself, known and reported in docs/indoor-audit.md, that `--check` doesn't fail on.
 KNOWN_GAPS = {
     ("Moynihan Train Hall", "outline"): "OSM maps the hall as an indoor=area; the Farley Building has no station tag",
+    # Underground subway complexes: OSM maps their platforms (indoor=area) and stop_area relations,
+    # but no building=train_station or building=transportation outline (checked 2026-12-17, 350 m).
+    ("Canal Street", "outline"): "OSM maps the platforms and stop areas only; no station building outline",
+    ("Lexington Avenue–59th Street", "outline"): "OSM maps the platforms and stop areas only; no station building outline",
 }
 
 
