@@ -1,20 +1,15 @@
 import CoreLocation
 import Foundation
 
-/// Handing a trip to a ride-hailing app, the way Apple Maps' and Google Maps' Ride tab does.
-///
-/// There is nothing to book in Kova Maps itself: each provider row opens Uber or Lyft with the
-/// pickup and drop-off already filled in, and the provider shows its own prices and pickup times.
-///
-/// Why no fares here: Uber's price and time estimates (`GET /v1.2/estimates/price`) need Uber's
-/// approval, and its terms forbid using them to compare against other services, which is exactly
-/// what a Ride tab does. Lyft's public API is closed to new developers. So the card shows only what
-/// Kova Maps worked out itself (the drive time and distance), labelled as such, and never a price.
-///
-/// Why "Get" rather than a website when the app is missing: neither provider has a web booking
-/// page a link can fill in. Uber's `m.uber.com` links and Lyft's `ride.lyft.com/u` both end on a
-/// "download the app" page (Uber's by way of an attribution redirect that is handed the
-/// destination), so a row without the app goes straight to the App Store and sends no trip.
+enum FeatureFlags {
+    #if DEBUG
+    static let rideHailing = true
+    #else
+    static let rideHailing = false
+    #endif
+}
+
+/// The provider confirms availability, price and pickup time after handoff.
 enum RideProvider: String, CaseIterable, Identifiable, Sendable {
     case uber, lyft
 
@@ -52,30 +47,9 @@ enum RideProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Whether to offer the provider for a ride from `pickup` to a drop-off in `dropoffCountry`.
-    /// Both ends must be in the same country, one it serves: Lyft takes no ride across a border
-    /// (help.lyft.com: international trips aren't supported), so not Tijuana to San Diego, nor
-    /// Detroit to Windsor.
-    /// A provider limited to a few countries is left out until the drop-off's country is known:
-    /// a dropped pin in Paris arrives with no country, and must not be offered Lyft before it is.
-    /// The pickup only takes it away once its country is known to differ.
-    /// The card works countries out from coordinates (`DirectionsViewModel.rideCountryCode`).
-    func serves(dropoffCountry: String?, pickup: RideRequest.PickupCountry) -> Bool {
+    func serves(dropoffCountry: String?) -> Bool {
         guard let countries else { return true }
-        func served(_ code: String?) -> Bool {
-            guard let code = code?.uppercased(), !code.isEmpty else { return false }
-            return countries.contains(code)
-        }
-        guard served(dropoffCountry) else { return false }
-        switch pickup {
-        // Not known (yet, or the lookup failed): the drop-off decides whether the row is shown,
-        // so it isn't pulled from under the rider's thumb, but an Open row stays disabled until
-        // the answer is in (`RideLink.isPending`).
-        case .noFix, .lookingUp: return true
-        // Nowhere (a ferry, a pier): no evidence of a border, so the drop-off decides.
-        case .known(nil): return true
-        case .known(let code?): return code.uppercased() == dropoffCountry?.uppercased()
-        }
+        return countries.contains(dropoffCountry?.uppercased() ?? "")
     }
 }
 
@@ -123,29 +97,11 @@ struct RideRequest: Equatable, Sendable {
 
     var pickup: Pickup
     var dropoff: RidePlace
-    /// The country the rider is being picked up in. Like the drop-off's, it only decides which
-    /// providers are offered and is never sent.
-    var pickupCountry: PickupCountry = .noFix
-
-    enum PickupCountry: Equatable, Sendable {
-        /// The phone has no fix yet, so there's nothing to look up: the provider app finds the
-        /// rider itself, and the drop-off alone decides.
-        case noFix
-        /// There's a fix whose country isn't known yet, its lookup failed, or the rider has moved
-        /// on from where it was looked up. The row stays but its Open waits (`RideLink.isPending`);
-        /// only a definite answer for another country takes a provider away.
-        case lookingUp
-        /// The geocoder's answer: an ISO code, or nil for nowhere (a ferry, a pier), which leaves
-        /// the drop-off to decide.
-        case known(String?)
-    }
-
     /// The ride itself, without what only decides which providers are offered: the drop-off's
     /// country arriving from a lookup changes the request but not the trip being booked.
     var trip: RideRequest {
         var trip = self
         trip.dropoff.countryCode = nil
-        trip.pickupCountry = .noFix
         return trip
     }
 }
@@ -161,11 +117,6 @@ struct RideLink: Equatable, Sendable {
     let fallbackURL: URL?
     /// True when `url` goes to the installed app; false when it's the App Store page.
     let opensApp: Bool
-    /// An Open row that can't be used yet: the provider only serves some countries and where
-    /// the rider is hasn't been confirmed (or has moved on since). Shown, so it doesn't vanish
-    /// and come back under the rider's thumb, but disabled, so the trip is never handed to a
-    /// provider that turns out not to serve it. A Get row is never pending: it sends nothing.
-    var isPending = false
 
     /// The row's short button: "Open" or "Get", as on the App Store.
     var actionTitle: String { opensApp ? "Open" : "Get" }
@@ -252,6 +203,11 @@ enum RideLinkBuilder {
                 items += place("pickup", pickup, nameKey: "nickname", addressKey: "formatted_address")
             }
             items += place("dropoff", request.dropoff, nameKey: "nickname", addressKey: "formatted_address")
+            // Reserve space for the longer HTTPS prefix within a conservative 2 KiB budget.
+            // Percent encoding can expand even short labels well beyond that.
+            if query(items).utf8.count > 2000 {
+                items.removeAll { $0.0.hasSuffix("[nickname]") || $0.0.hasSuffix("[formatted_address]") }
+            }
             return items
         case .lyft:
             // Lyft's own iOS SDK (`LyftDeepLink`) sends coordinates only; it has no fields for a
@@ -308,12 +264,11 @@ enum RideLinkBuilder {
     /// otherwise. Empty when the trip has no usable drop-off.
     static func links(for request: RideRequest, canOpenApp: (URL) -> Bool) -> [RideLink] {
         RideProvider.allCases.compactMap { provider in
-            guard provider.serves(dropoffCountry: request.dropoff.countryCode, pickup: request.pickupCountry),
+            guard FeatureFlags.rideHailing, provider.serves(dropoffCountry: request.dropoff.countryCode),
                   let app = appURL(for: provider, request: request),
                   let universal = universalURL(for: provider, request: request) else { return nil }
             if canOpenApp(app) {
-                return RideLink(provider: provider, url: app, fallbackURL: universal, opensApp: true,
-                                isPending: provider.countries != nil && request.pickupCountry == .lookingUp)
+                return RideLink(provider: provider, url: app, fallbackURL: universal, opensApp: true)
             }
             return RideLink(provider: provider, url: provider.appStoreURL, fallbackURL: nil, opensApp: false)
         }
@@ -344,7 +299,7 @@ enum RideLinkBuilder {
     static func linkToOpen(_ tapped: RideLink, tappedFor trip: RideRequest,
                            current: RideRequest?, rows: [RideLink]) -> RideLink? {
         guard let current, current.trip == trip.trip,
-              let row = rows.first(where: { $0.provider == tapped.provider }), !row.isPending else { return nil }
+              let row = rows.first(where: { $0.provider == tapped.provider }) else { return nil }
         if row.opensApp && !tapped.opensApp { return nil }
         return row
     }
