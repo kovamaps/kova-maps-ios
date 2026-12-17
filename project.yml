@@ -3,6 +3,11 @@ options:
   bundleIdPrefix: com.danielguzman
   deploymentTarget:
     iOS: "26.0"
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - es
+    - Base
   createIntermediateGroups: true
 
 packages:
@@ -26,6 +31,34 @@ settings:
 targets:
   Waypoint:
     type: application
+    preBuildScripts:
+      - name: Validate Release service settings
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/Scripts/check-release-secrets.sh
+          - $(SRCROOT)/Scripts/allowed-client-keys.txt
+          - $(SRCROOT)/Secrets.xcconfig
+        script: |
+          if [ "$CONFIGURATION" = Release ]; then
+            sh "$SRCROOT/Scripts/check-release-secrets.sh" --config "$SRCROOT/Secrets.xcconfig"
+          fi
+    postBuildScripts:
+      # The Ride tab (`FeatureFlags.rideHailing`) is Debug-only, and so is asking whether Uber
+      # and Lyft are installed: their schemes are added to the built Info.plist in Debug builds
+      # only, so a Release (TestFlight, App Store) binary doesn't declare them at all.
+      - name: Add ride app query schemes (Debug only)
+        basedOnDependencyAnalysis: false
+        # The processed Info.plist as input, so this runs after Xcode writes it, not alongside.
+        inputFiles:
+          - $(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)
+        script: |
+          if [ "$CONFIGURATION" = Debug ]; then
+            plist="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+            /usr/libexec/PlistBuddy -c "Delete :LSApplicationQueriesSchemes" "$plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :LSApplicationQueriesSchemes array" \
+              -c "Add :LSApplicationQueriesSchemes:0 string uber" \
+              -c "Add :LSApplicationQueriesSchemes:1 string lyft" "$plist"
+          fi
     platform: iOS
     deploymentTarget: "26.0"
     sources:

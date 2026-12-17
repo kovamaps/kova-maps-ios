@@ -70,6 +70,7 @@ final class SearchAlongRouteViewModel {
 
     private(set) var selectedCategory: Category?
     private(set) var results: [Result] = []
+    private var loadGeneration = 0
     private(set) var isLoading = false
     private(set) var errorMessage: String?
 
@@ -85,11 +86,14 @@ final class SearchAlongRouteViewModel {
     /// The same search, awaited: the car's lists are built once the results are in.
     @discardableResult
     func search(_ category: Category, along remainingCoordinates: [CLLocationCoordinate2D]) async -> [Result] {
+        guard !Task.isCancelled else { return [] }
+        loadGeneration += 1
+        let generation = loadGeneration
         selectedCategory = category
         isLoading = true
         errorMessage = nil
         results = []
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
 
         let points = AlongRoute.samplePoints(on: remainingCoordinates)
         guard let nearest = points.first else {
@@ -104,7 +108,7 @@ final class SearchAlongRouteViewModel {
         } catch {
             failed = true
         }
-        guard !Task.isCancelled else { return [] }
+        guard !Task.isCancelled, generation == loadGeneration else { return [] }
         // Apple's search fills in when Google's has nothing or is unreachable, and covers
         // the points further down the road.
         let free = freeService
@@ -112,7 +116,7 @@ final class SearchAlongRouteViewModel {
         for point in further {
             let more = (try? await free.searchNearby(includedTypes: category.placeTypes, coordinate: point,
                                                      radius: 5000, maxResults: 8)) ?? []
-            guard !Task.isCancelled else { return [] }
+            guard !Task.isCancelled, generation == loadGeneration else { return [] }
             places += more
         }
         results = Self.ranked(places, along: remainingCoordinates)

@@ -132,7 +132,7 @@ struct AcknowledgementsView: View {
             } header: {
                 Text("Map Data Licences")
             } footer: {
-                Text("Indoor maps of airports, malls and stations are built from these sources. Each row holds the credit and the full licence text the data comes under.")
+                Text("Indoor maps of airports, malls and stations, and the offline NYC places in Search, are built from these sources. Each row holds the credit and the full licence text the data comes under.")
             }
         }
         .navigationTitle("Acknowledgements")
@@ -152,11 +152,15 @@ struct DataLicence: Identifiable, Equatable {
     /// A text file in `Resources/Licences`, or nil when a link is the licence's own requirement.
     let textFile: String?
     let url: String
+    /// A bundled derivative database the licence asks to be offered, shared from the detail screen.
+    var database: String? = nil
 
     static let all: [DataLicence] = [
         DataLicence(id: "osm", name: "OpenStreetMap", licence: "Open Database License (ODbL) 1.0",
-                    notice: "Floor plans, rooms, gates, stores and their floors: © OpenStreetMap contributors. The data is available under the Open Database License; the bundled indoor files are a derivative database, offered under the same licence.",
-                    textFile: nil, url: "https://www.openstreetmap.org/copyright"),
+                    // ODbL 4.3 asks for the notice; 4.6 asks that a derivative database used in public be offered
+                    // too, so the places index can be shared straight from this screen.
+                    notice: String(localized: "Floor plans, rooms, gates, stores and their floors, and the offline NYC places in Search: © OpenStreetMap contributors. The data is available under the Open Database License. The bundled indoor files and NYCPlaces.sqlite (the offline index of New York City places, with names, categories, opening hours, phone numbers, websites and wheelchair access) are derivative databases of OpenStreetMap, offered under the same licence. Use Share NYCPlaces.sqlite below to get a copy of the places database as a SQLite file."),
+                    textFile: nil, url: "https://www.openstreetmap.org/copyright", database: "NYCPlaces.sqlite"),
         DataLicence(id: "foursquare", name: "Foursquare Open Source Places (via Overture Maps)", licence: "Apache License 2.0",
                     notice: "Some store and café names inside venues come from Foursquare Open Source Places, distributed by the Overture Maps Foundation. Copyright Foursquare Labs, Inc. Licensed under the Apache License, Version 2.0 (below). The names were matched to OpenStreetMap rooms, and a room with no kind was given a shop or food kind from the place's category; the names themselves are unchanged.",
                     textFile: "Apache-2.0", url: "https://docs.overturemaps.org/attribution/"),
@@ -167,6 +171,13 @@ struct DataLicence: Identifiable, Equatable {
                     notice: "A few store names come from AllThePlaces, dedicated to the public domain under CC0 1.0. No credit is required; it is given anyway.",
                     textFile: nil, url: "https://www.alltheplaces.xyz"),
     ]
+
+    /// The bundled derivative database's file, or nil when the source has none or it is missing.
+    var databaseURL: URL? {
+        guard let database else { return nil }
+        let file = database as NSString
+        return Bundle.main.url(forResource: file.deletingPathExtension, withExtension: file.pathExtension)
+    }
 
     /// The bundled licence text, or nil when the file is missing or the source has none.
     var text: String? {
@@ -185,6 +196,13 @@ struct DataLicenceView: View {
                 Text(licence.notice).font(.body)
                 if let url = URL(string: licence.url) {
                     Link(licence.url, destination: url).font(.footnote)
+                }
+                if let database = licence.databaseURL {
+                    ShareLink(item: database) {
+                        Label(String(localized: "Share \(database.lastPathComponent)"), systemImage: "square.and.arrow.up")
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .accessibilityIdentifier("dataLicenceDatabase")
                 }
                 if let text = licence.text {
                     Divider()

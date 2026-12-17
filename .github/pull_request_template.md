@@ -12,6 +12,6 @@
 ## Renderers
 - [ ] Mapbox (`experiment/mapbox-2`)
 - [ ] MapKit (`main`): paired PR # / not needed
-- [ ] Web / Android: ported or not needed
+- [ ] Web / Android ([kova-maps-android](https://github.com/kovamaps/kova-maps-android)): ported or not needed
 
 ## Screenshots

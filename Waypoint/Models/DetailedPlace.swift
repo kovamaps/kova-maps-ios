@@ -216,7 +216,7 @@ extension DetailedPlace {
         if formattedAddress == nil, let addressLine, !addressLine.isEmpty { formattedAddress = addressLine }
     }
 
-    init(mapItem: MKMapItem, nycPlace: NYCPlace? = nil) {
+    init(mapItem: MKMapItem, nycPlace: NYCPlace? = nil, photos: [Photo]? = nil) {
         self.id = nycPlace?.id ?? mapItem.name ?? UUID().uuidString
         self.displayName = LocalizedText(text: mapItem.name ?? "Unknown", languageCode: nil)
         let category = nycPlace?.category.capitalized ?? mapItem.pointOfInterestCategory?.rawValue.replacingOccurrences(of: "MKPOICategory", with: "") ?? "Place"
@@ -224,14 +224,14 @@ extension DetailedPlace {
         let placemark = mapItem.placemark
         let address = [placemark.subThoroughfare, placemark.thoroughfare, placemark.locality, placemark.administrativeArea].compactMap { $0 }.joined(separator: ", ")
         self.formattedAddress = address.isEmpty ? nil : address
-        self.internationalPhoneNumber = nycPlace?.phone ?? mapItem.phoneNumber
+        self.internationalPhoneNumber = nycPlace?.displayPhone ?? mapItem.phoneNumber
         self.websiteUri = nycPlace?.website ?? mapItem.url?.absoluteString
         self.rating = nil
         self.userRatingCount = nil
         self.businessStatus = nil
         self.currentOpeningHours = nil
         self.location = LatLng(latitude: placemark.coordinate.latitude, longitude: placemark.coordinate.longitude)
-        self.photos = nil
+        self.photos = photos
         self.reviews = nil
         self.editorialSummary = nil
         self.priceLevel = nil

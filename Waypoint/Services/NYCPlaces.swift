@@ -10,6 +10,14 @@ struct NYCPlace: Identifiable, Sendable {
 
     var subtitle: String { "\(category.capitalized) · \(borough)" }
 
+    /// The stored `+1NNNNNNNNNN` laid out as Google writes international numbers: +1 718-513-2547.
+    var displayPhone: String? {
+        guard let phone else { return nil }
+        let digits = Array(phone.filter(\.isNumber))
+        guard phone.hasPrefix("+1"), digits.count == 11 else { return phone }
+        return "+1 \(String(digits[1...3]))-\(String(digits[4...6]))-\(String(digits[7...]))"
+    }
+
     @MainActor func result() -> SearchResult {
         let location = CLLocation(latitude: latitude, longitude: longitude)
         let item = MKMapItem(location: location, address: nil)
@@ -23,6 +31,37 @@ struct NYCPlace: Identifiable, Sendable {
 /// Serialize short read-only searches away from UI isolation. Each query owns its handles.
 actor NYCPlaces {
     static let shared = NYCPlaces()
+
+    /// The OpenStreetMap snapshot's date, which `Scripts/nyc_places.py` stores as
+    /// `PRAGMA user_version` in YYYYMMDD form. Read once; nil when the file or value is missing.
+    nonisolated static let snapshotDate: Date? = {
+        guard let path = Bundle.main.path(forResource: "NYCPlaces", ofType: "sqlite") else { return nil }
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return snapshotDate(userVersion: Int(sqlite3_column_int(statement, 0)))
+    }()
+
+    nonisolated static func snapshotDate(userVersion value: Int) -> Date? {
+        let components = DateComponents(year: value / 10000, month: value / 100 % 100, day: value % 100)
+        guard (2000...2100).contains(components.year!), (1...12).contains(components.month!),
+              (1...31).contains(components.day!) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar.date(from: components)
+    }
+
+    /// "© OpenStreetMap contributors · ODbL · Dec 2026", the date coming from the data itself.
+    nonisolated static var attribution: String {
+        let credit = "© OpenStreetMap contributors · ODbL"
+        guard let date = snapshotDate else { return credit }
+        let month = date.formatted(Date.FormatStyle(timeZone: TimeZone(identifier: "UTC")!).month(.abbreviated).year())
+        return "\(credit) · \(month)"
+    }
 
     func search(_ query: String, near center: CLLocationCoordinate2D? = nil) -> [NYCPlace] {
         let words = query.prefix(96).split { !$0.isLetter && !$0.isNumber }

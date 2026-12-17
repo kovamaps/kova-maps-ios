@@ -96,11 +96,30 @@ struct HomeSearchPill: View {
 struct HomeCategoryChips: View {
     let activeCategory: String?
     let onSelect: (SearchCategory) -> Void
+    /// When set, a Departures chip leads the row and opens the nearby transit board. Only the
+    /// search page passes it; the home screen's row stays categories only.
+    var onDepartures: (() -> Void)? = nil
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
+                    if let onDepartures {
+                        Button {
+                            Haptics.tap()
+                            onDepartures()
+                        } label: {
+                            Label("Departures", systemImage: "tram.fill")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.primary)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows live subway and bus departures nearby")
+                        .accessibilityIdentifier("departuresChip")
+                    }
                     ForEach(SearchCategory.all, id: \.title) { category in
                         let isActive = activeCategory == category.title
                         Button {
@@ -204,6 +223,10 @@ struct HomeTabView: View {
     }()
     @State private var searchViewModel = SearchViewModel()
     #if DEBUG
+    /// `-WaypointDebugTransitSheet subway|bus` (see `DebugTransitSheet`).
+    @State private var debugTransit = DebugTransitSheet.launch
+    @State private var showsDebugTransit = DebugTransitSheet.launch != nil
+
     private func debugShowGuide() {
         // `-WaypointDebugShowGuide YES` lays the first guide on the map, for screenshots.
         guard UserDefaults.standard.bool(forKey: "WaypointDebugShowGuide") else { return }
@@ -237,6 +260,14 @@ struct HomeTabView: View {
                     .horizontalStatusBarOnDuo(true)
             }
         }
+        #if DEBUG
+        .sheet(isPresented: $showsDebugTransit) {
+            if let debugTransit {
+                TransitItinerarySheet(route: debugTransit.route, destinationName: debugTransit.destinationName,
+                                      onClose: { showsDebugTransit = false })
+            }
+        }
+        #endif
     }
 }
 
@@ -246,10 +277,17 @@ struct YouTabView: View {
     let searchViewModel: SearchViewModel
     let onShowOnMap: () -> Void
     @State private var isShowingProfile = false
+    @State private var editingFavorite: FavoritePlace?
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    CollectionsButton { place in
+                        searchViewModel.selectFavorite(place)
+                        onShowOnMap()
+                    }
+                }
                 Section("Saved") {
                     if searchViewModel.favoritesStore.favorites.isEmpty {
                         ContentUnavailableView(
@@ -263,12 +301,15 @@ struct YouTabView: View {
                             searchViewModel.selectFavorite(favorite)
                             onShowOnMap()
                         } label: {
-                            row(title: favorite.displayTitle, subtitle: favorite.subtitle, symbol: "star.fill", tint: .yellow)
+                            row(title: favorite.displayTitle, subtitle: favorite.subtitle, symbol: favorite.defaultSymbol, tint: favorite.tint, emoji: favorite.emoji)
                         }
+                        .accessibilityIdentifier("savedPlaceRow")
                         .swipeActions {
                             Button("Remove", systemImage: "trash", role: .destructive) {
                                 searchViewModel.favoritesStore.remove(favorite)
                             }
+                            Button("Edit", systemImage: "pencil") { editingFavorite = favorite }
+                                .tint(.blue)
                         }
                     }
                 }
@@ -296,6 +337,11 @@ struct YouTabView: View {
                     Button("Profile", systemImage: "person.crop.circle") { isShowingProfile = true }
                 }
             }
+            .sheet(item: $editingFavorite) { favorite in
+                EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
+                    searchViewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
+                }
+            }
             .sheet(isPresented: $isShowingProfile) {
                 ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             }
@@ -304,11 +350,16 @@ struct YouTabView: View {
         .readableListWidth()
     }
 
-    private func row(title: String, subtitle: String, symbol: String, tint: Color) -> some View {
+    private func row(title: String, subtitle: String, symbol: String, tint: Color, emoji: String? = nil) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .foregroundStyle(tint)
-                .frame(width: 28)
+            Group {
+                if let emoji, !emoji.isEmpty {
+                    Text(emoji)
+                } else {
+                    Image(systemName: symbol).foregroundStyle(tint)
+                }
+            }
+            .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).foregroundStyle(.primary)
                 if !subtitle.isEmpty {
@@ -363,6 +414,13 @@ struct DiscoverTabView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let center = searchViewModel.lastRegionCenter ?? currentLocation?.coordinate,
+                   CitiBikeSection.covers(center) {
+                    CitiBikeSection(center: center) { item in
+                        searchViewModel.selectBikeStation(item)
+                        onShowOnMap()
+                    }
+                }
                 if isEmpty {
                     if searchViewModel.discover.isLoading || searchViewModel.cityGuides.isLoading {
                         HStack { Spacer(); ProgressView(); Spacer() }

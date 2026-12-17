@@ -92,6 +92,11 @@ struct PlaceDetailContent: View {
                             .padding(.horizontal)
                             .bleedsThroughHorizontalSafeArea()
                             .padding(.top, 16)
+                        // A parked car is a pin, not a place to keep in a list.
+                        if !result.isParkedCar {
+                            CollectionsButton(result: result)
+                                .padding(.horizontal)
+                        }
                         // Photos straight under the actions, the way Google Maps leads with
                         // them — below the stats they were a scroll away on a short card.
                         if let photos = place.photos, !photos.isEmpty {
@@ -154,6 +159,7 @@ struct PlaceDetailContent: View {
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+                            if !result.isParkedCar { CollectionsButton(result: result) }
                             appleCardPrompt
                             Text(errorMessage)
                                 .font(.subheadline)
@@ -182,6 +188,11 @@ struct PlaceDetailContent: View {
         }
         .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
+            if result.isParkedCar {
+                lookAroundScene = nil
+                await viewModel.load(for: result)
+                return
+            }
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
             let isKnown = knownPlace?.isFromGoogle == true
             if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
@@ -428,12 +439,12 @@ struct PlaceDetailContent: View {
 
             if let phone = place.internationalPhoneNumber {
                 secondaryAction(symbol: "phone.fill", title: "Call") {
-                    if let url = URL(string: "tel:\(phone.filter { !$0.isWhitespace })") {
+                    if let url = RemoteConfig.webURL(phone, purpose: .phone) {
                         UIApplication.shared.open(url)
                     }
                 }
             }
-            if let website = place.websiteUri.flatMap(URL.init(string:)) {
+            if let website = place.websiteUri.flatMap({ RemoteConfig.webURL($0, purpose: .place) }) {
                 secondaryAction(symbol: "safari.fill", title: "Website") {
                     UIApplication.shared.open(website)
                 }
@@ -611,7 +622,7 @@ struct PlaceDetailContent: View {
         let servesFood = place.dineIn == true || place.takeout == true || place.delivery == true
         let price = place.priceRange?.formatted
         let pages = (place.photos ?? []).filter { menuPhotoNames.contains($0.name) }
-        let fullMenu = (place.googleMapsUri ?? place.websiteUri).flatMap(URL.init(string:))
+        let fullMenu = (place.googleMapsUri ?? place.websiteUri).flatMap({ RemoteConfig.webURL($0, purpose: .place) })
         if servesFood || price != nil || !pages.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
@@ -819,13 +830,13 @@ struct PlaceDetailContent: View {
             VStack(spacing: 0) {
                 if let phone = place.internationalPhoneNumber {
                     detailRow(label: "Phone", value: phone, isLink: true) {
-                        if let url = URL(string: "tel:\(phone.filter { !$0.isWhitespace })") {
+                        if let url = RemoteConfig.webURL(phone, purpose: .phone) {
                             UIApplication.shared.open(url)
                         }
                     }
                     Divider()
                 }
-                if let websiteUri = place.websiteUri, let url = URL(string: websiteUri) {
+                if let websiteUri = place.websiteUri, let url = RemoteConfig.webURL(websiteUri, purpose: .place) {
                     detailRow(label: "Website", value: url.host ?? websiteUri, isLink: true) {
                         UIApplication.shared.open(url)
                     }
@@ -836,9 +847,12 @@ struct PlaceDetailContent: View {
                         detailRow(label: "Hours", value: hours, isLink: false, action: nil)
                         Divider()
                     }
-                    detailRow(label: "Wheelchair access", value: local.wheelchair?.capitalized ?? "Unknown",
-                              isLink: false, action: nil)
-                    Link("© OpenStreetMap contributors · ODbL · Dec 2026",
+                    // No tag means nobody mapped it, which is not the same as "no": leave the row out.
+                    if let wheelchair = local.wheelchair {
+                        detailRow(label: "Wheelchair access", value: wheelchair.capitalized,
+                                  isLink: false, action: nil)
+                    }
+                    Link(NYCPlaces.attribution,
                          destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                         .font(.caption)
                         .padding(.vertical, 8)
@@ -938,7 +952,7 @@ struct PlaceDetailContent: View {
 
     private func openDirections() {
         if let stopAction { return stopAction() }
-        directionsViewModel.start(destination: result.mapItem, from: currentLocation)
+        directionsViewModel.start(destination: result, from: currentLocation)
     }
 }
 

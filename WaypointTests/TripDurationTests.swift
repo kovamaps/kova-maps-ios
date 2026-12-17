@@ -50,6 +50,39 @@ final class TripDurationTests: XCTestCase {
         XCTAssertEqual(TripDuration.minutes(seconds: -5), 1)
     }
 
+    @MainActor
+    func testActivityUpdatesExcludeDestinationEvenInArrivalSteps() {
+        let cases: [(destination: String, step: String?, hidden: Bool)] = [
+            ("Private Office", nil, true),
+            ("Private Office", "Turn right", false),
+            ("Home", "Turn left onto Homestead Rd", false),
+            ("Park", "Continue onto Parkway", false),
+            ("Park", "Continue onto Westpark", false),
+            (" \t\n", "Turn left onto Main St", false),
+            ("  Home\n", "Arrive at hOmE", true),
+            ("Private Office", "Arrive at PRIVATE OFFICE", true),
+            ("Broadway", "Turn left onto Broadway", true),
+            ("Café (East)", "Arrive at CAFE (East).", true),
+            ("St. Mary's", "Arrive at St. Mary's Road", true),
+            ("St. Mary's", "Continue onto StX Mary's Road", false),
+            ("HQ", "Arrive at HQ", true)
+        ]
+        let origin = CLLocationCoordinate2D(latitude: 40, longitude: -74)
+        let end = CLLocationCoordinate2D(latitude: 40.5, longitude: -74)
+        for (destination, text, hidden) in cases {
+            var route = RouteOption(coordinates: [origin, end], travelTime: 3600, distanceMeters: 55_000,
+                                    summary: "Trip", transitSteps: [])
+            route.steps = text.map { [RouteStep(instruction: $0, distanceMeters: 55_000)] } ?? []
+            let navigation = NavigationViewModel()
+            navigation.coastsAutomatically = false
+            navigation.start(route: route, destinationName: destination, destinationCoordinate: end)
+            let fix = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
+            XCTAssertEqual(navigation.update(with: fix), .taken)
+            XCTAssertEqual(navigation.activityInstruction, hidden ? "Follow the route" : (text ?? ""),
+                           "Destination \(destination.debugDescription), step \(String(describing: text))")
+        }
+    }
+
     /// The trip bar's own source: a trip whose route takes 80 minutes shows "1:20" over "hr".
     @MainActor
     func testNavigationShowsHoursOnALongTrip() {
@@ -60,6 +93,7 @@ final class TripDurationTests: XCTestCase {
         let navigation = NavigationViewModel()
         navigation.coastsAutomatically = false
         navigation.start(route: route, destinationName: "End", destinationCoordinate: route.coordinates.last!)
+        XCTAssertEqual(navigation.activityInstruction, "Follow the route")
         XCTAssertEqual(navigation.formattedRemainingDuration.value, "1:20")
         XCTAssertEqual(navigation.formattedRemainingDuration.label, "hr")
     }
