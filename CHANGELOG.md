@@ -6,6 +6,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 - Offline airport data now includes JFK Terminal 6, a JFK security checkpoint, Newark baggage claim, three indoor pet relief areas and 342 jet bridges across JFK, LaGuardia and Newark. At these three airports the directory selects only reported gate floors and leaves inferred ones unconfirmed; floor lists everywhere are unchanged. [Coverage and attribution](docs/OPEN_MAP_DATA.md).
+- Refresh the indoor empty-cell bundle date (`IndoorEmptyCells.json`, 2026-12-17) after merging `experiment/mapbox-2` into the airport coverage branch (#75). No cells changed.
 - The Android app moved to its own repository, `kovamaps/kova-maps-android`, with its history, release tags and the `android/google-cost` branch (#83). `android/`, its release-secrets workflow and its `.gitignore` entries are removed here; AGENTS.md, `docs/google-cost.md`, the PR template and the issue forms point to the new repo.
 - Hide the Uber/Lyft Ride tab from Release builds (TestFlight, App Store) behind `FeatureFlags.rideHailing`, which is on only in Debug. Release has no Ride tab, no ride country or installed-app lookups and no `uber`/`lyft` query schemes; anything asking for Ride opens Drive (#101).
 - Discard unowned road caches, stop dismissed voice searches, expire stale detours and keep destinations out of fallback Live Activity instructions (#97).
