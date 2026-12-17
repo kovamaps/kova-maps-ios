@@ -290,7 +290,7 @@ struct NavigationBottomBar: View {
                 .font(compact ? .body : .title2.weight(.medium))
                 .lineLimit(1)
             Spacer()
-            if let phone = destinationPhone, let url = URL(string: "tel:\(phone.filter { !$0.isWhitespace })") {
+            if let phone = destinationPhone, let url = RemoteConfig.webURL(phone, purpose: .phone) {
                 Button {
                     UIApplication.shared.open(url)
                 } label: {

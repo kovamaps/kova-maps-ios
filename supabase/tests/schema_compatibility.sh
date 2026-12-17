@@ -34,6 +34,8 @@ PGDATABASE=ios_standalone run "$ios/supabase/schema.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/schema_compatibility.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/sync_contract.sql"
 PGDATABASE=ios_standalone run "$ios/supabase/tests/traffic_report_limits.sql"
+PGDATABASE=ios_standalone run "$ios/supabase/tests/feedback_limits.sql"
+PGDATABASE=ios_standalone run "$ios/supabase/tests/snapshot_size.sql"
 # Hosted Supabase's postgres is not a superuser: every function SET clause must be one it can declare.
 # The probe is Tower's (supabase/tests/hosted_role_test.sql); this copy may differ only in its comments.
 if [[ ! -f "$tower/supabase/tests/hosted_role_test.sql" ]]; then
