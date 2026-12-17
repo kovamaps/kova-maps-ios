@@ -12,7 +12,7 @@ import Observation
 /// available on the very next launch, at the cost of only proving *something* interrupted the
 /// previous run (crash, force-quit, or the OS killing it under memory pressure), not what.
 ///
-/// iOS 26 delivers crash and hang payloads through the retained MX subscriber.
+/// iOS 26 delivers crash, hang, CPU and disk-write payloads through the retained MX subscriber.
 @MainActor
 @Observable
 final class CrashReportingService {
@@ -179,6 +179,14 @@ extension CrashReportingService {
                 for crash in payload.crashDiagnostics ?? [] {
                     record(crash, date: date, kind: .crash,
                            summary: crash.terminationReason ?? "Crash", tree: crash.callStackTree)
+                }
+                for cpu in payload.cpuExceptionDiagnostics ?? [] {
+                    record(cpu, date: date, kind: .cpuException,
+                           summary: "\(cpu.totalCPUTime.formatted()) CPU over \(cpu.totalSampledTime.formatted())", tree: cpu.callStackTree)
+                }
+                for disk in payload.diskWriteExceptionDiagnostics ?? [] {
+                    record(disk, date: date, kind: .diskWriteException,
+                           summary: "\(disk.totalWritesCaused.formatted()) written", tree: disk.callStackTree)
                 }
                 for hang in payload.hangDiagnostics ?? [] {
                     record(hang, date: date, kind: .hang,

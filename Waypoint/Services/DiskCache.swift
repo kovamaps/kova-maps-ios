@@ -67,7 +67,6 @@ actor DiskCache<Value: Codable> {
     private var memory: [String: Entry] = [:]
     private let entryLimit: Int
     private let byteLimit: Int
-    private let legacyEpoch: @Sendable () -> UUID?
     // Keep each encoded JSON member for the next flush. Links give constant-time
     // eviction and replacement without sorting the dictionary on each write.
     private struct Member {
@@ -103,12 +102,10 @@ actor DiskCache<Value: Codable> {
     init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention,
          persistent: Bool = true, accountBound: Bool = false,
          entryLimit: Int? = nil, byteLimit: Int? = nil,
-         legacyEpoch: @escaping @Sendable () -> UUID? = { nil },
          cacheEpoch: @escaping @Sendable () -> UUID? = { AccountStore.persistedCacheEpoch() }) {
         let budget = DiskCacheBudget.budget(for: name)
         self.entryLimit = max(1, entryLimit ?? budget.entries)
         self.byteLimit = max(1, byteLimit ?? budget.bytes)
-        self.legacyEpoch = legacyEpoch
         self.cacheEpoch = cacheEpoch
         self.entriesEpoch = accountBound ? cacheEpoch() : nil
         self.name = name
@@ -166,11 +163,11 @@ actor DiskCache<Value: Codable> {
     /// so can't express "show this, but it's past due" — which is exactly what lane arrows want,
     /// since a junction whose markings were repainted last month should still draw immediately
     /// while the new ones are fetched.
-    func cached(forKey key: String) -> (value: Value, isFresh: Bool)? {
+    func cached(forKey key: String) -> (value: Value, isFresh: Bool, cachedAt: Date)? {
         followAccount()
         loadIfNeeded()
         guard let entry = memory[key], isWorthKeeping(entry) else { return nil }
-        return (entry.value, isFresh(entry))
+        return (entry.value, isFresh(entry), entry.cachedAt)
     }
 
     func store(_ value: Value, forKey key: String) {
@@ -318,10 +315,9 @@ actor DiskCache<Value: Codable> {
             if let scoped = try? JSONDecoder().decode(ScopedEntries.self, from: data) {
                 guard scoped.epoch == entriesEpoch else { return }
                 restore(scoped.entries)
-            } else if legacyEpoch() == entriesEpoch,
-                      let legacy = try? JSONDecoder().decode([String: Entry].self, from: data) {
-                restore(legacy)
-                schedulePersist()
+            } else {
+                // Older builds kept road traces across sign-outs. Their owner is unknowable.
+                try? FileManager.default.removeItem(at: fileURL)
             }
             return
         }

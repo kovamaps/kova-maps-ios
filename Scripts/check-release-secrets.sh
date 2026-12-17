@@ -108,6 +108,9 @@ if mode == '--config':
     placeholder = re.compile(r'your[_-]|_here|placeholder|example[.]|changeme|replace[_-]?me', re.I)
     if not re.fullmatch(r'(https://)?[a-zA-Z0-9-]+(?:[.][a-zA-Z0-9-]+)+/?', host) or placeholder.search(host):
         problems.append('Required SUPABASE_URL is missing, invalid or a placeholder')
+    token = unescape(settings.get('MAPBOX_ACCESS_TOKEN', ''))
+    if not re.fullmatch(r'pk[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+', token) or placeholder.search(token):
+        problems.append('Required MAPBOX_ACCESS_TOKEN is missing, invalid or a placeholder')
     if not key or key == 'sb_publishable_' or placeholder.search(key):
         problems.append('Required SUPABASE_ANON_KEY is missing or a placeholder')
     check_settings(settings, os.path.basename(target))

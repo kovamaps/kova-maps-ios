@@ -339,7 +339,10 @@ struct SearchSheet: View {
         // The place card rests at the same partial height as the home card — Apple Maps reuses
         // the one middle stop for both, so a single pull from either goes to full screen.
         .onChange(of: isSearching) { _, searching in
-            if !searching { detent = .home }
+            if !searching {
+                viewModel.speechService.stop()
+                detent = .home
+            }
         }
         .onChange(of: viewModel.selectedResult) { _, _ in
             detent = .home
@@ -713,7 +716,7 @@ struct SearchSheet: View {
                 }
             }
             Button {
-                Task { await viewModel.toggleVoiceSearch() }
+                viewModel.toggleVoiceSearch()
             } label: {
                 Image(systemName: viewModel.speechService.isRecording ? "mic.fill" : "mic")
                     .foregroundStyle(viewModel.speechService.isRecording ? Color.red : Color.secondary)

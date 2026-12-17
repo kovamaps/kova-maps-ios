@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Discard unowned road caches, stop dismissed voice searches, expire stale detours and keep destinations out of fallback Live Activity instructions (#97).
 - Declare boot time and reject missing Supabase configuration before release (#85).
 - Driver Alerts (#61). In Navigation & Voice, the renamed **Driver Alerts** section explains which warnings appear on the map, when Voice Guidance speaks them and what location data leaves the phone. Camera and toll lookups send the surrounding area (about 6 km across) to OpenStreetMap’s Overpass servers and Kova’s server. Map and routing services may receive precise location.
   - Speed camera, red-light camera and speed trap warnings pause in France and its overseas departments, Germany, Switzerland, Austria, Belgium, Luxembourg, Slovakia, Turkey, Cyprus, and Bosnia and Herzegovina (`CameraWarningLaw`). The app hides enforcement markers and the Speed Trap reporting option, withdraws phone and CarPlay warnings and notifications, and drops queued enforcement speech. Tolls, traffic webcams and turn guidance are unaffected. Shared speed trap warnings follow the Speed Cameras switch. Reporting depends only on the country.

@@ -15,7 +15,7 @@ jwt() { # a JWT-shaped token whose payload has the given role (unsigned: only th
 fake_google="AIza$(printf 'x%.0s' $(seq 1 35))"
 
 expect() { # expect pass|fail <name> <config text>
-    printf '%s\n' 'SUPABASE_URL = abcdefghijkl.supabase.co' 'SUPABASE_ANON_KEY = sb_publishable_abcdefghijkl' "$3" > "$dir/Secrets.xcconfig"
+    printf '%s\n' 'SUPABASE_URL = abcdefghijkl.supabase.co' 'SUPABASE_ANON_KEY = sb_publishable_abcdefghijkl' "${4-MAPBOX_ACCESS_TOKEN = pk.eyJ1IjoieCJ9.abc}" "$3" > "$dir/Secrets.xcconfig"
     if sh "$check" --config "$dir/Secrets.xcconfig" >/dev/null 2>&1; then got=pass; else got=fail; fi
     if [ "$got" = "$1" ]; then echo "ok   $2"; else echo "FAIL $2 (expected $1, got $got)"; failures=$((failures + 1)); fi
 }
@@ -24,6 +24,9 @@ expect pass "public values, URL escaped as ci_post_clone writes it" "SUPABASE_UR
 SUPABASE_ANON_KEY = $(jwt anon)
 MAPBOX_ACCESS_TOKEN = pk.eyJ1IjoieCJ9.abc"
 expect pass "publishable key" "SUPABASE_ANON_KEY = sb_publishable_abcdefghijkl"
+expect fail "missing Mapbox token" "" ""
+expect fail "blank Mapbox token" "MAPBOX_ACCESS_TOKEN = "
+expect fail "placeholder Mapbox token" "MAPBOX_ACCESS_TOKEN = pk.YOUR_TOKEN.here"
 expect fail "blank URL" "SUPABASE_URL = "
 expect fail "placeholder host" "SUPABASE_URL = YOUR_PROJECT_REF.supabase.co"
 expect fail "blank key" "SUPABASE_ANON_KEY = "

@@ -25,16 +25,10 @@ final class AccountStore {
         var account: Account?
         var cacheEpoch: UUID
         var purgePending: Bool
-        // Older installations lack this field. An account change revokes import
-        // of any unscoped road cache left over from before the upgrade.
-        var mayImportRoadCache: Bool?
     }
 
-    private var mayImportRoadCache = false
-
-    nonisolated static func roadCacheImportEpoch(in store: KeyValueStore = UserDefaults.standard) -> UUID? {
-        guard let saved = savedAccount(in: store), !saved.purgePending, saved.mayImportRoadCache != false else { return nil }
-        return saved.cacheEpoch
+    nonisolated static func purgeIsPending(in store: KeyValueStore) -> Bool {
+        savedAccount(in: store)?.purgePending ?? (store.data(forKey: storageKey) != nil)
     }
 
     private var cacheEpoch = UUID()
@@ -89,7 +83,6 @@ final class AccountStore {
     private func load() {
         if let saved = Self.savedAccount(in: store) {
             account = saved.account
-            mayImportRoadCache = !saved.purgePending && saved.mayImportRoadCache != false
             cacheEpoch = saved.cacheEpoch
             purgePending = saved.purgePending
         } else {
@@ -101,7 +94,6 @@ final class AccountStore {
 
     private func saveAccountChange(_ changed: Bool) {
         if changed {
-            mayImportRoadCache = false
             cacheEpoch = UUID()
             purgePending = true
             AccountSession.advance { save() }
@@ -121,8 +113,7 @@ final class AccountStore {
 
     private func save() {
         // Persist the account, cache epoch and pending purge as one value.
-        let saved = SavedAccount(account: account, cacheEpoch: cacheEpoch, purgePending: purgePending,
-                                 mayImportRoadCache: mayImportRoadCache)
+        let saved = SavedAccount(account: account, cacheEpoch: cacheEpoch, purgePending: purgePending)
         store.set(try? JSONEncoder().encode(saved), forKey: Self.storageKey)
     }
 }

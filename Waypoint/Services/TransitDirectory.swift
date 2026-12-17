@@ -2,6 +2,19 @@ import CoreLocation
 import Foundation
 import OSLog
 
+/// Bound each layer separately so bus traffic cannot evict all rail coverage.
+struct TransitCellCache<Value> {
+    private var cells: [TransitNetwork.Cell: Value] = [:]
+    private var order: [TransitNetwork.Cell] = []
+
+    subscript(cell: TransitNetwork.Cell) -> Value? { cells[cell] }
+
+    mutating func store(_ value: Value, for cell: TransitNetwork.Cell) {
+        if cells.updateValue(value, forKey: cell) == nil { order.append(cell) }
+        if order.count > 24 { cells[order.removeFirst()] = nil }
+    }
+}
+
 /// Transit outside New York, from our own database: stations, bus stops and rail lines for
 /// whichever part of the country the Transit map is looking at.
 ///
@@ -15,9 +28,8 @@ final class TransitDirectory {
     private(set) var busStops: [TransitStop] = []
     private(set) var lines: [TransitLine] = []
 
-    @ObservationIgnored private var railCells: [TransitNetwork.Cell: (stops: [TransitStop], lines: [TransitLine])] = [:]
-    @ObservationIgnored private var busCells: [TransitNetwork.Cell: [TransitStop]] = [:]
-    @ObservationIgnored private var busCellOrder: [TransitNetwork.Cell] = []
+    @ObservationIgnored private var railCells = TransitCellCache<(stops: [TransitStop], lines: [TransitLine])>()
+    @ObservationIgnored private var busCells = TransitCellCache<[TransitStop]>()
     @ObservationIgnored private var loading: Set<TransitNetwork.Cell> = []
     @ObservationIgnored private var failedAt: [TransitNetwork.Cell: Date] = [:]
     @ObservationIgnored private var shownRailCell: TransitNetwork.Cell?
@@ -28,8 +40,6 @@ final class TransitDirectory {
 
     private static let responseCache = DiskCache<Data>(name: "transit-squares", ttl: 7 * 24 * 3600, retention: 60 * 24 * 3600)
 
-    /// Bus-stop squares kept in memory; a drive across a city would otherwise hold them all.
-    private static let busCellLimit = 24
     /// A square that failed to load is left alone this long before the next try.
     private static let retryAfter: TimeInterval = 30
 
@@ -108,7 +118,7 @@ final class TransitDirectory {
                 failedAt[cell] = Date()
                 return
             }
-            railCells[cell] = (loadedStops, loadedLines)
+            railCells.store((loadedStops, loadedLines), for: cell)
             guard wantedRail == cell else { return }
             // Shown on the next camera change; nudge it now so a still map fills in too.
             shownRailCell = cell
@@ -127,9 +137,7 @@ final class TransitDirectory {
                 failedAt[cell] = Date()
                 return
             }
-            busCells[cell] = stops
-            busCellOrder.append(cell)
-            if busCellOrder.count > Self.busCellLimit { busCells[busCellOrder.removeFirst()] = nil }
+            busCells.store(stops, for: cell)
             guard wantedBus == cell else { return }
             shownBusCell = cell
             busStops = stops

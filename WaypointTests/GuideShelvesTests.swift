@@ -34,6 +34,19 @@ final class GuideShelvesTests: XCTestCase {
         XCTAssertTrue(guides.guides.isEmpty, "Two photographed places aren't enough for a guide")
     }
 
+    func testCancelledCityLoadDoesNotPublishOrPreventRetry() async {
+        let cities = CityGuidesViewModel(service: StubNearby { _, coordinate in
+            (1...3).map { StubNearby.place("p\($0)", at: coordinate) }
+        })
+        let load = Task { await cities.loadIfNeeded(around: midtown) }
+        load.cancel()
+        await load.value
+        XCTAssertTrue(cities.cityGuides.isEmpty)
+        XCTAssertFalse(cities.isLoading)
+        await cities.loadIfNeeded(around: midtown)
+        XCTAssertEqual(cities.cityGuides.count, 6)
+    }
+
     func testCityGuidesSkipTheCityYouAreInAndListTheNearestOthers() async {
         let cities = CityGuidesViewModel(service: StubNearby { _, coordinate in
             (1...3).map { StubNearby.place("p\($0)", at: coordinate) }

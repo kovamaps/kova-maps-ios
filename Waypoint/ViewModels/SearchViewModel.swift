@@ -296,12 +296,12 @@ final class SearchViewModel {
         Task { await cityGuides.loadIfNeeded(around: center) }
     }
 
-    func toggleVoiceSearch() async {
-        if speechService.isRecording {
+    func toggleVoiceSearch() {
+        if speechService.isSessionActive {
             speechService.stop()
         } else {
             queryText = ""
-            await speechService.start()
+            speechService.start()
         }
     }
 

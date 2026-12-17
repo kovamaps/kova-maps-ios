@@ -33,22 +33,35 @@ final class SpeechRecognitionService {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
 
+    var isSessionActive: Bool { session.id != nil }
+
     private var session = SpeechSession()
     private var installedTap = false
 
-    func start() async {
-        guard let token = session.begin() else { return }
+    private var authorization: Task<Void, Never>?
+
+    @discardableResult
+    func start(speech: @escaping @MainActor () async -> Bool = requestSpeechAuthorization,
+               microphone: @escaping @MainActor () async -> Bool = requestMicrophoneAuthorization) -> Task<Void, Never>? {
+        guard let token = session.begin() else { return nil }
+        let pending = Task { await authorizeAndRecord(token, speech: speech, microphone: microphone) }
+        authorization = pending
+        return pending
+    }
+
+    private func authorizeAndRecord(_ token: UUID, speech: () async -> Bool, microphone: () async -> Bool) async {
+        guard session.id == token, !Task.isCancelled else { return }
         defer { if !isRecording { session.finish(token) } }
         errorMessage = nil
 
-        let speechStatus = await requestSpeechAuthorization()
+        let speechAuthorized = await speech()
         guard session.id == token, !Task.isCancelled else { return }
-        guard speechStatus == .authorized else {
+        guard speechAuthorized else {
             errorMessage = "Speech recognition isn't authorized."
             return
         }
 
-        let micAuthorized = await requestMicrophoneAuthorization()
+        let micAuthorized = await microphone()
         guard session.id == token, !Task.isCancelled else { return }
         guard micAuthorized else {
             errorMessage = "Microphone access isn't authorized."
@@ -111,6 +124,8 @@ final class SpeechRecognitionService {
     }
 
     func stop() {
+        authorization?.cancel()
+        authorization = nil
         guard let token = session.id else { return }
         session.finish(token)
         guard request != nil else { return }
@@ -127,15 +142,15 @@ final class SpeechRecognitionService {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    private func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+    private static func requestSpeechAuthorization() async -> Bool {
         await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
-                continuation.resume(returning: status)
+                continuation.resume(returning: status == .authorized)
             }
         }
     }
 
-    private func requestMicrophoneAuthorization() async -> Bool {
+    private static func requestMicrophoneAuthorization() async -> Bool {
         await withCheckedContinuation { continuation in
             AVAudioApplication.requestRecordPermission { granted in
                 continuation.resume(returning: granted)

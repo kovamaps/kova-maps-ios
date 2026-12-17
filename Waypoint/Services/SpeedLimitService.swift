@@ -300,8 +300,7 @@ final class SpeedLimitService {
     private static let segmentCache = DiskCache<[CachedSegment]>(
         name: "speed-limits",
         ttl: 30 * 24 * 3600,
-        retention: 90 * 24 * 3600, accountBound: true,
-        legacyEpoch: { AccountStore.roadCacheImportEpoch() }
+        retention: 90 * 24 * 3600, accountBound: true
     )
 
     /// ~1.1km of latitude. Small enough that a short trip doesn't drag in half a borough, big
@@ -864,8 +863,7 @@ final class SpeedLimitService {
     // Keep the original response so restoring it preserves geometry and source priority through
     // the same parser. Separate from whole-tile OSM/DOT coverage: a match covers only its trace.
     private static let mapboxCache = DiskCache<Data>(
-        name: "mapbox-speed-limits-v1", ttl: 30 * 24 * 3600, retention: 90 * 24 * 3600, accountBound: true,
-        legacyEpoch: { AccountStore.roadCacheImportEpoch() }
+        name: "mapbox-speed-limits-v1", ttl: 30 * 24 * 3600, retention: 90 * 24 * 3600, accountBound: true
     )
 
     /// Reuse only the exact ordered trace sent to Mapbox, including its six-decimal precision

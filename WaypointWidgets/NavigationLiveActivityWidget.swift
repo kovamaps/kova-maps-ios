@@ -29,6 +29,7 @@ struct NavigationLiveActivityWidget: Widget {
                         RideSummary(ride: ride)
                     } else {
                         Text(context.state.currentInstruction)
+                            .privacySensitive()
                             .font(.subheadline.weight(.medium))
                             .lineLimit(2)
                     }
@@ -81,6 +82,7 @@ struct NavigationLiveActivityWidget: Widget {
                         .font(.headline)
                 }
                 Text(context.state.currentInstruction)
+                    .privacySensitive()
                     .font(.subheadline)
                     .lineLimit(2)
                 HStack(spacing: 4) {

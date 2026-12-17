@@ -71,7 +71,7 @@ struct ReportedIncident: Identifiable {
     let reporterCount: Int?
 
     var steersRoutes: Bool {
-        kind != .slowTraffic && kind != .speedTrap && (isMine || (reporterCount ?? 0) >= 2)
+        !isStale && kind != .slowTraffic && kind != .speedTrap && (isMine || (reporterCount ?? 0) >= 2)
     }
 
     init(
