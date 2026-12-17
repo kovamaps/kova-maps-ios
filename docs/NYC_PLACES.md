@@ -1,8 +1,8 @@
 # Offline NYC places
 
-[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The derived database [NYCPlaces.sqlite](../Waypoint/NYCPlaces.sqlite) is available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), including attribution and share-alike. Each row's source is its OSM type and ID, for example [node/6680633193](https://www.openstreetmap.org/node/6680633193). The offline search list and local cards link to the copyright notice.
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The derived database [NYCPlaces.sqlite](../Waypoint/NYCPlaces.sqlite) is available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), including attribution and share-alike. Each row's source is its OSM type and ID, for example [node/6680633193](https://www.openstreetmap.org/node/6680633193). The offline search list and local cards link to the copyright notice. Settings → About → Acknowledgements → OpenStreetMap names NYCPlaces.sqlite as a derivative database (ODbL 4.3) and offers the bundled file itself through the share sheet (ODbL 4.6).
 
-[BBBike New York](https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf) was downloaded December 14, 2026 UTC, listed as updated December 12 at 16:57:54 UTC. The rolling URL changes. Keep the matching snapshot for regeneration. SHA-256 is `d128278787dc1de8f9abfad52d2768b3051c610d1239236b9059a5c18e7ae7f1`.
+[BBBike New York](https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf) was downloaded December 14, 2026 UTC, listed as updated December 12 at 16:57:54 UTC. The rolling URL changes. Keep the matching snapshot for regeneration. SHA-256 is `d128278787dc1de8f9abfad52d2768b3051c610d1239236b9059a5c18e7ae7f1`. The listed update date is stored as `PRAGMA user_version` (`20261212`), and the card's attribution line ("© OpenStreetMap contributors · ODbL · Dec 2026") reads its month and year from there.
 
 ## Coverage
 
@@ -19,9 +19,13 @@ All 43,119 distinct source IDs have a name and one of 74 categories. Counts are 
 
 There are 30 malls and 17 terminals. JFK vicinity has 163 records (40.634–40.657 N, 73.765–73.798 W), LaGuardia 93 (40.765–40.782 N, 73.855–73.890 W). These boxes may include neighbors. Try JFK, LGA, Queens Place, Westfield World Trade Center or House of Wax. Newark falls outside NYC.
 
-Only named, allowlisted nodes, closed ways and mall multipolygon relations qualify. Representative points use OSM borough boundaries from relations 8398124, 9691750, 9691819, 9691916 and 9691948. No address, level, private contact lookup or external provider data is imported. Public phone tags are normalized to North American numbers. Website checks cover HTTP(S) syntax and DNS-style hosts, without visiting sites or verifying ownership. Hours are verbatim OSM schedules. No current open status is calculated. Wheelchair values include yes (4,078), limited (502), no (689), designated (21) and unknown (37,829). Listings and contacts can be stale or incorrect.
+Only named, allowlisted nodes, closed ways and mall multipolygon relations qualify. Representative points use OSM borough boundaries from relations 8398124, 9691750, 9691819, 9691916 and 9691948. No address, level, private contact lookup or external provider data is imported. Public phone tags are normalized to North American numbers, stored as `+1NNNNNNNNNN` and shown on the card as `+1 NNN-NNN-NNNN`. Website checks cover HTTP(S) syntax and DNS-style hosts, without visiting sites or verifying ownership. Hours are verbatim OSM schedules. No current open status is calculated. Wheelchair values include yes (4,078), limited (502), no (689), designated (21) and unknown (37,829). The card shows a Wheelchair access row only when the tag is set. Listings and contacts can be stale or incorrect.
 
 The read-only SQLite FTS5 index runs on an actor after typing pauses. It searches token prefixes across name, category, borough and airport code, ranks exact names and codes then borough and proximity, and reads up to 24 candidates for six results. Coincident same-name/category copies are suppressed. Online completions remain first and separate because their coordinates are unavailable before resolution. Local selections carry their own snapshot into details. Saved places and recents retain the existing coordinate-based reopening behavior. Category browse remains online.
+
+## Follow-up
+
+Only mall multipolygon relations are imported. Parks, museums and other venues mapped as multipolygon relations (for example large parks split into several outer ways) are missing and should be added in a later rebuild.
 
 ## Rebuild
 
@@ -31,7 +35,7 @@ From the repository root with Python 3.9 and SQLite with FTS5, run in a virtual 
 python -m pip install osmium==4.4.0 shapely==2.0.7
 python Scripts/nyc_places.py /path/to/NewYork.osm.pbf
 python -m unittest discover -s Scripts -p test_nyc_places.py
-sqlite3 Waypoint/NYCPlaces.sqlite 'PRAGMA integrity_check; SELECT borough,count(*),count(hours),count(phone),count(website),count(chair) FROM places GROUP BY borough;'
+sqlite3 Waypoint/NYCPlaces.sqlite 'PRAGMA integrity_check; PRAGMA user_version; SELECT borough,count(*),count(hours),count(phone),count(website),count(chair) FROM places GROUP BY borough;'
 ```
 
 Generate the Xcode project with XcodeGen and run NYCPlacesTests in WaypointTests. The index ships as an app resource and needs no server or migration.

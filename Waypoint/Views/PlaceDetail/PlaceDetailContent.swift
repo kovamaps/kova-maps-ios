@@ -847,9 +847,12 @@ struct PlaceDetailContent: View {
                         detailRow(label: "Hours", value: hours, isLink: false, action: nil)
                         Divider()
                     }
-                    detailRow(label: "Wheelchair access", value: local.wheelchair?.capitalized ?? "Unknown",
-                              isLink: false, action: nil)
-                    Link("© OpenStreetMap contributors · ODbL · Dec 2026",
+                    // No tag means nobody mapped it, which is not the same as "no": leave the row out.
+                    if let wheelchair = local.wheelchair {
+                        detailRow(label: "Wheelchair access", value: wheelchair.capitalized,
+                                  isLink: false, action: nil)
+                    }
+                    Link(NYCPlaces.attribution,
                          destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                         .font(.caption)
                         .padding(.vertical, 8)

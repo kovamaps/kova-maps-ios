@@ -22,4 +22,13 @@ final class DataLicenceTests: XCTestCase {
         }
         XCTAssertEqual(Set(DataLicence.all.map(\.id)).count, DataLicence.all.count)
     }
+
+    /// ODbL 4.3 and 4.6: the offline places index is named as a derivative database and offered.
+    func testOfflinePlacesDatabaseIsNamedAndOffered() throws {
+        let osm = try XCTUnwrap(DataLicence.all.first { $0.id == "osm" })
+        XCTAssertTrue(osm.notice.contains("NYCPlaces.sqlite"))
+        let url = try XCTUnwrap(osm.databaseURL, "NYCPlaces.sqlite is missing from the bundle")
+        XCTAssertEqual(url.lastPathComponent, "NYCPlaces.sqlite")
+        XCTAssertNil(DataLicence.all.first { $0.id == "foursquare" }?.databaseURL)
+    }
 }
