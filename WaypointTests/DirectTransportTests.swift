@@ -146,6 +146,21 @@ final class DirectTransportTests: XCTestCase {
         XCTAssertFalse(GoogleProxy.busTimeSession === URLSession.shared)
     }
 
+    func testEachBusFetchSessionKeepsNothingAndGivesUpAfter12Seconds() {
+        let session = MTABusRealtimeService.fetchSession()
+        defer { session.invalidateAndCancel() }
+        let configuration = session.configuration
+        XCTAssertNil(configuration.urlCache, "the keyed URL is never a cache key")
+        XCTAssertEqual(configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertNil(configuration.httpCookieStorage)
+        XCTAssertNil(configuration.urlCredentialStorage)
+        XCTAssertFalse(configuration.httpShouldSetCookies)
+        XCTAssertEqual(configuration.timeoutIntervalForResource, 12)
+        XCTAssertFalse(MTABusRealtimeService.canFetch(with: .direct(.init(google: "g", mta: nil, bundleID: "b"))))
+        XCTAssertTrue(MTABusRealtimeService.canFetch(with: .directTest))
+        XCTAssertTrue(MTABusRealtimeService.canFetch(with: .test))
+    }
+
     @MainActor
     func testWithoutAnMTAKeyBusesStayScheduled() {
         XCTAssertFalse(MTABusRealtimeService(proxy: .direct(.init(google: "g", mta: nil, bundleID: "b"))).isConfigured)

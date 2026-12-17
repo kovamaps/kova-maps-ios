@@ -43,6 +43,7 @@
 "Toward" = "Toward";
 "Next stop" = "Next stop";
 "Updated" = "Updated";
+"Shows live subway and bus departures nearby" = "Shows live subway and bus departures nearby";
 /* END Nearby Departures (#67) */
 
 /* MARK: - Live ETA (#73) */

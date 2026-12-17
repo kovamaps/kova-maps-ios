@@ -238,6 +238,17 @@ final class MTARealtimeService {
             return RidePrediction(board: board, arrival: destination.arrival, hasDeparture: hasDeparture,
                                   nextStation: remaining.first(where: \.usable)?.station)
         }
+
+        /// A station board has no exit: the first served stop after the platform stands in for
+        /// one, so a trip that terminates here or skips every later stop is never shown.
+        func departure(boarding: String) -> (board: Date, nextStation: String)? {
+            guard assigned, !cancelled,
+                  let index = stops.firstIndex(where: { $0.station == boarding }) else { return nil }
+            let stop = stops[index]
+            guard stop.usable, let time = stop.departure ?? stop.arrival,
+                  let next = stops[(index + 1)...].first(where: \.usable) else { return nil }
+            return (time, next.station)
+        }
     }
 
     struct RidePrediction {
