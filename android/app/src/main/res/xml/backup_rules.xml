@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!--
-  Android 11 and older (android:fullBackupContent). Same policy as data_extraction_rules.xml:
-  only the display settings are backed up; the session, favorites, recents, trips, Tower state
-  and install id are not. Listing an <include> means nothing else is copied.
--->
-<full-backup-content>
-    <include domain="file" path="datastore/kova_settings.preferences_pb" />
-</full-backup-content>

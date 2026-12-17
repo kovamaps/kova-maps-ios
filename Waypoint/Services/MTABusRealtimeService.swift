@@ -7,10 +7,12 @@ import OSLog
 /// different protocol with a different shape, which is why wiring buses into the subway realtime
 /// path would have produced wrong times rather than no times.
 ///
-/// Bus Time needs a key, which stays on Kova's server: requests go through the proxy's
-/// `POST /mta/bus-arrivals` (`GoogleProxy.busArrivals`), which adds it. Without the proxy (no
-/// Supabase configured) or when it can't answer, the service stays silent and bus rides keep
-/// their scheduled times, rather than showing an error for something the rider can't act on.
+/// Bus Time needs a key. With `KOVA_SERVICE_ROUTE` direct (the default while Kova's server lacks
+/// the route) the app calls Bus Time itself with `MTA_BUS_TIME_API_KEY`; with `proxy`, requests go
+/// through the proxy's `POST /mta/bus-arrivals`, which adds the server's key (both through
+/// `GoogleProxy.busArrivals`). Without either, or when it can't answer, the service stays silent
+/// and bus rides keep their scheduled times, rather than showing an error for something the rider
+/// can't act on.
 @MainActor
 @Observable
 final class MTABusRealtimeService {
@@ -30,7 +32,7 @@ final class MTABusRealtimeService {
     private(set) var arrivals: [Arrival] = []
 
     private let proxy: GoogleProxy?
-    var isConfigured: Bool { proxy != nil }
+    var isConfigured: Bool { proxy.map { !$0.isDirect || $0.directKeys?.mta != nil } ?? false }
 
     init(proxy: GoogleProxy? = GoogleProxy.shared) {
         self.proxy = proxy
@@ -38,14 +40,30 @@ final class MTABusRealtimeService {
 
     private var lastFetch: Date = .distantPast
     private var lastKey: String?
+    private var generation = 0
+
+    func beginRequest(key: String) -> Int {
+        if lastKey != key {
+            arrivals = []
+            lastFetch = .distantPast
+        }
+        lastKey = key
+        generation += 1
+        return generation
+    }
+
+    func accept(_ parsed: [Arrival], key: String, request: Int) {
+        guard key == lastKey, request == generation, !Task.isCancelled else { return }
+        arrivals = parsed
+        lastFetch = Date()
+    }
 
     func load(line: String, boardingStopID: String) async {
-        guard let proxy else { return }
+        guard let proxy, isConfigured else { return }
 
         let key = "\(line)|\(boardingStopID)"
         if key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
-        lastKey = key
-        lastFetch = Date()
+        let request = beginRequest(key: key)
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
         guard let data = try? await proxy.busArrivals(line: line, stopID: boardingStopID) else {
@@ -57,7 +75,7 @@ final class MTABusRealtimeService {
             Logger.navigation.error("Bus Time response didn't decode for \(line)")
             return
         }
-        arrivals = parsed
+        accept(parsed, key: key, request: request)
     }
 
     /// Split out from `load` so the part that can actually be wrong — SIRI's nesting, its two

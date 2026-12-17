@@ -1,4 +1,5 @@
 import CarPlay
+import Synchronization
 import CoreLocation
 import MapKit
 import OSLog
@@ -100,8 +101,8 @@ final class CarPlayController: NSObject {
     /// Signing in or out (`UserDataScope.didChange`): lists and previews of the outgoing
     /// account's places come down.
     private var scopeObserver: NSObjectProtocol?
-    /// The toll banner on screen, if one is: taken down if Tower turns tolls off under it.
-    private var presentedTollBanner: CPNavigationAlert?
+    private var gateObserver: NSObjectProtocol?
+    private var presentedCameraBanner: (banner: CPNavigationAlert, type: SpeedCamera.CameraType)?
     private var limitGeneration = 0
     private var limitRequest: Task<Void, Never>?
     /// The car looks the posted limit up itself. It was read from the phone's screen, which
@@ -123,7 +124,13 @@ final class CarPlayController: NSObject {
     private let laneGuidance = LaneGuidanceService.shared
     private var shownLanes: (step: Int, signature: String)?
     /// The lane row on show, held so its identity can't be reused by another card.
-    private var laneRow: CPManeuver?
+    nonisolated private let laneRowID = Mutex<ObjectIdentifier?>(nil)
+    private var laneRow: CPManeuver? {
+        didSet {
+            let id = laneRow.map(ObjectIdentifier.init)
+            laneRowID.withLock { $0 = id }
+        }
+    }
     /// Every lane guidance linked to a turn card this trip, kept alive while the cards are:
     /// `linkedLaneGuidance` doesn't retain it. Released when the next trip's session starts.
     private var linkedGuidances: [CPLaneGuidance] = []
@@ -177,9 +184,9 @@ final class CarPlayController: NSObject {
                 voice.speak(text)
                 NavigationNotificationService.shared.postNextTurn(text)
             }
-            navigation.onAlert = { [voice] text in
-                voice.speak(text, isAlert: true)
-                NavigationNotificationService.shared.postNextTurn(text, isAlert: true)
+            navigation.onAlert = { [voice] text, alert in
+                voice.speak(text, isAlert: true, isEnforcement: alert.isEnforcement)
+                NavigationNotificationService.shared.postNextTurn(text, alert: alert)
             }
             ownsVoice = true
             navigation.voiceOwner = ownerToken
@@ -194,6 +201,9 @@ final class CarPlayController: NSObject {
         }
         // Speed, red-light and toll cameras, as a banner on the car's map. The voice comes
         // from `CameraAlertCenter` through whoever owns the trip's voice.
+        gateObserver = NotificationCenter.default.addObserver(forName: CameraWarningRegion.gateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dismissCameraBannerIfDisallowed() }
+        }
         CameraAlertCenter.shared.onNewAlert[ownerToken] = { [weak self] alert in
             self?.showCameraBanner(alert)
         }
@@ -307,7 +317,7 @@ final class CarPlayController: NSObject {
         guard !isTornDown else { return }
         if flagObserver == nil {
             flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated { self?.dismissTollBannerIfSwitchedOff() }
+                MainActor.assumeIsolated { self?.dismissCameraBannerIfDisallowed() }
             }
         }
         if scopeObserver == nil {
@@ -632,7 +642,9 @@ final class CarPlayController: NSObject {
         flagObserver = nil
         if let scopeObserver { NotificationCenter.default.removeObserver(scopeObserver) }
         scopeObserver = nil
-        presentedTollBanner = nil
+        if let gateObserver { NotificationCenter.default.removeObserver(gateObserver) }
+        gateObserver = nil
+        presentedCameraBanner = nil
         previewAsk += 1
         CarScreen.shared.speedLimit = nil
         // Not mid-trip: the mute state is the trip's, and the phone carries on speaking it.
@@ -1002,10 +1014,8 @@ final class CarPlayController: NSObject {
     /// "Speed camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
     /// dialog to dismiss at 60 mph.
     private func showCameraBanner(_ alert: SpeedCameraAlert) {
-        guard !isTornDown, navigationSession != nil else { return }
-        // Tower's switch is read again here: a toll warning held from before it went off (the
-        // car connecting mid-warning) is not shown.
-        guard !alert.camera.type.isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
+        let type = alert.camera.type
+        guard !isTornDown, navigationSession != nil, NavigationAlert.camera(type).isAllowed else { return }
         let usesMiles = Preferences.usesMiles()
         let metres = alert.distanceMeters
         let distance: String
@@ -1027,27 +1037,26 @@ final class CarPlayController: NSObject {
         )
         // A banner already up goes first; the new one is presented only once it has gone, or
         // CarPlay may refuse to show two at once.
-        let isToll = alert.camera.type.isToll
+        let present: @MainActor @Sendable () -> Void = { [weak self] in
+            // The country or Tower switch may have changed during the dismissal.
+            guard let self, !self.isTornDown, self.navigationSession != nil,
+                  NavigationAlert.camera(type).isAllowed else { return }
+            self.mapTemplate.present(navigationAlert: banner, animated: true)
+            self.presentedCameraBanner = (banner, type)
+        }
         if mapTemplate.currentNavigationAlert != nil {
-            mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss { [weak self] in
-                guard let self, !self.isTornDown, self.navigationSession != nil,
-                      !isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
-                self.mapTemplate.present(navigationAlert: banner, animated: true)
-                self.presentedTollBanner = isToll ? banner : nil
-            })
+            mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss(present))
         } else {
-            mapTemplate.present(navigationAlert: banner, animated: true)
-            presentedTollBanner = isToll ? banner : nil
+            present()
         }
     }
 
-    /// Tower turned tolls off while a toll banner is up: it goes now, not when its six seconds
-    /// run out.
-    private func dismissTollBannerIfSwitchedOff() {
-        guard !isTornDown, !RemoteFlags.allows(.tollTrafficCameras), let banner = presentedTollBanner else { return }
-        presentedTollBanner = nil
-        guard mapTemplate.currentNavigationAlert === banner else { return }
-        mapTemplate.dismissNavigationAlert(animated: true, completion: CarPlayTemplateResult.afterDismiss())
+    private func dismissCameraBannerIfDisallowed() {
+        guard !isTornDown, let shown = presentedCameraBanner,
+              !NavigationAlert.camera(shown.type).isAllowed else { return }
+        presentedCameraBanner = nil
+        guard mapTemplate.currentNavigationAlert === shown.banner else { return }
+        mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss())
     }
 
     private func presentAlert(_ message: String) {
@@ -1288,15 +1297,22 @@ final class CarPlayController: NSObject {
 
     /// Ends the trip from the car: the shared trip stops, so the phone's screen ends with it.
     private func endNavigation(forPreview: Bool = false) {
-        // Not after an account change since the trip began: the drive was the outgoing account's.
-        ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation,
-                                        startedUnder: navigation.accountSession)
-        clearTrip(forPreview: forPreview, endingTrip: true)
-        navigation.end()
+        Self.endNavigation(navigation, at: locationManager.currentLocation, forPreview: forPreview) {
+            clearTrip(forPreview: forPreview, endingTrip: true)
+        }
         // Shared with the phone: reset only when the trip itself ends.
         laneGuidance.reset()
         CameraAlertCenter.shared.clear()
         NavigationNotificationService.shared.clear()
+    }
+
+    /// Capture while the shared trip still owns its destination. CarPlay's templates
+    /// also need the active trip during teardown, before the phone sees the end.
+    static func endNavigation(_ navigation: NavigationViewModel, at location: CLLocation?,
+                              forPreview: Bool, clearTrip: () -> Void) {
+        navigation.finishParking(at: location, replacingTrip: forPreview)
+        clearTrip()
+        navigation.end()
     }
 
     /// Puts the car screen back to the plain map. Leaves the shared trip alone.
@@ -1359,7 +1375,7 @@ extension CarPlayController: CPMapTemplateDelegate {
     /// Lane rows show as their arrows alone, full width, under the turn card.
     nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
         let id = ObjectIdentifier(maneuver)
-        return MainActor.assumeIsolated { laneRow.map(ObjectIdentifier.init) == id ? .symbolOnly : [] }
+        return laneRowID.withLock { $0 == id ? .symbolOnly : [] }
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {

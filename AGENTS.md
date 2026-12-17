@@ -13,7 +13,7 @@ A device or TestFlight build is never a substitute. If it shipped, there is a PR
 ## Branches
 - `experiment/mapbox-2`: the product (Mapbox). PRs go here by default.
 - `main`: the Apple-style MapKit app. A fix that applies to both gets a paired PR.
-- Names: `feat/…`, `fix/…`, `chore/…`, `sec/…`, `android/…`, `integration/build-NN`.
+- Names: `feat/…`, `fix/…`, `chore/…`, `sec/…`, `integration/build-NN`.
 - Always push branches. Don't leave work only on the Mac.
 
 ## Every PR

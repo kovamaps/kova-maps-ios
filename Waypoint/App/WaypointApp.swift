@@ -16,6 +16,10 @@ struct WaypointApp: App {
     @State private var confirmsDriveHome = false
 
     init() {
+        #if DEBUG
+        // UI tests: forget what the previous test left (see `DebugFreshState`).
+        DebugFreshState.applyIfRequested()
+        #endif
         Preferences.migrate()
         #if KOVA_WATCH
         WatchNavigation.shared.start()
@@ -25,6 +29,9 @@ struct WaypointApp: App {
         UserDataVault.migrateIfNeeded()
         // Whose trip and Home the widget may show (see `NavigationWidgetDataStore.setOwner`).
         NavigationWidgetDataStore.setOwner(UserDataScope.current.widgetOwner, newSession: false)
+        // No trip runs yet: a turn or exit reminder left by a killed run is stale.
+        NavigationNotificationService.shared.clearLeftovers()
+        ForegroundNotificationPresenter.install()
         // Location-bearing files are kept encrypted until the phone's first unlock.
         FileProtection.protectAppDirectories()
         // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about
@@ -57,7 +64,10 @@ struct WaypointApp: App {
                 // network comes back.
                 .task { await FeedbackService.shared.flushQueue() }
                 .onChange(of: network.isConnected) { _, connected in
-                    if connected { Task { await FeedbackService.shared.flushQueue() } }
+                    if connected {
+                        Task { await FeedbackService.shared.flushQueue() }
+                        Task { await VenueDirectory.shared.refreshIfNeeded() }
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .feedbackShake)) { note in
                     if let window = note.object as? UIWindow { ShakeToReport.present(from: window) }
@@ -74,7 +84,7 @@ struct WaypointApp: App {
                 crashReporting.markCleanShutdown()
                 // Caches batch their writes on a short timer; make sure the last one lands
                 // before the process is suspended rather than being dropped.
-                Task { await DiskCacheRegistry.flushAll() }
+                CacheFlush.run()
             }
         }
     }
@@ -96,5 +106,28 @@ enum KovaLink {
     static func phoneAction(for url: URL) -> PhoneAction {
         guard url.scheme?.lowercased() == "kovamaps" else { return .notKova }
         return url.host?.lowercased() == "home" ? .confirmDriveHome : .ignore
+    }
+}
+
+/// Expiration and normal completion can race. End the assertion only once.
+@MainActor
+private final class CacheFlush {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    static func run() {
+        let flush = CacheFlush()
+        flush.identifier = UIApplication.shared.beginBackgroundTask(withName: "Flush caches") {
+            flush.finish()
+        }
+        Task {
+            await DiskCacheRegistry.flushAll()
+            flush.finish()
+        }
+    }
+
+    private func finish() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
     }
 }

@@ -111,6 +111,7 @@ final class IndoorViewModel {
     /// same cell (the airport recognised from Mapbox's tiles after the cell loaded) loads again.
     private var lastLandside = false
     private var loadGeneration = 0
+    private(set) var isLoadingDirectory = false
     private var venueID: Int64?
     private var venueBoundary: [CLLocationCoordinate2D] = []
 
@@ -559,6 +560,7 @@ final class IndoorViewModel {
             loadGeneration += 1
             loadTask?.cancel()
             loadTask = nil
+            isLoadingDirectory = false
             refreshTask?.cancel()
             lastCell = nil
             reset()
@@ -578,6 +580,7 @@ final class IndoorViewModel {
             let generation = loadGeneration
             loadTask?.cancel()
             refreshTask?.cancel()
+            isLoadingDirectory = true
             loadTask = Task { [service] in
                 let neighbours = IndoorMapService.neighbours(of: cell)
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
@@ -624,6 +627,7 @@ final class IndoorViewModel {
                 await cdnNeighbours
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 await show()
+                if generation == self.loadGeneration { self.isLoadingDirectory = false }
             }
         } else {
             let generation = loadGeneration
@@ -660,7 +664,12 @@ final class IndoorViewModel {
         return footprints.compactMap { footprint in
             let contents = all.filter { $0.kind != .footprint && $0.kind != .landside && isInside(footprint.coordinates, $0) }
             // Lifts are mapped on every floor of every building; they don't make one a venue.
-            guard contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
+            // Queens Place has three mapped anchors on separate floors, with no unit polygons.
+            // Keep the normal threshold elsewhere and reject a partial cell missing an anchor.
+            let queensPlace = footprint.id == 280494570 && footprint.subtype == "mall"
+                && Set(contents.filter { $0.kind == .shop && $0.name != nil && $0.levels.count == 1 }
+                    .flatMap(\.levels)).count >= minimumMallTenants
+            guard queensPlace || contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
             // A mall is a venue for its stores. One holding only a station's stairs and lifts and a
             // coffee stand (Atlantic Terminal's mall, over the LIRR station) would take the
             // station's place and floors.
@@ -863,9 +872,11 @@ final class IndoorViewModel {
     nonisolated static func floorValues(in features: [IndoorFeature]) -> [Double] {
         // An outline's own level (a relation outline is given [0]) is no floor of the plan: it
         // made International Plaza (floors 1 and 2) look counted from 0.
-        let all = Set(features.filter { $0.kind != .footprint }.flatMap(\.levels))
-        let specific = Set(features.filter {
-            $0.kind != .stairs && $0.kind != .footprint && $0.subtype != "elevator" && $0.levels.count <= maxFloorsSpanned
+        // A bridge's own level isn't evidence of a public terminal floor.
+        let contents = features.filter { $0.kind != .footprint && $0.subtype != "jet_bridge" }
+        let all = Set(contents.flatMap(\.levels))
+        let specific = Set(contents.filter {
+            $0.kind != .stairs && $0.subtype != "elevator" && $0.levels.count <= maxFloorsSpanned
         }.flatMap(\.levels))
         return (specific.isEmpty ? all : specific).sorted()
     }
@@ -1018,7 +1029,7 @@ final class IndoorViewModel {
     }
 
     /// A place belongs to a terminal when it's inside the outline or within 150 m of its wall:
-    /// piers and gates are often drawn just outside (285 of 727 floor-tagged bundled gates).
+    /// piers and gates are often drawn just outside it.
     nonisolated static func belongs(_ coordinate: CLLocationCoordinate2D, to ring: [CLLocationCoordinate2D]) -> Bool {
         guard ring.count >= 4 else { return false }
         return contains(ring, coordinate) || boundaryDistance(ring, to: coordinate) < 150
@@ -1139,30 +1150,38 @@ final class IndoorViewModel {
             terminalOf[feature.id] = name
             return name
         }
-        var kept: [(feature: IndoorFeature, name: String, levels: Set<Double>, members: Set<Int64>)] = []
+        // A gate's floors come from its reported mappings; inferred ones (`floorIsGuess`) only
+        // when nothing reports one, and then the row's floor is a guess.
+        var kept: [(feature: IndoorFeature, name: String, levels: Set<Double>, guessed: Set<Double>, members: Set<Int64>)] = []
         for feature in features where feature.kind == .gate {
+            let levels = feature.floorIsGuess ? [] : Set(feature.levels)
+            let guessed = feature.floorIsGuess ? Set(feature.levels) : []
             guard let name = feature.name, !name.isEmpty else { continue }
             let here = CLLocation(latitude: feature.centroid.latitude, longitude: feature.centroid.longitude)
             if let twin = kept.firstIndex(where: { $0.name == name
                 && CLLocation(latitude: $0.feature.centroid.latitude, longitude: $0.feature.centroid.longitude).distance(from: here) < 150
                 && terminal(of: $0.feature) == terminal(of: feature) }) {
-                kept[twin].levels.formUnion(feature.levels)
+                kept[twin].levels.formUnion(levels)
+                kept[twin].guessed.formUnion(guessed)
                 kept[twin].members.insert(feature.id)
                 continue
             }
-            kept.append((feature, name, Set(feature.levels), [feature.id]))
+            kept.append((feature, name, levels, guessed, [feature.id]))
         }
         let counts = Dictionary(kept.map { ($0.name, 1) }, uniquingKeysWith: +)
-        return kept.map { feature, name, levels, members in
+        return kept.map { feature, name, levels, guessed, members in
             var label = name
             // The terminal it's in, else the nearest within 400 m (a pier mapped outside the
             // terminal's outline still belongs to it).
             if counts[name, default: 0] > 1, let terminal = terminal(of: feature) {
                 label = "\(name) · \(terminal)"
             }
-            let floors = levels.sorted()
-            return (IndoorPOI(id: "gate:\(feature.id)", name: label, category: .gate,
-                              level: floors.first, coordinate: feature.centroid, additionalLevels: floors), members)
+            let isGuess = levels.isEmpty && !guessed.isEmpty
+            let floors = (isGuess ? guessed : levels).sorted()
+            var gate = IndoorPOI(id: "gate:\(feature.id)", name: label, category: .gate,
+                                 level: floors.first, coordinate: feature.centroid, additionalLevels: floors)
+            gate.floorIsGuess = isGuess
+            return (gate, members)
         }
     }
 
@@ -1265,7 +1284,9 @@ final class IndoorViewModel {
     static func defaultLevel(in features: [IndoorFeature]) -> Double? {
         // Prefer useful mapped content. Areas get extra weight, while gates, walls and
         // stairs still make a floor useful when a venue has no room polygons.
-        let counts = Dictionary(features.filter { $0.kind != .footprint && $0.subtype != "elevator" }.flatMap { feature in
+        let counts = Dictionary(features.filter {
+            $0.kind != .footprint && $0.subtype != "elevator" && $0.subtype != "jet_bridge"
+        }.flatMap { feature in
             feature.levels.map { ($0, feature.isArea ? 2 : 1) }
         }, uniquingKeysWith: +)
         // Only a floor the floor button lists (`floorValues`).
@@ -1435,7 +1456,7 @@ final class IndoorViewModel {
             if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
                     || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
-            guard feature.coordinates.count == 1 || feature.isArea else { return nil }
+            guard feature.coordinates.count == 1 || feature.isArea || feature.subtype == "security_check" else { return nil }
             return IndoorPOI(
                 id: "osm:\(feature.id)",
                 name: name,

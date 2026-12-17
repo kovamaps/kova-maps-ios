@@ -2,10 +2,17 @@ import CoreLocation
 import Foundation
 import OSLog
 
-/// Every Google Maps Platform call goes through Kova's Supabase edge function
-/// (`{SUPABASE_URL}/functions/v1/google/<route>`, owned by kova-web, see its
-/// `docs/google-proxy.md`). The Google key lives only on the server: the app never holds one,
-/// so it can't be pulled out of the binary and spent from somewhere else.
+/// Every Google Maps Platform and MTA Bus Time call goes out through here, by one of two
+/// transports (`Transport`, chosen by `KOVA_SERVICE_ROUTE` in `Secrets.xcconfig`):
+///
+/// - `.direct`: straight to Google (`places.googleapis.com`, `routes.googleapis.com`) and MTA
+///   Bus Time with keys in the app, as builds up to 87 did. The Google key is restricted in Cloud
+///   Console to this app's bundle IDs (sent as `X-Ios-Bundle-Identifier`) and to Places + Routes.
+///   No Kova credential ever goes to Google or MTA.
+/// - `.kova`: through Kova's Supabase edge function (`{SUPABASE_URL}/functions/v1/google/<route>`,
+///   owned by kova-web, see its `docs/google-proxy.md`), which holds the keys server-side. The
+///   app holds none, so they can't be pulled out of the binary. The rest of this comment is
+///   about this transport.
 ///
 /// Each request carries the contract's headers:
 /// - `apikey: <anon key>`
@@ -29,6 +36,29 @@ struct GoogleProxy: Sendable {
     /// The signed-in session's token and user id together (`SupabaseBackend.caller`). Without
     /// one, the id is read from the token's `sub` (tests).
     var session: (@Sendable () async -> Caller?)? = nil
+    /// Where requests go: Kova's proxy (the default) or Google and MTA directly.
+    var transport: Transport = .kova
+
+    /// How requests reach Google and MTA. See the type's comment.
+    enum Transport: Sendable, Equatable {
+        case kova
+        case direct(DirectKeys)
+    }
+
+    /// The keys a direct build carries, and the bundle id Google's iOS restriction checks.
+    struct DirectKeys: Sendable, Equatable {
+        let google: String
+        /// MTA Bus Time. Nil: no live bus times (rides keep their scheduled times).
+        let mta: String?
+        let bundleID: String
+    }
+
+    var directKeys: DirectKeys? {
+        if case .direct(let keys) = transport { return keys }
+        return nil
+    }
+
+    var isDirect: Bool { directKeys != nil }
 
     /// Who a call goes as: the token it carries and the account that token is for.
     struct Caller: Sendable, Equatable {
@@ -38,25 +68,75 @@ struct GoogleProxy: Sendable {
 
     /// The caller for the next request, nil signed out.
     func caller() async -> Caller? {
+        // Direct calls go to Google and MTA, never as a Kova account: no token is read or sent.
+        if isDirect { return nil }
         if let session { return await session() }
         return await accessToken().map { Caller(token: $0, userID: Self.caller(of: $0)) }
     }
 
     static let platform = "ios"
 
-    /// The app's proxy, or nil when `SUPABASE_URL`/`SUPABASE_ANON_KEY` aren't set (Google
-    /// features then stay off, and every caller falls back to MapKit/Apple routing).
+    /// The app's transport, or nil when neither is configured (Google features then stay off,
+    /// and every caller falls back to MapKit/Apple routing).
     static let shared: GoogleProxy? = {
-        guard let project = SupabaseBackend.configuredProjectURL,
-              let anon = SupabaseBackend.configuredAnonKey else { return nil }
-        return GoogleProxy(
-            baseURL: functionURL(project: project),
-            anonKey: anon,
-            accessToken: { await SupabaseBackend.shared.accessToken() },
-            installID: { InstallIdentity.proxyID(in: .standard) },
-            session: { await SupabaseBackend.shared.caller() }
-        )
+        let info = Bundle.main.infoDictionary ?? [:]
+        let kova: () -> GoogleProxy? = {
+            guard let project = SupabaseBackend.configuredProjectURL,
+                  let anon = SupabaseBackend.configuredAnonKey else { return nil }
+            return GoogleProxy(
+                baseURL: functionURL(project: project),
+                anonKey: anon,
+                accessToken: { await SupabaseBackend.shared.accessToken() },
+                installID: { InstallIdentity.proxyID(in: .standard) },
+                session: { await SupabaseBackend.shared.caller() }
+            )
+        }
+        switch route(info: info) {
+        case .direct(let keys): return direct(keys)
+        case .kova: return kova()
+        }
     }()
+
+    static let routeSetting = "KOVA_SERVICE_ROUTE"
+    static let knownRoutes: Set<String> = ["direct", "proxy"]
+    static let googleKeySetting = "GOOGLE_PLACES_API_KEY"
+    static let mtaKeySetting = "MTA_BUS_TIME_API_KEY"
+
+    /// `KOVA_SERVICE_ROUTE`: `proxy` sends everything through Kova's server; `direct` (or blank,
+    /// when a Google key is set) calls Google and MTA with the build's own keys. `direct` without
+    /// a Google key falls back to the proxy rather than turning Google features off, and logs an
+    /// error; a Release build can't get there (`Scripts/check-release-secrets.sh` refuses it, and
+    /// any route other than direct, proxy or blank). An unknown value is read as blank and logged
+    /// as a fault.
+    static func route(info: [String: Any], bundleID: String? = Bundle.main.bundleIdentifier) -> Transport {
+        func value(_ key: String) -> String? {
+            guard let raw = (info[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty, !raw.hasPrefix("$("), !raw.hasPrefix("YOUR_") else { return nil }
+            return raw
+        }
+        let setting = value(routeSetting)?.lowercased()
+        if let setting, !knownRoutes.contains(setting) {
+            Logger.places.fault("\(routeSetting, privacy: .public) = \(setting, privacy: .public) is not direct or proxy; read as blank")
+        }
+        if setting == "proxy" { return .kova }
+        guard let google = value(googleKeySetting), let bundleID, !bundleID.isEmpty else {
+            if setting == "direct" {
+                Logger.places.error("\(routeSetting, privacy: .public) = direct without \(googleKeySetting, privacy: .public) or a bundle id: using Kova's proxy")
+            }
+            return .kova
+        }
+        return .direct(DirectKeys(google: google, mta: value(mtaKeySetting), bundleID: bundleID))
+    }
+
+    static let placesBase = URL(string: "https://places.googleapis.com/v1")!
+    static let routesURL = URL(string: "https://routes.googleapis.com/directions/v2:computeRoutes")!
+    static let busTimeURL = URL(string: "https://bustime.mta.info/api/siri/stop-monitoring.json")!
+
+    /// A transport straight to Google and MTA with the build's keys.
+    static func direct(_ keys: DirectKeys) -> GoogleProxy {
+        GoogleProxy(baseURL: placesBase, anonKey: "", accessToken: { nil }, installID: { nil },
+                    session: { nil }, transport: .direct(keys))
+    }
 
     static func functionURL(project: URL) -> URL {
         project.appending(path: "functions/v1/google")
@@ -108,6 +188,13 @@ struct GoogleProxy: Sendable {
     /// Google's short-lived image URL.
     func photoURL(photoName: String, maxWidth: Int) -> URL? {
         guard Self.isPhotoName(photoName) else { return nil }
+        if isDirect {
+            // Google's own media URL, also with no key in it: the key goes on as a header.
+            var components = URLComponents(url: Self.placesBase.appending(path: photoName).appending(path: "media"),
+                                           resolvingAgainstBaseURL: false)
+            components?.queryItems = [URLQueryItem(name: Self.directPhotoWidthParameter, value: String(maxWidth))]
+            return components?.url
+        }
         var components = URLComponents(url: baseURL.appending(path: "places/photo"), resolvingAgainstBaseURL: false)
         components?.queryItems = [
             URLQueryItem(name: "name", value: photoName),
@@ -117,6 +204,9 @@ struct GoogleProxy: Sendable {
     }
 
     static let photoWidthParameter = "maxWidth"
+    /// Google's own name for it, on a direct photo URL.
+    static let directPhotoWidthParameter = "maxWidthPx"
+    static let photoWidthParameters: Set<String> = [photoWidthParameter, directPhotoWidthParameter]
 
     /// The most intermediate waypoints a Routes request may carry.
     static let maxIntermediates = 10
@@ -131,6 +221,7 @@ struct GoogleProxy: Sendable {
 
     /// The request for a route, with the contract's headers.
     func request(for route: Route, bearer: String?) throws -> URLRequest {
+        if isDirect { return try directRequest(for: route) }
         var request: URLRequest
         switch route {
         case .textSearch(let query, let bias, let radius, let fieldMask):
@@ -176,8 +267,14 @@ struct GoogleProxy: Sendable {
         return request
     }
 
-    /// The contract's headers. `bearer` nil sends the anon key (signed out).
+    /// The contract's headers. `bearer` nil sends the anon key (signed out). Direct: Google's
+    /// key and bundle-id headers instead, and never a Kova credential.
     func authorize(_ request: inout URLRequest, bearer: String?) {
+        if let keys = directKeys {
+            request.setValue(keys.google, forHTTPHeaderField: "X-Goog-Api-Key")
+            request.setValue(keys.bundleID, forHTTPHeaderField: "X-Ios-Bundle-Identifier")
+            return
+        }
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(bearer ?? anonKey)", forHTTPHeaderField: "Authorization")
         // Share Install Count off: no install header at all. The proxy budgets the call by network.
@@ -190,6 +287,7 @@ struct GoogleProxy: Sendable {
     /// and nothing else, and only the `name` and `maxWidth` the app sends. Photo URLs come out
     /// of a cache, so this is checked before credentials go on a request for one.
     func owns(_ url: URL) -> Bool {
+        if isDirect { return Self.isDirectPhotoURL(url) }
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               Self.sameOrigin(url, baseURL), c.user == nil, c.password == nil, c.fragment == nil,
               c.percentEncodedPath == baseURL.appending(path: "places/photo").path(percentEncoded: true),
@@ -208,9 +306,12 @@ struct GoogleProxy: Sendable {
         return (a.port ?? 443) == (b.port ?? 443)
     }
 
-    /// Whether a reply came from this proxy (not from where it redirected to).
+    /// Whether a reply came from this proxy (not from where it redirected to). Direct: from
+    /// Google's Places or Routes API itself (not its image host).
     func isProxyResponse(_ http: HTTPURLResponse) -> Bool {
-        http.url.map { Self.sameOrigin($0, baseURL) } ?? false
+        guard let url = http.url else { return false }
+        if isDirect { return Self.sameOrigin(url, Self.placesBase) || Self.sameOrigin(url, Self.routesURL) }
+        return Self.sameOrigin(url, baseURL)
     }
 
     private func post(_ path: String, _ body: [String: Any]) throws -> URLRequest {
@@ -302,11 +403,55 @@ struct GoogleProxy: Sendable {
         return request
     }
 
-    func busArrivals(line: String, stopID: String, session: URLSession = .shared) async throws -> Data {
+    /// `session` nil: `.shared` for the proxy, `busTimeSession` for a direct call.
+    func busArrivals(line: String, stopID: String, session: URLSession? = nil) async throws -> Data {
+        if isDirect {
+            let (data, http) = try await perform(try directBusArrivalsRequest(line: line, stopID: stopID),
+                                                 session: session ?? Self.busTimeSession)
+            guard http.statusCode == 200, http.url.map({ Self.sameOrigin($0, Self.busTimeURL) }) == true else {
+                throw GooglePlacesError.requestFailed(http.statusCode)
+            }
+            return data
+        }
         let (data, http) = try await perform(try busArrivalsRequest(line: line, stopID: stopID, bearer: await caller()?.token),
-                                             session: session)
+                                             session: session ?? .shared)
         guard http.statusCode == 200, isProxyResponse(http) else { throw GooglePlacesError.requestFailed(http.statusCode) }
         return data
+    }
+
+    /// Direct Bus Time calls carry the key in the URL, so they go through a session that keeps
+    /// nothing: ephemeral (no disk cache, cookies or credentials stored) and with no URL cache at
+    /// all, so the keyed URL isn't held even in memory as a cache key.
+    static let busTimeSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration)
+    }()
+
+    /// MTA Bus Time's stop monitoring, as build 87 called it and as the proxy builds it: the
+    /// line namespaced by operator, the stop as its bare code. Bus Time takes its key only as a
+    /// query parameter, so this URL is never logged or cached (`busTimeSession`).
+    func directBusArrivalsRequest(line: String, stopID: String) throws -> URLRequest {
+        guard let keys = directKeys, let mta = keys.mta else { throw GooglePlacesError.missingAPIKey }
+        let stop = stopID.hasPrefix("MTA_") ? String(stopID.dropFirst(4)) : stopID
+        guard !line.isEmpty, line.count <= 12, !stop.isEmpty, stop.count <= 12,
+              stop.allSatisfy({ $0.isASCII && $0.isNumber }) else { throw URLError(.badURL) }
+        var components = URLComponents(url: Self.busTimeURL, resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "key", value: mta),
+            URLQueryItem(name: "version", value: "2"),
+            URLQueryItem(name: "MonitoringRef", value: stop),
+            URLQueryItem(name: "LineRef", value: "MTA NYCT_\(line)"),
+            URLQueryItem(name: "MaximumStopVisits", value: "4"),
+        ]
+        guard let url = components?.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
     }
 
     /// Throws `.disabled` when a signed-out retry would go against a pause the proxy set.
@@ -337,6 +482,7 @@ struct GoogleProxy: Sendable {
     func fetch(_ url: URL, caller: Caller?, since started: Int, session: URLSession) async throws -> Data {
         guard owns(url) else { throw URLError(.badURL) }
         try Self.stillSameAccount(since: started)
+        let caller = isDirect ? nil : caller
         var user = caller?.userID
         var request = URLRequest(url: url)
         authorize(&request, bearer: caller?.token)
@@ -396,6 +542,88 @@ struct GoogleProxy: Sendable {
     }
 }
 
+// MARK: - Direct requests
+
+extension GoogleProxy {
+    /// A route as Google's own API takes it: the body the proxy would have built, with the field
+    /// mask moved into `X-Goog-FieldMask`.
+    func directRequest(for route: Route) throws -> URLRequest {
+        var request: URLRequest
+        switch route {
+        case .textSearch(let query, let bias, let radius, let fieldMask):
+            request = try Self.directPost(Self.placesBase.appending(path: "places:searchText"), [
+                "textQuery": query,
+                "locationBias": Self.directCircle(bias, radius: radius),
+            ])
+            request.setValue(fieldMask, forHTTPHeaderField: "X-Goog-FieldMask")
+        case .placeDetails(let id, let fieldMask, let languageCode):
+            guard Self.isPlaceID(id) else { throw URLError(.badURL) }
+            var components = URLComponents(url: Self.placesBase.appending(path: "places").appending(path: id),
+                                           resolvingAgainstBaseURL: false)
+            if let tag = languageCode.flatMap(Self.languageTag) {
+                components?.queryItems = [URLQueryItem(name: "languageCode", value: tag)]
+            }
+            guard let url = components?.url else { throw URLError(.badURL) }
+            request = URLRequest(url: url)
+            request.setValue(fieldMask, forHTTPHeaderField: "X-Goog-FieldMask")
+        case .nearby(let types, let center, let radius, let maxResults, let primaryTypesOnly, let fieldMask):
+            request = try Self.directPost(Self.placesBase.appending(path: "places:searchNearby"), [
+                (primaryTypesOnly ? "includedPrimaryTypes" : "includedTypes"): types,
+                "maxResultCount": max(1, min(20, maxResults)),
+                "rankPreference": "POPULARITY",
+                "locationRestriction": Self.directCircle(center, radius: radius),
+            ])
+            request.setValue(fieldMask, forHTTPHeaderField: "X-Goog-FieldMask")
+        case .routes(let d):
+            guard d.stops.count <= Self.maxIntermediates else { throw GoogleProxyError.tooManyStops(Self.maxIntermediates) }
+            func waypoint(_ c: CLLocationCoordinate2D) -> [String: Any] {
+                ["location": ["latLng": ["latitude": c.latitude, "longitude": c.longitude]]]
+            }
+            var body: [String: Any] = [
+                "origin": waypoint(d.origin),
+                "destination": waypoint(d.destination),
+                "travelMode": d.mode.rawValue,
+                "computeAlternativeRoutes": d.alternatives,
+            ]
+            if !d.stops.isEmpty { body["intermediates"] = d.stops.map(waypoint) }
+            if d.highQualityPolyline { body["polylineQuality"] = "HIGH_QUALITY" }
+            if let arrival = d.arrival, d.mode == .transit {
+                body["arrivalTime"] = Formatters.iso8601.string(from: arrival)
+            } else if let departure = d.departure {
+                body["departureTime"] = Formatters.iso8601.string(from: departure)
+            }
+            request = try Self.directPost(Self.routesURL, body)
+            request.setValue(d.fieldMask, forHTTPHeaderField: "X-Goog-FieldMask")
+        }
+        authorize(&request, bearer: nil)
+        return request
+    }
+
+    /// `https://places.googleapis.com/v1/places/<id>/photos/<ref>/media?maxWidthPx=<n>`, exactly.
+    static func isDirectPhotoURL(_ url: URL) -> Bool {
+        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              sameOrigin(url, placesBase), c.user == nil, c.password == nil, c.fragment == nil,
+              c.percentEncodedPath.hasPrefix("/v1/"), c.percentEncodedPath.hasSuffix("/media"),
+              let items = c.queryItems, items.count == 1, items[0].name == directPhotoWidthParameter,
+              let pixels = items[0].value.flatMap(Int.init), (1...4800).contains(pixels)
+        else { return false }
+        let name = c.percentEncodedPath.dropFirst("/v1/".count).dropLast("/media".count)
+        return isPhotoName(String(name))
+    }
+
+    private static func directPost(_ url: URL, _ body: [String: Any]) throws -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        return request
+    }
+
+    private static func directCircle(_ c: CLLocationCoordinate2D, radius: Double) -> [String: Any] {
+        ["circle": ["center": ["latitude": c.latitude, "longitude": c.longitude], "radius": max(1, min(50_000, radius))]]
+    }
+}
+
 enum GoogleProxyError: Error, Equatable {
     /// More stops than a Routes request takes.
     case tooManyStops(Int)
@@ -415,7 +643,8 @@ extension GoogleProxy {
 /// user's access token and the anon key have no business reaching another host.
 final class RedirectCredentialStripper: NSObject, URLSessionTaskDelegate, Sendable {
     static let shared = RedirectCredentialStripper()
-    static let strippedHeaders = ["Authorization", "apikey", "x-kova-install", "x-kova-platform"]
+    static let strippedHeaders = ["Authorization", "apikey", "x-kova-install", "x-kova-platform",
+                                  "X-Goog-Api-Key", "X-Ios-Bundle-Identifier"]
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? {
