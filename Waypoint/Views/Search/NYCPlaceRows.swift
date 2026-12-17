@@ -1,0 +1,26 @@
+import SwiftUI
+
+struct NYCPlaceRows: View {
+    let places: [NYCPlace]
+    let select: (NYCPlace) -> Void
+
+    var body: some View {
+        if !places.isEmpty {
+            Link("Offline NYC · © OpenStreetMap contributors (ODbL)",
+                 destination: URL(string: "https://www.openstreetmap.org/copyright")!)
+                .font(.caption)
+            ForEach(places) { place in
+                Button { select(place) } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(place.name).font(.headline)
+                        Text(place.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}

@@ -885,6 +885,12 @@ struct SearchSheet: View {
                     .buttonStyle(.plain)
                 }
             }
+            NYCPlaceRows(places: viewModel.offlinePlaces) { place in
+                isFieldFocused = false
+                isSearching = false
+                viewModel.selectResult(place.result())
+                handleSelectionForFavorites()
+            }
         }
     }
 

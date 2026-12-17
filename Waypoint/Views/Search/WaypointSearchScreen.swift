@@ -327,7 +327,7 @@ struct WaypointSearchScreen: View {
 
     @ViewBuilder private var suggestions: some View {
         sectionTitle("Search results")
-        if viewModel.suggestions.isEmpty {
+        if viewModel.suggestions.isEmpty && viewModel.offlinePlaces.isEmpty {
             emptyState("Find a place", detail: "Try a place name, street address or neighborhood. Suggestions appear here as you type.", symbol: "magnifyingglass")
         } else {
             LazyVStack(spacing: 0) {
@@ -341,6 +341,10 @@ struct WaypointSearchScreen: View {
                 }
             }
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+        }
+        NYCPlaceRows(places: viewModel.offlinePlaces) { place in
+            viewModel.selectResult(place.result())
+            close()
         }
         if let error = viewModel.errorMessage {
             Text(error).font(.callout).foregroundStyle(.secondary)
