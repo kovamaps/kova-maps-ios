@@ -88,7 +88,11 @@ final class DirectionsViewModel {
     /// two saved to): the app's settings, or a test's own suite.
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard) {
+    private let carHandoff: CarHandoff
+    private var returningToParkedCar = false
+
+    init(defaults: UserDefaults = .standard, carHandoff: CarHandoff = .shared) {
+        self.carHandoff = carHandoff
         self.defaults = defaults
         mode = Mode.preferred(defaults) ?? .automobile
         avoidTolls = defaults.bool(forKey: Preferences.avoidTollsKey)
@@ -143,6 +147,10 @@ final class DirectionsViewModel {
     private(set) var isCalculating = false
     private(set) var errorMessage: String?
     private(set) var stops: [RouteStop] = []
+    /// Whether the card's stops editor is open. Kept here rather than in the card: Add Stop swaps
+    /// the card for its picker and back (and a fold or layout change rebuilds it), and a rebuilt
+    /// card must find the editor as it was left. Adding a stop opens it, so the new stop shows.
+    var showsStopEditor = false
     /// True while the stop order is being worked out, so the button can spin rather than look dead
     /// — the matrix of pairwise ETAs behind it is a real round trip per pair.
     private(set) var isOptimizingStops = false
@@ -485,6 +493,9 @@ final class DirectionsViewModel {
     /// Off in tests (and the Ride UI tests' fixed destination) that exercise the card without
     /// wanting a real routing request: the card then shows no route, as if none was found.
     var calculatesRoutes = true
+    /// Tests: stands in for the travel-time matrix behind `optimizeStopOrder()`, so a test can
+    /// change the stops while the order is worked out.
+    @ObservationIgnored var debugStopOrder: (@MainActor ([RouteStop]) async -> [Int]?)?
     #else
     private let calculatesRoutes = true
     #endif
@@ -647,12 +658,30 @@ final class DirectionsViewModel {
         if routeCache.count >= 12 { routeCache.removeAll() }
         routeCache[key] = (Date(), routeOptions, selectedRouteID)
     }
+    // Only the synchronous setup in start reads this. Keep ordinary starts (including
+    // handoffs) independent of the last trip and of the user's preferred mode.
+    @ObservationIgnored private var repeatingTrip: RecentTrip?
+
+    func repeatTrip(_ trip: RecentTrip, from location: CLLocation?) {
+        guard trip.valid else { return }
+        repeatingTrip = trip
+        defer { repeatingTrip = nil }
+        let origin = location.flatMap {
+            $0.horizontalAccuracy >= 0 && CLLocationCoordinate2DIsValid($0.coordinate) ? $0 : nil
+        }
+        start(destination: trip.destination.item(named: trip.name), from: origin)
+    }
+
     private let routesService = AppleRoutesService()
     private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
     private let bicycleService = BicycleRoutesService()
 
-    func start(destination: MKMapItem, from origin: CLLocation?) {
+    func start(destination result: SearchResult, from origin: CLLocation?) {
+        start(destination: result.mapItem, from: origin, returningToCar: result.isParkedCar)
+    }
+
+    func start(destination: MKMapItem, from origin: CLLocation?, returningToCar: Bool = false) {
         ridePreviewID &+= 1
         // Every new trip opens in the preferred mode; switching modes on one trip doesn't
         // change the preference, the way Apple Maps keeps the two apart.
@@ -675,15 +704,30 @@ final class DirectionsViewModel {
         // route to the old one.
         self.destination = destination
         self.origin = origin
-        if isNewTrip, let preferred = Mode.preferred(defaults) {
+        if let trip = repeatingTrip, let savedMode = trip.mode {
+            // Leaving now. The route cache stays: its key holds the origin, stops, mode and
+            // times, so it can only answer for this same trip, and then only for two minutes.
+            departureDate = nil
+            arrivalDate = nil
+            mode = savedMode
+            // History keeps no stop names; numbered, so the card and the map tell them apart.
+            stops = trip.stops.enumerated().map { index, stop in
+                RouteStop(mapItem: stop.item(named: String(localized: "Stop \(index + 1)")))
+            }
+        } else if isNewTrip, let preferred = Mode.preferred(defaults) {
             if preferred != mode { mode = preferred }
-        } else if mode == .ride {
+        } else if mode == .ride || returningToParkedCar {
             // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not
             // one that replaces the destination mid-preview (from Siri, a widget or a search).
             mode = Mode.preferred(defaults) ?? .automobile
         }
-        // Directions asked for on the phone: the car screen previews the same trip.
-        CarHandoff.shared.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
+        // The return walk stays on the phone and never changes the preferred travel mode.
+        returningToParkedCar = returningToCar
+        if returningToCar {
+            mode = .walking
+        } else {
+            carHandoff.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
+        }
         suppressesCalculation = false
         scheduleCalculation()
     }
@@ -754,6 +798,7 @@ final class DirectionsViewModel {
         destination = nil
         origin = nil
         stops = []
+        showsStopEditor = false
         stopOrderNotice = nil
         routeOptions = []
         selectedRouteID = nil
@@ -764,11 +809,13 @@ final class DirectionsViewModel {
         // The countries go first, so nothing the mode change does can start a lookup for the
         // trip being closed (it couldn't anyway: `destination` is already nil).
         resetRideCountry()
-        if mode == .ride { mode = Mode.preferred(defaults) ?? .automobile }
+        if mode == .ride || returningToParkedCar { mode = Mode.preferred(defaults) ?? .automobile }
+        returningToParkedCar = false
     }
 
     func addStop(_ item: MKMapItem) {
         stops.append(RouteStop(mapItem: item))
+        showsStopEditor = true
         stopOrderNotice = nil
         scheduleCalculation()
     }
@@ -779,8 +826,15 @@ final class DirectionsViewModel {
         scheduleCalculation()
     }
 
+    /// Ignores offsets outside the stops (they'd trap in `Array.move`) and a move that leaves the
+    /// order as it was, which would otherwise throw away the routes for a recalculation.
     func moveStops(fromOffsets: IndexSet, toOffset: Int) {
+        guard let lowest = fromOffsets.first, let highest = fromOffsets.last,
+              lowest >= 0, highest < stops.count, (0...stops.count).contains(toOffset) else { return }
+        let before = stops.map(\.id)
         stops.move(fromOffsets: fromOffsets, toOffset: toOffset)
+        guard stops.map(\.id) != before else { return }
+        stopOrderNotice = nil
         scheduleCalculation()
     }
 
@@ -796,20 +850,31 @@ final class DirectionsViewModel {
         stopOrderNotice = nil
         defer { isOptimizingStops = false }
 
-        let order = try? await routesService.optimizedStopOrder(
-            from: origin.coordinate,
-            through: stops.map(\.mapItem),
-            to: destination,
-            transportType: mode.mkTransportType,
-            avoidTolls: avoidTolls,
-            avoidHighways: avoidHighways
-        )
+        let asked = stops
+        let order: [Int]?
+        #if DEBUG
+        if let debugStopOrder {
+            order = await debugStopOrder(asked)
+        } else {
+            order = try? await routesService.optimizedStopOrder(
+                from: origin.coordinate, through: asked.map(\.mapItem), to: destination,
+                transportType: mode.mkTransportType, avoidTolls: avoidTolls, avoidHighways: avoidHighways)
+        }
+        #else
+        order = try? await routesService.optimizedStopOrder(
+            from: origin.coordinate, through: asked.map(\.mapItem), to: destination,
+            transportType: mode.mkTransportType, avoidTolls: avoidTolls, avoidHighways: avoidHighways)
+        #endif
 
-        guard let order, order.count == stops.count else {
+        // The order is for the stops as they were asked about. One moved, added or removed
+        // meanwhile (or the trip closed or changed) and it no longer fits: applied anyway it
+        // scrambled the new list, or indexed past its end. The rider's newer change wins.
+        guard stops.map(\.id) == asked.map(\.id), self.destination === destination else { return }
+        guard let order, order.count == asked.count, Set(order) == Set(asked.indices) else {
             stopOrderNotice = "This is already the quickest order."
             return
         }
-        stops = order.map { stops[$0] }
+        stops = order.map { asked[$0] }
         Haptics.success()
         scheduleCalculation()
     }

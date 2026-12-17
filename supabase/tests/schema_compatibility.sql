@@ -157,13 +157,22 @@ rollback to savepoint anonymous_screenshots;
 
 -- Upload quota: an account's uploads stop at 10 an hour, signed-out ones at 30 between them.
 savepoint upload_quota;
+set local role anon;
+do $$ begin
+    begin
+        insert into storage.objects(bucket_id, name) values ('feedback-screenshots', 'not-a-uuid.jpg');
+        raise exception 'non-UUID screenshot name accepted';
+    exception when insufficient_privilege then null;
+    end;
+end $$;
+reset role;
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"00000000-0000-0000-0000-000000000092","role":"authenticated"}', true);
 do $$ declare i integer; begin
     for i in 1..20 loop
         begin
             insert into storage.objects (bucket_id, name, owner_id)
-            values ('feedback-screenshots', format('quota-u-%s.jpg', i), '00000000-0000-0000-0000-000000000092');
+            values ('feedback-screenshots', gen_random_uuid()::text || '.jpg', '00000000-0000-0000-0000-000000000092');
         exception when insufficient_privilege then exit;
         end;
     end loop;
@@ -174,7 +183,7 @@ select set_config('request.jwt.claims', '{"role":"anon"}', true);
 do $$ declare i integer; begin
     for i in 1..40 loop
         begin
-            insert into storage.objects (bucket_id, name, owner_id) values ('feedback-screenshots', format('quota-a-%s.jpg', i), null);
+            insert into storage.objects (bucket_id, name, owner_id) values ('feedback-screenshots', gen_random_uuid()::text || '.jpg', null);
         exception when insufficient_privilege then exit;
         end;
     end loop;

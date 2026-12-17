@@ -27,7 +27,12 @@ final class CityGuidesViewModel {
     private(set) var cityGuides: [CityGuide] = []
     private(set) var isLoading = false
 
-    private let service = GooglePlacesService()
+    private let service: any NearbyPlaceSearching
+
+    init(service: any NearbyPlaceSearching = NearbyPlaceSource.forGuides) {
+        self.service = service
+    }
+    private var loadGeneration = 0
     private var lastLoadedCenter: CLLocationCoordinate2D?
 
     private struct City {
@@ -66,10 +71,12 @@ final class CityGuidesViewModel {
     ]
 
     func loadIfNeeded(around coordinate: CLLocationCoordinate2D) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        isLoading = false
         if let last = lastLoadedCenter, last.distance(to: coordinate) < 5000, !cityGuides.isEmpty {
             return
         }
-        lastLoadedCenter = coordinate
 
         // Nearest 6, but skip the one the user is already standing in — a "New York City guide"
         // card while you're in New York is the one Apple never shows either.
@@ -82,7 +89,7 @@ final class CityGuidesViewModel {
 
         guard !nearby.isEmpty else { return }
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
 
         let loaded = await withTaskGroup(of: (Int, [DetailedPlace]).self) { group in
             for (index, city) in nearby.enumerated() {
@@ -110,6 +117,8 @@ final class CityGuidesViewModel {
             return results
         }
 
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        lastLoadedCenter = coordinate
         cityGuides = nearby.enumerated().compactMap { index, city in
             let ranked = (loaded[index] ?? [])
                 // Google's popularity order, as returned: the shelf call no longer carries

@@ -258,10 +258,17 @@ struct YouTabView: View {
     let searchViewModel: SearchViewModel
     let onShowOnMap: () -> Void
     @State private var isShowingProfile = false
+    @State private var editingFavorite: FavoritePlace?
 
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    CollectionsButton { place in
+                        searchViewModel.selectFavorite(place)
+                        onShowOnMap()
+                    }
+                }
                 Section("Saved") {
                     if searchViewModel.favoritesStore.favorites.isEmpty {
                         ContentUnavailableView(
@@ -275,12 +282,15 @@ struct YouTabView: View {
                             searchViewModel.selectFavorite(favorite)
                             onShowOnMap()
                         } label: {
-                            row(title: favorite.displayTitle, subtitle: favorite.subtitle, symbol: "star.fill", tint: .yellow)
+                            row(title: favorite.displayTitle, subtitle: favorite.subtitle, symbol: favorite.defaultSymbol, tint: favorite.tint, emoji: favorite.emoji)
                         }
+                        .accessibilityIdentifier("savedPlaceRow")
                         .swipeActions {
                             Button("Remove", systemImage: "trash", role: .destructive) {
                                 searchViewModel.favoritesStore.remove(favorite)
                             }
+                            Button("Edit", systemImage: "pencil") { editingFavorite = favorite }
+                                .tint(.blue)
                         }
                     }
                 }
@@ -308,6 +318,11 @@ struct YouTabView: View {
                     Button("Profile", systemImage: "person.crop.circle") { isShowingProfile = true }
                 }
             }
+            .sheet(item: $editingFavorite) { favorite in
+                EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
+                    searchViewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
+                }
+            }
             .sheet(isPresented: $isShowingProfile) {
                 ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             }
@@ -316,11 +331,16 @@ struct YouTabView: View {
         .readableListWidth()
     }
 
-    private func row(title: String, subtitle: String, symbol: String, tint: Color) -> some View {
+    private func row(title: String, subtitle: String, symbol: String, tint: Color, emoji: String? = nil) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .foregroundStyle(tint)
-                .frame(width: 28)
+            Group {
+                if let emoji, !emoji.isEmpty {
+                    Text(emoji)
+                } else {
+                    Image(systemName: symbol).foregroundStyle(tint)
+                }
+            }
+            .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).foregroundStyle(.primary)
                 if !subtitle.isEmpty {
@@ -375,6 +395,13 @@ struct DiscoverTabView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let center = searchViewModel.lastRegionCenter ?? currentLocation?.coordinate,
+                   CitiBikeSection.covers(center) {
+                    CitiBikeSection(center: center) { item in
+                        searchViewModel.selectBikeStation(item)
+                        onShowOnMap()
+                    }
+                }
                 if isEmpty {
                     if searchViewModel.discover.isLoading || searchViewModel.cityGuides.isLoading {
                         HStack { Spacer(); ProgressView(); Spacer() }
