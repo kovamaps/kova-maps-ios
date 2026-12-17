@@ -187,3 +187,59 @@ final class IndoorLabelTests: XCTestCase {
         XCTAssertLessThanOrEqual(centres.count, AppleIndoorPlacesService.maxRequests)
     }
 }
+
+final class NYCMallTests: XCTestCase {
+    private func features(_ cell: String) throws -> [IndoorFeature] {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("IndoorCells/indoor_\(cell).json"))
+        return try JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features
+    }
+
+    func testMallFloorsAndDirectory() throws {
+        for (cell, outline, ids, levels) in [
+            ("6781_-12331", Int64(1144377891), [4979669834, 5233168036, 6680633193, 10094963601,
+                10695150094, 12480632406, 12480632407, 12480632408, 12480632409, 12480632410,
+                12480632411, 12480632412, 12480632413] as [Int64], [-1, 0, 1, 3] as [Double]),
+            ("6789_-12313", 280494570, [2842215272, 2842215275, 9362944096], [-1, 0, 2])
+        ] {
+            let all = try features(cell)
+            XCTAssertTrue(all.contains { $0.id == outline && $0.subtype == "mall" && $0.isArea })
+            let tenants = try XCTUnwrap(IndoorViewModel.venueOutlines(in: all).first { $0.footprint.id == outline }).contents
+            XCTAssertEqual(Set(tenants.map(\.id)), Set(ids))
+            if outline == 280494570 {
+                let partial = all.filter { $0.id != 9362944096 }
+                XCTAssertFalse(IndoorViewModel.venueOutlines(in: partial).contains { $0.footprint.id == outline })
+            }
+            XCTAssertEqual(tenants.filter(IndoorViewModel.isMallTenant).count, ids.count)
+            XCTAssertEqual(IndoorViewModel.floorValues(in: tenants), levels)
+            let rows = IndoorViewModel.mappedPlaces(in: tenants + tenants, isAirport: false, isMall: true)
+            XCTAssertEqual(rows.count, ids.count)
+            XCTAssertEqual(Set(rows.flatMap(\.floors)), Set(levels))
+            XCTAssertTrue(rows.allSatisfy { !$0.floorIsGuess && !$0.floors.isEmpty })
+        }
+    }
+
+    func testOverlappingCellsAndElevator() throws {
+        let both = try features("6763_-12361") + features("6763_-12362")
+        let kiosks = both.filter { $0.subtype == "electronics_repair" && $0.kind == .shop }
+        let rows = IndoorViewModel.mappedPlaces(in: kiosks, isAirport: false, isMall: true)
+        XCTAssertEqual(rows.filter { $0.name == "Shatter Case" }.count, 2)
+        XCTAssertTrue(rows.contains { $0.name == "Cellaxs" && $0.floors == [0] })
+        let lift = try XCTUnwrap(features("6780_-12330").first { $0.id == 510502320 })
+        XCTAssertEqual(lift.levels, [-1, 0])
+        XCTAssertEqual(lift.subtype, "elevator")
+        XCTAssertEqual(IndoorViewModel.floorValues(in: kiosks + [lift]), [0])
+    }
+
+    func testOnlyElectronicsRepairCraftBecomesASubtype() throws {
+        func room(_ id: Int, craft: String) -> String {
+            #"{"type":"way","id":\#(id),"tags":{"indoor":"room","level":"0","craft":"\#(craft)"},"geometry":"#
+                + #"[{"lat":0,"lon":0},{"lat":0,"lon":0.001},{"lat":0.001,"lon":0.001},{"lat":0,"lon":0}]}"#
+        }
+        let json = #"{"elements":["# + room(1, craft: "electronics_repair") + "," + room(2, craft: "carpenter") + "]}"
+        let rooms = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(rooms.first { $0.id == 1 }?.subtype, "electronics_repair")
+        let other = try XCTUnwrap(rooms.first { $0.id == 2 })
+        XCTAssertNil(other.subtype)
+    }
+}

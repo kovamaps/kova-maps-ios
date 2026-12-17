@@ -1227,10 +1227,12 @@ struct RideHailingTests {
         #expect(!directions.consumeEndedForCarTrip())
     }
 
-    @Test func infoPlistListsBothSchemesForCanOpenURL() {
+    /// The schemes are added by a Debug-only build script, with the Ride tab; a Release build
+    /// (where `FeatureFlags.rideHailing` is off) declares neither.
+    @Test func infoPlistListsBothSchemesOnlyWhileRideIsOn() {
         let schemes = Bundle.main.object(forInfoDictionaryKey: "LSApplicationQueriesSchemes") as? [String] ?? []
         for provider in RideProvider.allCases {
-            #expect(schemes.contains(provider.appScheme))
+            #expect(schemes.contains(provider.appScheme) == FeatureFlags.rideHailing)
         }
     }
 }
