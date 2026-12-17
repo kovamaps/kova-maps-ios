@@ -33,6 +33,8 @@ def stage(source, rights):
             if not isinstance(key, str) or not key or key in ids:
                 raise ValueError('invalid or duplicate feature ID')
             ids.add(key)
+            if not isinstance(row.get('properties'), dict):
+                raise ValueError('feature properties must be an object: ' + key)
     for kind, parent in [('unit', 'level'), ('anchor', 'unit'), ('occupant', 'anchor')]:
         allowed = {f['id'] for f in collections.get(parent, [])}
         for row in collections.get(kind, []):

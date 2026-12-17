@@ -41,3 +41,12 @@ class VenueSubmissionTests(unittest.TestCase):
         for change in [dict(license='Unknown'), dict(attribution=''), dict(sha256='old')]:
             with self.assertRaises(ValueError):
                 stage(self.path, {**self.rights, **change})
+
+    def test_properties_must_be_an_object(self):
+        original = self.data['occupant'][0]
+        for broken in [{k: v for k, v in original.items() if k != 'properties'},
+                       {**original, 'properties': None}, {**original, 'properties': ['cafe']}]:
+            self.data['occupant'][0] = broken
+            self.package()
+            with self.assertRaisesRegex(ValueError, 'properties must be an object'):
+                stage(self.path, self.rights)

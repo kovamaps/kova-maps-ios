@@ -68,3 +68,8 @@
 "Indoor maps of airports, malls and stations, and the offline NYC places in Search, are built from these sources. Each row holds the credit and the full licence text the data comes under." = "Los mapas de interiores de aeropuertos, centros comerciales y estaciones, y los lugares de Nueva York sin conexión en Buscar, se crean con estas fuentes. Cada fila incluye el crédito y el texto completo de la licencia de los datos.";
 "Share %@" = "Compartir %@";
 /* END Data licences (#108) */
+/* MARK: - Live NYC search with Mapbox (#79), Debug builds only (FeatureFlags.liveSearch) */
+"Search NYC live with Mapbox" = "Buscar en vivo en Nueva York con Mapbox";
+"Live search unavailable." = "La búsqueda en vivo no está disponible.";
+"No live matches." = "No hay resultados en vivo.";
+/* END Live NYC search (#79) */
