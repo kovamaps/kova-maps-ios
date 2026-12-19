@@ -757,6 +757,9 @@ final class IndoorViewModel {
             let platformIDs = Set(group.map(\.id))
             let contents = all.filter { feature in
                 if platformIDs.contains(feature.id) { return true }
+                // Another platform (one a real outline owns, or another group's) is never this
+                // complex's: its floor isn't one of the complex's.
+                if isUndergroundPlatform(feature) || feature.subtype == "platform" { return false }
                 // What a real outline holds is that venue's, not the complex's too.
                 guard isInside(ring, feature), !feature.levels.isEmpty,
                       !outlines.contains(where: { isInside($0.coordinates, feature) }) else { return false }

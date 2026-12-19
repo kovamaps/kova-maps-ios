@@ -164,6 +164,26 @@ final class IndoorSubwayComplexTests: XCTestCase {
         XCTAssertTrue(complex[0].contents.contains { $0.id == 51 })
     }
 
+    func testAPlatformAnOutlineOwnsIsNotTheComplexsEvenInsideItsHull() {
+        // A real outline at east 100–130, north 30–50, inside the complex's hull. A platform 3 m
+        // outside its wall, on −7: the outline owns it, so the complex gets neither it nor floor −7.
+        let station = IndoorFeature(id: 99, kind: .footprint, name: "Next door", levels: [], coordinates: rect(east: 100, north: 30, width: 20, length: 30),
+                                    isArea: true, subtype: "station")
+        let owned = platform(60, -7, rect(east: 133, north: 35, width: 5, length: 10))
+        let room = IndoorFeature(id: 61, kind: .room, name: "Mezzanine", levels: [-1], coordinates: rect(east: 40, north: 40, width: 5, length: 5),
+                                 isArea: true)
+        let stairs = IndoorFeature(id: 62, kind: .stairs, name: nil, levels: [-1, 0], coordinates: rect(east: 60, north: 40, width: 2, length: 4),
+                                   isArea: false)
+        let complexes = IndoorViewModel.subwayComplexes(in: longAndShort() + [station, owned, room, stairs], outlines: [station])
+        XCTAssertEqual(complexes.count, 1)
+        let contents = complexes[0].contents
+        XCTAssertTrue(IndoorViewModel.contains(complexes[0].footprint.coordinates, owned.centroid), "inside the hull")
+        XCTAssertFalse(contents.contains { $0.id == 60 })
+        XCTAssertEqual(IndoorViewModel.floorValues(in: contents), [-2, -1])
+        XCTAssertTrue(contents.contains { $0.id == 61 }, "rooms still count")
+        XCTAssertTrue(contents.contains { $0.id == 62 }, "stairs still count")
+    }
+
     // MARK: - With #109's venue hysteresis
 
     func testHysteresisKeepsTheComplexAndItsFloor() throws {
