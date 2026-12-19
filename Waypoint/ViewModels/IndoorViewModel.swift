@@ -521,13 +521,18 @@ final class IndoorViewModel {
     }
 
     private func updateKnownVenue(center: CLLocationCoordinate2D, distance: Double) {
-        let venue = distance <= Self.maxCameraDistance ? (KnownVenue.at(center) ?? airportHint) : nil
+        let inside = zoomGate.isActive
+        let venue = inside ? (IndoorZoomGate.venue(at: center, current: knownVenue, in: VenueDirectory.shared.venues) ?? airportHint) : nil
         if venue != knownVenue { knownVenue = venue }
-        let airport = distance > Self.maxCameraDistance ? nil
+        let airport = !inside ? nil
             : (venue?.isAirport == true ? venue : KnownVenue.airport(near: center, reach: Self.groundReach))
         if airport != nearbyAirport { nearbyAirport = airport }
     }
 
+    /// Inside or out, with hysteresis (`IndoorZoomGate`): read by the map screen instead of
+    /// comparing the camera with `maxCameraDistance` itself.
+    @ObservationIgnored private(set) var zoomGate = IndoorZoomGate()
+    var isInIndoorRange: Bool { zoomGate.isActive }
     @ObservationIgnored private var lastLiveUpdate = Date.distantPast
     @ObservationIgnored private var lastLiveWasClose: Bool?
     /// When the camera last moved under a gesture or animation: a partial redraw of Apple's
@@ -539,7 +544,7 @@ final class IndoorViewModel {
     /// still zooming in, as Apple Maps does, and goes when you zoom out.
     func cameraMoving(center: CLLocationCoordinate2D, distance: Double, now: Date = Date()) {
         lastCameraMotion = now
-        let isClose = distance <= Self.maxCameraDistance
+        let isClose = zoomGate.isActive ? distance <= IndoorZoomGate.exitDistance : distance <= IndoorZoomGate.enterDistance
         let crossed = isClose != lastLiveWasClose
         // Far out there is nothing to load or draw: only the crossing back in matters.
         guard crossed || (isClose && now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval) else { return }
@@ -554,9 +559,10 @@ final class IndoorViewModel {
         // The settled camera counts too: a route preview sends no live camera.
         lastCameraMotion = Date()
         cameraDistance = distance
+        zoomGate.update(distance: distance)
         updateKnownVenue(center: center, distance: distance)
         latestCenter = center
-        guard distance <= Self.maxCameraDistance else {
+        guard zoomGate.isActive else {
             loadGeneration += 1
             loadTask?.cancel()
             loadTask = nil

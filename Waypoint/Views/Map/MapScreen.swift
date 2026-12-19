@@ -1681,7 +1681,7 @@ struct MapScreen: View {
                 mapboxStructures = structures
                 // Only while the camera is close enough for floor tiles; further out an empty list
                 // would read as "Mapbox has nothing here".
-                if (currentCamera?.distance ?? .infinity) <= IndoorViewModel.maxCameraDistance {
+                if indoor.isInIndoorRange {
                     reportMapboxCoverage()
                     if let mapCenter, indoor.mapboxReportCenter.map({ $0.latitude != mapCenter.latitude || $0.longitude != mapCenter.longitude }) ?? true {
                         indoor.mapboxReportCenter = mapCenter
@@ -2207,7 +2207,7 @@ struct MapScreen: View {
         // panned 400 m away, or zoomed out past where floor plans show.
         if let pick = directoryPick, Date() >= cameraFlightEndsAt,
            IndoorViewModel.metres(from: pick.coordinate, to: context.region.center) > 400
-            || context.camera.distance > IndoorViewModel.maxCameraDistance {
+            || context.camera.distance > IndoorZoomGate.exitDistance {
             directoryPick = nil
         }
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
