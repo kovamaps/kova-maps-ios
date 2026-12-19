@@ -59,12 +59,41 @@ struct IndoorZoomGateTests {
 
     // MARK: Floor picker visibility
 
-    @Test func pickerWaitsForTheVisiblePlanAndHasItsOwnHysteresis() {
-        #expect(!IndoorZoomGate.planShown(distance: 1_350, wasShown: false))
-        #expect(IndoorZoomGate.planShown(distance: IndoorZoomGate.pickerShowDistance, wasShown: false))
-        #expect(IndoorZoomGate.planShown(distance: 1_350, wasShown: true))
-        #expect(!IndoorZoomGate.planShown(distance: IndoorZoomGate.enterDistance + 1, wasShown: true))
-        #expect(IndoorZoomGate.pickerShowDistance < IndoorZoomGate.enterDistance)
+    /// The plan's opacity as `IndoorPlanLayers` draws it (linear through `fadeIn`).
+    func opacity(distance: Double, latitude: Double, height: Double) -> Double {
+        let zoom = MapboxCameraBridge.zoom(distance: distance, latitude: latitude, height: height)
+        let fade = IndoorPlanLayers.fadeIn
+        return min(1, max(0, (zoom - fade.start) / (fade.end - fade.start)))
+    }
+
+    @Test(arguments: [(40.7, 844.0), (40.7, 600.0), (25.8, 956.0), (47.4, 1_180.0), (61.2, 700.0), (1.36, 844.0)])
+    func pickerNeverStandsOverAnInvisiblePlan(latitude: Double, height: Double) {
+        var shown = false
+        // Zoom in from far out, then back out, in 10 m steps.
+        let path = Array(stride(from: 4_000.0, through: 200, by: -10)) + Array(stride(from: 200.0, through: 4_000, by: 10))
+        var appearances = 0
+        for distance in path {
+            let next = IndoorZoomGate.planShown(distance: distance, latitude: latitude, viewportHeight: height, wasShown: shown)
+            if next && !shown { appearances += 1 }
+            shown = next
+            if shown { #expect(opacity(distance: distance, latitude: latitude, height: height) > 0.04) }
+        }
+        #expect(appearances == 1)
+        // Fully faded in, it is always shown.
+        let near = MapboxCameraBridge.distance(zoom: IndoorPlanLayers.fadeIn.end, latitude: latitude, height: height)
+        #expect(IndoorZoomGate.planShown(distance: near, latitude: latitude, viewportHeight: height, wasShown: false))
+    }
+
+    @Test func pickerHasItsOwnHysteresisAroundTheFade() {
+        let lat = 40.7, h = 844.0
+        let fade = IndoorPlanLayers.fadeIn
+        func at(_ progress: Double) -> Double {
+            MapboxCameraBridge.distance(zoom: fade.start + progress * (fade.end - fade.start), latitude: lat, height: h)
+        }
+        #expect(!IndoorZoomGate.planShown(distance: at(0.1), latitude: lat, viewportHeight: h, wasShown: false))
+        #expect(IndoorZoomGate.planShown(distance: at(0.25), latitude: lat, viewportHeight: h, wasShown: false))
+        #expect(IndoorZoomGate.planShown(distance: at(0.1), latitude: lat, viewportHeight: h, wasShown: true))
+        #expect(!IndoorZoomGate.planShown(distance: at(0.0), latitude: lat, viewportHeight: h, wasShown: true))
     }
 
     // MARK: Venue matching
@@ -143,7 +172,7 @@ struct IndoorZoomGateTests {
         #expect(!model.isPlanShown)
         // And the other way: settled far, live back in at once.
         model.cameraChanged(center: center, distance: 2_500)
-        model.cameraMoving(center: center, distance: 1_100, now: start.addingTimeInterval(0.02))
+        model.cameraMoving(center: center, distance: 900, now: start.addingTimeInterval(0.02))
         #expect(model.isInIndoorRange)
         #expect(model.isPlanShown)
     }
@@ -151,10 +180,11 @@ struct IndoorZoomGateTests {
     @Test func pickerHidesInTheHysteresisBandButIndoorStaysOn() {
         let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
         let center = CLLocationCoordinate2D(latitude: 40.6413, longitude: -73.7781)
+        model.viewportHeight = 844
         model.cameraChanged(center: center, distance: 1_350)
         #expect(model.isInIndoorRange)
         #expect(!model.isPlanShown)
-        model.cameraChanged(center: center, distance: 1_000)
+        model.cameraChanged(center: center, distance: 900)
         #expect(model.isPlanShown)
         model.cameraChanged(center: center, distance: 1_600)
         #expect(model.isInIndoorRange)
@@ -216,5 +246,15 @@ struct IndoorZoomGateTests {
 
     @Test func aKeptPlanIsDroppedWhenItsOutlineIsGone() {
         #expect(pick([terminal(2, west: 200)], at: 210, keeping: 1) == 2)
+    }
+
+    @Test func anExplicitDirectoryPickInTheNextTerminalWins() {
+        // T1 shown; a directory row 20 m inside T2, camera arrived on it.
+        let both = [terminal(1, west: 0), terminal(2, west: 200)]
+        let keep = IndoorViewModel.venueToKeep(current: 1, pending: 2)
+        #expect(keep == 2)
+        #expect(pick(both, at: 220, keeping: keep) == 2)
+        // Without the pick, ordinary panning to the same spot keeps T1.
+        #expect(pick(both, at: 220, keeping: IndoorViewModel.venueToKeep(current: 1, pending: nil)) == 1)
     }
 }

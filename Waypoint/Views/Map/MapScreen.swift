@@ -1248,6 +1248,7 @@ struct MapScreen: View {
             GeometryReader { proxy in
                 Color.clear.onAppear {
                     screenHeight = proxy.size.height
+                    indoor.viewportHeight = proxy.size.height
                     topSafeArea = proxy.safeAreaInsets.top
                     bottomSafeArea = proxy.safeAreaInsets.bottom
                 }
@@ -1257,7 +1258,10 @@ struct MapScreen: View {
                 // The top inset moves too: asking for iPhone Duo's horizontal status bar swaps a
                 // side rail for a top strip after this view has appeared.
                 .onChange(of: proxy.safeAreaInsets.top) { _, top in topSafeArea = top }
-                .onChange(of: proxy.size.height) { _, height in screenHeight = height }
+                .onChange(of: proxy.size.height) { _, height in
+                    screenHeight = height
+                    indoor.viewportHeight = height
+                }
                 .onChange(of: proxy.safeAreaInsets.leading, initial: true) { _, leading in leadingSafeInset = leading }
                 .onChange(of: proxy.safeAreaInsets.trailing, initial: true) { _, trailing in
                     railWidth = trailing

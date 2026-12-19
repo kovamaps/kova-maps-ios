@@ -536,8 +536,11 @@ final class IndoorViewModel {
     /// Whether the plan is actually visible (`IndoorZoomGate.planShown`): the floor picker shows,
     /// and answers, only then. Changes on crossings only, so a pinch doesn't redraw SwiftUI.
     private(set) var isPlanShown = false
-    private func updatePlanShown(distance: Double) {
-        let shown = zoomGate.isActive && IndoorZoomGate.planShown(distance: distance, wasShown: isPlanShown)
+    /// The map's height in points, for turning a camera distance back into the zoom it drew.
+    @ObservationIgnored var viewportHeight = 844.0
+    private func updatePlanShown(distance: Double, latitude: Double) {
+        let shown = zoomGate.isActive && IndoorZoomGate.planShown(distance: distance, latitude: latitude,
+                                                                  viewportHeight: viewportHeight, wasShown: isPlanShown)
         if shown != isPlanShown { isPlanShown = shown }
     }
     @ObservationIgnored private var lastLiveUpdate = Date.distantPast
@@ -553,7 +556,7 @@ final class IndoorViewModel {
         // Measured against the gate the settled camera also moves, so the two never disagree.
         let isClose = zoomGate.wouldBeActive(distance: distance)
         let crossed = isClose != zoomGate.isActive
-        updatePlanShown(distance: distance)
+        updatePlanShown(distance: distance, latitude: center.latitude)
         // Far out there is nothing to load or draw: only the crossing back in matters.
         guard crossed || (isClose && now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval) else { return }
         lastLiveUpdate = now
@@ -567,7 +570,7 @@ final class IndoorViewModel {
         lastCameraMotion = Date()
         cameraDistance = distance
         zoomGate.update(distance: distance)
-        updatePlanShown(distance: distance)
+        updatePlanShown(distance: distance, latitude: center.latitude)
         updateKnownVenue(center: center)
         latestCenter = center
         guard zoomGate.isActive else {
@@ -944,7 +947,7 @@ final class IndoorViewModel {
             if hood.ground.map(Self.shownKey) != groundPlaces.map(Self.shownKey) { groundPlaces = hood.ground }
         }
         guard let venue = Self.selectVenue(from: venues, around: center, radius: Self.venueRadius(forCameraDistance: distance),
-                                           keeping: venueID) else {
+                                           keeping: Self.venueToKeep(current: venueID, pending: pendingOwnerReached)) else {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
             if venueID != nil || !features.isEmpty { reset() }
@@ -1070,6 +1073,18 @@ final class IndoorViewModel {
 
     /// The camera flies to a tapped row's own coordinate, so arriving there settles which
     /// terminal it was in, whatever the outlines say.
+    /// The owner of a directory row the camera has reached: it outranks the plan already shown.
+    private var pendingOwnerReached: Int64? {
+        guard let pending = pendingFocus, Date() < pending.expires, let owner = pending.owner,
+              isCameraAt(pending.coordinate) else { return nil }
+        return owner
+    }
+
+    /// Which plan `selectVenue` holds on to: a directory destination's building once the camera is
+    /// there (an explicit choice, even 20 m inside the next terminal), else the plan shown, so
+    /// ordinary panning along a wall still doesn't swap buildings.
+    nonisolated static func venueToKeep(current: Int64?, pending: Int64?) -> Int64? { pending ?? current }
+
     private func isCameraAt(_ coordinate: CLLocationCoordinate2D) -> Bool {
         guard let latestCenter else { return false }
         return CLLocation(latitude: latestCenter.latitude, longitude: latestCenter.longitude)

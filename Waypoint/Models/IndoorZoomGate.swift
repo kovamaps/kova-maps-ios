@@ -37,14 +37,21 @@ nonisolated struct IndoorZoomGate: Equatable, Sendable {
         return next != isActive
     }
 
-    /// The plan starts fading in at `enterDistance` (`IndoorPlanLayers.fadeIn`), so between there
-    /// and `exitDistance` it is loaded but not visible. The floor picker shows only once the plan
-    /// is visibly drawn (`pickerShowDistance`) and goes again at `enterDistance`; the gap between
-    /// the two keeps it from flickering.
-    static let pickerShowDistance = 1_250.0
+    /// The floor picker follows what is actually drawn: the plan's zoom-driven fade
+    /// (`IndoorPlanLayers.fadeIn`), worked out from the camera with the map's own conversion
+    /// (`MapboxCameraBridge.zoom`) for this latitude and viewport height. It shows once the plan
+    /// is visibly in (`pickerShowFade` of the way through the fade) and goes only once it has
+    /// all but faded out (`pickerHideFade`), so it never stands over an invisible plan and the
+    /// gap keeps it from flickering. Loading keeps its distance hysteresis above.
+    static let pickerShowFade = 0.2
+    static let pickerHideFade = 0.05
 
-    static func planShown(distance: Double, wasShown: Bool) -> Bool {
-        wasShown ? distance <= enterDistance : distance <= pickerShowDistance
+    @MainActor
+    static func planShown(distance: Double, latitude: Double, viewportHeight: Double, wasShown: Bool) -> Bool {
+        let zoom = MapboxCameraBridge.zoom(distance: distance, latitude: latitude, height: viewportHeight)
+        let fade = IndoorPlanLayers.fadeIn
+        let progress = (zoom - fade.start) / (fade.end - fade.start)
+        return wasShown ? progress >= pickerHideFade : progress >= pickerShowFade
     }
 
     /// The venue the camera is over, keeping `current` while the camera is still near it.
