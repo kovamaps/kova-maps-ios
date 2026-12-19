@@ -47,11 +47,24 @@ struct IndoorZoomGateTests {
         #expect(IndoorZoomGate.enterDistance == IndoorViewModel.maxCameraDistance)
     }
 
-    @Test func resetGoesBackOutside() {
+    @Test func wouldBeActiveDoesNotChangeTheGate() {
         var gate = IndoorZoomGate()
-        gate.update(distance: 500)
-        gate.reset()
+        #expect(gate.wouldBeActive(distance: 1_000))
         #expect(!gate.isActive)
+        gate.update(distance: 1_000)
+        #expect(gate.wouldBeActive(distance: 1_600))
+        #expect(!gate.wouldBeActive(distance: 1_800))
+        #expect(gate.isActive)
+    }
+
+    // MARK: Floor picker visibility
+
+    @Test func pickerWaitsForTheVisiblePlanAndHasItsOwnHysteresis() {
+        #expect(!IndoorZoomGate.planShown(distance: 1_350, wasShown: false))
+        #expect(IndoorZoomGate.planShown(distance: IndoorZoomGate.pickerShowDistance, wasShown: false))
+        #expect(IndoorZoomGate.planShown(distance: 1_350, wasShown: true))
+        #expect(!IndoorZoomGate.planShown(distance: IndoorZoomGate.enterDistance + 1, wasShown: true))
+        #expect(IndoorZoomGate.pickerShowDistance < IndoorZoomGate.enterDistance)
     }
 
     // MARK: Venue matching
@@ -115,5 +128,93 @@ struct IndoorZoomGateTests {
         #expect(model.isInIndoorRange)
         model.cameraMoving(center: center, distance: 1_800, now: start.addingTimeInterval(1.05))
         #expect(!model.isInIndoorRange)
+    }
+
+    @Test func mixedLiveAndSettledCamerasAgree() {
+        // Live far out, settled close (indoor on), then live out past the exit: must leave.
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let center = CLLocationCoordinate2D(latitude: 40.6413, longitude: -73.7781)
+        let start = Date()
+        model.cameraMoving(center: center, distance: 2_000, now: start)
+        model.cameraChanged(center: center, distance: 1_200)
+        #expect(model.isInIndoorRange)
+        model.cameraMoving(center: center, distance: 1_900, now: start.addingTimeInterval(0.01))
+        #expect(!model.isInIndoorRange)
+        #expect(!model.isPlanShown)
+        // And the other way: settled far, live back in at once.
+        model.cameraChanged(center: center, distance: 2_500)
+        model.cameraMoving(center: center, distance: 1_100, now: start.addingTimeInterval(0.02))
+        #expect(model.isInIndoorRange)
+        #expect(model.isPlanShown)
+    }
+
+    @Test func pickerHidesInTheHysteresisBandButIndoorStaysOn() {
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let center = CLLocationCoordinate2D(latitude: 40.6413, longitude: -73.7781)
+        model.cameraChanged(center: center, distance: 1_350)
+        #expect(model.isInIndoorRange)
+        #expect(!model.isPlanShown)
+        model.cameraChanged(center: center, distance: 1_000)
+        #expect(model.isPlanShown)
+        model.cameraChanged(center: center, distance: 1_600)
+        #expect(model.isInIndoorRange)
+        #expect(!model.isPlanShown)
+    }
+
+    // MARK: Floor-plan footprint hysteresis
+
+    /// A square terminal `size` metres across whose west wall is `west` metres east of 40N 74W.
+    func terminal(_ id: Int64, west: Double, size: Double = 200) -> (footprint: IndoorFeature, contents: [IndoorFeature]) {
+        let s = 0.5 * size / 111_320
+        let a = east(west), b = east(west + size)
+        let ring = [CLLocationCoordinate2D(latitude: 40 - s, longitude: a.longitude),
+                    CLLocationCoordinate2D(latitude: 40 - s, longitude: b.longitude),
+                    CLLocationCoordinate2D(latitude: 40 + s, longitude: b.longitude),
+                    CLLocationCoordinate2D(latitude: 40 + s, longitude: a.longitude)]
+        return (IndoorFeature(id: id, kind: .footprint, name: "T\(id)", levels: [], coordinates: ring, isArea: true), [])
+    }
+
+    func pick(_ outlines: [(footprint: IndoorFeature, contents: [IndoorFeature])], at metres: Double,
+              keeping: Int64?) -> Int64? {
+        IndoorViewModel.selectVenue(from: outlines, around: east(metres), radius: 220, keeping: keeping)?.footprint.id
+    }
+
+    @Test func adjacentTerminalsDontSwapAtTheirSharedWall() {
+        // T1 spans 0–200 m, T2 200–400 m: they touch at 200 m.
+        let both = [terminal(1, west: 0), terminal(2, west: 200)]
+        #expect(pick(both, at: 100, keeping: nil) == 1)
+        // Just across the wall, the plan shown stays.
+        #expect(pick(both, at: 210, keeping: 1) == 1)
+        #expect(pick(both, at: 235, keeping: 1) == 1)
+        // Well into T2, it switches.
+        #expect(pick(both, at: 260, keeping: 1) == 2)
+        // And back the other way the same.
+        #expect(pick(both, at: 190, keeping: 2) == 2)
+        #expect(pick(both, at: 140, keeping: 2) == 1)
+    }
+
+    @Test func boundaryWobbleNeverSwapsPlans() {
+        let both = [terminal(1, west: 0), terminal(2, west: 200)]
+        var shown: Int64? = pick(both, at: 150, keeping: nil)
+        var swaps = 0
+        for step in 0..<100 {
+            let next = pick(both, at: step.isMultiple(of: 2) ? 185 : 215, keeping: shown)
+            if next != shown { swaps += 1 }
+            shown = next
+        }
+        #expect(swaps == 0)
+        #expect(shown == 1)
+    }
+
+    @Test func aShownPlanOutlastsTheRadiusWhenPanningAway() {
+        let one = [terminal(1, west: 0)]
+        // 250 m past the east wall: outside the 220 m radius, inside 1.3×.
+        #expect(pick(one, at: 450, keeping: nil) == nil)
+        #expect(pick(one, at: 450, keeping: 1) == 1)
+        #expect(pick(one, at: 200 + 220 * IndoorZoomGate.venueExitScale + 20, keeping: 1) == nil)
+    }
+
+    @Test func aKeptPlanIsDroppedWhenItsOutlineIsGone() {
+        #expect(pick([terminal(2, west: 200)], at: 210, keeping: 1) == 2)
     }
 }

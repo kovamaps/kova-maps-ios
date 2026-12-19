@@ -13,7 +13,7 @@ import Foundation
 /// Venues work the same way: the camera enters a venue inside its radius, and keeps it until it
 /// is `venueExitScale` times that radius away, so panning along a terminal's edge doesn't
 /// switch the directory, the Browse button and the floor picker on and off.
-struct IndoorZoomGate: Equatable, Sendable {
+nonisolated struct IndoorZoomGate: Equatable, Sendable {
     /// Closer than this, the map goes inside (zoom ≈ 15.6, where the plan starts fading in).
     static let enterDistance = 1_400.0
     /// Further than this, it comes back out. About a third of a zoom level wider than entering.
@@ -25,15 +25,27 @@ struct IndoorZoomGate: Equatable, Sendable {
 
     /// Takes the camera's distance and says whether the map is inside now. Returns whether that
     /// changed, so callers act only on a crossing.
+    /// What `update` would make `isActive`, without changing it.
+    func wouldBeActive(distance: Double) -> Bool {
+        isActive ? distance <= Self.exitDistance : distance <= Self.enterDistance
+    }
+
     @discardableResult
     mutating func update(distance: Double) -> Bool {
-        let next = isActive ? distance <= Self.exitDistance : distance <= Self.enterDistance
+        let next = wouldBeActive(distance: distance)
         defer { isActive = next }
         return next != isActive
     }
 
-    /// Back outside without a camera crossing, such as a trip starting.
-    mutating func reset() { isActive = false }
+    /// The plan starts fading in at `enterDistance` (`IndoorPlanLayers.fadeIn`), so between there
+    /// and `exitDistance` it is loaded but not visible. The floor picker shows only once the plan
+    /// is visibly drawn (`pickerShowDistance`) and goes again at `enterDistance`; the gap between
+    /// the two keeps it from flickering.
+    static let pickerShowDistance = 1_250.0
+
+    static func planShown(distance: Double, wasShown: Bool) -> Bool {
+        wasShown ? distance <= enterDistance : distance <= pickerShowDistance
+    }
 
     /// The venue the camera is over, keeping `current` while the camera is still near it.
     /// Otherwise it falls back to the smallest venue whose radius holds the camera.

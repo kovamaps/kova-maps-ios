@@ -8,7 +8,7 @@ import Observation
 @Observable
 final class IndoorViewModel {
     /// Floor plans only mean something once the building fills a decent part of the screen.
-    static let maxCameraDistance = 1_400.0
+    nonisolated static let maxCameraDistance = IndoorZoomGate.enterDistance
     /// A venue must have this much mapped nearby to be worth switching the map into indoor mode.
     nonisolated static let minimumFeatures = 8
 
@@ -520,7 +520,7 @@ final class IndoorViewModel {
         }
     }
 
-    private func updateKnownVenue(center: CLLocationCoordinate2D, distance: Double) {
+    private func updateKnownVenue(center: CLLocationCoordinate2D) {
         let inside = zoomGate.isActive
         let venue = inside ? (IndoorZoomGate.venue(at: center, current: knownVenue, in: VenueDirectory.shared.venues) ?? airportHint) : nil
         if venue != knownVenue { knownVenue = venue }
@@ -533,8 +533,14 @@ final class IndoorViewModel {
     /// comparing the camera with `maxCameraDistance` itself.
     @ObservationIgnored private(set) var zoomGate = IndoorZoomGate()
     var isInIndoorRange: Bool { zoomGate.isActive }
+    /// Whether the plan is actually visible (`IndoorZoomGate.planShown`): the floor picker shows,
+    /// and answers, only then. Changes on crossings only, so a pinch doesn't redraw SwiftUI.
+    private(set) var isPlanShown = false
+    private func updatePlanShown(distance: Double) {
+        let shown = zoomGate.isActive && IndoorZoomGate.planShown(distance: distance, wasShown: isPlanShown)
+        if shown != isPlanShown { isPlanShown = shown }
+    }
     @ObservationIgnored private var lastLiveUpdate = Date.distantPast
-    @ObservationIgnored private var lastLiveWasClose: Bool?
     /// When the camera last moved under a gesture or animation: a partial redraw of Apple's
     /// places waits for it to settle, so a plan rebuild never lands mid-pinch.
     @ObservationIgnored private var lastCameraMotion = Date.distantPast
@@ -544,11 +550,12 @@ final class IndoorViewModel {
     /// still zooming in, as Apple Maps does, and goes when you zoom out.
     func cameraMoving(center: CLLocationCoordinate2D, distance: Double, now: Date = Date()) {
         lastCameraMotion = now
-        let isClose = zoomGate.isActive ? distance <= IndoorZoomGate.exitDistance : distance <= IndoorZoomGate.enterDistance
-        let crossed = isClose != lastLiveWasClose
+        // Measured against the gate the settled camera also moves, so the two never disagree.
+        let isClose = zoomGate.wouldBeActive(distance: distance)
+        let crossed = isClose != zoomGate.isActive
+        updatePlanShown(distance: distance)
         // Far out there is nothing to load or draw: only the crossing back in matters.
         guard crossed || (isClose && now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval) else { return }
-        lastLiveWasClose = isClose
         lastLiveUpdate = now
         cameraChanged(center: center, distance: distance)
     }
@@ -560,7 +567,8 @@ final class IndoorViewModel {
         lastCameraMotion = Date()
         cameraDistance = distance
         zoomGate.update(distance: distance)
-        updateKnownVenue(center: center, distance: distance)
+        updatePlanShown(distance: distance)
+        updateKnownVenue(center: center)
         latestCenter = center
         guard zoomGate.isActive else {
             loadGeneration += 1
@@ -819,11 +827,26 @@ final class IndoorViewModel {
     }
 
     static func selectVenue(from outlines: [(footprint: IndoorFeature, contents: [IndoorFeature])],
-                            around center: CLLocationCoordinate2D, radius: Double) -> (footprint: IndoorFeature, contents: [IndoorFeature])? {
+                            around center: CLLocationCoordinate2D, radius: Double,
+                            keeping current: Int64? = nil) -> (footprint: IndoorFeature, contents: [IndoorFeature])? {
+        func distance(to footprint: IndoorFeature) -> Double {
+            contains(footprint.coordinates, center) ? 0 : boundaryDistance(footprint.coordinates, to: center)
+        }
         let candidates = outlines.compactMap { footprint, contents -> (IndoorFeature, [IndoorFeature], Double)? in
-            let distance = contains(footprint.coordinates, center) ? 0 : boundaryDistance(footprint.coordinates, to: center)
+            let distance = distance(to: footprint)
             guard distance <= radius else { return nil }
             return (footprint, contents, distance)
+        }
+        // Hysteresis, as for the zoom: the plan already shown stays while the camera is still
+        // near it (up to `venueKeepScale` times the radius) and no other building is clearly
+        // nearer (by more than `venueSwitchMargin`). Panning along the wall between two
+        // terminals then doesn't swap plans, clear the floor picker or drop a chosen floor.
+        if let current, let kept = outlines.first(where: { $0.footprint.id == current }) {
+            let keptDistance = distance(to: kept.footprint)
+            let nearest = candidates.filter { $0.0.id != current }.map(\.2).min() ?? .greatestFiniteMagnitude
+            if keptDistance <= radius * IndoorZoomGate.venueExitScale, keptDistance <= nearest + venueSwitchMargin {
+                return kept
+            }
         }
         // Nearest, then smallest; but a mall that is the same building as a terminal or station
         // as far away (within half a metre; its area within 1%: one building mapped twice) ranks
@@ -842,6 +865,9 @@ final class IndoorViewModel {
         let best = candidates[index]
         return (best.0, best.1)
     }
+
+    /// How much nearer another building must be before the shown plan switches to it, in metres.
+    nonisolated static let venueSwitchMargin = 40.0
 
     /// Inside, or a point standing on the outline itself: BOS's Terminal A satellite gates are
     /// mapped exactly on its wall, where an even-odd test can fall either way.
@@ -917,7 +943,8 @@ final class IndoorViewModel {
             if gates.map(Self.shownKey) != nearbyGates.map(Self.shownKey) { nearbyGates = gates }
             if hood.ground.map(Self.shownKey) != groundPlaces.map(Self.shownKey) { groundPlaces = hood.ground }
         }
-        guard let venue = Self.selectVenue(from: venues, around: center, radius: Self.venueRadius(forCameraDistance: distance)) else {
+        guard let venue = Self.selectVenue(from: venues, around: center, radius: Self.venueRadius(forCameraDistance: distance),
+                                           keeping: venueID) else {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
             if venueID != nil || !features.isEmpty { reset() }
