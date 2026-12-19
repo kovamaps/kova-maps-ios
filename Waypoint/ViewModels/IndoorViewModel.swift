@@ -1011,19 +1011,12 @@ final class IndoorViewModel {
             pending.owner.map({ $0 == venue.footprint.id })
                 ?? (Self.belongs(pending.coordinate, to: venue.footprint.coordinates) || isCameraAt(pending.coordinate))
         } ?? false
-        if pendingHere, let pending = pendingFocus, Date() < pending.expires,
-           let floor = pending.floors.first(where: { values.contains($0) }) {
-            // A directory row in another terminal: its floor, once that terminal is the venue.
-            selectedLevel = floor
-            pendingFocus = nil
-        } else if let previous, values.contains(previous) {
-            // The floor you were on stays.
-        } else {
-            // The contents' busiest listed floor; failing that (only stairs inside, gates on the
-            // piers), one the floor button lists.
-            selectedLevel = Self.defaultLevel(in: venue.contents).flatMap { values.contains($0) ? $0 : nil }
-                ?? Self.defaultLevel(in: venue.contents + pierGates)
-        }
+        let live = pendingHere ? pendingFocus.flatMap { Date() < $0.expires ? $0.floors : nil } : nil
+        let arrival = Self.floorOnArrival(pendingFloors: live, levels: values, previous: previous,
+                                          defaultLevel: Self.defaultLevel(in: venue.contents).flatMap { values.contains($0) ? $0 : nil }
+                                              ?? Self.defaultLevel(in: venue.contents + pierGates))
+        if arrival.level != selectedLevel { selectedLevel = arrival.level }
+        if arrival.pendingDone { pendingFocus = nil }
         if let pending = pendingFocus, Date() >= pending.expires { pendingFocus = nil }
     }
 
@@ -1172,8 +1165,36 @@ final class IndoorViewModel {
         } else {
             // Applied when that building is the venue (or, with no outline to go by, when the
             // camera lands on the place).
-            pendingFocus = poi.floors.isEmpty || poi.floorIsGuess ? nil : (poi.coordinate, poi.floors, owner, Date().addingTimeInterval(15))
+            pendingFocus = Self.pendingFocus(for: poi, owner: owner, expires: Date().addingTimeInterval(15))
         }
+    }
+
+    /// The request a directory row in another building leaves. Its building is kept even when its
+    /// floor is missing or only guessed, so the explicit pick still switches terminals
+    /// (`venueToKeep`); only a confirmed floor is carried, so a guess is never selected.
+    nonisolated static func pendingFocus(for poi: IndoorPOI, owner: Int64?, expires: Date)
+        -> (coordinate: CLLocationCoordinate2D, floors: [Double], owner: Int64?, expires: Date)? {
+        let floors = poi.floorIsGuess ? [] : poi.floors
+        // With neither a building nor a floor there is nothing to apply.
+        guard owner != nil || !floors.isEmpty else { return nil }
+        return (poi.coordinate, floors, owner, expires)
+    }
+
+    /// The floor `apply` selects in the venue: a pending row's confirmed floor in this building,
+    /// else the floor you were on, else the default. Also says whether the request is done.
+    nonisolated static func floorOnArrival(pendingFloors: [Double]?, levels values: [Double], previous: Double?,
+                                           defaultLevel: @autoclosure () -> Double?) -> (level: Double?, pendingDone: Bool) {
+        if let pendingFloors {
+            if let floor = pendingFloors.first(where: { values.contains($0) }) { return (floor, true) }
+            // A pick with no confirmed floor here: its building is the venue now, so it is done,
+            // and the floor is chosen as for any arrival.
+            if pendingFloors.isEmpty {
+                if let previous, values.contains(previous) { return (previous, true) }
+                return (defaultLevel(), true)
+            }
+        }
+        if let previous, values.contains(previous) { return (previous, false) }
+        return (defaultLevel(), false)
     }
 
     /// Every gate in the loaded cells, one per gate: the same name twice within 150 m is one

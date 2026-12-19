@@ -257,4 +257,72 @@ struct IndoorZoomGateTests {
         // Without the pick, ordinary panning to the same spot keeps T1.
         #expect(pick(both, at: 220, keeping: IndoorViewModel.venueToKeep(current: 1, pending: nil)) == 1)
     }
+
+    // MARK: Directory pick → building → floor, end to end of the decisions
+
+    /// A directory row 20 m inside T2 while T1 shows: the request it leaves, the building picked
+    /// once the camera is there, and the floor that building then shows.
+    func arrive(with poi: IndoorPOI, previous: Double?, t2Levels: [Double] = [1, 2, 3], t2Default: Double = 1)
+        -> (venue: Int64?, level: Double?, pendingDone: Bool) {
+        let both = [terminal(1, west: 0), terminal(2, west: 200)]
+        let owner = IndoorViewModel.owner(of: poi.coordinate, among: both.map(\.footprint))
+        let pending = IndoorViewModel.pendingFocus(for: poi, owner: owner, expires: .distantFuture)
+        // `pendingOwnerReached`: the camera has landed on the row.
+        let venue = pick(both, at: 220, keeping: IndoorViewModel.venueToKeep(current: 1, pending: pending?.owner))
+        // A new venue starts from no floor (`reset`), as `apply` does on a switch.
+        let start = venue == 1 ? previous : nil
+        let floors = venue == pending?.owner ? pending?.floors : nil
+        let arrival = IndoorViewModel.floorOnArrival(pendingFloors: floors, levels: t2Levels, previous: start,
+                                                     defaultLevel: t2Default)
+        return (venue, arrival.level, arrival.pendingDone)
+    }
+
+    func row(level: Double?, guess: Bool = false) -> IndoorPOI {
+        var poi = IndoorPOI(id: "row", name: "Gate C4", category: .gate, level: level, coordinate: east(220))
+        poi.floorIsGuess = guess
+        return poi
+    }
+
+    @Test func aConfirmedFloorSwitchesBuildingAndFloor() {
+        let result = arrive(with: row(level: 3), previous: 2)
+        #expect(result.venue == 2)
+        #expect(result.level == 3)
+        #expect(result.pendingDone)
+    }
+
+    @Test func aGuessedFloorStillSwitchesBuildingButNotToTheGuess() {
+        let poi = row(level: 3, guess: true)
+        let pending = IndoorViewModel.pendingFocus(for: poi, owner: 2, expires: .distantFuture)
+        #expect(pending?.owner == 2)
+        #expect(pending?.floors == [])
+        let result = arrive(with: poi, previous: 2)
+        #expect(result.venue == 2)
+        #expect(result.level == 1, "the new terminal's default, never the guessed 3")
+        #expect(result.pendingDone, "done once its building shows, so ordinary panning takes over")
+    }
+
+    @Test func aMissingFloorStillSwitchesBuilding() {
+        let result = arrive(with: row(level: nil), previous: 2)
+        #expect(result.venue == 2)
+        #expect(result.level == 1)
+        #expect(result.pendingDone)
+    }
+
+    @Test func aRowWithNeitherBuildingNorFloorLeavesNoRequest() {
+        #expect(IndoorViewModel.pendingFocus(for: row(level: nil), owner: nil, expires: .distantFuture) == nil)
+        #expect(IndoorViewModel.pendingFocus(for: row(level: 2, guess: true), owner: nil, expires: .distantFuture) == nil)
+        #expect(IndoorViewModel.pendingFocus(for: row(level: 2), owner: nil, expires: .distantFuture)?.floors == [2])
+    }
+
+    @Test func aConfirmedFloorTheBuildingLacksWaitsAndKeepsTheFloorShown() {
+        let arrival = IndoorViewModel.floorOnArrival(pendingFloors: [7], levels: [1, 2], previous: 2, defaultLevel: 1)
+        #expect(arrival.level == 2)
+        #expect(!arrival.pendingDone)
+    }
+
+    @Test func withoutAPickTheFloorYouChoseStays() {
+        let arrival = IndoorViewModel.floorOnArrival(pendingFloors: nil, levels: [1, 2, 3], previous: 3, defaultLevel: 1)
+        #expect(arrival.level == 3)
+        #expect(!arrival.pendingDone)
+    }
 }
