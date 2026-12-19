@@ -8,7 +8,7 @@ import Observation
 @Observable
 final class IndoorViewModel {
     /// Floor plans only mean something once the building fills a decent part of the screen.
-    static let maxCameraDistance = 1_400.0
+    nonisolated static let maxCameraDistance = IndoorZoomGate.enterDistance
     /// A venue must have this much mapped nearby to be worth switching the map into indoor mode.
     nonisolated static let minimumFeatures = 8
 
@@ -520,16 +520,30 @@ final class IndoorViewModel {
         }
     }
 
-    private func updateKnownVenue(center: CLLocationCoordinate2D, distance: Double) {
-        let venue = distance <= Self.maxCameraDistance ? (KnownVenue.at(center) ?? airportHint) : nil
+    private func updateKnownVenue(center: CLLocationCoordinate2D) {
+        let inside = zoomGate.isActive
+        let venue = inside ? (IndoorZoomGate.venue(at: center, current: knownVenue, in: VenueDirectory.shared.venues) ?? airportHint) : nil
         if venue != knownVenue { knownVenue = venue }
-        let airport = distance > Self.maxCameraDistance ? nil
+        let airport = !inside ? nil
             : (venue?.isAirport == true ? venue : KnownVenue.airport(near: center, reach: Self.groundReach))
         if airport != nearbyAirport { nearbyAirport = airport }
     }
 
+    /// Inside or out, with hysteresis (`IndoorZoomGate`): read by the map screen instead of
+    /// comparing the camera with `maxCameraDistance` itself.
+    @ObservationIgnored private(set) var zoomGate = IndoorZoomGate()
+    var isInIndoorRange: Bool { zoomGate.isActive }
+    /// Whether the plan is actually visible (`IndoorZoomGate.planShown`): the floor picker shows,
+    /// and answers, only then. Changes on crossings only, so a pinch doesn't redraw SwiftUI.
+    private(set) var isPlanShown = false
+    /// The map's height in points, for turning a camera distance back into the zoom it drew.
+    @ObservationIgnored var viewportHeight = 844.0
+    private func updatePlanShown(distance: Double, latitude: Double) {
+        let shown = zoomGate.isActive && IndoorZoomGate.planShown(distance: distance, latitude: latitude,
+                                                                  viewportHeight: viewportHeight, wasShown: isPlanShown)
+        if shown != isPlanShown { isPlanShown = shown }
+    }
     @ObservationIgnored private var lastLiveUpdate = Date.distantPast
-    @ObservationIgnored private var lastLiveWasClose: Bool?
     /// When the camera last moved under a gesture or animation: a partial redraw of Apple's
     /// places waits for it to settle, so a plan rebuild never lands mid-pinch.
     @ObservationIgnored private var lastCameraMotion = Date.distantPast
@@ -539,11 +553,12 @@ final class IndoorViewModel {
     /// still zooming in, as Apple Maps does, and goes when you zoom out.
     func cameraMoving(center: CLLocationCoordinate2D, distance: Double, now: Date = Date()) {
         lastCameraMotion = now
-        let isClose = distance <= Self.maxCameraDistance
-        let crossed = isClose != lastLiveWasClose
+        // Measured against the gate the settled camera also moves, so the two never disagree.
+        let isClose = zoomGate.wouldBeActive(distance: distance)
+        let crossed = isClose != zoomGate.isActive
+        updatePlanShown(distance: distance, latitude: center.latitude)
         // Far out there is nothing to load or draw: only the crossing back in matters.
         guard crossed || (isClose && now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval) else { return }
-        lastLiveWasClose = isClose
         lastLiveUpdate = now
         cameraChanged(center: center, distance: distance)
     }
@@ -554,9 +569,11 @@ final class IndoorViewModel {
         // The settled camera counts too: a route preview sends no live camera.
         lastCameraMotion = Date()
         cameraDistance = distance
-        updateKnownVenue(center: center, distance: distance)
+        zoomGate.update(distance: distance)
+        updatePlanShown(distance: distance, latitude: center.latitude)
+        updateKnownVenue(center: center)
         latestCenter = center
-        guard distance <= Self.maxCameraDistance else {
+        guard zoomGate.isActive else {
             loadGeneration += 1
             loadTask?.cancel()
             loadTask = nil
@@ -914,11 +931,26 @@ final class IndoorViewModel {
     }
 
     static func selectVenue(from outlines: [(footprint: IndoorFeature, contents: [IndoorFeature])],
-                            around center: CLLocationCoordinate2D, radius: Double) -> (footprint: IndoorFeature, contents: [IndoorFeature])? {
+                            around center: CLLocationCoordinate2D, radius: Double,
+                            keeping current: Int64? = nil) -> (footprint: IndoorFeature, contents: [IndoorFeature])? {
+        func distance(to footprint: IndoorFeature) -> Double {
+            contains(footprint.coordinates, center) ? 0 : boundaryDistance(footprint.coordinates, to: center)
+        }
         let candidates = outlines.compactMap { footprint, contents -> (IndoorFeature, [IndoorFeature], Double)? in
-            let distance = contains(footprint.coordinates, center) ? 0 : boundaryDistance(footprint.coordinates, to: center)
+            let distance = distance(to: footprint)
             guard distance <= radius else { return nil }
             return (footprint, contents, distance)
+        }
+        // Hysteresis, as for the zoom: the plan already shown stays while the camera is still
+        // near it (up to `venueKeepScale` times the radius) and no other building is clearly
+        // nearer (by more than `venueSwitchMargin`). Panning along the wall between two
+        // terminals then doesn't swap plans, clear the floor picker or drop a chosen floor.
+        if let current, let kept = outlines.first(where: { $0.footprint.id == current }) {
+            let keptDistance = distance(to: kept.footprint)
+            let nearest = candidates.filter { $0.0.id != current }.map(\.2).min() ?? .greatestFiniteMagnitude
+            if keptDistance <= radius * IndoorZoomGate.venueExitScale, keptDistance <= nearest + venueSwitchMargin {
+                return kept
+            }
         }
         // Nearest, then smallest; but a mall that is the same building as a terminal or station
         // as far away (within half a metre; its area within 1%: one building mapped twice) ranks
@@ -937,6 +969,9 @@ final class IndoorViewModel {
         let best = candidates[index]
         return (best.0, best.1)
     }
+
+    /// How much nearer another building must be before the shown plan switches to it, in metres.
+    nonisolated static let venueSwitchMargin = 40.0
 
     /// Inside, or a point standing on the outline itself: BOS's Terminal A satellite gates are
     /// mapped exactly on its wall, where an even-odd test can fall either way.
@@ -1012,7 +1047,8 @@ final class IndoorViewModel {
             if gates.map(Self.shownKey) != nearbyGates.map(Self.shownKey) { nearbyGates = gates }
             if hood.ground.map(Self.shownKey) != groundPlaces.map(Self.shownKey) { groundPlaces = hood.ground }
         }
-        guard let venue = Self.selectVenue(from: venues, around: center, radius: Self.venueRadius(forCameraDistance: distance)) else {
+        guard let venue = Self.selectVenue(from: venues, around: center, radius: Self.venueRadius(forCameraDistance: distance),
+                                           keeping: Self.venueToKeep(current: venueID, pending: pendingOwnerReached)) else {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
             if venueID != nil || !features.isEmpty { reset() }
@@ -1076,19 +1112,12 @@ final class IndoorViewModel {
             pending.owner.map({ $0 == venue.footprint.id })
                 ?? (Self.belongs(pending.coordinate, to: venue.footprint.coordinates) || isCameraAt(pending.coordinate))
         } ?? false
-        if pendingHere, let pending = pendingFocus, Date() < pending.expires,
-           let floor = pending.floors.first(where: { values.contains($0) }) {
-            // A directory row in another terminal: its floor, once that terminal is the venue.
-            selectedLevel = floor
-            pendingFocus = nil
-        } else if let previous, values.contains(previous) {
-            // The floor you were on stays.
-        } else {
-            // The contents' busiest listed floor; failing that (only stairs inside, gates on the
-            // piers), one the floor button lists.
-            selectedLevel = Self.defaultLevel(in: venue.contents).flatMap { values.contains($0) ? $0 : nil }
-                ?? Self.defaultLevel(in: venue.contents + pierGates)
-        }
+        let live = pendingHere ? pendingFocus.flatMap { Date() < $0.expires ? $0.floors : nil } : nil
+        let arrival = Self.floorOnArrival(pendingFloors: live, levels: values, previous: previous,
+                                          defaultLevel: Self.defaultLevel(in: venue.contents).flatMap { values.contains($0) ? $0 : nil }
+                                              ?? Self.defaultLevel(in: venue.contents + pierGates))
+        if arrival.level != selectedLevel { selectedLevel = arrival.level }
+        if arrival.pendingDone { pendingFocus = nil }
         if let pending = pendingFocus, Date() >= pending.expires { pendingFocus = nil }
     }
 
@@ -1138,6 +1167,18 @@ final class IndoorViewModel {
 
     /// The camera flies to a tapped row's own coordinate, so arriving there settles which
     /// terminal it was in, whatever the outlines say.
+    /// The owner of a directory row the camera has reached: it outranks the plan already shown.
+    private var pendingOwnerReached: Int64? {
+        guard let pending = pendingFocus, Date() < pending.expires, let owner = pending.owner,
+              isCameraAt(pending.coordinate) else { return nil }
+        return owner
+    }
+
+    /// Which plan `selectVenue` holds on to: a directory destination's building once the camera is
+    /// there (an explicit choice, even 20 m inside the next terminal), else the plan shown, so
+    /// ordinary panning along a wall still doesn't swap buildings.
+    nonisolated static func venueToKeep(current: Int64?, pending: Int64?) -> Int64? { pending ?? current }
+
     private func isCameraAt(_ coordinate: CLLocationCoordinate2D) -> Bool {
         guard let latestCenter else { return false }
         return CLLocation(latitude: latestCenter.latitude, longitude: latestCenter.longitude)
@@ -1225,8 +1266,36 @@ final class IndoorViewModel {
         } else {
             // Applied when that building is the venue (or, with no outline to go by, when the
             // camera lands on the place).
-            pendingFocus = poi.floors.isEmpty || poi.floorIsGuess ? nil : (poi.coordinate, poi.floors, owner, Date().addingTimeInterval(15))
+            pendingFocus = Self.pendingFocus(for: poi, owner: owner, expires: Date().addingTimeInterval(15))
         }
+    }
+
+    /// The request a directory row in another building leaves. Its building is kept even when its
+    /// floor is missing or only guessed, so the explicit pick still switches terminals
+    /// (`venueToKeep`); only a confirmed floor is carried, so a guess is never selected.
+    nonisolated static func pendingFocus(for poi: IndoorPOI, owner: Int64?, expires: Date)
+        -> (coordinate: CLLocationCoordinate2D, floors: [Double], owner: Int64?, expires: Date)? {
+        let floors = poi.floorIsGuess ? [] : poi.floors
+        // With neither a building nor a floor there is nothing to apply.
+        guard owner != nil || !floors.isEmpty else { return nil }
+        return (poi.coordinate, floors, owner, expires)
+    }
+
+    /// The floor `apply` selects in the venue: a pending row's confirmed floor in this building,
+    /// else the floor you were on, else the default. Also says whether the request is done.
+    nonisolated static func floorOnArrival(pendingFloors: [Double]?, levels values: [Double], previous: Double?,
+                                           defaultLevel: @autoclosure () -> Double?) -> (level: Double?, pendingDone: Bool) {
+        if let pendingFloors {
+            if let floor = pendingFloors.first(where: { values.contains($0) }) { return (floor, true) }
+            // A pick with no confirmed floor here: its building is the venue now, so it is done,
+            // and the floor is chosen as for any arrival.
+            if pendingFloors.isEmpty {
+                if let previous, values.contains(previous) { return (previous, true) }
+                return (defaultLevel(), true)
+            }
+        }
+        if let previous, values.contains(previous) { return (previous, false) }
+        return (defaultLevel(), false)
     }
 
     /// Every gate in the loaded cells, one per gate: the same name twice within 150 m is one
