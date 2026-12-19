@@ -260,6 +260,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// The camera on every frame it moves, centre and distance (`onCameraChange` waits for the map
     /// to settle, which a camera following the dot never does). The receiver throttles.
     var onLiveCamera: (@MainActor (CLLocationCoordinate2D, Double) -> Void)? = nil
+    /// The map's own height in points, whenever it changes: what its camera distances are
+    /// worked out against (`MapboxCameraBridge`), safe areas included.
+    var onViewportHeight: ((Double) -> Void)? = nil
     /// The map turned or tilted past what the latest read speaks for: fill-ins wait for a new one.
     var onFillInsStale: MapboxBaseMapQuery.FillInsStale? = nil
     /// An exact camera to open on in place of `position` (a debug zoom, `DebugCamera`), applied
@@ -762,6 +765,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             MapReader { proxy in
                 observeCamera(observeMap(proxy: proxy, geometry: geometry), proxy: proxy, geometry: geometry)
             }
+            .onChange(of: geometry.size.height, initial: true) { _, height in onViewportHeight?(height) }
         }
     }
 

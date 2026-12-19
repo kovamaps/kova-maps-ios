@@ -516,6 +516,10 @@ struct MapScreen: View {
             guard newValue != nil else { return }
             Task { await handlePendingIntent() }
         }
+        // The floor list closes with its button when zooming out hides our plan.
+        .onChange(of: indoor.isPlanShown) { _, shown in
+            if !shown, indoor.drawsOwnFloorPlan { isFloorListOpen = false }
+        }
         #if DEBUG
         // `-WaypointPerfSweep`: the sweep steps a floor the way the floor button does.
         .onReceive(NotificationCenter.default.publisher(for: DebugPerfSweep.stepFloor)) { note in
@@ -1674,6 +1678,8 @@ struct MapScreen: View {
             onLiveCamera: navigationViewModel.isActive || directionsViewModel.isActive ? nil : { center, distance in
                 indoor.cameraMoving(center: center, distance: distance)
             },
+            // The map's own height, not the screen's: the plan's fade is worked out from it.
+            onViewportHeight: { indoor.viewportHeight = $0 },
             onFillInsStale: { streetPlaces.setFillInsSuspended(true) },
             startingCamera: Self.startingCamera,
             onIndoorData: { floors, structures in
@@ -1681,7 +1687,7 @@ struct MapScreen: View {
                 mapboxStructures = structures
                 // Only while the camera is close enough for floor tiles; further out an empty list
                 // would read as "Mapbox has nothing here".
-                if (currentCamera?.distance ?? .infinity) <= IndoorViewModel.maxCameraDistance {
+                if indoor.isInIndoorRange {
                     reportMapboxCoverage()
                     if let mapCenter, indoor.mapboxReportCenter.map({ $0.latitude != mapCenter.latitude || $0.longitude != mapCenter.longitude }) ?? true {
                         indoor.mapboxReportCenter = mapCenter
@@ -2207,7 +2213,7 @@ struct MapScreen: View {
         // panned 400 m away, or zoomed out past where floor plans show.
         if let pick = directoryPick, Date() >= cameraFlightEndsAt,
            IndoorViewModel.metres(from: pick.coordinate, to: context.region.center) > 400
-            || context.camera.distance > IndoorViewModel.maxCameraDistance {
+            || context.camera.distance > IndoorZoomGate.exitDistance {
             directoryPick = nil
         }
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
@@ -3389,10 +3395,14 @@ struct MapScreen: View {
                             // then our own plan. The unfolded Duo used to offer neither at airports.
                             // The floors of the plan that's drawn: ours when it draws (a terminal
                             // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
-                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
-                                                  openRequested: $floorListOpenRequested)
-                                    .transition(.scale.combined(with: .opacity))
+                            if indoor.drawsOwnFloorPlan {
+                                // Kept with its floor while zoomed out past the fade, but shown
+                                // (and answering) only while the plan is visibly drawn.
+                                if indoor.isPlanShown, indoor.levels.count > 1 {
+                                    IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                      openRequested: $floorListOpenRequested)
+                                        .transition(.scale.combined(with: .opacity))
+                                }
                             } else if airportIndoor.levels.count > 1 {
                                 IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
                                                   openRequested: $floorListOpenRequested)
@@ -3471,10 +3481,14 @@ struct MapScreen: View {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
                             // The floors of the plan that's drawn: ours when it draws (a terminal
                             // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
-                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
-                                                  openRequested: $floorListOpenRequested)
-                                    .transition(.scale.combined(with: .opacity))
+                            if indoor.drawsOwnFloorPlan {
+                                // Kept with its floor while zoomed out past the fade, but shown
+                                // (and answering) only while the plan is visibly drawn.
+                                if indoor.isPlanShown, indoor.levels.count > 1 {
+                                    IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
+                                                      openRequested: $floorListOpenRequested)
+                                        .transition(.scale.combined(with: .opacity))
+                                }
                             } else if airportIndoor.levels.count > 1 {
                                 IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
                                                   openRequested: $floorListOpenRequested)
