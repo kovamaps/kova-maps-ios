@@ -47,3 +47,32 @@ class ManhattanStationTests(unittest.TestCase):
         # there would hide the rest of that cell (5th Avenue–59th Street, its shops) from R2 and Overpass.
         for folder in ("IndoorCells", "Waypoint/Resources/IndoorVenues"):
             self.assertFalse((ROOT / folder / "indoor_6793_-12329.json").exists(), folder)
+
+
+class OutlineLessComplexTests(unittest.TestCase):
+    """#84: the inventory sees the platform complexes the app makes (IndoorViewModel.subwayComplexes)."""
+
+    def test_canal_and_lexington_are_platform_complexes(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "Scripts"))
+        import indoor_inventory as ii
+        report, _ = ii.inventory()
+        by_name = {v["name"]: v for v in report}
+        for name, floors, platforms in (("Canal Street", [-3.0, -2.0, -1.0], 7),
+                                        ("Lexington Avenue–59th Street", [-4.0, -2.0, -1.0], 5)):
+            with self.subTest(name=name):
+                (complex_,) = by_name[name]["complexes"]
+                self.assertEqual(complex_["floors"], floors)
+                self.assertEqual(complex_["platforms"], platforms)
+                self.assertEqual(complex_["unnamed_floors"], [])
+                self.assertNotIn((name, "outline"), ii.KNOWN_GAPS)
+        # A station with its own outline gets no made-up complex.
+        self.assertEqual(by_name["Delancey Street–Essex Street"]["complexes"], [])
+
+    def test_53rd_street_platform_stays_out_of_59th(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "Scripts"))
+        import indoor_inventory as ii
+        els = json.loads((ROOT / "IndoorCells/indoor_6793_-12328.json").read_text())["elements"]
+        (group,) = ii.subway_complexes(els)
+        self.assertNotIn(907542974, {el["id"] for el in group})
