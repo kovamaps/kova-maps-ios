@@ -188,13 +188,14 @@ def inventory():
     for name, (kind, inside, area_cells, box) in areas.items():
         present = [rc for rc in area_cells if rc in cells]
         used.update(present)
-        seen, els = set(), []
+        seen, els, every = set(), [], []
         for rc in present:
             for el in cells[rc]["elements"]:
                 key = (el["type"], el["id"])
                 if key in seen:
                     continue
                 seen.add(key)
+                every.append(el)
                 c = centre(el)
                 if c and inside(*c):
                     els.append(el)
@@ -257,8 +258,13 @@ def inventory():
         missing_cells = [rc for rc in area_cells if rc not in cells]
         # Platforms inside a real outline are that outline's (the app's rule too).
         complexes = []
-        if kind == "station" and not outlines:
-            for group in subway_complexes(els):
+        if kind == "station":
+            import indoor_prune
+            # Every outline in the cells, as the app loads them: one centred outside the area
+            # still owns the platforms it touches (Grand Central's).
+            rings = [[(lat, lon) for lat, lon in r] for el in every if classify(el) == "footprint"
+                     for r in indoor_prune.outline_rings(el) if len(r) >= 3]
+            for group in subway_complexes(els, rings):
                 fl = sorted({f for el in group for f in floors(el["tags"])})
                 unnamed = [f for f in fl if not any(f in floors(el["tags"]) and el["tags"].get("name") for el in group)]
                 complexes.append({"platforms": len(group), "floors": fl, "unnamed_floors": unnamed})
@@ -325,7 +331,7 @@ def apple_diff_summary(path):
 
 
 # Outline-less subway complexes (IndoorViewModel.subwayComplexes, #84): keep in step.
-COMPLEX_MIN_PLATFORMS, COMPLEX_MIN_FLOORS, COMPLEX_LINK_METRES = 4, 2, 150.0
+COMPLEX_MIN_PLATFORMS, COMPLEX_MIN_FLOORS, COMPLEX_LINK_METRES, COMPLEX_ATTACH_METRES = 4, 2, 110.0, 5.0
 
 
 def _segment_metres(p, a, b):
@@ -355,17 +361,53 @@ def underground_platform(el):
             and fl and all(f < 0 for f in fl))
 
 
-def subway_complexes(els):
-    """Groups of underground platforms (single linkage within COMPLEX_LINK_METRES, wall to
-    wall) with enough platforms on enough floors to be a venue, as lists of elements."""
-    platforms = [el for el in els if underground_platform(el)]
+def _crosses(a, b):
+    def orient(p, q, r):
+        return (q[1] - p[1]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[1] - p[1])
+    for p1, p2 in zip(a, a[1:] + a[:1]):
+        for q1, q2 in zip(b, b[1:] + b[:1]):
+            d1, d2, d3, d4 = orient(q1, q2, p1), orient(q1, q2, p2), orient(p1, p2, q1), orient(p1, p2, q2)
+            if d1 * d2 < 0 and d3 * d4 < 0:
+                return True
+            # Touching: a corner lying on the other edge (orientation 0 and within its bounds).
+            for d, p, q, r in ((d1, q1, q2, p1), (d2, q1, q2, p2), (d3, p1, p2, q1), (d4, p1, p2, q2)):
+                if d == 0 and min(p[0], q[0]) <= r[0] <= max(p[0], q[0]) and min(p[1], q[1]) <= r[1] <= max(p[1], q[1]):
+                    return True
+    return False
+
+
+def _inside(point, ring):
+    lat, lon = point
+    hit = False
+    for (alat, alon), (blat, blon) in zip(ring, ring[1:] + ring[:1]):
+        if (alat > lat) != (blat > lat) and lon < (blon - alon) * (lat - alat) / (blat - alat) + alon:
+            hit = not hit
+    return hit
+
+
+def polygon_metres(a, b):
+    """IndoorViewModel.polygonDistance: symmetric; 0 when edges cross or one holds the other's corner."""
+    if _crosses(a, b) or (len(a) >= 3 and any(_inside(p, a) for p in b)) \
+            or (len(b) >= 3 and any(_inside(p, b) for p in a)):
+        return 0.0
+    return min(min(_ring_metres(p, b) for p in a), min(_ring_metres(p, a) for p in b))
+
+
+def subway_complexes(els, outlines=()):
+    """Groups of underground platforms (connected components, linked within COMPLEX_LINK_METRES
+    by polygon_metres, so independent of input order) with enough platforms on enough floors to
+    be a venue, as lists of elements. A platform inside, crossing or within COMPLEX_ATTACH_METRES
+    of one of `outlines` (rings of (lat, lon)) is that outline's and is left out, as in the app."""
+    platforms = [el for el in els if underground_platform(el)
+                 and not any(_inside(centre(el), ring) or polygon_metres(_ring(el), ring) <= COMPLEX_ATTACH_METRES
+                             for ring in outlines)]
+    rings = {id(el): _ring(el) for el in platforms}
     groups = []
     for el in platforms:
-        ring = _ring(el)
         joined = [g for g in groups if any(
-            any(_ring_metres(p, _ring(o)) <= COMPLEX_LINK_METRES for p in ring) for o in g)]
+            polygon_metres(rings[id(el)], rings[id(o)]) <= COMPLEX_LINK_METRES for o in g)]
         merged = [o for g in joined for o in g] + [el]
-        groups = [g for g in groups if g not in joined] + [merged]
+        groups = [g for g in groups if all(g is not j for j in joined)] + [merged]
     return [g for g in groups if len(g) >= COMPLEX_MIN_PLATFORMS
             and len({f for el in g for f in floors(el["tags"])}) >= COMPLEX_MIN_FLOORS]
 
