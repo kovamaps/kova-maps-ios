@@ -413,6 +413,9 @@ struct OverpassIndoorResponse: Decodable {
         if tags["aeroway"] == "jet_bridge" { return "jet_bridge" }
         if let service = IndoorMapParsing.airportService(tags) { return service }
         if tags["highway"] == "elevator" { return "elevator" }
+        // A station platform mapped as an indoor area: an outline-less subway complex is built
+        // from these (`IndoorViewModel.subwayComplexes`).
+        if kind == .area, tags["railway"] == "platform" || tags["public_transport"] == "platform" { return "platform" }
         // Only the electronics repair kiosks the bundle imports carry a craft subtype.
         return tags["shop"] ?? tags["amenity"] ?? tags["room"]
             ?? (tags["craft"] == "electronics_repair" ? "electronics_repair" : nil)
@@ -603,6 +606,7 @@ struct IndoorPOI: Identifiable, Sendable {
             return named == .lounge ? .lounge : .food
         case "toilets", "toilet", "bathroom": return .restroom
         case "information": return .info
+        case "platform": return .transit
         case "security_check": return .security
         case "check-in_counter", "check_in": return .checkIn
         case "baggage_claim", "baggage_reclaim": return .baggage

@@ -188,13 +188,14 @@ def inventory():
     for name, (kind, inside, area_cells, box) in areas.items():
         present = [rc for rc in area_cells if rc in cells]
         used.update(present)
-        seen, els = set(), []
+        seen, els, every = set(), [], []
         for rc in present:
             for el in cells[rc]["elements"]:
                 key = (el["type"], el["id"])
                 if key in seen:
                     continue
                 seen.add(key)
+                every.append(el)
                 c = centre(el)
                 if c and inside(*c):
                     els.append(el)
@@ -255,11 +256,23 @@ def inventory():
         total = sum(sum(c.values()) for c in per_level.values())
         stray = sorted(f for f, c in per_level.items() if sum(c.values()) <= 2 and total >= 40)
         missing_cells = [rc for rc in area_cells if rc not in cells]
+        # Platforms inside a real outline are that outline's (the app's rule too).
+        complexes = []
+        if kind == "station":
+            import indoor_prune
+            # Every outline in the cells, as the app loads them: one centred outside the area
+            # still owns the platforms it touches (Grand Central's).
+            rings = [[(lat, lon) for lat, lon in r] for el in every if classify(el) == "footprint"
+                     for r in indoor_prune.outline_rings(el) if len(r) >= 3]
+            for group in subway_complexes(els, rings):
+                fl = sorted({f for el in group for f in floors(el["tags"])})
+                unnamed = [f for f in fl if not any(f in floors(el["tags"]) and el["tags"].get("name") for el in group)]
+                complexes.append({"platforms": len(group), "floors": fl, "unnamed_floors": unnamed})
         report.append({
             "name": name, "kind": kind, "cells": len(present), "cells_expected": len(area_cells),
             "missing_cells": missing_cells, "landside_flag": all(cells[rc].get("landside") for rc in present) if present else False,
             "generators": sorted({cells[rc].get("generator", "?").split(" 0")[0] for rc in present}),
-            "outlines": sorted(set(outlines)), "levels": bundle.listed(name),
+            "outlines": sorted(set(outlines)), "complexes": complexes, "levels": bundle.listed(name),
             "unnamed_levels": bundle.unnamed(name), "unnamed_outline_levels": by_outline.get(name, []),
             "all_levels": sorted(per_level),
             "counts": dict(counts), "per_level": {str(k): dict(v) for k, v in sorted(per_level.items())},
@@ -317,13 +330,93 @@ def apple_diff_summary(path):
             print("\n".join(notes))
 
 
+# Outline-less subway complexes (IndoorViewModel.subwayComplexes, #84): keep in step.
+COMPLEX_MIN_PLATFORMS, COMPLEX_MIN_FLOORS, COMPLEX_LINK_METRES, COMPLEX_ATTACH_METRES = 4, 2, 110.0, 5.0
+
+
+def _segment_metres(p, a, b):
+    """Metres from p to segment a-b, on a local flat projection around p."""
+    k = 111_320 * math.cos(math.radians(p[0]))
+    ax, ay = (a[1] - p[1]) * k, (a[0] - p[0]) * 111_320
+    bx, by = (b[1] - p[1]) * k, (b[0] - p[0]) * 111_320
+    dx, dy = bx - ax, by - ay
+    t = max(0.0, min(1.0, -(ax * dx + ay * dy) / max(dx * dx + dy * dy, 1e-9)))
+    return math.hypot(ax + t * dx, ay + t * dy)
+
+
+def _ring(el):
+    return [(p["lat"], p["lon"]) for p in el.get("geometry") or []]
+
+
+def _ring_metres(p, ring):
+    return min(_segment_metres(p, a, b) for a, b in zip(ring, ring[1:] + ring[:1]))
+
+
+def underground_platform(el):
+    """An indoor-area platform below ground: what an outline-less complex is made of."""
+    t = el.get("tags", {})
+    fl = floors(t)
+    return (el["type"] == "way" and closed(el) and t.get("indoor") == "area"
+            and (t.get("railway") == "platform" or t.get("public_transport") == "platform")
+            and fl and all(f < 0 for f in fl))
+
+
+def _crosses(a, b):
+    def orient(p, q, r):
+        return (q[1] - p[1]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[1] - p[1])
+    for p1, p2 in zip(a, a[1:] + a[:1]):
+        for q1, q2 in zip(b, b[1:] + b[:1]):
+            d1, d2, d3, d4 = orient(q1, q2, p1), orient(q1, q2, p2), orient(p1, p2, q1), orient(p1, p2, q2)
+            if d1 * d2 < 0 and d3 * d4 < 0:
+                return True
+            # Touching: a corner lying on the other edge (orientation 0 and within its bounds).
+            for d, p, q, r in ((d1, q1, q2, p1), (d2, q1, q2, p2), (d3, p1, p2, q1), (d4, p1, p2, q2)):
+                if d == 0 and min(p[0], q[0]) <= r[0] <= max(p[0], q[0]) and min(p[1], q[1]) <= r[1] <= max(p[1], q[1]):
+                    return True
+    return False
+
+
+def _inside(point, ring):
+    lat, lon = point
+    hit = False
+    for (alat, alon), (blat, blon) in zip(ring, ring[1:] + ring[:1]):
+        if (alat > lat) != (blat > lat) and lon < (blon - alon) * (lat - alat) / (blat - alat) + alon:
+            hit = not hit
+    return hit
+
+
+def polygon_metres(a, b):
+    """IndoorViewModel.polygonDistance: symmetric; 0 when edges cross or one holds the other's corner."""
+    if _crosses(a, b) or (len(a) >= 3 and any(_inside(p, a) for p in b)) \
+            or (len(b) >= 3 and any(_inside(p, b) for p in a)):
+        return 0.0
+    return min(min(_ring_metres(p, b) for p in a), min(_ring_metres(p, a) for p in b))
+
+
+def subway_complexes(els, outlines=()):
+    """Groups of underground platforms (connected components, linked within COMPLEX_LINK_METRES
+    by polygon_metres, so independent of input order) with enough platforms on enough floors to
+    be a venue, as lists of elements. A platform inside, crossing or within COMPLEX_ATTACH_METRES
+    of one of `outlines` (rings of (lat, lon)) is that outline's and is left out, as in the app."""
+    platforms = [el for el in els if underground_platform(el)
+                 and not any(_inside(centre(el), ring) or polygon_metres(_ring(el), ring) <= COMPLEX_ATTACH_METRES
+                             for ring in outlines)]
+    rings = {id(el): _ring(el) for el in platforms}
+    groups = []
+    for el in platforms:
+        joined = [g for g in groups if any(
+            polygon_metres(rings[id(el)], rings[id(o)]) <= COMPLEX_LINK_METRES for o in g)]
+        merged = [o for g in joined for o in g] + [el]
+        groups = [g for g in groups if all(g is not j for j in joined)] + [merged]
+    return [g for g in groups if len(g) >= COMPLEX_MIN_PLATFORMS
+            and len({f for el in g for f in floors(el["tags"])}) >= COMPLEX_MIN_FLOORS]
+
+
 # Gaps in OpenStreetMap itself, known and reported in docs/indoor-audit.md, that `--check` doesn't fail on.
 KNOWN_GAPS = {
     ("Moynihan Train Hall", "outline"): "OSM maps the hall as an indoor=area; the Farley Building has no station tag",
-    # Underground subway complexes: OSM maps their platforms (indoor=area) and stop_area relations,
-    # but no building=train_station or building=transportation outline (checked 2026-12-17, 350 m).
-    ("Canal Street", "outline"): "OSM maps the platforms and stop areas only; no station building outline",
-    ("Lexington Avenue–59th Street", "outline"): "OSM maps the platforms and stop areas only; no station building outline",
+    # Canal Street and Lexington Avenue–59th Street have no station outline either, but their
+    # platforms make one (subway_complexes, #84), so they are no longer gaps.
 }
 
 
@@ -344,7 +437,11 @@ def check():
     for v in report:
         if v["missing_cells"]:
             problems.append(f"{v['name']}: cells not bundled {v['missing_cells']}")
-        if v["kind"] in ("airport", "station") and not v["outlines"] and (v["name"], "outline") not in KNOWN_GAPS:
+        for c in v.get("complexes", []):
+            for f in c["unnamed_floors"]:
+                problems.append(f"{v['name']}: platform complex floor {level_label(f)} has no named platform")
+        if v["kind"] in ("airport", "station") and not v["outlines"] and not v.get("complexes") \
+                and (v["name"], "outline") not in KNOWN_GAPS:
             problems.append(f"{v['name']}: no terminal or station outline")
         # indoor_prune.py: a floor gets a button only when a named place is on it.
         for f in v["unnamed_levels"]:

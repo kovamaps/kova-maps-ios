@@ -695,8 +695,158 @@ final class IndoorViewModel {
                 return nil
             }
             return (footprint, contents)
+        } + subwayComplexes(in: all, outlines: footprints)
+    }
+
+    /// Platforms an outline-less subway complex must have (`subwayComplexes`), on at least
+    /// `minimumComplexFloors` floors.
+    nonisolated static let minimumComplexPlatforms = 4
+    nonisolated static let minimumComplexFloors = 2
+    /// Platforms this close, wall to wall, are one complex. Canal Street's farthest link (R/W to
+    /// N/Q) is 95 m; separate stations sit farther apart (Spring and Prince Streets 127 m,
+    /// 57th Street–7th Avenue and 7th Avenue 147 m, Lexington Avenue–53rd Street 468 m from 59th).
+    nonisolated static let complexLinkMetres = 110.0
+    /// A platform this close to a real outline is part of that building, not a complex.
+    nonisolated static let complexAttachMetres = 5.0
+    /// How far the drawn outline stands out from the platforms, all round.
+    nonisolated static let complexMarginMetres = 12.0
+
+    /// A platform mapped as an indoor area below ground (`railway=platform`), outside every outline.
+    nonisolated static func isUndergroundPlatform(_ feature: IndoorFeature) -> Bool {
+        feature.kind == .area && feature.subtype == "platform" && feature.coordinates.count >= 4
+            && !feature.levels.isEmpty && feature.levels.allSatisfy { $0 < 0 }
+    }
+
+    /// NYC subway complexes OpenStreetMap maps as platforms on several floors with no station
+    /// building (Canal Street, Lexington Avenue–59th Street; #84). Their platforms, grouped by
+    /// distance, become a venue whose outline is the platforms' hull buffered by
+    /// `complexMarginMetres` (`widened`): floors and places come only from what is mapped underground inside
+    /// it (platforms, rooms, corridors and the stairs and lifts that reach them), never the
+    /// street-level shops above. Platforms inside a real outline (Delancey Street–Essex Street)
+    /// are that outline's. The outline's id is the negated smallest platform id: stable across
+    /// cells, and never an OpenStreetMap way's.
+    nonisolated static func subwayComplexes(in all: [IndoorFeature], outlines: [IndoorFeature])
+        -> [(footprint: IndoorFeature, contents: [IndoorFeature])] {
+        let platforms = all.filter { platform in
+            // One reaching into, or touching, a real outline is that station's: Grand Central's
+            // track platforms run north past its building, each crossing its wall.
+            isUndergroundPlatform(platform) && !outlines.contains {
+                isInside($0.coordinates, platform) || polygonDistance($0.coordinates, platform.coordinates) <= complexAttachMetres
+            }
+        }
+        guard platforms.count >= minimumComplexPlatforms else { return [] }
+        // Single linkage on a symmetric distance: the groups are connected components, whatever
+        // order the platforms come in.
+        func near(_ a: IndoorFeature, _ b: IndoorFeature) -> Bool {
+            polygonDistance(a.coordinates, b.coordinates) <= complexLinkMetres
+        }
+        var groups: [[IndoorFeature]] = []
+        for platform in platforms {
+            let joined = groups.indices.filter { index in groups[index].contains { near($0, platform) } }
+            var merged = joined.flatMap { groups[$0] } + [platform]
+            for index in joined.reversed() { groups.remove(at: index) }
+            merged.sort { $0.id < $1.id }
+            groups.append(merged)
+        }
+        return groups.compactMap { group in
+            guard group.count >= minimumComplexPlatforms,
+                  Set(group.flatMap(\.levels)).count >= minimumComplexFloors,
+                  let firstID = group.map(\.id).min() else { return nil }
+            let ring = widened(group.flatMap(\.coordinates), by: complexMarginMetres)
+            guard ring.count >= 4 else { return nil }
+            let platformIDs = Set(group.map(\.id))
+            let contents = all.filter { feature in
+                if platformIDs.contains(feature.id) { return true }
+                // Another platform (one a real outline owns, or another group's) is never this
+                // complex's: its floor isn't one of the complex's.
+                if isUndergroundPlatform(feature) || feature.subtype == "platform" { return false }
+                // What a real outline holds is that venue's, not the complex's too.
+                guard isInside(ring, feature), !feature.levels.isEmpty,
+                      !outlines.contains(where: { isInside($0.coordinates, feature) }) else { return false }
+                switch feature.kind {
+                case .stairs: return feature.levels.contains { $0 < 0 }
+                case .amenity where feature.subtype == "elevator": return feature.levels.contains { $0 < 0 }
+                case .room, .corridor, .area, .wall: return feature.levels.allSatisfy { $0 < 0 }
+                default: return false
+                }
+            }
+            let footprint = IndoorFeature(
+                id: -firstID, kind: .footprint, name: complexName(of: group, ring: ring, in: all),
+                levels: [], coordinates: ring, isArea: true, subtype: "station")
+            return (footprint, contents)
         }
     }
+
+    /// The complex's name: the longest subway station name mapped in it or within 30 m (a station
+    /// node with a floor is parsed as an amenity, without one as landside; "Lexington Avenue–59th
+    /// Street" over "59th Street"), else its platforms' commonest name without the lines
+    /// ("Canal Street (J,Z)" → "Canal Street").
+    nonisolated static func complexName(of platforms: [IndoorFeature], ring: [CLLocationCoordinate2D],
+                                        in all: [IndoorFeature]) -> String? {
+        let stations = all.filter {
+            [.landside, .amenity].contains($0.kind) && $0.subtype == IndoorMapParsing.Landside.railStation.rawValue
+                && ($0.coordinates.first.map { contains(ring, $0) || boundaryDistance(ring, to: $0) < 30 } ?? false)
+        }.compactMap(\.name)
+        if let longest = stations.max(by: { $0.count == $1.count ? $0 > $1 : $0.count < $1.count }) { return longest }
+        let names = platforms.compactMap { platform in
+            platform.name.map { name in
+                name.range(of: " (").map { String(name[..<$0.lowerBound]) } ?? name
+            }
+        }
+        let counts = Dictionary(names.map { ($0, 1) }, uniquingKeysWith: +)
+        return counts.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }?.key
+    }
+
+    /// Metres between two rings, the same whichever is first: 0 when their edges cross or one
+    /// holds a corner of the other, else the shortest corner-to-edge distance either way.
+    nonisolated static func polygonDistance(_ a: [CLLocationCoordinate2D], _ b: [CLLocationCoordinate2D]) -> Double {
+        guard !a.isEmpty, !b.isEmpty else { return .greatestFiniteMagnitude }
+        func edges(_ ring: [CLLocationCoordinate2D]) -> [(CLLocationCoordinate2D, CLLocationCoordinate2D)] {
+            Array(zip(ring, ring.dropFirst() + [ring[0]]))
+        }
+        func orient(_ p: CLLocationCoordinate2D, _ q: CLLocationCoordinate2D, _ r: CLLocationCoordinate2D) -> Double {
+            (q.longitude - p.longitude) * (r.latitude - p.latitude) - (q.latitude - p.latitude) * (r.longitude - p.longitude)
+        }
+        for (p1, p2) in edges(a) {
+            for (q1, q2) in edges(b) {
+                let d1 = orient(q1, q2, p1), d2 = orient(q1, q2, p2), d3 = orient(p1, p2, q1), d4 = orient(p1, p2, q2)
+                if d1 * d2 < 0, d3 * d4 < 0 { return 0 }
+                // Touching: a corner lying on the other edge (orientation 0, within its bounds).
+                for (d, p, q, r) in [(d1, q1, q2, p1), (d2, q1, q2, p2), (d3, p1, p2, q1), (d4, p1, p2, q2)] where d == 0 {
+                    if (min(p.latitude, q.latitude)...max(p.latitude, q.latitude)).contains(r.latitude),
+                       (min(p.longitude, q.longitude)...max(p.longitude, q.longitude)).contains(r.longitude) { return 0 }
+                }
+            }
+        }
+        if a.count >= 3, b.contains(where: { contains(a, $0) }) { return 0 }
+        if b.count >= 3, a.contains(where: { contains(b, $0) }) { return 0 }
+        let ab = a.map { boundaryDistance(b, to: $0) }.min() ?? .greatestFiniteMagnitude
+        let ba = b.map { boundaryDistance(a, to: $0) }.min() ?? .greatestFiniteMagnitude
+        return min(ab, ba)
+    }
+
+    /// The ring buffered outward by `metres` everywhere: the convex hull of a circle of
+    /// `bufferSteps` points round each corner, the circle's radius raised so that even between its
+    /// points the edge stands at least `metres` off (a Minkowski sum with a disc, on a local flat
+    /// projection). Unlike pushing corners away from the centre, a long narrow platform gets the
+    /// same clearance along its sides as at its ends. Closed.
+    nonisolated static func widened(_ ring: [CLLocationCoordinate2D], by metres: Double) -> [CLLocationCoordinate2D] {
+        guard ring.count >= 3 else { return [] }
+        let lat = ring.map(\.latitude).reduce(0, +) / Double(ring.count)
+        let metresPerLat = 111_320.0, metresPerLon = 111_320.0 * cos(lat * .pi / 180)
+        let radius = metres / cos(.pi / Double(bufferSteps))
+        let points = ring.flatMap { corner in
+            (0..<bufferSteps).map { step -> CLLocationCoordinate2D in
+                let angle = Double(step) * 2 * .pi / Double(bufferSteps)
+                return CLLocationCoordinate2D(latitude: corner.latitude + radius * sin(angle) / metresPerLat,
+                                              longitude: corner.longitude + radius * cos(angle) / metresPerLon)
+            }
+        }
+        let hull = convexHull(points)
+        return hull.isEmpty ? [] : hull + [hull[0]]
+    }
+
+    nonisolated static let bufferSteps = 16
 
     /// Places a mall outline must hold to be a venue (`venueOutlines`).
     nonisolated static let minimumMallTenants = 3
