@@ -729,7 +729,7 @@ final class NavigationViewModel {
     /// Also arrived with under 30 m of route left and the car stopped for ten seconds, whatever
     /// the fixes' accuracy: a parking garage at the destination never gets a fix within 50 m.
     var hasArrived: Bool {
-        guard isActive, remainingDistance < 30 else { return false }
+        guard isActive, remainingDistance < 30, pendingDrivingCorner == nil else { return false }
         let now = clock()
         // Stopped for ten seconds: stopped samples spanning the dwell, the latest recent, so a
         // single slow reading followed by silence does not count.
@@ -2018,14 +2018,8 @@ final class NavigationViewModel {
         // Since the last gap in fixes only, like every run judged here: two doubtful fixes
         // either side of an outage are not a streak.
         offRouteStreak = unbrokenEvidence.reversed().prefix { Self.isSuspect($0) }.count
-        // No trustworthy road distance until we rejoin or reroute. Show the direct
-        // distance to the junction without moving trip progress or triggering speech.
-        if offRouteStreak > 0, heldOnRouteSince == nil, heldEndedAtManeuverAt == nil, isDrivingTrip,
-           let next = alongOfStep(currentStepIndex + 1),
-           let junction = geometry.position(atAlong: next)?.point.coordinate {
-            distanceToNextManeuver = location.distance(from: CLLocation(latitude: junction.latitude, longitude: junction.longitude))
-        }
-        if isSnapped, judgesWrongWay() {
+        let shouldReroute = judgesOffRoute() && !hasAnnouncedArrival && now.timeIntervalSince(lastRerouteRequest) > 15
+        if isSnapped, shouldReroute || judgesWrongWay() {
             // Driving back along the route's own road: off the route, though on its line.
             isSnapped = false
         }
@@ -2050,12 +2044,18 @@ final class NavigationViewModel {
             matchedCourse = nil
             estimateTimestamp = location.timestamp
         }
-        guard judgesOffRoute(), !hasAnnouncedArrival, now.timeIntervalSince(lastRerouteRequest) > 15 else { return }
+        // Follow the displayed puck, without committing trip progress or speech.
+        // A noisy fix can be suspect for several seconds before the puck unsnaps.
+        if isDrivingTrip, heldEndedAtManeuverAt == nil, let next = alongOfStep(currentStepIndex + 1) {
+            if isSnapped {
+                distanceToNextManeuver = max(0, next - displayAlong)
+            } else if offRouteStreak >= 2, let junction = geometry.position(atAlong: next)?.point.coordinate {
+                distanceToNextManeuver = location.distance(from: CLLocation(latitude: junction.latitude, longitude: junction.longitude))
+            }
+        }
+        guard shouldReroute else { return }
         lastRerouteRequest = now
         offRouteRerouteCount += 1
-        isSnapped = false
-        matchedCoordinate = nil
-        matchedCourse = nil
         updateTravelCourse(from: location)
         SpeedLimitService.diag("reroute request off=\(Int(candidate.offset)) acc=\(Int(accuracy)) angle=\(angle.map { String(Int($0)) } ?? "-") streak=\(offRouteStreak)")
         rerouter.request(.offRoute, keepIfUnchanged: true)
@@ -2457,6 +2457,16 @@ final class NavigationViewModel {
         return geometry.along[stepIndices[index]]
     }
 
+    /// Arrival and step advancement must agree about a corner inside the arrival radius.
+    private var pendingDrivingCorner: (along: Double, course: Double)? {
+        guard isDrivingTrip, let turn = alongOfStep(currentStepIndex + 1),
+              turn + 1 < geometry.total,
+              let incoming = geometry.position(atAlong: max(0, turn - 6)),
+              let outgoing = geometry.position(atAlong: min(geometry.total, turn + 6)),
+              RouteGeometry.angle(incoming.course, outgoing.course) >= 30 else { return nil }
+        return (turn, outgoing.course)
+    }
+
     /// Moves the banner on past every maneuver already reached (several, after a gap in fixes),
     /// and speaks the pre-announcement on the way in. A maneuver more than 30 m behind by the
     /// time it is noticed is not said: it has been made. Distances here are along the road.
@@ -2477,15 +2487,11 @@ final class NavigationViewModel {
             }
             // Keep the approach announcement, but a corner needs measured progress
             // on the outgoing leg. A straight-through miss projects onto the vertex.
-            if isDrivingTrip, let turn = alongOfStep(currentStepIndex + 1),
-               turn + 1 < geometry.total,
-               let incoming = geometry.position(atAlong: max(0, turn - 6)),
-               let outgoing = geometry.position(atAlong: min(geometry.total, turn + 6)),
-               RouteGeometry.angle(incoming.course, outgoing.course) >= 30 {
+            if let (turn, outgoingCourse) = pendingDrivingCorner {
                 let progress = measuredAlong - turn
                 let aligned = lastReliableFix.map { $0.course >= 0 && $0.speed > 2 &&
-                    RouteGeometry.angle($0.course, outgoing.course) < 25 } ?? false
-                guard progress >= 8 || (progress >= 0 && aligned) else { break }
+                    RouteGeometry.angle($0.course, outgoingCourse) < 25 } ?? false
+                guard progress >= min(8, (geometry.total - turn) / 2) || (progress >= 0 && aligned) else { break }
             }
             currentStepIndex += 1
         }

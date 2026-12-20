@@ -1969,6 +1969,8 @@ struct MapScreen: View {
                 }
                 .allowOverlap(warning != nil)
                 .priority(warning != nil ? 10 : 0)
+                // Navigation padding hides the approaching camera until it is almost
+                // under the car. Only the warning can overlap the banner and controls.
                 .ignoreCameraPadding(warning != nil)
             }
             ForEvery(markers) { $0.annotation }

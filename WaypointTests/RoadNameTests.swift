@@ -10,6 +10,10 @@ final class RoadNameTests: XCTestCase {
         XCTAssertEqual(service.name, "Pine St")
         XCTAssertFalse(CurrentRoadService.isDue(movedMetres: 5, sinceLast: 10))
         service.roadChanged(instruction: "Turn right", at: nil)
+        XCTAssertEqual(service.name, "Pine St")
+        service.roadChanged(instruction: nil, at: nil)
+        XCTAssertEqual(service.name, "Pine St")
+        service.reset()
         XCTAssertNil(service.name)
         XCTAssertTrue(CurrentRoadService.isDue(movedMetres: nil, sinceLast: 0))
     }

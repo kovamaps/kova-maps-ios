@@ -90,6 +90,33 @@ final class NavigationReplayTests: XCTestCase {
         XCTAssertGreaterThan((distances.last ?? 0) - (distances.first ?? 0), 15)
     }
 
+    func testSnappedNoiseKeepsRoadDistanceAroundBend() {
+        let path = Path([(0, 0), (400, 0), (400, 400), (800, 400)])
+        let r = route(path, steps: [("Turn", 0, nil), ("Continue", 800, nil)])
+        for (count, offset) in [(1, 70.0), (3, 45.0)] {
+            let faults = Faults(offset: { (10..<(10 + Double(count))).contains($0.rounded()) ? offset : 0 })
+            let fixes = trace(path, speed: { _ in 15 }, hz: 1, duration: 15, faults: faults)
+            var samples = 0
+            _ = replay(r, fixes) { t, nav in
+                guard (9...14).contains(t), t.rounded() == t else { return }
+                samples += 1
+                XCTAssertTrue(nav.isSnapped)
+                XCTAssertEqual(nav.distanceToNextManeuver ?? -1, 800 - 15 * t, accuracy: 6)
+            }
+            XCTAssertEqual(samples, 6)
+        }
+    }
+
+    func testArrivalWaitsForShortFinalTurn() {
+        let path = Path([(0, 0), (200, 0), (200, 12)])
+        let r = route(path, steps: [("Turn left", 0, nil), ("Finish on Pine", 200, nil)])
+        let fixes = trace(path, speed: { _ in 5 }, hz: 1, duration: 44)
+        let result = replay(r, fixes) { _, nav in
+            if nav.hasAnnouncedArrival { XCTAssertEqual(nav.currentStepIndex, 1) }
+        }
+        XCTAssertTrue(result.0.arrived)
+    }
+
     // MARK: Traces
 
     private struct Faults {
