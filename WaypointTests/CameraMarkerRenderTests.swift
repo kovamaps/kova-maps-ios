@@ -1,4 +1,5 @@
 import CoreLocation
+import MapboxMaps
 import SwiftUI
 import XCTest
 @testable import Waypoint
@@ -7,6 +8,22 @@ import XCTest
 /// driving to one. Writes a PNG only when KOVA_RENDER_DIR is set; otherwise just checks they draw.
 @MainActor
 final class CameraMarkerRenderTests: XCTestCase {
+    func testMarkerReuse() {
+        let cache = CameraMarkerCache()
+        let camera = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40, longitude: -74),
+            headingDegrees: 0, beamAngle: 360, rangeMeters: 50, type: .trafficCamera, maxSpeedKph: nil)
+        var builds = 0
+        for miles in [true, true, false] {
+            let key = CameraMarkerCache.Key(revision: 1, enforcement: false, tolls: false,
+                                            traffic: true, miles: miles, ahead: nil)
+            _ = cache.markers(key: key, cameras: [camera]) { item in
+                builds += 1
+                return MapViewAnnotation(coordinate: item.coordinate) { EmptyView() }
+            }
+        }
+        XCTAssertEqual(builds, 2)
+    }
+
     func testEveryMarkerDraws() throws {
         let here = CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9)
         func camera(_ type: SpeedCamera.CameraType) -> SpeedCamera {

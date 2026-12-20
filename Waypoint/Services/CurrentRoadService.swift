@@ -47,15 +47,26 @@ final class CurrentRoadService {
     }
 
     /// For a turn just made: ask at the next fix instead of waiting out the distance.
-    func roadChanged() {
-        askedAt = nil
+    func roadChanged(instruction: String?, at coordinate: CLLocationCoordinate2D?) {
+        // A pre-turn completion must never overwrite the new street.
+        cancelLookup()
+        guard let instruction, let road = RoadName.turnedOnto(instruction) else { return }
+        name = road
+        if let coordinate {
+            askedAt = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            askedOn = Date()
+        }
     }
 
     func reset() {
+        cancelLookup()
+        name = nil
+    }
+
+    private func cancelLookup() {
         generation += 1
         geocoder.cancelGeocode()
         inFlight = false
-        name = nil
         askedAt = nil
         askedOn = .distantPast
     }

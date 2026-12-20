@@ -3,6 +3,21 @@ import XCTest
 @testable import Waypoint
 
 final class RoadNameTests: XCTestCase {
+    @MainActor
+    func testRoadTransition() {
+        let service = CurrentRoadService()
+        service.roadChanged(instruction: "Turn left onto Pine St", at: .init(latitude: 40, longitude: -74))
+        XCTAssertEqual(service.name, "Pine St")
+        XCTAssertFalse(CurrentRoadService.isDue(movedMetres: 5, sinceLast: 10))
+        service.roadChanged(instruction: "Turn right", at: nil)
+        XCTAssertEqual(service.name, "Pine St")
+        service.roadChanged(instruction: nil, at: nil)
+        XCTAssertEqual(service.name, "Pine St")
+        service.reset()
+        XCTAssertNil(service.name)
+        XCTAssertTrue(CurrentRoadService.isDue(movedMetres: nil, sinceLast: 0))
+    }
+
     func testRoadIsWhatFollowsOnto() {
         XCTAssertEqual(RoadName.turnedOnto("Turn left onto CR-474"), "CR-474")
         XCTAssertEqual(RoadName.turnedOnto("Merge onto I-4 W toward Tampa"), "I-4 W")

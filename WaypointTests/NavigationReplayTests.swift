@@ -69,6 +69,104 @@ final class NavigationReplayTests: XCTestCase {
         return option
     }
 
+    func testDrivingJunctionAndDistance() {
+        let corner = Path([(0, 0), (200, 0), (200, 400)])
+        let r = route(corner, steps: [("Turn left onto Pine", 0, nil), ("Continue", 200, nil), ("Arrive", 600, nil)])
+        let nav = NavigationViewModel()
+        nav.coastsAutomatically = false
+        nav.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        XCTAssertEqual(nav.distanceToNextManeuver ?? -1, 200, accuracy: 2)
+        nav.reroute(to: route(straight, steps: [("Go", 0, nil), ("Turn", 350, nil)]))
+        XCTAssertEqual(nav.distanceToNextManeuver ?? -1, 350, accuracy: 2)
+        let turned = replay(r, trace(corner, speed: { _ in 10 }, hz: 1, duration: 24)) { t, model in
+            if t < 19.9 { XCTAssertEqual(model.currentStepIndex, 0) }
+        }
+        XCTAssertEqual(turned.1.currentStepIndex, 1)
+        var distances = [Double]()
+        let missed = replay(r, trace(straight, speed: { _ in 10 }, hz: 1, duration: 30)) { t, model in
+            if t > 26, let distance = model.distanceToNextManeuver { distances.append(distance) }
+        }
+        XCTAssertEqual(missed.1.currentStepIndex, 0)
+        XCTAssertGreaterThan((distances.last ?? 0) - (distances.first ?? 0), 15)
+    }
+
+    func testSnappedNoiseKeepsRoadDistanceAroundBend() {
+        let path = Path([(0, 0), (400, 0), (400, 400), (800, 400)])
+        let r = route(path, steps: [("Turn", 0, nil), ("Continue", 800, nil)])
+        for (count, offset) in [(1, 70.0), (3, 45.0)] {
+            let faults = Faults(offset: { (10..<(10 + Double(count))).contains($0.rounded()) ? offset : 0 })
+            let fixes = trace(path, speed: { _ in 15 }, hz: 1, duration: 15, faults: faults)
+            var samples = 0
+            _ = replay(r, fixes) { t, nav in
+                guard (9...14).contains(t), t.rounded() == t else { return }
+                samples += 1
+                XCTAssertTrue(nav.isSnapped)
+                XCTAssertEqual(nav.distanceToNextManeuver ?? -1, 800 - 15 * t, accuracy: 6)
+            }
+            XCTAssertEqual(samples, 6)
+        }
+    }
+
+    func testArrivalShowsShortFinalLegAtAnnouncement() {
+        let path = Path([(0, 0), (200, 0), (200, 12)])
+        let r = route(path, steps: [("Turn left", 0, nil), ("Finish on Pine", 200, nil)])
+        let fixes = trace(path, speed: { _ in 5 }, hz: 1, duration: 44)
+        let result = replay(r, fixes) { _, nav in
+            if nav.hasAnnouncedArrival { XCTAssertEqual(nav.currentStepIndex, 1) }
+        }
+        XCTAssertTrue(result.0.arrived)
+    }
+
+    func testParkingBeforeFinalCornerWithTrustedGPS() {
+        assertParkingArrival(garage: false)
+    }
+
+    func testParkingInGarageWithoutConfirmedFinalTurn() {
+        assertParkingArrival(garage: true)
+    }
+
+    private func assertParkingArrival(garage: Bool) {
+        // Just outside the 30 m arrival radius on the last reliable garage fix.
+        // Weak fixes carry the puck forward but cannot confirm the turn.
+        let leg = garage ? 28.0 : 20.0
+        let path = Path([(0, 0), (200, 0), (200, leg)])
+        let r = route(path, steps: [("Turn left", 0, nil), ("Finish on Pine", 200, nil)])
+        let nav = NavigationViewModel()
+        nav.coastsAutomatically = false
+        var now = base
+        nav.clock = { now }
+        var instructions = [String]()
+        nav.onAnnouncement = { [weak nav] text in
+            if text.hasPrefix("You have arrived") {
+                instructions.append(nav?.currentStep?.instruction ?? "")
+                XCTAssertNil(nav?.distanceToNextManeuver)
+            }
+        }
+        nav.start(route: r, destinationName: "Parking", destinationCoordinate: at(200, leg))
+        func fix(_ second: Double, _ east: Double, _ north: Double, accuracy: Double, speed: Double) {
+            now = base.addingTimeInterval(second)
+            nav.update(with: CLLocation(coordinate: at(east, north), altitude: 0, horizontalAccuracy: accuracy,
+                verticalAccuracy: 5, course: accuracy > 50 ? -1 : 90, courseAccuracy: 2,
+                speed: speed, speedAccuracy: 0.5, timestamp: now))
+        }
+        fix(0, 176, 0, accuracy: 5, speed: 4)
+        if garage {
+            fix(5, 196, 0, accuracy: 5, speed: 4)
+            XCTAssertFalse(nav.hasArrived)
+            for second in 6...25 {
+                fix(Double(second), 200, 5, accuracy: 100, speed: second < 10 ? 4 : 0)
+                if second < 20 { XCTAssertFalse(nav.hasAnnouncedArrival) }
+            }
+        } else {
+            fix(5, 195, 0, accuracy: 5, speed: 0)
+            XCTAssertTrue(nav.hasAnnouncedArrival)
+            for second in 6...35 { fix(Double(second), 195, 0, accuracy: 5, speed: 0) }
+        }
+        XCTAssertTrue(nav.hasArrived)
+        XCTAssertEqual(instructions, ["Finish on Pine"])
+        XCTAssertEqual(nav.currentStepIndex, 1)
+    }
+
     // MARK: Traces
 
     private struct Faults {
@@ -329,6 +427,7 @@ final class NavigationReplayTests: XCTestCase {
             if t < path.length / 14 - 10, navigation.hasAnnouncedArrival { arrivedEarly = true }
         }
         XCTAssertFalse(arrivedEarly, "the start of a round trip is not its end")
+        XCTAssertEqual(outcome.spoken.last, "You have arrived at End")
         XCTAssertTrue(outcome.arrived)
         XCTAssertEqual(outcome.steps, [0, 1, 2, 3])
         XCTAssertEqual(outcome.reroutes, 0)
