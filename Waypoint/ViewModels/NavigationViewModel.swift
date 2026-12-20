@@ -830,12 +830,12 @@ final class NavigationViewModel {
         hasAnnouncedArrival = false
         lastRerouteRequest = .distantPast
         warnedIncidents = []
-        distanceToNextManeuver = nil
         matchedCoordinate = nil
         matchedCourse = nil
         travelCourse = nil
         lastDrawPoint = nil
         cacheGeometry(of: route)
+        distanceToNextManeuver = alongOfStep(1)
         rebuildDrawableSegments()
         announceFirstStep(of: route)
         startCoasting()
@@ -1001,9 +1001,9 @@ final class NavigationViewModel {
         matchedCoordinate = nil
         matchedCourse = nil
         lastDrawPoint = nil
-        distanceToNextManeuver = nil
         resetMatching(keepingFixStream: true)
         cacheGeometry(of: newRoute)
+        distanceToNextManeuver = alongOfStep(1)
         rebuildDrawableSegments()
         SpeedLimitService.diag("reroute adopted points=\(newRoute.coordinates.count) metres=\(Int(newRoute.distanceMeters))")
         // Placed on the new route from the fix in hand first, silently, so the puck does not
@@ -2018,6 +2018,13 @@ final class NavigationViewModel {
         // Since the last gap in fixes only, like every run judged here: two doubtful fixes
         // either side of an outage are not a streak.
         offRouteStreak = unbrokenEvidence.reversed().prefix { Self.isSuspect($0) }.count
+        // No trustworthy road distance until we rejoin or reroute. Show the direct
+        // distance to the junction without moving trip progress or triggering speech.
+        if offRouteStreak > 0, heldOnRouteSince == nil, heldEndedAtManeuverAt == nil, isDrivingTrip,
+           let next = alongOfStep(currentStepIndex + 1),
+           let junction = geometry.position(atAlong: next)?.point.coordinate {
+            distanceToNextManeuver = location.distance(from: CLLocation(latitude: junction.latitude, longitude: junction.longitude))
+        }
         if isSnapped, judgesWrongWay() {
             // Driving back along the route's own road: off the route, though on its line.
             isSnapped = false
@@ -2454,15 +2461,31 @@ final class NavigationViewModel {
     /// and speaks the pre-announcement on the way in. A maneuver more than 30 m behind by the
     /// time it is noticed is not said: it has been made. Distances here are along the road.
     private func advanceSteps(of route: RouteOption, metresLeft: Double) {
+        let initialStep = currentStepIndex
         // Reaching the maneuver point clamps the along-route distance to zero, so passing it
         // between fixes still advances rather than skipping the step.
         while route.steps.indices.contains(currentStepIndex + 1),
               let toNext = signedDistanceAlongRoute(from: metresLeft, toStepAt: currentStepIndex + 1), toNext < 15 {
+            // A short final leg can fall entirely inside the arrival radius.
+            // Give its instruction a fix on screen unless we already passed it.
+            if isDrivingTrip, currentStepIndex > initialStep, toNext > 0 { break }
             // Said before advancing: this is the turn being made right now, which is the step
             // being left, not the one being joined.
             if announcedImmediateForStep != currentStepIndex {
                 announcedImmediateForStep = currentStepIndex
                 if toNext > -30, !muteStepSpeech { onAnnouncement?(route.steps[currentStepIndex].instruction) }
+            }
+            // Keep the approach announcement, but a corner needs measured progress
+            // on the outgoing leg. A straight-through miss projects onto the vertex.
+            if isDrivingTrip, let turn = alongOfStep(currentStepIndex + 1),
+               turn + 1 < geometry.total,
+               let incoming = geometry.position(atAlong: max(0, turn - 6)),
+               let outgoing = geometry.position(atAlong: min(geometry.total, turn + 6)),
+               RouteGeometry.angle(incoming.course, outgoing.course) >= 30 {
+                let progress = measuredAlong - turn
+                let aligned = lastReliableFix.map { $0.course >= 0 && $0.speed > 2 &&
+                    RouteGeometry.angle($0.course, outgoing.course) < 25 } ?? false
+                guard progress >= 8 || (progress >= 0 && aligned) else { break }
             }
             currentStepIndex += 1
         }

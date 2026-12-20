@@ -19,6 +19,7 @@ final class RerouteDriveTests: XCTestCase {
 
     func testDrivingOffTheRouteBringsBackANewRoute() {
         let app = XCUIApplication.underTest()
+        app.launchArguments += ["-waypoint.voiceMuted", "YES", "-waypoint.voiceVolume", "0"]
         app.launch()
 
         let searchPill = app.buttons["homeSearchPill"]
@@ -61,6 +62,25 @@ final class RerouteDriveTests: XCTestCase {
         Thread.sleep(forTimeInterval: 3)
         capture(app, "3-after-reroute")
 
+        // Follow Kosciuszko east, turn left onto Throop, then miss the left onto DeKalb.
+        func drive(_ a: (Double, Double), _ b: (Double, Double), course: Double, seconds: Int) {
+            for i in 1...seconds {
+                let fraction = Double(i) / Double(seconds)
+                let coordinate = CLLocationCoordinate2D(latitude: a.0 + fraction * (b.0 - a.0),
+                                                        longitude: a.1 + fraction * (b.1 - a.1))
+                let fix = CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: 4,
+                                     verticalAccuracy: 5, course: course, speed: 11, timestamp: Date())
+                XCUIDevice.shared.location = XCUILocation(location: fix)
+                Thread.sleep(forTimeInterval: 1)
+            }
+        }
+        let corner = (40.691625, -73.942654)
+        drive((40.691398, -73.94464), corner, course: 82, seconds: 15)
+        capture(app, "4-at-corner")
+        drive(corner, (40.69220, -73.94277), course: 351, seconds: 6)
+        capture(app, "5-on-throop")
+        drive((40.69220, -73.94277), (40.69355, -73.94304), course: 351, seconds: 14)
+        capture(app, "6-missed-turn")
         XCTAssertEqual(app.state, .runningForeground)
         XCTAssertTrue(banner.exists, "navigation should still be running after going off route")
         XCTAssertNotEqual(banner.label, instructionBefore, "a new route should replace the old instruction")

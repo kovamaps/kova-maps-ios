@@ -35,7 +35,10 @@ final class SpeedCameraService {
     }
 
     /// Everything to draw: mapped cameras for the recently viewed areas, plus live reports.
-    private(set) var cameras: [SpeedCamera] = []
+    private(set) var revision = 0
+    private(set) var cameras: [SpeedCamera] = [] {
+        didSet { revision &+= 1 }
+    }
     private(set) var status: Status = .idle
 
     private let session: URLSession

@@ -32,7 +32,7 @@ targets:
   Waypoint:
     type: application
     preBuildScripts:
-      - name: Validate Release service settings
+      - name: Validate service settings
         basedOnDependencyAnalysis: false
         inputFiles:
           - $(SRCROOT)/Scripts/check-release-secrets.sh
@@ -41,6 +41,11 @@ targets:
         script: |
           if [ "$CONFIGURATION" = Release ]; then
             sh "$SRCROOT/Scripts/check-release-secrets.sh" --config "$SRCROOT/Secrets.xcconfig"
+          else
+            case "$MAPBOX_ACCESS_TOKEN" in
+              pk.*) ;;
+              *) echo "warning: Missing public Mapbox token. Set MAPBOX_ACCESS_TOKEN in Secrets.xcconfig to load the driving map." ;;
+            esac
           fi
     postBuildScripts:
       # The Ride tab (`FeatureFlags.rideHailing`) is Debug-only, and so is asking whether Uber

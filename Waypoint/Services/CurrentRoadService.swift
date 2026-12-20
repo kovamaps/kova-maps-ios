@@ -47,8 +47,14 @@ final class CurrentRoadService {
     }
 
     /// For a turn just made: ask at the next fix instead of waiting out the distance.
-    func roadChanged() {
-        askedAt = nil
+    func roadChanged(instruction: String?, at coordinate: CLLocationCoordinate2D?) {
+        // A pre-turn completion must never overwrite the new street.
+        reset()
+        name = instruction.flatMap { RoadName.turnedOnto($0) }
+        if name != nil, let coordinate {
+            askedAt = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            askedOn = Date()
+        }
     }
 
     func reset() {

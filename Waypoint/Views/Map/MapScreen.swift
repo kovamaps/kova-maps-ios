@@ -167,6 +167,7 @@ struct MapScreen: View {
     @State private var roadwork = RoadworkService()
     /// Speed and red-light cameras from OpenStreetMap around the drive, plus the driver's own
     /// speed-trap reports; the alert is what's worth saying right now.
+    @State private var markerCache = CameraMarkerCache()
     @State private var speedCameras = SpeedCameraService.shared
     @State private var cameraAlerts = CameraAlertCenter.shared
     /// Whether speed-camera and speed-trap warnings are legal where the phone is.
@@ -1743,7 +1744,11 @@ struct MapScreen: View {
         // A notice belongs to the trip it happened on. Left set, the next trip opened with
         // "Couldn't add that stop" from the last one.
         // A new step is usually a new road: look it up at the next fix, not 70 m later.
-        .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
+        .onChange(of: navigationViewModel.currentStepIndex) { _, index in
+            let steps = navigationViewModel.route?.steps ?? []
+            let instruction = steps.indices.contains(index - 1) ? steps[index - 1].instruction : nil
+            currentRoad.roadChanged(instruction: instruction, at: navigationViewModel.matchedCoordinate)
+        }
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
         }
@@ -1949,30 +1954,24 @@ struct MapScreen: View {
         // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
         // Only while driving a route, so the map at rest stays as clean as it was.
         // Each kind only while its switch in Settings is on.
-        let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras,
-                 cameraWarningRegion.allowsEnforcementWarnings)
-        if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
-            // The camera being warned about (`CameraAlertCenter.shown`) is the indicator: drawn
-            // larger, with the distance to it, and never dropped for a street label. `shown`
-            // changes with the warning only; the countdown (`shownDistance`) is read by that
-            // one marker, so this content isn't rebuilt as it ticks.
-            let ahead = cameraAlerts.shown
-            ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
-                let warning = ahead?.cameraID == camera.id ? ahead : nil
-                MapViewAnnotation(coordinate: camera.coordinate) {
-                    CameraMarker(camera: camera, usesMiles: Preferences.usesMiles(), warning: warning)
-                        // A traffic camera opens its live picture; the rest are just markers.
-                        .onTapGesture { if camera.liveImageURL != nil { liveTrafficCamera = camera } }
+        if navigationViewModel.isActive, tripMode == .automobile {
+            let key = CameraMarkerCache.Key(revision: speedCameras.revision,
+                enforcement: observedSpeedCameraAlerts && cameraWarningRegion.allowsEnforcementWarnings,
+                tolls: observedTollAlerts, traffic: observedTrafficCameras,
+                miles: Preferences.usesMiles(), ahead: cameraAlerts.shown)
+            let selection = $liveTrafficCamera
+            let markers = markerCache.markers(key: key, cameras: speedCameras.cameras) { camera in
+                let warning = key.ahead?.cameraID == camera.id ? key.ahead : nil
+                return MapViewAnnotation(coordinate: camera.coordinate) {
+                    CameraMarker(camera: camera, usesMiles: key.miles, warning: warning)
+                        .onTapGesture { if camera.liveImageURL != nil { selection.wrappedValue = camera } }
                         .accessibilityAddTraits(camera.liveImageURL != nil ? .isButton : [])
                 }
                 .allowOverlap(warning != nil)
                 .priority(warning != nil ? 10 : 0)
-                // The drive's camera padding puts the car low on the screen, and Mapbox hides
-                // annotations outside it: the camera being warned about stayed hidden until it
-                // was about 60 m away, too late to be the warning. Only that one ignores it, so
-                // the rest don't crowd the turn banner and the status bar.
                 .ignoreCameraPadding(warning != nil)
             }
+            ForEvery(markers) { $0.annotation }
         }
         // The streets of the next two turns, named at their junctions.
         if navigationViewModel.isActive, tripMode == .automobile, let steps = navigationViewModel.route?.steps {
@@ -5219,5 +5218,36 @@ private struct SheetAndKeyboardTracking: ViewModifier {
             keyboardBottomInset = bottom
             pendingBottom = nil
         }
+    }
+}
+
+/// ForEvery invokes its content closure on every map update. Keep the actual
+/// annotations across fixes, invalidating only when their inputs change.
+@MainActor
+final class CameraMarkerCache {
+    struct Key: Equatable {
+        let revision: Int
+        let enforcement, tolls, traffic, miles: Bool
+        let ahead: ShownCameraWarning?
+    }
+    struct Marker: Identifiable {
+        let id: UUID
+        let annotation: MapViewAnnotation
+    }
+    private var previous: Key?
+    private var cached: [Marker] = []
+
+    func markers(key: Key, cameras: [SpeedCamera], build: (SpeedCamera) -> MapViewAnnotation) -> [Marker] {
+        if previous == key { return cached }
+        previous = key
+        cached = cameras.compactMap { camera in
+            let enabled = switch CameraAlertGroup(camera.type) {
+            case .enforcement: key.enforcement
+            case .tolls: key.tolls
+            case .trafficCameras: key.traffic
+            }
+            return enabled ? Marker(id: camera.id, annotation: build(camera)) : nil
+        }
+        return cached
     }
 }

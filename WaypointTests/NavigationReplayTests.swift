@@ -69,6 +69,27 @@ final class NavigationReplayTests: XCTestCase {
         return option
     }
 
+    func testDrivingJunctionAndDistance() {
+        let corner = Path([(0, 0), (200, 0), (200, 400)])
+        let r = route(corner, steps: [("Turn left onto Pine", 0, nil), ("Continue", 200, nil), ("Arrive", 600, nil)])
+        let nav = NavigationViewModel()
+        nav.coastsAutomatically = false
+        nav.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        XCTAssertEqual(nav.distanceToNextManeuver ?? -1, 200, accuracy: 2)
+        nav.reroute(to: route(straight, steps: [("Go", 0, nil), ("Turn", 350, nil)]))
+        XCTAssertEqual(nav.distanceToNextManeuver ?? -1, 350, accuracy: 2)
+        let turned = replay(r, trace(corner, speed: { _ in 10 }, hz: 1, duration: 24)) { t, model in
+            if t < 19.9 { XCTAssertEqual(model.currentStepIndex, 0) }
+        }
+        XCTAssertEqual(turned.1.currentStepIndex, 1)
+        var distances = [Double]()
+        let missed = replay(r, trace(straight, speed: { _ in 10 }, hz: 1, duration: 30)) { t, model in
+            if t > 26, let distance = model.distanceToNextManeuver { distances.append(distance) }
+        }
+        XCTAssertEqual(missed.1.currentStepIndex, 0)
+        XCTAssertGreaterThan((distances.last ?? 0) - (distances.first ?? 0), 15)
+    }
+
     // MARK: Traces
 
     private struct Faults {
