@@ -729,7 +729,7 @@ final class NavigationViewModel {
     /// Also arrived with under 30 m of route left and the car stopped for ten seconds, whatever
     /// the fixes' accuracy: a parking garage at the destination never gets a fix within 50 m.
     var hasArrived: Bool {
-        guard isActive, remainingDistance < 30, pendingDrivingCorner == nil else { return false }
+        guard isActive, remainingDistance < 30 else { return false }
         let now = clock()
         // Stopped for ten seconds: stopped samples spanning the dwell, the latest recent, so a
         // single slow reading followed by silence does not count.
@@ -2425,6 +2425,20 @@ final class NavigationViewModel {
             }
         }
         guard hasArrived, !hasAnnouncedArrival else { return }
+        // Parking before a corner or losing GPS inside a garage can leave the
+        // turn unconfirmed forever. Show the final instruction before announcing
+        // arrival without inventing measured progress or speaking another turn.
+        if pendingDrivingCorner != nil {
+            // Some providers append a zero-length arrival marker at the endpoint.
+            // Keep the instruction for the road leading to it on screen.
+            while let start = alongOfStep(currentStepIndex + 1), start < geometry.total {
+                currentStepIndex += 1
+            }
+            // Subsequent fixes may still advance to that marker after arrival.
+            announcedImmediateForStep = currentStepIndex
+            announcedUpcomingForStep = currentStepIndex
+            distanceToNextManeuver = distanceAlongRoute(from: remainingDistance, toStepAt: currentStepIndex + 1)
+        }
         if self === Self.shared { LiveETA.shared.stop() }
         hasAnnouncedArrival = true
         // Arrived: a stop still waiting for a route will not get one. Said, so the driver
