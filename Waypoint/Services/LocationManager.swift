@@ -56,11 +56,33 @@ final class LocationManager: NSObject {
     private let manager = CLLocationManager()
     /// The in-flight `liveUpdates` iteration. Cancelled and re-created when `configuration`
     /// changes, since the configuration is fixed for the lifetime of a stream.
-    private var streamTask: Task<Void, Never>?
-    private var isRestartingForConfiguration = false
+    @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var isRestartingForConfiguration = false
+    /// Counts `startUpdating` calls (and `stop()`s). Only the newest call's loop may run or
+    /// rebuild a stream: an older one exits instead of running beside it, and a cancelled
+    /// caller only tears the stream down while it is still the newest.
+    @ObservationIgnored private(set) var streamGeneration = 0
+    /// Streams running right now. Never more than one; for tests.
+    @ObservationIgnored private(set) var liveStreamCount = 0
+    /// The profile of each stream started, in order (the last 16). For tests.
+    @ObservationIgnored private(set) var startedProfiles: [Profile] = []
     private var smoothedHeading: CLLocationDirection?
 
-    override init() {
+    /// Runs one stream with the given profile until it ends or is cancelled, handing each
+    /// update's location (nil when an update carries none) to the closure. CoreLocation's
+    /// `liveUpdates` in the app; a scripted source in tests, where the simulator's stream
+    /// can't be relied on to start or to stay running.
+    typealias UpdateSource = @MainActor (Profile, @MainActor (CLLocation?) -> Void) async throws -> Void
+    @ObservationIgnored private let updateSource: UpdateSource
+
+    override convenience init() {
+        self.init(updateSource: { profile, deliver in
+            for try await update in CLLocationUpdate.liveUpdates(profile.liveConfiguration) { deliver(update.location) }
+        })
+    }
+
+    init(updateSource: @escaping UpdateSource) {
+        self.updateSource = updateSource
         authorizationStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self
@@ -104,14 +126,46 @@ final class LocationManager: NSObject {
     /// Ends the stream `startUpdating` runs, so whoever started it can be let go. Without this
     /// the stream never ended, and held its owner for the life of the app.
     func stop() {
+        // Final: a profile change queued before the stop can't bring the stream back.
+        streamGeneration += 1
         isRestartingForConfiguration = false
         streamTask?.cancel()
         streamTask = nil
         manager.stopUpdatingHeading()
     }
 
-    /// Streams location updates until permission is revoked or the task is cancelled.
+    /// Streams location updates until permission is revoked, `stop()` is called, a newer call
+    /// replaces this one, or the calling task is cancelled.
+    ///
+    /// One stream at a time. The stream runs in an unstructured task (so `setProfile` can
+    /// rebuild it), which a caller's cancellation never reached: the phone's map started a new
+    /// stream every time the Explore tab came back, the old ones kept running beside it, and
+    /// `setProfile(.driving)` only rebuilt the newest, so an `.otherNavigation` stream ran next
+    /// to the `.automotiveNavigation` one for the rest of the drive. Now a call replaces the
+    /// stream already running, and cancelling the caller ends its stream unless a later call has
+    /// already replaced it.
     func startUpdating(onLocation: @escaping (CLLocation) -> Void) async {
+        streamGeneration += 1
+        let generation = streamGeneration
+        // A stream still running from an earlier call is replaced, not run alongside.
+        isRestartingForConfiguration = false
+        streamTask?.cancel()
+        streamTask = nil
+        await withTaskCancellationHandler {
+            await runUpdates(generation: generation, onLocation: onLocation)
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelUpdates(generation: generation) }
+        }
+    }
+
+    /// A cancelled caller's teardown: only while its stream is still the newest. Internal for
+    /// tests.
+    func cancelUpdates(generation: Int) {
+        guard generation == streamGeneration else { return }
+        stop()
+    }
+
+    private func runUpdates(generation: Int, onLocation: @escaping (CLLocation) -> Void) async {
         if CLLocationManager.headingAvailable() {
             // Default is `kCLHeadingFilterNone`, i.e. every single magnetometer sample. That
             // fires tens of times a second and each one used to schedule a camera animation.
@@ -119,13 +173,19 @@ final class LocationManager: NSObject {
             manager.startUpdatingHeading()
         }
 
-        while !Task.isCancelled {
-            let configuration = profile.liveConfiguration
+        while !Task.isCancelled, generation == streamGeneration {
+            let profile = profile
+            startedProfiles.append(profile)
+            if startedProfiles.count > 16 { startedProfiles.removeFirst() }
+            let source = updateSource
             let task = Task { @MainActor in
+                liveStreamCount += 1
+                defer { liveStreamCount -= 1 }
                 do {
-                    for try await update in CLLocationUpdate.liveUpdates(configuration) {
+                    try await source(profile) { [weak self] location in
+                        guard let self else { return }
                         if authorizationStatus != manager.authorizationStatus { authorizationStatus = manager.authorizationStatus }
-                        guard let location = update.location, accept(location) else { continue }
+                        guard let location, accept(location) else { return }
                         currentLocation = location
                         if horizontalAccuracy != location.horizontalAccuracy { horizontalAccuracy = location.horizontalAccuracy }
                         onLocation(location)
@@ -136,13 +196,19 @@ final class LocationManager: NSObject {
             }
             streamTask = task
             await task.value
+            // Replaced by a later call (or stopped): the successor owns `streamTask` now.
+            guard generation == streamGeneration else { break }
+            if streamTask == task { streamTask = nil }
             // The stream only ends on cancellation or on CoreLocation giving up. Restart it
             // only when we cancelled it ourselves to change profile — otherwise looping here
             // would spin hot against a permission denial.
-            guard isRestartingForConfiguration else { break }
+            guard isRestartingForConfiguration, !Task.isCancelled else { break }
             isRestartingForConfiguration = false
         }
     }
+
+    /// Whether a `liveUpdates` stream is running. For tests.
+    var isStreaming: Bool { streamTask != nil }
 
     /// Screens out fixes that can't be true. CoreLocation documents a negative
     /// `horizontalAccuracy` as "this fix is invalid", and a fix that implies the phone moved

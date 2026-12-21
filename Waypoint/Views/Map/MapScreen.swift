@@ -864,7 +864,9 @@ struct MapScreen: View {
                 // reroute: say it is offline or has no new route, and try again when it can.
                 if failure.reason != .stopAdded || failure.wasOffRoute { handleRerouteFailure() }
             }
-            await viewModel.start()
+            // Owned by the view model, not this task: it keeps running while another tab shows,
+            // and coming back to Explore doesn't start a second stream.
+            viewModel.startLocationUpdates()
         }
         // Values that change many times a second (compass, sheet drag, map bearing) are
         // watched in views of their own; see `liveReadWatchers`.
