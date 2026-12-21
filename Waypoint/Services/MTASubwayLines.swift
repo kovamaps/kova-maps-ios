@@ -34,7 +34,11 @@ enum MTASubwayLines {
         let points: [[Double]]
     }
 
+    /// Tests: whether the bundled geometry has been decoded.
+    private(set) static var geometryIsLoaded = false
+
     static let all: [Line] = {
+        geometryIsLoaded = true
         guard let url = Bundle.main.url(forResource: "MTASubwayLines", withExtension: "json"),
               let data = try? Data(contentsOf: url) else {
             Logger.navigation.error("MTASubwayLines.json missing from the bundle")
@@ -73,9 +77,28 @@ enum MTASubwayLines {
         byID[line.uppercased()]
     }
 
-    private static let byID: [String: Color] = Dictionary(
-        uniqueKeysWithValues: all.map { ($0.id, $0.color) }
-    )
+    /// Written out rather than read from `all`: asking for one badge's colour (or opening the map
+    /// modes card, whose Transit tile draws five) decoded all 29 lines' geometry on the main
+    /// thread. `MapScreenPerFixTests` checks this against the bundled file.
+    private static let byID: [String: Color] = {
+        let services: [(hex: String, ids: [String])] = [
+            ("D82233", ["1", "2", "3"]),
+            ("009952", ["4", "5", "6", "6X"]),
+            ("9A38A1", ["7", "7X"]),
+            ("0062CF", ["A", "C", "E"]),
+            ("EB6800", ["B", "D", "F", "FX", "M"]),
+            ("799534", ["G"]),
+            ("8E5C33", ["J", "Z"]),
+            ("7C858C", ["L", "FS", "GS", "H"]),
+            ("F6BC26", ["N", "Q", "R", "W"]),
+            ("08179C", ["SI"]),
+        ]
+        var colors: [String: Color] = [:]
+        for service in services {
+            for id in service.ids { colors[id] = Color(hex: service.hex) }
+        }
+        return colors
+    }()
 
     /// How far to shift each trunk's drawn line sideways off the shared centreline.
     ///

@@ -420,7 +420,7 @@ struct DiscoverTabView: View {
 
     /// The last fix Core Location already has — enough for "0.4 mi" labels without this tab
     /// running a location manager of its own next to the map's.
-    private var currentLocation: CLLocation? { CLLocationManager().location }
+    private var currentLocation: CLLocation? { LastKnownLocation.current }
 
     private var isEmpty: Bool {
         searchViewModel.discover.suggestedPlaces.isEmpty

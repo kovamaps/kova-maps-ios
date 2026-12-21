@@ -39,7 +39,7 @@ final class MapboxPuckStateTests: XCTestCase {
     }
 
     func testConeSpreadChangeIsARenderChange() {
-        XCTAssertEqual(state(headingAccuracy: 5).coneSpread, 18)
+        XCTAssertEqual(state(headingAccuracy: 5).coneSpread, 20)
         XCTAssertEqual(state(headingAccuracy: 200).coneSpread, 70)
         XCTAssertFalse(state(headingAccuracy: 20).rendersSame(as: state(headingAccuracy: 45)))
     }

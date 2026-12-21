@@ -20,15 +20,18 @@ final class RoadworkService {
     /// Movement re-filters cached statewide data; it does not bypass the per-feed download throttle.
     func refreshIfNeeded(near coordinate: CLLocationCoordinate2D) async {
         // Switched off from Kova Tower: drop what's showing rather than keep stale closures.
+        // Assigned only when something actually changes. This runs on every fix, and every
+        // assignment to an observed property tells everything reading `events` (the map's
+        // roadwork pins, the spoken warnings) that it changed, even when it's the same list again.
         guard RemoteFlags.allows(.incidentFeeds) else {
-            snapshots = []
+            if !snapshots.isEmpty { snapshots = [] }
             return
         }
         if let inFlight {
             await inFlight.value
             return
         }
-        snapshots = snapshots.compactMap { $0.near(coordinate) }
+        if let refiltered = Self.refiltered(snapshots, near: coordinate) { snapshots = refiltered }
         if let lastCentre, Date().timeIntervalSince(lastRefresh) < 30,
            Self.distance(lastCentre, coordinate) <= 3_000 { return }
         lastCentre = coordinate
@@ -49,6 +52,24 @@ final class RoadworkService {
         inFlight = task
         await task.value
         inFlight = nil
+    }
+
+    /// `snapshots` cut down to what's near `coordinate` and still current, or nil if that's all of
+    /// them already. `near` only ever removes events (and drops a snapshot left with none), keeping
+    /// each one's `url` and `fetchedAt`, so the same snapshots with the same event counts are the
+    /// same list.
+    nonisolated static func refiltered(_ snapshots: [RoadworkSnapshot], near coordinate: CLLocationCoordinate2D,
+                                       now: Date = Date()) -> [RoadworkSnapshot]? {
+        let kept = snapshots.compactMap { $0.near(coordinate, now: now) }
+        let unchanged = kept.count == snapshots.count && zip(kept, snapshots).allSatisfy {
+            $0.url == $1.url && $0.fetchedAt == $1.fetchedAt && $0.events.count == $1.events.count
+        }
+        return unchanged ? nil : kept
+    }
+
+    /// Tests: the snapshots a refresh would have left.
+    func replaceSnapshots(_ replacement: [RoadworkSnapshot]) {
+        snapshots = replacement
     }
 
     fileprivate nonisolated static func distance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {

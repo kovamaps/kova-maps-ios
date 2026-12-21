@@ -30,6 +30,18 @@ final class LiveMapBearing {
     var degrees: Double?
 }
 
+/// The compass needle's angle, carried on past a full turn instead of wrapping.
+///
+/// A bearing is only known within ±180°, so turning through south took the needle from -179° to
+/// 179°, and any animation in flight swung it the long way round.
+enum CompassAngle {
+    /// The angle that shows `heading`, on whichever turn is nearest to `current`.
+    static func continuing(from current: Double?, to heading: Double) -> Double {
+        guard let current else { return heading }
+        return current + (heading - current).remainder(dividingBy: 360)
+    }
+}
+
 /// A length that changes every frame of a drag: the search sheet's measured height, or how far
 /// the closed iPhone Duo's inline card has been pulled. Only small views read `value`; the
 /// screen reads what it needs through `ObservedChange` (thresholds) or a view of its own.

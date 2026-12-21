@@ -270,6 +270,10 @@ struct MapScreen: View {
     /// So the first fix of a session can put the button into its following state, the way Apple
     /// Maps opens already tracking you.
     @State private var hasAppliedInitialTracking = false
+    /// Whether a fix has arrived. The body asks only this, so it needn't read
+    /// `viewModel.currentLocation`, which changes with every fix, to find out. Set from the
+    /// location callback; see `MapScreenPerFixTests`.
+    @State private var hasFix = false
     /// Set for exactly one fix, so follow-tracking doesn't immediately undo the opening camera.
     ///
     /// Both run off the same location callback, centring first and following second, and the
@@ -664,7 +668,17 @@ struct MapScreen: View {
                 pendingInitialCentering = true
                 restoresHeadingUp = Preferences.browsingHeadingUp()
             }
+            hasFix = viewModel.currentLocation != nil
             viewModel.onLocationUpdate = { location in
+                if !hasFix { hasFix = true }
+                // These used to watch the location from the screen's body, which made
+                // every fix re-run the whole screen. Deferred to keep their old place: after this
+                // callback's camera work (so a venue's fly-in still wins over the follow recentre)
+                // and for every fix, including ones the trip refuses below.
+                defer {
+                    directionsViewModel.updateOrigin(location)
+                    openVenueIfArrived(location)
+                }
                 // Kept current while browsing too, so Settings and the report card match the
                 // country before a drive starts. During a trip, only fixes the trip accepted:
                 // a refused jump across a border must not open or close the gate.
@@ -1120,12 +1134,6 @@ struct MapScreen: View {
         .onChange(of: isSearching) { _, searching in
             // Closing the search without picking anything drops a pending directions request.
             if !searching, searchViewModel.selectedResult == nil { routesToNextSelection = false }
-        }
-        .onChange(of: viewModel.currentLocation) { _, newValue in
-            if let newValue {
-                directionsViewModel.updateOrigin(newValue)
-                openVenueIfArrived(newValue)
-            }
         }
         .onChange(of: searchDetent) { old, detent in
             // Pulling the card down is how you ask to see the route, so give the whole thing back
@@ -1584,7 +1592,7 @@ struct MapScreen: View {
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             // A closure, read by the map in a view of its own: see `MapboxMapSurface.puckSource`.
             puckSource: { puckState },
-            puckIsNavigating: navigationViewModel.isActive && viewModel.currentLocation != nil,
+            puckIsNavigating: navigationViewModel.isActive && hasFix,
             frameRateCap: mapFrameRateCap,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
@@ -4862,9 +4870,14 @@ private struct LiveCompassRoseButton: View {
     let bearing: LiveMapBearing
     let restingHeading: Double?
     let onReset: () -> Void
+    @State private var angle: Double?
 
     var body: some View {
-        CompassRoseButton(heading: MapScreen.signedHeading(bearing.degrees ?? restingHeading ?? 0), onReset: onReset)
+        let heading = MapScreen.signedHeading(bearing.degrees ?? restingHeading ?? 0)
+        CompassRoseButton(heading: angle ?? heading, onReset: onReset)
+            .onChange(of: heading, initial: true) { _, heading in
+                angle = CompassAngle.continuing(from: angle, to: heading)
+            }
     }
 }
 

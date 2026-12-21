@@ -111,11 +111,7 @@ enum MapCameraMemory {
 
     /// The location the system last had for this app, without waiting for a fix. Asked once;
     /// only needed when a map is built before the first fix.
-    static var lastKnownLocation: CLLocationCoordinate2D? {
-        if lastKnownManager == nil { lastKnownManager = CLLocationManager() }
-        return lastKnownManager?.location?.coordinate
-    }
-    private static var lastKnownManager: CLLocationManager?
+    static var lastKnownLocation: CLLocationCoordinate2D? { LastKnownLocation.current?.coordinate }
 
     static func startingCamera(commanded: RememberedMapCamera?, puck: CLLocationCoordinate2D?) -> RememberedMapCamera {
         MapStartingCamera.resolve(commanded: commanded, puck: puck, session: session,
@@ -125,4 +121,22 @@ enum MapCameraMemory {
     #if DEBUG
     static func resetSessionForTesting() { session = nil }
     #endif
+}
+
+/// The fix Core Location already has for this app, read from one manager that never starts
+/// updates. Views that only label distances ("0.4 mi") read this instead of building a
+/// `CLLocationManager` per read: Discover's body built up to four on every evaluation.
+@MainActor
+enum LastKnownLocation {
+    private static var manager: CLLocationManager?
+    /// Tests: how many managers have been built (one at most, ever).
+    private(set) static var managersBuilt = 0
+
+    static var current: CLLocation? {
+        if manager == nil {
+            manager = CLLocationManager()
+            managersBuilt += 1
+        }
+        return manager?.location
+    }
 }
