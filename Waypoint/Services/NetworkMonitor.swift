@@ -1,5 +1,6 @@
 import Network
 import Observation
+import os
 
 /// Tracks whether the device currently has a usable network path.
 ///
@@ -22,14 +23,15 @@ final class NetworkMonitor {
     /// need to know whether to fall back to stale data run off the main actor and can't await a
     /// hop just to read a flag, and they only need the last known answer rather than a
     /// guaranteed-current one — a fetch attempted a moment after the path dropped just fails and
-    /// falls back anyway. Written only from `pathUpdateHandler`, which NWPathMonitor serialises
-    /// onto one queue.
-    nonisolated(unsafe) private(set) static var isOffline = false
+    /// falls back anyway. Written from `pathUpdateHandler` and read from any thread, so it sits
+    /// behind a lock (as `AccountSession.generation` does) rather than `nonisolated(unsafe)`.
+    nonisolated static var isOffline: Bool { offline.withLock { $0 } }
+    private nonisolated static let offline = OSAllocatedUnfairLock(initialState: false)
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let connected = path.status == .satisfied
-            NetworkMonitor.isOffline = !connected
+            NetworkMonitor.offline.withLock { $0 = !connected }
             Task { @MainActor in
                 self?.isConnected = connected
             }

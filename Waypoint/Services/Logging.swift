@@ -35,3 +35,8 @@ enum Signposts {
     /// the tile cache was written; this is what makes it measurable on a real drive.
     static let speedLimit = OSSignposter(subsystem: subsystem, category: "speed-limit")
 }
+
+extension Logger {
+    /// Supabase configuration problems.
+    static let supabase = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.danielguzman.waypoint", category: "supabase")
+}
