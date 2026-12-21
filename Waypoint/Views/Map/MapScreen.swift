@@ -699,6 +699,7 @@ struct MapScreen: View {
                     }
                     if navigationViewModel.travelMode == .automobile {
                         trafficSignals.setRoute(id: navigationViewModel.route?.id,
+                                                revision: navigationViewModel.geometryRevision,
                                                 coordinates: navigationViewModel.route?.coordinates ?? [])
                         trafficSignals.refresh(around: location.coordinate)
                     }
@@ -728,12 +729,13 @@ struct MapScreen: View {
                     }
                     // Top the prefetched limits up as the driver eats through the stretch already
                     // pulled; it no-ops until there's actually more road to cover.
+                    // The slice of the route ahead is only built when a prefetch is due.
                     if navigationViewModel.travelMode == .automobile, let coordinates = navigationViewModel.route?.coordinates {
                         speedLimitService.prefetch(
-                            along: navigationViewModel.remainingCoordinates.isEmpty
-                                ? coordinates
-                                : navigationViewModel.remainingCoordinates,
-                            metresRemaining: navigationViewModel.remainingDistance
+                            along: { let ahead = navigationViewModel.remainingCoordinates
+                                     return ahead.isEmpty ? coordinates : ahead }(),
+                            metresRemaining: navigationViewModel.remainingDistance,
+                            geometryRevision: navigationViewModel.geometryRevision
                         )
                     }
                     // Lane arrows only mean anything behind a wheel, so a transit trip skips the
@@ -2509,7 +2511,8 @@ struct MapScreen: View {
                     // a tunnel later.
                     if directionsViewModel.mode == .automobile { speedLimitService.prefetch(
                         along: route.coordinates,
-                        metresRemaining: route.distanceMeters
+                        metresRemaining: route.distanceMeters,
+                        geometryRevision: navigationViewModel.geometryRevision
                     ) }
                     // Kick off the first lookup here rather than waiting on a location update —
                     // starting from a standstill can otherwise leave the sign blank until the
@@ -2757,7 +2760,8 @@ struct MapScreen: View {
         // still right for the road under the car.
         speedLimitService.invalidatePrefetch()
         if navigationViewModel.travelMode == .automobile {
-            speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters)
+            speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters,
+                                       geometryRevision: navigationViewModel.geometryRevision)
         }
         ActiveTripStore.shared.save(
             route: newRoute,
@@ -2919,7 +2923,8 @@ struct MapScreen: View {
         viewModel.navigationIsWalking = mode == .walking
         navigationViewModel.resume(trip, location: viewModel.currentLocation, startActivity: beginTripActivity)
         if mode == .automobile {
-            speedLimitService.prefetch(along: trip.route.coordinates, metresRemaining: trip.route.distanceMeters)
+            speedLimitService.prefetch(along: trip.route.coordinates, metresRemaining: trip.route.distanceMeters,
+                                       geometryRevision: navigationViewModel.geometryRevision)
         }
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
         if mode == .automobile {
@@ -3778,7 +3783,7 @@ struct MapScreen: View {
             headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
             accuracyMetres: viewModel.horizontalAccuracy,
             timestamp: vehicle?.timestamp ?? location.timestamp, speed: vehicle?.speed ?? location.speed,
-            predictionPath: vehicle?.isSnapped == true ? Array(navigationViewModel.remainingCoordinates.prefix(64)) : [],
+            predictionPath: vehicle?.isSnapped == true ? navigationViewModel.pathAhead(limit: 64) : [],
             isStopped: MapboxPuckState.stopEvidence(location, shownAt: vehicle?.timestamp ?? location.timestamp)
         )
     }
@@ -3795,13 +3800,13 @@ struct MapScreen: View {
     /// The route of a drive in progress, for the line that is trimmed at the dot.
     private var liveRoute: MapboxLiveRoute? {
         // Any trip on the road, a bicycle's included: `isDrivingTrip` is for the car's screen.
-        guard let route = navigationViewModel.route, route.transitSteps.isEmpty, !navigationViewModel.isWalking,
-              route.coordinates.count > 1 else { return nil }
+        guard navigationViewModel.drawsLiveRouteLine, let route = navigationViewModel.route else { return nil }
         // Traffic off in Settings → Map drops the congestion colors here too.
         let spans = showsTrafficSetting && RemoteFlags.allows(.trafficColoring)
             ? route.congestionSpans.map { MapboxLiveRoute.Span(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
             : []
-        return MapboxLiveRoute(routeID: route.id, coordinates: route.coordinates, spans: spans)
+        return MapboxLiveRoute(routeID: route.id, coordinates: route.coordinates, spans: spans,
+                               geometryRevision: navigationViewModel.geometryRevision)
     }
 
     private func puckCoordinate(for location: CLLocation) -> CLLocationCoordinate2D {

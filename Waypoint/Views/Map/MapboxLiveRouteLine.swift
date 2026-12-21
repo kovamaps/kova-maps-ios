@@ -15,12 +15,22 @@ struct MapboxLiveRoute: Equatable {
     var routeID: UUID
     var coordinates: [CLLocationCoordinate2D]
     var spans: [Span]
+    /// `NavigationViewModel.geometryRevision` of `coordinates`, when known. Two routes with the
+    /// same id and revision have the same line, so it is compared instead of every point.
+    var geometryRevision: Int? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.routeID == rhs.routeID, lhs.spans == rhs.spans else { return false }
+        // Congestion is compared above on its own: it changes without the line changing.
+        if let a = lhs.geometryRevision, let b = rhs.geometryRevision { return a == b }
         // The coordinates themselves: a line swapped onto the map's roads keeps its id, and may
         // keep its point count too.
-        lhs.routeID == rhs.routeID && lhs.spans == rhs.spans && lhs.coordinates.count == rhs.coordinates.count
-            && zip(lhs.coordinates, rhs.coordinates).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
+        return sameLine(lhs.coordinates, rhs.coordinates)
+    }
+
+    /// Point for point.
+    nonisolated static func sameLine(_ a: [CLLocationCoordinate2D], _ b: [CLLocationCoordinate2D]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
     }
 }
 

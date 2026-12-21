@@ -558,8 +558,11 @@ final class CarPlayController: NSObject {
             return
         }
         if let coordinates = navigation.route?.coordinates {
-            speedLimits.prefetch(along: navigation.remainingCoordinates.isEmpty ? coordinates : navigation.remainingCoordinates,
-                                 metresRemaining: navigation.remainingDistance)
+            // The slice of the route ahead is only built when a prefetch is due.
+            speedLimits.prefetch(along: { let ahead = navigation.remainingCoordinates
+                                          return ahead.isEmpty ? coordinates : ahead }(),
+                                 metresRemaining: navigation.remainingDistance,
+                                 geometryRevision: navigation.geometryRevision)
         }
         // Where the car is on the route, not the raw fix: limits are stored along the road's
         // centreline. Only where a trusted fix measured it, though: an untrusted match (the
@@ -599,12 +602,14 @@ final class CarPlayController: NSObject {
     }
 
     private func follow(_ location: CLLocation) {
+        let revision = navigation.geometryRevision
         let live = navigation.route.map {
             MapboxLiveRoute(routeID: $0.id, coordinates: $0.coordinates,
                             // Traffic off in Settings → Map, or switched off from Kova Tower: plain.
                             spans: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring)
                                 ? $0.congestionSpans.map { .init(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
-                                : [])
+                                : [],
+                            geometryRevision: revision)
         }
         mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
                                  heading: locationManager.currentHeading,
@@ -617,12 +622,11 @@ final class CarPlayController: NSObject {
 
     /// The next 64 points of the route, without copying the rest of it first.
     static func pathAhead(_ navigation: NavigationViewModel) -> [CLLocationCoordinate2D] {
-        guard let coordinates = navigation.route?.coordinates, coordinates.indices.contains(navigation.progressIndex) else { return [] }
         // From two points behind the car, so the corner it is in is rounded exactly as the drawn
         // line rounds it (rounding leaves the first and last corners of what it is given
         // square), and the dot and the line follow one shape through a bend or a roundabout.
-        let start = max(0, navigation.progressIndex - 2)
-        return RoundedPathCache.rounded(Array(coordinates[start..<min(coordinates.count, start + 66)]))
+        let path = navigation.pathAhead(limit: 66, behind: 2)
+        return path.isEmpty ? [] : RoundedPathCache.rounded(path)
     }
 
     /// Called when the car disconnects.

@@ -341,7 +341,10 @@ final class NavigationViewModel {
     /// speech service stays a dumb "speak this string" wrapper.
     var onAnnouncement: ((String) -> Void)?
     var onAlert: ((String, NavigationAlert) -> Void)?
-    var isWalking = false
+    var isWalking = false {
+        // Who draws the line can change with it (`drawsLiveRouteLine`).
+        didSet { if isWalking != oldValue { rebuildDrawableSegments() } }
+    }
     /// Fired when the driver has drifted far enough from the route that it should be
     /// recalculated, or a stop was added mid-trip via search-along-route. Either way this view
     /// model doesn't know how to compute a new route itself — that's the routing service's job —
@@ -410,6 +413,25 @@ final class NavigationViewModel {
     /// evaluation — the arrays here get rebuilt, and the map's content closure runs far more
     /// often than the rider moves 25 metres.
     private(set) var drawableSegments: [DrawableRouteSegment] = []
+
+    /// Whether the map draws this trip's line with `MapboxLiveRouteLine` (cut at the dot every
+    /// frame) rather than from `drawableSegments`: any trip on the road, a bicycle's included,
+    /// but not a walk or a transit trip (one with transit steps or per-leg segments to colour).
+    var drawsLiveRouteLine: Bool { Self.drawsLiveRouteLine(route: route, isWalking: isWalking) }
+
+    nonisolated static func drawsLiveRouteLine(route: RouteOption?, isWalking: Bool) -> Bool {
+        guard let route else { return false }
+        return route.transitSteps.isEmpty && route.transitSegments.isEmpty && !isWalking && route.coordinates.count > 1
+    }
+
+    /// Up to `limit` route points from `behind` points before the car's, sliced straight from
+    /// the route: `remainingCoordinates` copies the whole rest of the route, which is a waste
+    /// for a caller that wants the next few dozen points on every fix.
+    func pathAhead(limit: Int, behind: Int = 0) -> [CLLocationCoordinate2D] {
+        guard let coordinates = route?.coordinates, coordinates.indices.contains(progressIndex), limit > 0 else { return [] }
+        let start = max(0, progressIndex - max(0, behind))
+        return Array(coordinates[start..<min(coordinates.count, start + limit)])
+    }
 
     /// The portion of the route still ahead, drawn bright/thick like Apple Maps.
     var remainingCoordinates: [CLLocationCoordinate2D] {
@@ -2702,6 +2724,12 @@ final class NavigationViewModel {
     private func rebuildDrawableSegments() {
         guard let route else {
             drawableSegments = []
+            return
+        }
+        // The live line draws this trip, and the map ignores these pieces: building them copied
+        // the whole route (driven and ahead) every 20 m for nothing.
+        guard !drawsLiveRouteLine else {
+            if !drawableSegments.isEmpty { drawableSegments = [] }
             return
         }
 

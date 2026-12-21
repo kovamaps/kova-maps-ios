@@ -43,6 +43,22 @@ final class CarPlayMapViewController: UIViewController {
     private let mapView = MapView(frame: .zero)
     private var appliedInterfaceStyle = UIUserInterfaceStyle.light
     private var routeCoordinates: [CLLocationCoordinate2D] = []
+    /// The route and geometry revision last shared with the Dashboard
+    /// (`CarScreen.routeCoordinates`).
+    struct SharedRouteKey: Equatable { var id: UUID; var revision: Int }
+    private var sharedRouteKey: SharedRouteKey?
+
+    /// Whether `route` differs from the line the Dashboard has. Same route id and revision as
+    /// last shared, with the shared line still the same length (nothing cleared it since), is
+    /// unchanged without a point-by-point walk; otherwise the lines are compared.
+    nonisolated static func routeLineChanged(_ route: MapboxLiveRoute, sharedKey: SharedRouteKey?,
+                                             shared: [CLLocationCoordinate2D]) -> Bool {
+        if let revision = route.geometryRevision, sharedKey == SharedRouteKey(id: route.routeID, revision: revision),
+           shared.count == route.coordinates.count {
+            return false
+        }
+        return !MapboxLiveRoute.sameLine(route.coordinates, shared)
+    }
     private var routeManager: PolylineAnnotationManager?
     private var safeInsets = UIEdgeInsets.zero
     private var cancelables = Set<AnyCancelable>()
@@ -651,12 +667,13 @@ final class CarPlayMapViewController: UIViewController {
             : Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                  speed: location.speed, heading: heading)
         puckFeed.routeLine.set(route)
-        // The line itself compared: a route redrawn on the map's roads keeps its id and may keep
-        // its point count.
-        if let route, route.coordinates.count != CarScreen.shared.routeCoordinates.count
-            || !zip(route.coordinates, CarScreen.shared.routeCoordinates).allSatisfy({ $0.latitude == $1.latitude && $0.longitude == $1.longitude }) {
+        // Shared with the Dashboard only when the line changed. The route's geometry revision
+        // says so in one comparison; without one the line itself is compared (a route redrawn
+        // on the map's roads keeps its id and may keep its point count).
+        if let route, Self.routeLineChanged(route, sharedKey: sharedRouteKey, shared: CarScreen.shared.routeCoordinates) {
             CarScreen.shared.routeCoordinates = route.coordinates
         }
+        sharedRouteKey = route.flatMap { route in route.geometryRevision.map { SharedRouteKey(id: route.routeID, revision: $0) } }
         let onRoad = vehicle?.coordinate ?? matched ?? location.coordinate
         let snapped = vehicle?.isSnapped ?? (matched != nil)
         let state = MapboxPuckState(coordinate: onRoad, bearing: bearing, isNavigating: true, isLockedUpright: true,

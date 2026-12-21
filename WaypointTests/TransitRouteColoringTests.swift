@@ -96,7 +96,9 @@ final class TransitRouteColoringTests: XCTestCase {
         XCTAssertEqual(ahead.coordinates.count, 10, "Points 20 through 29 inclusive are still ahead")
     }
 
-    func testADriveStillDrawsAsOneBlueLineSplitInTwo() {
+    /// A drive is one blue line cut at the dot by `MapboxLiveRouteLine`; the once-a-fix pieces
+    /// (which the map ignored for a drive) aren't built for it.
+    func testADriveIsLeftToTheLiveLine() {
         let navigation = NavigationViewModel()
         let coordinates = (0..<40).map {
             CLLocationCoordinate2D(latitude: 40.7 + Double($0) / 10_000, longitude: -73.9)
@@ -108,10 +110,8 @@ final class TransitRouteColoringTests: XCTestCase {
         navigation.start(route: route, destinationName: "Home", destinationCoordinate: coordinates[39])
         navigation.update(with: CLLocation(latitude: coordinates[15].latitude, longitude: coordinates[15].longitude))
 
-        let pieces = navigation.drawableSegments
-        XCTAssertEqual(pieces.count, 2)
-        XCTAssertTrue(pieces.allSatisfy { $0.color == .blue }, "A drive has no line colours to honour")
-        XCTAssertEqual(pieces.filter(\.isTraveled).count, 1)
+        XCTAssertTrue(navigation.drawsLiveRouteLine)
+        XCTAssertTrue(navigation.drawableSegments.isEmpty)
     }
 
     /// The distance-to-end table replaced a full walk of the remaining polyline on every fix;
