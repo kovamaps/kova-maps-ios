@@ -58,6 +58,16 @@ final class LocationManager: NSObject {
     /// changes, since the configuration is fixed for the lifetime of a stream.
     private var streamTask: Task<Void, Never>?
     private var isRestartingForConfiguration = false
+    /// Counts `startUpdating` calls. A cancelled caller only tears the stream down while it is
+    /// still the newest one: a stream replaced by a later call must not stop its successor.
+    private(set) var streamGeneration = 0
+    /// Held for the whole of a trip so iOS keeps delivering `liveUpdates` with the phone locked.
+    /// `allowsBackgroundLocationUpdates` alone does not do that for the `CLLocationUpdate` API:
+    /// without a session the stream goes quiet as soon as the app leaves the foreground. It has
+    /// to be created while the app is in the foreground, which a trip start always is (a tap on
+    /// the phone or on the car screen). Each owner of a `LocationManager` (the phone's map, the
+    /// car's controller) holds its own.
+    private var backgroundSession: CLBackgroundActivitySession?
     private var smoothedHeading: CLLocationDirection?
 
     override init() {
@@ -83,12 +93,29 @@ final class LocationManager: NSObject {
     /// "Always" authorization; with just "When In Use", iOS pauses updates in the background
     /// regardless of this flag. Only turned on while a trip is actually active, and turned back
     /// off when it ends, so the app isn't tracking location in the background for no reason.
+    /// Also holds (and on the way out invalidates) the trip's `CLBackgroundActivitySession`.
     func setBackgroundUpdatesEnabled(_ enabled: Bool) {
         // On a trip the trip screens jumps itself, against one history for the phone and the
         // car together; two filters with two histories disagreed about the same relocation.
         screensJumps = !enabled
         manager.allowsBackgroundLocationUpdates = enabled
         manager.pausesLocationUpdatesAutomatically = !enabled
+        if enabled {
+            if backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
+        } else {
+            endBackgroundSession()
+        }
+    }
+
+    /// Whether a trip's background session is held. For tests.
+    var holdsBackgroundSession: Bool { backgroundSession != nil }
+
+    /// Whether a `liveUpdates` stream is running. For tests.
+    var isStreaming: Bool { streamTask != nil }
+
+    private func endBackgroundSession() {
+        backgroundSession?.invalidate()
+        backgroundSession = nil
     }
 
     /// Swaps the live-updates profile mid-session. The stream has to be torn down and rebuilt
@@ -108,10 +135,38 @@ final class LocationManager: NSObject {
         streamTask?.cancel()
         streamTask = nil
         manager.stopUpdatingHeading()
+        endBackgroundSession()
     }
 
-    /// Streams location updates until permission is revoked or the task is cancelled.
+    /// Streams location updates until permission is revoked or the calling task is cancelled.
+    ///
+    /// The stream runs in an unstructured task (so `setProfile` can rebuild it), which a
+    /// caller's cancellation never reached: a cancelled caller left the stream, and the heading
+    /// updates, running until someone remembered to call `stop()`. Cancelling the caller now
+    /// calls `stop()`, unless a later call has already replaced this stream, in which case
+    /// that successor is left alone.
     func startUpdating(onLocation: @escaping (CLLocation) -> Void) async {
+        streamGeneration += 1
+        let generation = streamGeneration
+        // A stream still running from an earlier call is replaced, not run alongside.
+        isRestartingForConfiguration = false
+        streamTask?.cancel()
+        streamTask = nil
+        await withTaskCancellationHandler {
+            await runUpdates(generation: generation, onLocation: onLocation)
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelUpdates(generation: generation) }
+        }
+    }
+
+    /// A cancelled caller's teardown: only while its stream is still the newest. Internal for
+    /// tests.
+    func cancelUpdates(generation: Int) {
+        guard generation == streamGeneration else { return }
+        stop()
+    }
+
+    private func runUpdates(generation: Int, onLocation: @escaping (CLLocation) -> Void) async {
         if CLLocationManager.headingAvailable() {
             // Default is `kCLHeadingFilterNone`, i.e. every single magnetometer sample. That
             // fires tens of times a second and each one used to schedule a camera animation.
@@ -119,7 +174,7 @@ final class LocationManager: NSObject {
             manager.startUpdatingHeading()
         }
 
-        while !Task.isCancelled {
+        while !Task.isCancelled, generation == streamGeneration {
             let configuration = profile.liveConfiguration
             let task = Task { @MainActor in
                 do {
@@ -136,10 +191,13 @@ final class LocationManager: NSObject {
             }
             streamTask = task
             await task.value
+            // Replaced by a later call (or stopped): the successor owns `streamTask` now.
+            guard generation == streamGeneration else { break }
+            if streamTask == task { streamTask = nil }
             // The stream only ends on cancellation or on CoreLocation giving up. Restart it
             // only when we cancelled it ourselves to change profile — otherwise looping here
             // would spin hot against a permission denial.
-            guard isRestartingForConfiguration else { break }
+            guard isRestartingForConfiguration, !Task.isCancelled else { break }
             isRestartingForConfiguration = false
         }
     }
