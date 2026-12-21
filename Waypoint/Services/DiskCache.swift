@@ -88,6 +88,8 @@ actor DiskCache<Value: Codable> {
     /// One encoder for every entry: a cold load re-encodes each entry it restores, and building a
     /// fresh `JSONEncoder` per entry was a measurable part of loading a big cache.
     private let encoder = JSONEncoder()
+    /// When anything last read or wrote the entries; see `unloadIfClean(idleFor:now:)`.
+    private var lastUse: ContinuousClock.Instant?
     /// Coalesces writes — see `schedulePersist()`.
     private var pendingWrite: Task<Void, Never>?
     /// False for data the app may hold only while running (Apple's MapKit places): entries live
@@ -305,8 +307,14 @@ actor DiskCache<Value: Codable> {
     /// changes not yet on disk, a write waiting on its timer, or entries that exist only in
     /// memory (`persistent: false`) keeps everything. Doesn't touch the account epoch or
     /// generation, so the reload is held to the same owner check as any other load.
-    func unloadIfClean() {
+    ///
+    /// A cache used in the last `idle` keeps its entries too. One in use (the speed-limit cache
+    /// mid-drive) would be read straight back, and decoding a large file holds the file, the
+    /// decoded entries and their re-encoded copies at once: more memory than it freed, at the
+    /// moment there's least to spare.
+    func unloadIfClean(idleFor idle: Duration = .seconds(60), now: ContinuousClock.Instant = .now) {
         guard persistent, loaded, !dirty, pendingWrite == nil else { return }
+        if let lastUse, now - lastUse < idle { return }
         resetEntries()
         loaded = false
     }
@@ -351,6 +359,8 @@ actor DiskCache<Value: Codable> {
     }
 
     private func loadIfNeeded() {
+        // Every read and write comes through here.
+        lastUse = .now
         guard !loaded else { return }
         loaded = true
         guard let fileURL else { return }

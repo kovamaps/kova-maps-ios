@@ -144,7 +144,7 @@ final class DiskCacheDirtyTrackingTests: XCTestCase {
         await cache.store("a", forKey: "k")
         await cache.flush()
 
-        await cache.unloadIfClean()
+        await cache.unloadIfClean(idleFor: .zero)
         let unloaded = await cache.isLoaded
         XCTAssertFalse(unloaded)
         let read = await cache.value(forKey: "k")
@@ -160,7 +160,7 @@ final class DiskCacheDirtyTrackingTests: XCTestCase {
         let cache = DiskCache<String>(name: name, ttl: 3600)
         await cache.store("a", forKey: "k")
 
-        await cache.unloadIfClean()
+        await cache.unloadIfClean(idleFor: .zero)
         let loaded = await cache.isLoaded
         XCTAssertTrue(loaded)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "a warning never writes")
@@ -174,7 +174,7 @@ final class DiskCacheDirtyTrackingTests: XCTestCase {
         await cache.store("a", forKey: "k")
         await cache.flush()
 
-        await cache.unloadIfClean()
+        await cache.unloadIfClean(idleFor: .zero)
         let read = await cache.value(forKey: "k")
         XCTAssertEqual(read, "a")
     }
@@ -186,23 +186,42 @@ final class DiskCacheDirtyTrackingTests: XCTestCase {
                                       cacheEpoch: { box.value })
         await cache.store("first account", forKey: "k")
         await cache.flush()
-        await cache.unloadIfClean()
+        await cache.unloadIfClean(idleFor: .zero)
 
         let same = await cache.value(forKey: "k")
         XCTAssertEqual(same, "first account")
-        await cache.unloadIfClean()
+        await cache.unloadIfClean(idleFor: .zero)
         box.value = UUID()
         let other = await cache.value(forKey: "k")
         XCTAssertNil(other, "another owner's entries aren't read back")
     }
 
-    /// The app's memory-warning hook reaches every registered cache.
+    /// A cache in use keeps its entries: it would only be read straight back. Once it's been
+    /// idle for the window, it lets go.
+    func testACacheInUseIsNotUnloaded() async {
+        let cache = DiskCache<String>(name: makeName(), ttl: 3600)
+        await cache.store("a", forKey: "k")
+        await cache.flush()
+        _ = await cache.value(forKey: "k")
+
+        await cache.unloadIfClean()
+        let kept = await cache.isLoaded
+        XCTAssertTrue(kept, "used just now")
+        await cache.unloadIfClean(now: .now + .seconds(61))
+        let unloaded = await cache.isLoaded
+        XCTAssertFalse(unloaded, "idle past the window")
+    }
+
+    /// The app's memory-warning hook reaches every registered cache, holding to the idle window.
     func testTheRegistryUnloadsRegisteredCaches() async {
         let cache = DiskCache<String>(name: makeName(), ttl: 3600)
         await cache.store("a", forKey: "k")
         await cache.flush()
 
         await DiskCacheRegistry.unloadClean()
+        let recent = await cache.isLoaded
+        XCTAssertTrue(recent, "used under a minute ago")
+        await cache.unloadIfClean(now: .now + .seconds(61))
         let loaded = await cache.isLoaded
         XCTAssertFalse(loaded)
         let read = await cache.value(forKey: "k")
