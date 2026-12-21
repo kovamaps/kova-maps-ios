@@ -29,6 +29,8 @@ struct WaypointApp: App {
         // No trip runs yet: a turn or exit reminder left by a killed run is stale.
         NavigationNotificationService.shared.clearLeftovers()
         ForegroundNotificationPresenter.install()
+        // Under memory pressure, caches whose files are current drop their copy in memory.
+        CacheMemoryWarning.install()
         // Location-bearing files are kept encrypted until the phone's first unlock.
         FileProtection.protectAppDirectories()
         // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about
@@ -109,6 +111,24 @@ enum KovaLink {
     static func phoneAction(for url: URL) -> PhoneAction {
         guard url.scheme?.lowercased() == "kovamaps" else { return .notKova }
         return url.host?.lowercased() == "home" ? .confirmDriveHome : .ignore
+    }
+}
+
+/// Lets every disk cache already saved to disk give its memory back on a memory warning
+/// (`DiskCacheRegistry.unloadClean()`). Installed from the app's start-up rather than a view, so
+/// it also runs while only CarPlay is on screen. Writes nothing: a warning is no time for disk
+/// work, and a cache with unsaved changes keeps them.
+@MainActor
+enum CacheMemoryWarning {
+    private static var observer: NSObjectProtocol?
+
+    static func install() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { _ in
+            Task { await DiskCacheRegistry.unloadClean() }
+        }
     }
 }
 

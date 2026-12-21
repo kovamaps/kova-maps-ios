@@ -162,6 +162,22 @@ final class CarPlayDashboardMapViewController: UIViewController {
     private let mapView = MapView(frame: .zero, mapInitOptions: MapInitOptions())
     private var routeManager: PolylineAnnotationManager?
     private var tracking = true
+    private var thermalObserver: NSObjectProtocol?
+
+    /// The card's rate: the car map's (`MapboxFrameRate.preferred`, following, on a car screen),
+    /// so a hot phone draws the card at 20 fps along with the main car map instead of holding it
+    /// at a fixed 30 while everything else backs off.
+    static func frameRateRange(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> CAFrameRateRange {
+        let rate = MapboxFrameRate.preferred(lowPowerMode: lowPowerMode, thermalState: thermalState,
+                                             following: true, carScreen: true)
+        return CAFrameRateRange(minimum: min(15, rate), maximum: rate, preferred: rate)
+    }
+
+    private func applyFrameRate() {
+        mapView.preferredFrameRateRange = Self.frameRateRange(
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            thermalState: ProcessInfo.processInfo.thermalState)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -169,7 +185,12 @@ final class CarPlayDashboardMapViewController: UIViewController {
         mapView.frame = view.bounds
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         applyStyle()
-        mapView.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        applyFrameRate()
+        thermalObserver = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyFrameRate() }
+        }
         mapView.location.options.puckType = .puck2D(.makeDefault(showBearing: true))
         mapView.location.options.puckBearing = .course
         mapView.location.options.puckBearingEnabled = true
@@ -238,6 +259,8 @@ final class CarPlayDashboardMapViewController: UIViewController {
 
     func tearDown() {
         tracking = false
+        if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
+        thermalObserver = nil
         mapView.viewport.idle()
         mapView.removeFromSuperview()
     }
