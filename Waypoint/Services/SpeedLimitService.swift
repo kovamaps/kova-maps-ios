@@ -584,8 +584,10 @@ final class SpeedLimitService {
         prefetchGeneration += 1
         let generation = prefetchGeneration
         let window = prefetchWindowMetres
-        // The window reaches the end of the route: once answered, nothing is left to pull.
-        let reachesDestination = metresRemaining <= window
+        // The window reaches the end of the route: once answered, nothing is left to pull. With
+        // a kilometre to spare: the slice starts at the route point behind the car, which on a
+        // highway can be a few hundred metres back, so the window ends that much short.
+        let reachesDestination = metresRemaining + 1_000 <= window
         prefetchTask = Task { [weak self] in
             guard let self else { return }
             async let tiled = loadSegments(around: samples)
