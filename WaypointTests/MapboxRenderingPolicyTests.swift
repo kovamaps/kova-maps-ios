@@ -18,6 +18,27 @@ final class MapboxRenderingPolicyTests: XCTestCase {
         XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: true, thermalState: .critical, following: true), 30)
     }
 
+    /// The phone warming up and cooling down mid-drive, and Low Power Mode coming and going:
+    /// the map's and the glide's ceilings step down and back up with the preferred rate.
+    func testThermalAndPowerTransitionsMoveTheCeiling() {
+        let steps: [(ProcessInfo.ThermalState, Bool, Float)] = [
+            (.nominal, false, 60), (.fair, false, 60), (.serious, false, 30), (.critical, false, 30),
+            (.serious, false, 30), (.nominal, true, 60), (.nominal, false, 60),
+        ]
+        for (thermal, lowPower, expected) in steps {
+            let preferred = MapboxFrameRate.preferred(lowPowerMode: lowPower, thermalState: thermal, following: true)
+            XCTAssertEqual(preferred, expected)
+            XCTAssertEqual(MapboxFrameRate.map(preferred: preferred, cap: nil, carScreen: false).range.upperBound, expected)
+            XCTAssertEqual(MapboxFrameRate.glide(preferred: preferred, cap: nil, carScreen: false).maximum, expected)
+        }
+        // Browsing: 120 cool, 60 warm or in Low Power Mode, and back.
+        for (thermal, lowPower, expected) in [(ProcessInfo.ThermalState.nominal, false, Float(120)), (.fair, false, 60),
+                                              (.nominal, true, 60), (.nominal, false, 120)] {
+            let preferred = MapboxFrameRate.preferred(lowPowerMode: lowPower, thermalState: thermal)
+            XCTAssertEqual(MapboxFrameRate.map(preferred: preferred, cap: nil, carScreen: false).range.upperBound, expected)
+        }
+    }
+
     func testFineDetailOnlyOnACoolPhoneOutOfLowPowerMode() {
         XCTAssertTrue(MapboxFrameRate.showsFineDetail(lowPowerMode: false, thermalState: .nominal))
         XCTAssertFalse(MapboxFrameRate.showsFineDetail(lowPowerMode: true, thermalState: .nominal))

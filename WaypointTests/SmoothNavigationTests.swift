@@ -33,7 +33,44 @@ struct SmoothNavigationTests {
         let covered = MapboxFrameRate.glide(preferred: 60, cap: 15, carScreen: false)
         #expect(covered.minimum == 10 && covered.maximum == 15 && covered.preferred == 15)
         let car = MapboxFrameRate.glide(preferred: 30, cap: nil, carScreen: true)
-        #expect(car.maximum == 30)
+        #expect(car.minimum == 20 && car.maximum == 30)
+    }
+
+    /// The bug: an uncapped range reached 120 (30 with a car) whatever was asked for, so a
+    /// following map's 60, a warm phone's 60 or 30, or a hot car-connected phone's 20 could
+    /// still run faster. Every combination: the ceiling is the preferred rate, the floor is
+    /// never above it, and the glide's link gets exactly the map's range.
+    @Test(arguments: [ProcessInfo.ThermalState.nominal, .fair, .serious, .critical])
+    func ceilingIsNeverAboveThePreferredRate(thermal: ProcessInfo.ThermalState) {
+        for lowPower in [false, true] {
+            for following in [false, true] {
+                for car in [false, true] {
+                    for cap in [nil, 15, 30, 60] as [Float?] {
+                        let preferred = MapboxFrameRate.preferred(lowPowerMode: lowPower, thermalState: thermal,
+                                                                  following: following, carScreen: car)
+                        let map = MapboxFrameRate.map(preferred: preferred, cap: cap, carScreen: car)
+                        let glide = MapboxFrameRate.glide(preferred: preferred, cap: cap, carScreen: car)
+                        #expect(map.range.upperBound == map.preferred)
+                        #expect(map.range.lowerBound <= map.preferred)
+                        #expect(map.preferred <= preferred)
+                        #expect(glide.minimum == map.range.lowerBound && glide.maximum == map.range.upperBound
+                                && glide.preferred == map.preferred)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test func namedCasesFromTheAudit() {
+        // Following on a cool phone: 60, not 30...120.
+        #expect(MapboxFrameRate.map(preferred: 60, cap: nil, carScreen: false).range == 30...60)
+        // Following on a hot phone: 30 flat.
+        #expect(MapboxFrameRate.map(preferred: 30, cap: nil, carScreen: false).range == 30...30)
+        // Hot with a car connected: 20, not 20...30.
+        #expect(MapboxFrameRate.map(preferred: 20, cap: nil, carScreen: true).range == 20...20)
+        #expect(MapboxFrameRate.glide(preferred: 20, cap: nil, carScreen: true).maximum == 20)
+        // Browsing on a cool phone keeps the full range.
+        #expect(MapboxFrameRate.glide(preferred: 120, cap: nil, carScreen: false).maximum == 120)
     }
 
     @Test func headingIsSignedAroundNorth() {
