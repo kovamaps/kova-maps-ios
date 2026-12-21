@@ -1296,17 +1296,6 @@ enum MapboxImageryError {
     }
 }
 
-/// How fast the map and the glide driver ask the display to run, and how much 3D detail the
-/// map carries.
-///
-/// Profiled on a drive, the app's own code is a percent or two of the main thread; the rest is
-/// the map engine drawing frames. So what the phone spends, and how warm it gets, comes down to
-/// how many frames are asked for and how much is in each one.
-///
-/// 120 Hz is for a finger on the glass, where it can be felt. Following a drive the map moves
-/// a few points a frame for an hour at a stretch, and 60 looks the same for half the work. A
-/// phone that is warming up gets 60 everywhere, and a hot one 30 while following. Everything
-/// animated is driven by elapsed time, so a slower rate covers the same ground per second.
 /// When `MapboxMapSurface.restartGlide` starts the glide driver, updates the running one, or
 /// leaves it alone.
 enum MapboxGlideLifecycle {
@@ -1321,6 +1310,17 @@ enum MapboxGlideLifecycle {
     }
 }
 
+/// How fast the map and the glide driver ask the display to run, and how much 3D detail the
+/// map carries.
+///
+/// Profiled on a drive, the app's own code is a percent or two of the main thread; the rest is
+/// the map engine drawing frames. So what the phone spends, and how warm it gets, comes down to
+/// how many frames are asked for and how much is in each one.
+///
+/// 120 Hz is for a finger on the glass, where it can be felt. Following a drive the map moves
+/// a few points a frame for an hour at a stretch, and 60 looks the same for half the work. A
+/// phone that is warming up gets 60 everywhere, and a hot one 30 while following. Everything
+/// animated is driven by elapsed time, so a slower rate covers the same ground per second.
 enum MapboxFrameRate {
     /// With a car screen connected the app draws two maps, and Mapbox draws both on the main
     /// thread. Measured on an iPhone Duo with Apple's CarPlay Simulator on 2026-11-15: 17% of
