@@ -38,9 +38,9 @@ struct MapboxGlideIdleTests {
     /// A camera on its way to a target isn't paused however slowly the ease's tail is moving.
     @Test func notStillUntilTheTargetIsReached() {
         #expect(!MapboxGlideDriver.isStill(moved: 0, turned: 0.001, dt: 1.0 / 120, settled: false))
-        #expect(MapboxGlideDriver.isSettled(bearingError: 0.2, zoomError: 0.005, pitchError: 0.1, paddingError: 0.5))
-        #expect(!MapboxGlideDriver.isSettled(bearingError: 2, zoomError: 0, pitchError: 0, paddingError: 0))
-        #expect(!MapboxGlideDriver.isSettled(bearingError: 0, zoomError: 0.05, pitchError: 0, paddingError: 0))
+        #expect(MapboxGlideDriver.isSettled(bearingError: 0.2, pitchError: 0.1, paddingError: 0.5))
+        #expect(!MapboxGlideDriver.isSettled(bearingError: 2, pitchError: 0, paddingError: 0))
+        #expect(!MapboxGlideDriver.isSettled(bearingError: 0, pitchError: 0, paddingError: 3))
     }
 
     @Test func bearingsAreComparedTheShortWayRound() {
@@ -63,7 +63,7 @@ struct MapboxGlideIdleTests {
                 let before = bearing
                 bearing += (target - bearing) * (1 - exp(-dt / 0.4))
                 let error = MapboxGlideDriver.angleBetween(target, bearing)
-                let settled = MapboxGlideDriver.isSettled(bearingError: error, zoomError: 0, pitchError: 0, paddingError: 0)
+                let settled = MapboxGlideDriver.isSettled(bearingError: error, pitchError: 0, paddingError: 0)
                 if MapboxGlideDriver.isStill(moved: 0, turned: MapboxGlideDriver.angleBetween(bearing, before), dt: dt, settled: settled) {
                     still += dt
                     if still >= MapboxGlideDriver.idleSecondsBeforePause { return (time, error) }
@@ -77,5 +77,34 @@ struct MapboxGlideIdleTests {
         for p in pauses { #expect(p.error < 0.5, "paused \(p.error)° short of the target") }
         let times = pauses.map(\.time)
         #expect(times.max()! - times.min()! <= 1.0 / 20 + 1e-9, "pause times \(times)")
+    }
+
+    /// A zoom still changing by a level a second used to count as still (it was lumped in with
+    /// degrees); and a zoom easing in, on the phone (0.4 s) or the car (2.5 s), pauses at the
+    /// same moment at every rate, only once what's left of it moves too slowly to see.
+    @Test(arguments: [0.4, 2.5])
+    func aZoomEaseSettlesAtTheSameMomentAtEveryRate(seconds: Double) {
+        #expect(!MapboxGlideDriver.isStill(moved: 0, turned: 0, zoomed: 1.0 / 60, dt: 1.0 / 60))
+        func pause(at hz: Double) -> (time: Double, rate: Double) {
+            let dt = 1 / hz, target = 16.5
+            var zoom = 16.0, still = 0.0, time = 0.0
+            while time < 30 {
+                time += dt
+                let before = zoom
+                zoom += (target - zoom) * (1 - exp(-dt / seconds))
+                if MapboxGlideDriver.isStill(moved: 0, turned: 0, zoomed: abs(zoom - before), dt: dt) {
+                    still += dt
+                    if still >= MapboxGlideDriver.idleSecondsBeforePause { return (time, abs(target - zoom) / seconds) }
+                } else {
+                    still = 0
+                }
+            }
+            return (time, .infinity)
+        }
+        let pauses = [20.0, 30, 60, 120].map(pause(at:))
+        for p in pauses { #expect(p.rate < MapboxGlideDriver.stillZoomPerSecond * 1.1, "paused zooming \(p.rate)/s") }
+        let times = pauses.map(\.time)
+        #expect(times.max()! - times.min()! <= 1.0 / 20 + 1e-9, "pause times \(times)")
+        #expect(times.max()! < seconds * 5, "a zoom ease doesn't run on for ever")
     }
 }
