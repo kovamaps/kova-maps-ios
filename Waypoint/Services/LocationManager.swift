@@ -56,18 +56,23 @@ final class LocationManager: NSObject {
     private let manager = CLLocationManager()
     /// The in-flight `liveUpdates` iteration. Cancelled and re-created when `configuration`
     /// changes, since the configuration is fixed for the lifetime of a stream.
-    private var streamTask: Task<Void, Never>?
-    private var isRestartingForConfiguration = false
-    /// Counts `startUpdating` calls. A cancelled caller only tears the stream down while it is
-    /// still the newest one: a stream replaced by a later call must not stop its successor.
-    private(set) var streamGeneration = 0
+    @ObservationIgnored private var streamTask: Task<Void, Never>?
+    @ObservationIgnored private var isRestartingForConfiguration = false
+    /// Counts `startUpdating` calls (and `stop()`s). A cancelled caller only tears the stream
+    /// down while it is still the newest one: a stream replaced by a later call must not stop
+    /// its successor.
+    @ObservationIgnored private(set) var streamGeneration = 0
     /// Held for the whole of a trip so iOS keeps delivering `liveUpdates` with the phone locked.
     /// `allowsBackgroundLocationUpdates` alone does not do that for the `CLLocationUpdate` API:
     /// without a session the stream goes quiet as soon as the app leaves the foreground. It has
-    /// to be created while the app is in the foreground, which a trip start always is (a tap on
-    /// the phone or on the car screen). Each owner of a `LocationManager` (the phone's map, the
-    /// car's controller) holds its own.
-    private var backgroundSession: CLBackgroundActivitySession?
+    /// to be created while the app is in the foreground. A trip started by a tap is; a trip the
+    /// other screen started (a car trip the phone joins, or the reverse) is created while the app
+    /// is foreground through either scene, CarPlay counting. Each owner of a `LocationManager`
+    /// (the phone's map, the car's controller) holds its own.
+    @ObservationIgnored private var backgroundSession: CLBackgroundActivitySession?
+    /// A trip wants the session. Survives `stop()`, so a stream restarted mid-trip (the phone's
+    /// map view coming back after its task was cancelled) takes the session up again.
+    @ObservationIgnored private var wantsBackgroundSession = false
     private var smoothedHeading: CLLocationDirection?
 
     override init() {
@@ -89,19 +94,21 @@ final class LocationManager: NSObject {
         manager.requestAlwaysAuthorization()
     }
 
-    /// Lets location updates continue once the app is backgrounded — only meaningful with
-    /// "Always" authorization; with just "When In Use", iOS pauses updates in the background
-    /// regardless of this flag. Only turned on while a trip is actually active, and turned back
-    /// off when it ends, so the app isn't tracking location in the background for no reason.
-    /// Also holds (and on the way out invalidates) the trip's `CLBackgroundActivitySession`.
+    /// Lets location updates continue once the app is backgrounded, for the length of a trip.
+    /// The trip's `CLBackgroundActivitySession` is what keeps `liveUpdates` delivering with only
+    /// "When In Use" authorization (shown to the person as the location indicator); "Always"
+    /// is still asked for at trip start. Only turned on while a trip is actually active, and
+    /// turned back off when it ends, so the app isn't tracking location in the background for
+    /// no reason.
     func setBackgroundUpdatesEnabled(_ enabled: Bool) {
         // On a trip the trip screens jumps itself, against one history for the phone and the
         // car together; two filters with two histories disagreed about the same relocation.
         screensJumps = !enabled
         manager.allowsBackgroundLocationUpdates = enabled
         manager.pausesLocationUpdatesAutomatically = !enabled
+        wantsBackgroundSession = enabled
         if enabled {
-            if backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
+            beginBackgroundSessionIfWanted()
         } else {
             endBackgroundSession()
         }
@@ -112,6 +119,10 @@ final class LocationManager: NSObject {
 
     /// Whether a `liveUpdates` stream is running. For tests.
     var isStreaming: Bool { streamTask != nil }
+
+    private func beginBackgroundSessionIfWanted() {
+        if wantsBackgroundSession, backgroundSession == nil { backgroundSession = CLBackgroundActivitySession() }
+    }
 
     private func endBackgroundSession() {
         backgroundSession?.invalidate()
@@ -130,7 +141,13 @@ final class LocationManager: NSObject {
 
     /// Ends the stream `startUpdating` runs, so whoever started it can be let go. Without this
     /// the stream never ended, and held its owner for the life of the app.
+    ///
+    /// Ends the background session too, but leaves the trip's settings (background updates on,
+    /// jump screening off) alone: stopped mid-trip, the stream is being restarted by its owner
+    /// (which takes the session up again) or the owner is going away for good.
     func stop() {
+        // Final: a profile change queued before the stop can't bring the stream back.
+        streamGeneration += 1
         isRestartingForConfiguration = false
         streamTask?.cancel()
         streamTask = nil
@@ -152,6 +169,9 @@ final class LocationManager: NSObject {
         isRestartingForConfiguration = false
         streamTask?.cancel()
         streamTask = nil
+        // Mid-trip and the session was let go with an earlier stream: taken up again. The
+        // caller is a screen starting up, so the app is in the foreground.
+        beginBackgroundSessionIfWanted()
         await withTaskCancellationHandler {
             await runUpdates(generation: generation, onLocation: onLocation)
         } onCancel: {

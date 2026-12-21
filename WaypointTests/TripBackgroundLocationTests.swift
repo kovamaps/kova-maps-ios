@@ -36,6 +36,8 @@ final class TripBackgroundLocationTests: XCTestCase {
 
     func testCancellingTheCallerEndsTheStream() async throws {
         let manager = LocationManager()
+        manager.setBackgroundUpdatesEnabled(true)
+        defer { manager.setBackgroundUpdatesEnabled(false) }
         let finished = Flag()
         let caller = Task { @MainActor in
             await manager.startUpdating { _ in }
@@ -45,6 +47,69 @@ final class TripBackgroundLocationTests: XCTestCase {
         try XCTSkipIf(finished.value, "CoreLocation ended the stream on its own here")
         caller.cancel()
         try await waitUntil { finished.value }
+        XCTAssertFalse(manager.isStreaming)
+        XCTAssertFalse(manager.holdsBackgroundSession, "Cancelling the caller runs stop(), which ends the session")
+    }
+
+    /// The phone's map task cancelled and started again mid-trip (the view going away and coming
+    /// back): the new stream takes the trip's session up again.
+    func testRestartedStreamMidTripTakesTheSessionUpAgain() async throws {
+        let manager = LocationManager()
+        manager.setBackgroundUpdatesEnabled(true)
+        defer { manager.setBackgroundUpdatesEnabled(false) }
+        let first = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.isStreaming }
+        first.cancel()
+        try await waitUntil { !manager.holdsBackgroundSession }
+        let second = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.isStreaming }
+        XCTAssertTrue(manager.holdsBackgroundSession)
+        second.cancel()
+        _ = await (first.value, second.value)
+    }
+
+    /// The real cancellation path: the first caller is cancelled in the same main-actor turn the
+    /// second call is started, so its teardown hop lands after the second call has replaced it.
+    func testCancelledPredecessorLeavesItsSuccessorRunning() async throws {
+        let manager = LocationManager()
+        let first = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.isStreaming }
+        let second = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.streamGeneration == 2 }
+        first.cancel()
+        // Let the cancellation hop run.
+        for _ in 0..<10 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(manager.isStreaming, "The replaced stream's cancel must not stop its successor")
+        XCTAssertEqual(manager.streamGeneration, 2)
+        second.cancel()
+        _ = await (first.value, second.value)
+        XCTAssertFalse(manager.isStreaming)
+    }
+
+    /// A profile change rebuilds the stream without a new call or a new generation.
+    func testProfileChangeRestartsTheStream() async throws {
+        let manager = LocationManager()
+        let caller = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.isStreaming }
+        let generation = manager.streamGeneration
+        manager.setProfile(.driving)
+        try await waitUntil { manager.isStreaming }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(manager.isStreaming)
+        XCTAssertEqual(manager.streamGeneration, generation)
+        caller.cancel()
+        await caller.value
+    }
+
+    /// `stop()` is final: a profile change queued just before it can't bring the stream back.
+    func testStopIsFinalEvenWithAProfileChangeQueued() async throws {
+        let manager = LocationManager()
+        let caller = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.isStreaming }
+        manager.setProfile(.driving)
+        manager.stop()
+        await caller.value
         XCTAssertFalse(manager.isStreaming)
     }
 
