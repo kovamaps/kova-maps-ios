@@ -314,12 +314,56 @@ final class SupabaseBackend: AccountBackend, Sendable {
         (Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String).flatMap(projectURL(from:))
     }
 
-    /// The public anon key from the build settings, or nil when unset or a placeholder.
-    static var configuredAnonKey: String? {
-        guard let key = (Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String)?
-            .trimmingCharacters(in: .whitespaces),
-            !key.isEmpty, !key.contains("$"), !key.hasPrefix("YOUR_") else { return nil }
+    /// The public anon key from the build settings, or nil when unset, a placeholder, or a
+    /// secret key. Every plain REST call the app makes with the public key reads it here, so a
+    /// placeholder or a secret is refused in one place rather than six.
+    static let configuredAnonKey: String? = {
+        let raw = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String
+        if let raw, isSecretKey(raw.trimmingCharacters(in: .whitespaces)) {
+            // A server key shipped in the app would hand anyone with the binary full database
+            // access. The release check refuses it at build time; this is the runtime backstop.
+            Logger.supabase.fault("SUPABASE_ANON_KEY is a secret key; Supabase stays off")
+            assertionFailure("SUPABASE_ANON_KEY must be the public key, never a secret key")
+        }
+        return anonKey(from: raw)
+    }()
+
+    /// The usable public key from a raw build setting: nil when unset, a placeholder, or a
+    /// secret (`sb_secret_…` or a `service_role` JWT).
+    static func anonKey(from raw: String?) -> String? {
+        guard let key = raw?.trimmingCharacters(in: .whitespaces),
+              !key.isEmpty, !key.contains("$"), !key.hasPrefix("YOUR_"), !isSecretKey(key) else { return nil }
         return key
+    }
+
+    /// A key that must never ship in the app: a new-format secret key, or a legacy JWT whose
+    /// role is `service_role`.
+    static func isSecretKey(_ key: String) -> Bool {
+        if key.hasPrefix("sb_secret_") { return true }
+        let parts = key.split(separator: ".")
+        guard parts.count == 3 else { return false }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let data = Data(base64Encoded: payload),
+              let claims = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return claims["role"] as? String == "service_role"
+    }
+
+    /// Signs a plain REST request with the public key. A new-format `sb_publishable_…` key is
+    /// not a JWT: PostgREST takes it as `apikey` alone, and sending it as a bearer token too
+    /// is refused as a malformed JWT by gateways that check. A legacy anon JWT goes both ways.
+    static func applyPublicKey(_ key: String, to request: inout URLRequest) {
+        request.setValue(key, forHTTPHeaderField: "apikey")
+        if key.hasPrefix("sb_publishable_") {
+            request.setValue(nil, forHTTPHeaderField: "Authorization")
+        } else {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+    }
+
+    /// `rest/v1/<path>` on the configured project, with no trailing-slash doubling.
+    static func restURL(_ path: String, base: URL) -> URL? {
+        URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/" + path)
     }
 
     /// The signed-in user's access token (refreshed by the SDK when it has expired), or nil
