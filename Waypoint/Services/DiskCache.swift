@@ -79,6 +79,17 @@ actor DiskCache<Value: Codable> {
     private var newest: String?
     private var bytes = 0
     private var loaded = false
+    /// Memory holds something the file doesn't: set by every change to the entries, cleared only
+    /// when a write (or, for an empty cache, removing the file) succeeds. Backgrounding flushes
+    /// every cache open this launch, and rewriting a 48 MB road cache that nothing touched was
+    /// most of that flush's work; a clean cache now skips it. A failed write keeps the flag, so
+    /// the next flush tries again.
+    private var dirty = false
+    /// One encoder for every entry: a cold load re-encodes each entry it restores, and building a
+    /// fresh `JSONEncoder` per entry was a measurable part of loading a big cache.
+    private let encoder = JSONEncoder()
+    /// When anything last read or wrote the entries; see `unloadIfClean(idleFor:now:)`.
+    private var lastUse: ContinuousClock.Instant?
     /// Coalesces writes — see `schedulePersist()`.
     private var pendingWrite: Task<Void, Never>?
     /// False for data the app may hold only while running (Apple's MapKit places): entries live
@@ -121,6 +132,7 @@ actor DiskCache<Value: Codable> {
         }
         DiskCacheRegistry.register(fileName: Self.fileName(for: name),
                                    flush: { [weak self] in await self?.flush() },
+                                   unload: { [weak self] in await self?.unloadIfClean() },
                                    clear: { [weak self] in
                                        if let self { return await self.removeAll() }
                                        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return false }
@@ -138,8 +150,14 @@ actor DiskCache<Value: Codable> {
         resetEntries()
         loaded = true
         // Older builds kept some of today's memory-only caches on disk.
-        guard let diskLocation else { return false }
-        return CacheMaintenance.remove(diskLocation)
+        guard let diskLocation else {
+            dirty = true
+            return false
+        }
+        let removed = CacheMaintenance.remove(diskLocation)
+        // A file that stayed still holds the old entries; the next flush tries to delete it again.
+        dirty = !removed
+        return removed
     }
 
     /// `allowingStale` is for the offline case, and only for it.
@@ -197,7 +215,7 @@ actor DiskCache<Value: Codable> {
 
     private func insert(_ entry: Entry, forKey key: String) {
         discard(key)
-        guard let object = try? JSONEncoder().encode([key: entry]) else { return }
+        guard let object = try? encoder.encode([key: entry]) else { return }
         // Strip the singleton's outer braces. The encoder handles all escaping.
         let json = object.dropFirst().dropLast()
         let size = json.count + 1
@@ -219,12 +237,16 @@ actor DiskCache<Value: Codable> {
             where isWorthKeeping(entry) {
             insert(entry, forKey: key)
         }
-        if memory.count < entries.count { schedulePersist() }
+        if memory.count < entries.count {
+            dirty = true
+            schedulePersist()
+        }
     }
 
     private func storeCurrent(_ value: Value, forKey key: String) {
         loadIfNeeded()
         insert(Entry(value: value, cachedAt: Date()), forKey: key)
+        dirty = true
         schedulePersist()
     }
 
@@ -233,6 +255,7 @@ actor DiskCache<Value: Codable> {
         loadIfNeeded()
         guard members[key] != nil else { return }
         discard(key)
+        dirty = true
         schedulePersist()
     }
 
@@ -258,20 +281,48 @@ actor DiskCache<Value: Codable> {
         pendingWrite = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
-            await self?.persist()
+            await self?.persistScheduled()
         }
+    }
+
+    /// The timer's write. Lets go of the finished task so `unloadIfClean()` can tell that
+    /// nothing is waiting.
+    private func persistScheduled() {
+        pendingWrite = nil
+        persist()
     }
 
     /// Flushes any debounced write immediately — for app backgrounding, where the 500ms window
     /// might otherwise be cut short by suspension.
     func flush() {
         followAccount()
-        // An untouched cache has no pending data; do not overwrite its on-disk contents.
-        guard loaded else { return }
+        // An untouched cache has no pending data; do not overwrite its on-disk contents. Nor does
+        // one whose file already says what memory does.
+        guard loaded, dirty else { return }
         pendingWrite?.cancel()
         pendingWrite = nil
         persist()
     }
+
+    /// Under memory pressure: lets go of the entries if the file already holds every one of
+    /// them, and reads the file again the next time it's asked. Never writes: a cache with
+    /// changes not yet on disk, a write waiting on its timer, or entries that exist only in
+    /// memory (`persistent: false`) keeps everything. Doesn't touch the account epoch or
+    /// generation, so the reload is held to the same owner check as any other load.
+    ///
+    /// A cache used in the last `idle` keeps its entries too. One in use (the speed-limit cache
+    /// mid-drive) would be read straight back, and decoding a large file holds the file, the
+    /// decoded entries and their re-encoded copies at once: more memory than it freed, at the
+    /// moment there's least to spare.
+    func unloadIfClean(idleFor idle: Duration = .seconds(60), now: ContinuousClock.Instant = .now) {
+        guard persistent, loaded, !dirty, pendingWrite == nil else { return }
+        if let lastUse, now - lastUse < idle { return }
+        resetEntries()
+        loaded = false
+    }
+
+    /// Tests: whether the entries are in memory right now.
+    var isLoaded: Bool { loaded }
 
     /// An account-bound cache discards in-memory entries when the generation changes.
     /// Disk entries are read only when their saved epoch matches the current one.
@@ -286,6 +337,8 @@ actor DiskCache<Value: Codable> {
         pendingWrite = nil
         resetEntries()
         loaded = sameEpoch
+        // Same epoch: the file is this owner's, and the next flush has to empty it, as before.
+        dirty = sameEpoch
     }
 
     private func isFresh(_ entry: Entry) -> Bool {
@@ -308,6 +361,8 @@ actor DiskCache<Value: Codable> {
     }
 
     private func loadIfNeeded() {
+        // Every read and write comes through here.
+        lastUse = .now
         guard !loaded else { return }
         loaded = true
         guard let fileURL else { return }
@@ -336,12 +391,12 @@ actor DiskCache<Value: Codable> {
     }
 
     private func persist() {
-        guard let fileURL else { return }
+        guard dirty, let fileURL else { return }
         if accountBound, (entriesEpoch == nil || entriesEpoch != cacheEpoch() || entriesGeneration != AccountSession.generation) { return }
         // Nothing to keep (after Clear Cache, or every entry expired): no file, rather than a
         // `{}` that Place Data & Photos would count and the next launch would read for nothing.
         if memory.isEmpty {
-            _ = CacheMaintenance.remove(fileURL)
+            dirty = !CacheMaintenance.remove(fileURL)
             return
         }
         var data = Data()
@@ -360,7 +415,9 @@ actor DiskCache<Value: Codable> {
         if entriesEpoch != nil { data.append(0x7D) }
         do {
             try FileProtection.write(data, to: fileURL)
+            dirty = false
         } catch {
+            // Still dirty: the next flush or store tries again.
             Logger.places.error("Cache write failed for \(self.name): \(error.localizedDescription)")
         }
     }
@@ -373,13 +430,16 @@ actor DiskCache<Value: Codable> {
 enum DiskCacheRegistry {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var flushers: [@Sendable () async -> Void] = []
+    nonisolated(unsafe) private static var unloaders: [@Sendable () async -> Void] = []
     nonisolated(unsafe) private static var clearers: [(fileName: String, clear: @Sendable () async -> Bool)] = []
     nonisolated(unsafe) private static var fileNames: Set<String> = []
 
     static func register(fileName: String, flush: @escaping @Sendable () async -> Void,
+                         unload: @escaping @Sendable () async -> Void = {},
                          clear: @escaping @Sendable () async -> Bool) {
         lock.withLock {
             flushers.append(flush)
+            unloaders.append(unload)
             clearers.append((fileName, clear))
             fileNames.insert(fileName)
         }
@@ -406,6 +466,13 @@ enum DiskCacheRegistry {
             if !(await clear()) { cleared = false }
         }
         return cleared
+    }
+
+    /// A memory warning: every cache whose file is up to date drops its entries from memory, to
+    /// be read back when next asked. Writes nothing (see `DiskCache.unloadIfClean()`).
+    static func unloadClean() async {
+        let all = lock.withLock { unloaders }
+        for unload in all { await unload() }
     }
 
     static func flushAll() async {

@@ -29,6 +29,14 @@ final class ActiveTripStore {
 
     private let url: URL?
     private var lastSave: Date = .distantPast
+    /// Every write and delete of the file, in the order they were asked for, off the main thread.
+    ///
+    /// Encoding a long drive's geometry and writing it atomically took a few milliseconds of
+    /// main-thread time every 15 seconds, right in the middle of the follow camera's frames. A
+    /// serial queue keeps the order exact: a save asked for before `clear()` lands before the
+    /// delete, so a write still waiting can't bring a cleared trip back, and `resumableTrip`
+    /// reads only after everything asked for before it is done.
+    private let disk = DispatchQueue(label: "app.kova.active-trip", qos: .utility)
 
     /// Tests: a trip file of their own, so they never touch the app's.
     init(fileURL: URL) {
@@ -48,8 +56,8 @@ final class ActiveTripStore {
     }
 
     /// The trip in progress, as little of it as is needed to pick it back up.
-    struct SavedTrip: Codable {
-        struct Point: Codable {
+    struct SavedTrip: Codable, Sendable {
+        struct Point: Codable, Sendable {
             let latitude: Double
             let longitude: Double
 
@@ -63,7 +71,7 @@ final class ActiveTripStore {
             }
         }
 
-        struct Step: Codable {
+        struct Step: Codable, Sendable {
             let instruction: String
             let distanceMeters: Double
             let start: Point?
@@ -167,7 +175,11 @@ final class ActiveTripStore {
     /// The saved trip, if there is one, it's recent enough to still be the one being driven, and
     /// `owner` (the guest or the account open now) saved it. Anyone else's is deleted.
     func resumableTrip(for owner: String = UserDataScope.current.widgetOwner) -> SavedTrip? {
-        guard let url, let data = try? Data(contentsOf: url) else { return nil }
+        guard let url else { return nil }
+        // After every write and delete already asked for: the answer is the file as the calls
+        // before this one left it. Asked once at launch and on a few rare paths, so waiting out
+        // a write in flight here is cheaper than ever answering from a file that's about to change.
+        guard let data = disk.sync(execute: { try? Data(contentsOf: url) }) else { return nil }
         guard let trip = try? JSONDecoder().decode(SavedTrip.self, from: data) else {
             clear()
             return nil
@@ -200,15 +212,25 @@ final class ActiveTripStore {
     func clear() {
         lastSave = .distantPast
         guard let url else { return }
-        try? FileManager.default.removeItem(at: url)
+        disk.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Tests: returns once every write and delete asked for so far is done.
+    func waitForDisk() {
+        disk.sync {}
     }
 
     private func write(_ trip: SavedTrip) {
-        guard let url, let data = try? JSONEncoder().encode(trip) else { return }
-        do {
-            try FileProtection.write(data, to: url)
-        } catch {
-            Logger.navigation.error("Couldn't save the active trip: \(error.localizedDescription)")
+        guard let url else { return }
+        disk.async {
+            guard let data = try? JSONEncoder().encode(trip) else { return }
+            do {
+                try FileProtection.write(data, to: url)
+            } catch {
+                Logger.navigation.error("Couldn't save the active trip: \(error.localizedDescription)")
+            }
         }
     }
 }
