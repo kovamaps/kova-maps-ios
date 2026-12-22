@@ -124,7 +124,7 @@ final class PlaceDetailViewModel {
                 // Moved on: no fallback lookup for a card nobody is looking at.
                 if Task.isCancelled || generation != loadGeneration { return }
                 signInForMore = GoogleCallGate.signingInWouldLift(.details) || GoogleCallGate.signingInWouldLift(.textSearch)
-                Logger.places.error("Google Places details failed, falling back to MapKit: \(String(describing: error), privacy: .public)")
+                Logger.places.error("Google Places details failed, falling back to MapKit: \(String(describing: error), privacy: .private)")
                 // Fall through to MapKit rather than leaving the card empty.
             }
         }

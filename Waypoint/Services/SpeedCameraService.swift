@@ -316,12 +316,8 @@ final class SpeedCameraService {
     private func fetchOfficial(aroundTile key: String) async -> [SpeedCamera]? {
         let parts = key.split(separator: ",").compactMap { Int($0) }
         guard parts.count == 2,
-              let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
-              let base = SupabaseBackend.projectURL(from: rawURL),
-              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                            + "/rest/v1/rpc/cameras_in_box"),
+              let base = SupabaseBackend.configuredProjectURL, let anonKey = SupabaseBackend.configuredAnonKey,
+              let url = SupabaseBackend.restURL("rpc/cameras_in_box", base: base),
               let body = try? JSONSerialization.data(withJSONObject: [
                 "p_south": Double(parts[0] - 1) * Self.tileDegrees, "p_west": Double(parts[1] - 1) * Self.tileDegrees,
                 "p_north": Double(parts[0] + 2) * Self.tileDegrees, "p_east": Double(parts[1] + 2) * Self.tileDegrees,
@@ -331,8 +327,7 @@ final class SpeedCameraService {
         request.httpBody = body
         request.timeoutInterval = 12
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(anonKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        SupabaseBackend.applyPublicKey(anonKey, to: &request)
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
         return Self.parseOfficial(data)
@@ -462,6 +457,7 @@ final class SpeedCameraService {
         try JSONDecoder().decode([NYCCamera].self, from: data).compactMap { camera in
             guard camera.isOnline?.lowercased() == "true",
                   let lat = camera.latitude, let lon = camera.longitude,
+                  (-90...90).contains(lat), (-180...180).contains(lon),
                   let image = camera.imageUrl.flatMap(URL.init(string:)), image.scheme == "https",
                   let uuid = UUID(uuidString: camera.id) else { return nil }
             let type = SpeedCamera.CameraType.trafficCamera
@@ -792,7 +788,10 @@ final class SpeedCameraService {
     /// Whether `coordinate` is in the 3×3 block of tiles an area key fetched.
     nonisolated static func areaContains(_ key: String, _ coordinate: CLLocationCoordinate2D) -> Bool {
         let parts = key.split(separator: ",").compactMap { Int($0) }
-        guard parts.count == 2 else { return false }
+        // A coordinate off the globe (a bad row, a cache from an older build) would trap in the
+        // Int conversion below; it is in no area.
+        guard parts.count == 2, (-90...90).contains(coordinate.latitude),
+              (-180...180).contains(coordinate.longitude) else { return false }
         let latitude = Int((coordinate.latitude / tileDegrees).rounded(.down))
         let longitude = Int((coordinate.longitude / tileDegrees).rounded(.down))
         return abs(latitude - parts[0]) <= 1 && abs(longitude - parts[1]) <= 1
