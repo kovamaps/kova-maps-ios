@@ -243,7 +243,7 @@ final class RouteWorkPerFixTests: XCTestCase {
 
     private static func service() -> SpeedLimitService {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [CountingURLProtocol.self]
+        configuration.protocolClasses = [CountingURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return SpeedLimitService(session: URLSession(configuration: configuration), matchingToken: "")
     }
 
