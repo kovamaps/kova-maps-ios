@@ -46,7 +46,20 @@ final class TrafficSignalService {
     nonisolated static let retryAfter: TimeInterval = 90
     nonisolated static let incompleteRetry: ClosedRange<TimeInterval> = 600...3_600
     private var routeID: UUID?
-    private var routeMeasure: RouteLineMeasure?
+    /// The route's segments by area, for matching (see `RouteSegmentIndex`).
+    private var routeIndex: RouteSegmentIndex?
+    /// When each held area's signals were fetched, newest highest. Deduplication prefers the
+    /// newest copy of a light, so the answer doesn't depend on which area was used last.
+    private var fetchedOrder: [String: Int] = [:]
+    @ObservationIgnored private var fetchCount = 0
+    /// Bumped by every route change and every change to what the areas hold. A match finishing
+    /// after either has moved on is dropped: a newer one is on its way with the current inputs.
+    @ObservationIgnored private(set) var routeGeneration = 0
+    @ObservationIgnored private(set) var areaGeneration = 0
+    @ObservationIgnored private var matchTask: Task<Void, Never>?
+    /// Matches started (not skipped), and the newest one's finish. For tests.
+    @ObservationIgnored private(set) var matchesStarted = 0
+    @ObservationIgnored private(set) var matchesApplied = 0
 
     /// v2: answers cut short by Overpass's cap were stored as the whole area under v1; those are
     /// not trusted.
@@ -88,7 +101,8 @@ final class TrafficSignalService {
         routeCoordinates = coordinates
         routeRevision = revision
         routeID = id
-        routeMeasure = id == nil || coordinates.count < 2 ? nil : RouteLineMeasure(coordinates)
+        routeIndex = id == nil || coordinates.count < 2 ? nil : RouteSegmentIndex(coordinates, reach: Self.onRouteMetres)
+        routeGeneration += 1
         publish()
     }
 
@@ -104,8 +118,9 @@ final class TrafficSignalService {
         }
         if areas.first?.key == key { return }
         if let index = areas.firstIndex(where: { $0.key == key }) {
+            // Only the eviction order changes (the area used last is let go last); the lights
+            // held, and which copy of a shared one wins (`fetchedOrder`), don't. No new match.
             areas.insert(areas.remove(at: index), at: 0)
-            publish()
             return
         }
         if let failed = failedAt[key], Date().timeIntervalSince(failed) < Self.retryAfter { return }
@@ -162,29 +177,70 @@ final class TrafficSignalService {
         }
     }
 
-    private func remember(_ signals: [TrafficSignal], for key: String) {
+    /// Holds an area's signals (newest first) and matches again. Internal for tests.
+    func remember(_ signals: [TrafficSignal], for key: String) {
         areas.removeAll { $0.key == key }
         areas.insert((key, signals), at: 0)
         if areas.count > Self.maxRememberedAreas { areas.removeLast(areas.count - Self.maxRememberedAreas) }
+        fetchCount += 1
+        fetchedOrder[key] = fetchCount
+        fetchedOrder = fetchedOrder.filter { held in areas.contains { $0.key == held.key } }
+        areaGeneration += 1
         // An area let go is asked afresh if the car comes back; its retry plan goes with it.
         for held in incomplete.keys where !areas.contains(where: { $0.key == held }) { incomplete[held] = nil }
         overCap = overCap.filter { held in areas.contains { $0.key == held } }
         publish()
     }
 
+    /// Works out which held lights are on the route, off the main actor: a city's worth of
+    /// lights against a long drive was a visible stall on every new area or route. The answer
+    /// is applied only if neither the route nor the areas changed while it was worked out.
     private func publish() {
-        guard let routeMeasure else {
+        matchTask?.cancel()
+        guard let routeIndex else {
+            matchTask = nil
             if !onRoute.isEmpty { onRoute = [] }
             return
         }
-        var seen = Set<Int64>()
-        let all = areas.flatMap(\.signals).filter { seen.insert($0.id).inserted }
-        let next = Self.signals(all, on: routeMeasure)
+        let all = Self.candidates(areas, fetchedOrder: fetchedOrder)
+        let route = routeGeneration, area = areaGeneration
+        matchesStarted += 1
+        matchTask = Task { [weak self] in
+            let next = await Task.detached(priority: .utility) { Self.signals(all, on: routeIndex) }.value
+            guard let self, !Task.isCancelled else { return }
+            self.apply(next, routeGeneration: route, areaGeneration: area)
+        }
+    }
+
+    /// Takes a finished match, unless the route or the areas have moved on since it started.
+    /// Internal for tests.
+    func apply(_ next: [TrafficSignal], routeGeneration route: Int, areaGeneration area: Int) {
+        guard route == routeGeneration, area == areaGeneration else { return }
+        matchesApplied += 1
         if next != onRoute { onRoute = next }
     }
 
+    /// Every held light once. Where areas overlap and hold the same light, the copy from the
+    /// newest fetch wins, so the answer depends on what was fetched, not on which area the car
+    /// was in last.
+    nonisolated static func candidates(_ areas: [(key: String, signals: [TrafficSignal])],
+                                       fetchedOrder: [String: Int]) -> [TrafficSignal] {
+        var seen = Set<Int64>()
+        return areas
+            .sorted { (fetchedOrder[$0.key] ?? 0) > (fetchedOrder[$1.key] ?? 0) }
+            .flatMap(\.signals)
+            .filter { seen.insert($0.id).inserted }
+    }
+
+    /// The lights within `onRouteMetres` of the route, by the whole-line measure. The reference
+    /// the indexed match below has to agree with.
     nonisolated static func signals(_ all: [TrafficSignal], on route: RouteLineMeasure) -> [TrafficSignal] {
         all.filter { (route.match($0.coordinate)?.metresOff ?? .infinity) <= onRouteMetres }
+    }
+
+    /// The same answer, looking only at the segments near each light.
+    nonisolated static func signals(_ all: [TrafficSignal], on route: RouteSegmentIndex) -> [TrafficSignal] {
+        all.filter { route.metresOff($0.coordinate) <= onRouteMetres }
     }
 
     /// The few nearest the driver, so the map carries a handful of markers, not a city's worth.
@@ -290,8 +346,9 @@ final class TrafficSignalService {
             request.timeoutInterval = 30
             request.httpBody = body
             guard let (data, response) = try? await session.data(for: request),
-                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let answer = Self.parseAnswer(data) else { continue }
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+            // A dense area's reply runs to megabytes: decoded off the main actor.
+            guard let answer = await Task.detached(priority: .utility, operation: { Self.parseAnswer(data) }).value else { continue }
             return answer
         }
         return nil

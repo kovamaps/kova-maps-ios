@@ -385,8 +385,8 @@ final class SpeedLimitService {
     /// caps, so a saturated reply — which can't be cached — stays rare and stays local to one
     /// batch instead of throwing away a whole prefetch.
     private static let tileBatchSize = 4
-    static let overpassElementCap = 4_000
-    static let nycFeatureCap = 5_000
+    nonisolated static let overpassElementCap = 4_000
+    nonisolated static let nycFeatureCap = 5_000
 
     /// The most roads asked for in one go; a batch of four tiles over dense Miami holds about
     /// 3,600. The function itself stops at 8,000.
@@ -881,20 +881,12 @@ final class SpeedLimitService {
                 let (data, response) = try await session.data(for: request)
                 guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
                 guard !Task.isCancelled else { return .failed }
-                let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
-                let segments = decoded.elements.compactMap { element -> RoadSegment? in
-                    guard let raw = element.tags?["maxspeed"],
-                          let kph = Self.parseMaxspeed(raw),
-                          let geometry = element.geometry, geometry.count > 1 else { return nil }
-                    return RoadSegment(
-                        coordinates: geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
-                        kph: kph,
-                        isAuthoritative: false
-                    )
-                }
-                // Counted before filtering: the cap applies to what Overpass sent, not to what
-                // survived parsing.
-                return Answer(segments: segments, isComplete: decoded.elements.count < Self.overpassElementCap)
+                // Up to the element cap of ways with their whole geometry: decoded off the main
+                // actor, where it held up the map for a beat on every dense batch.
+                let answer = try await Self.decodedOffMain { try Self.parseOverpassGeometry(data) }
+                // Superseded while it decoded (a reroute, a reset): not wanted any more.
+                guard !Task.isCancelled else { return .failed }
+                return answer
             } catch {
                 if Task.isCancelled { return .failed }
                 continue
@@ -1059,6 +1051,36 @@ final class SpeedLimitService {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
             guard !Task.isCancelled else { return .failed }
+            // Thousands of centreline features in a dense tile: decoded off the main actor.
+            let answer = try await Self.decodedOffMain { try Self.parseNYCCentrelines(data) }
+            guard !Task.isCancelled else { return .failed }
+            return answer
+        } catch {
+            return .failed
+        }
+    }
+
+    /// Overpass's ways with a `maxspeed` tag, as roads. Throws when the reply isn't Overpass's
+    /// shape.
+    nonisolated private static func parseOverpassGeometry(_ data: Data) throws -> Answer {
+        let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
+        let segments = decoded.elements.compactMap { element -> RoadSegment? in
+            guard let raw = element.tags?["maxspeed"],
+                  let kph = Self.parseMaxspeed(raw),
+                  let geometry = element.geometry, geometry.count > 1 else { return nil }
+            return RoadSegment(
+                coordinates: geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+                kph: kph,
+                isAuthoritative: false
+            )
+        }
+        // Counted before filtering: the cap applies to what Overpass sent, not to what
+        // survived parsing.
+        return Answer(segments: segments, isComplete: decoded.elements.count < Self.overpassElementCap)
+    }
+
+    /// NYC DOT's posted-limit centrelines, as roads. Throws when the reply isn't the shape.
+    nonisolated private static func parseNYCCentrelines(_ data: Data) throws -> Answer {
             let collection = try JSONDecoder().decode(GeoJSONCollection.self, from: data)
             let segments = collection.features.flatMap { feature -> [RoadSegment] in
                 guard let mph = Int(feature.properties.postvz_sl ?? ""), mph > 0 else { return [] }
@@ -1075,9 +1097,13 @@ final class SpeedLimitService {
             // Socrata stops at `$limit` without saying so, so a reply sitting on it is a prefix,
             // not an answer, and mustn't be filed as one.
             return Answer(segments: segments, isComplete: collection.features.count < Self.nycFeatureCap)
-        } catch {
-            return .failed
-        }
+    }
+
+    /// Runs a large decode on a background thread instead of the main actor. The caller
+    /// checks `Task.isCancelled` afterwards, so an answer for a trip that has moved on is
+    /// dropped rather than applied.
+    nonisolated private static func decodedOffMain<T: Sendable>(_ decode: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .utility, operation: decode).value
     }
 
     // MARK: Our own database
@@ -1144,7 +1170,10 @@ final class SpeedLimitService {
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  !Task.isCancelled, let parsed = Self.parseKovaRows(data) else { return .failed }
+                  !Task.isCancelled else { return .failed }
+            // Up to the row cap of state records with their paths: decoded off the main actor.
+            let parsed = try await Self.decodedOffMain { Self.parseKovaRows(data) }
+            guard !Task.isCancelled, let parsed else { return .failed }
             // A reply sitting on the row cap is a prefix, not an answer.
             return Answer(segments: parsed.segments, isComplete: parsed.rows < Self.kovaRowCap)
         } catch {
