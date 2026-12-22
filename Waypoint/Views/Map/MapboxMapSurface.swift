@@ -674,7 +674,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     }
 
     private var mapFrameRate: (range: ClosedRange<Float>, preferred: Float) {
-        MapboxFrameRate.map(preferred: MapboxFrameRate.current(following: glide), cap: frameRateCap,
+        // Read here, not only through `fineDetail`: the Satellite style returns before reading
+        // that, which left the rate deaf to Low Power Mode and heat until something else redrew.
+        _ = powerStateTick
+        return MapboxFrameRate.map(preferred: MapboxFrameRate.current(following: glide), cap: frameRateCap,
                             carScreen: CarScreen.shared.isDrawingOnCar)
     }
 
@@ -1352,23 +1355,29 @@ enum MapboxFrameRate {
                   carScreen: CarScreen.shared.isDrawingOnCar)
     }
 
-    /// The map's range and preferred rate. `cap` is the ceiling while the map is mostly hidden
+    /// The one rule for both the map's range and the glide driver's link: the ceiling is the
+    /// preferred rate, never above it. A range reaching past what was asked lets the system run
+    /// faster than asked, so the 60 a following map, Low Power Mode or a warm phone asks for
+    /// could still run at 120, and a hot phone with a car connected asking for 20 at 30.
+    /// The floor is 30 on the phone and 20 with a car screen (10 while mostly hidden), never
+    /// above the ceiling. `cap` is the ceiling while the map is mostly hidden
     /// (`MapboxMapSurface.frameRateCap`): the rate comes down to it, never up.
-    static func map(preferred: Float, cap: Float?, carScreen: Bool) -> (range: ClosedRange<Float>, preferred: Float) {
-        guard let cap else { return (carScreen ? 20...30 : 30...120, preferred) }
-        let capped = min(preferred, cap)
-        return (min(10, capped)...capped, capped)
+    static func bounds(preferred: Float, cap: Float?, carScreen: Bool) -> (minimum: Float, maximum: Float, preferred: Float) {
+        let rate = cap.map { min(preferred, $0) } ?? preferred
+        let floor: Float = cap != nil ? 10 : (carScreen ? 20 : 30)
+        return (min(floor, rate), rate, rate)
     }
 
-    /// The glide driver's display link, under the same ceiling as the map. Its ceiling comes
-    /// down with the preferred rate when a car screen is connected; left at 120 the system is
-    /// free to run the link faster than was asked.
+    /// The map's range and preferred rate (see `bounds`).
+    static func map(preferred: Float, cap: Float?, carScreen: Bool) -> (range: ClosedRange<Float>, preferred: Float) {
+        let b = bounds(preferred: preferred, cap: cap, carScreen: carScreen)
+        return (b.minimum...b.maximum, b.preferred)
+    }
+
+    /// The glide driver's display link, under exactly the map's range (see `bounds`).
     static func glide(preferred: Float, cap: Float?, carScreen: Bool) -> CAFrameRateRange {
-        if let cap {
-            let capped = min(preferred, cap)
-            return CAFrameRateRange(minimum: min(10, capped), maximum: capped, preferred: capped)
-        }
-        return CAFrameRateRange(minimum: min(30, preferred), maximum: carScreen ? preferred : 120, preferred: preferred)
+        let b = bounds(preferred: preferred, cap: cap, carScreen: carScreen)
+        return CAFrameRateRange(minimum: b.minimum, maximum: b.maximum, preferred: b.preferred)
     }
 
     /// Window and door textures on buildings and the drawn landmark icons are the dearest
@@ -1513,9 +1522,39 @@ final class MapboxGlideDriver: NSObject {
         return (dLat * dLat + dLon * dLon).squareRoot()
     }
 
-    /// True when a frame's change is too small to see: well under a millimetre and a tenth of a degree.
-    nonisolated static func isStill(moved degrees: Double, turned: Double) -> Bool {
-        degrees < 1e-8 && turned < 0.1
+    /// Below these a frame's change is too small to see, as rates: about 7 cm a second on the
+    /// ground (in degrees of latitude and longitude), 6 a second of turn, pitch (degrees) and
+    /// padding (points) together, and 0.03 zoom levels a second (2% of scale). Rates, because
+    /// per-frame amounts halve when the frame rate doubles: measured per frame, a slow creep or
+    /// the tail of an ease passed for still at 120 Hz that moved visibly at 60, and the link
+    /// paused with the camera still on its way. Zoom has its own: lumped in with degrees, a
+    /// zoom still changing by a level a second counted as still.
+    nonisolated static let stillMovedDegreesPerSecond = 6e-7
+    nonisolated static let stillTurnedPerSecond = 6.0
+    nonisolated static let stillZoomPerSecond = 0.03
+
+    /// True when nothing visible is changing: this frame's movement, turn and zoom, over `dt`,
+    /// are below the still rates, and the camera has reached its bearing, pitch and padding
+    /// (`settled`), so an ease that has slowed to a crawl isn't paused short of where it was
+    /// going. (A zoom's ease is judged by its rate alone: below 0.03 a second the rest of the
+    /// way can't be seen, and the car's slow zoom, which settles over seconds, isn't drawn for
+    /// ten more seconds to close the last hundredth.)
+    nonisolated static func isStill(moved degrees: Double, turned: Double, zoomed: Double = 0, dt: Double,
+                                    settled: Bool = true) -> Bool {
+        let seconds = max(dt, 1.0 / 240)
+        return settled && degrees / seconds < stillMovedDegreesPerSecond && turned / seconds < stillTurnedPerSecond
+            && zoomed / seconds < stillZoomPerSecond
+    }
+
+    /// Whether the camera is close enough to its target to count as there: half a degree of
+    /// bearing and pitch and a point of padding.
+    nonisolated static func isSettled(bearingError: Double, pitchError: Double, paddingError: Double) -> Bool {
+        bearingError < 0.5 && pitchError < 0.5 && paddingError < 1
+    }
+
+    /// The shortest way round between two bearings, 0...180.
+    nonisolated static func angleBetween(_ a: Double, _ b: Double) -> Double {
+        abs((a - b).remainder(dividingBy: 360))
     }
 
     /// Whether the glide is running on this map and feed.
@@ -1603,7 +1642,10 @@ final class MapboxGlideDriver: NSObject {
             pathBearing = path.bearing(from: frame.along - (speed >= 1.5 ? 0.3 * ahead : 0), to: frame.along + ahead) ?? bearing
         }
 
+        // How far the camera still is from where it's going, for the idle check below.
+        var settled = true
         if let target {
+            var bearingError = 0.0
             let settle = 1 - exp(-dt / 0.4)
             if let p = target.padding {
                 padding.top += (p.top - padding.top) * settle
@@ -1635,7 +1677,16 @@ final class MapboxGlideDriver: NSObject {
                 } else {
                     bearing = Self.turn(from: bearing, to: b, fraction: settle)
                 }
+                bearingError = Self.angleBetween(b, bearing)
             }
+            var paddingError = 0.0
+            if let p = target.padding {
+                let vertical = Double(abs(p.top - padding.top) + abs(p.bottom - padding.bottom))
+                let horizontal = Double(abs(p.left - padding.left) + abs(p.right - padding.right))
+                paddingError = vertical + horizontal
+            }
+            let pitchError: Double = target.pitch.map { abs($0 - pitch) } ?? 0
+            settled = Self.isSettled(bearingError: bearingError, pitchError: pitchError, paddingError: paddingError)
         }
         if courseUp, followsCamera, target != nil, fix.isNavigating {
             // Heading-up: the map turns, the arrow doesn't. Drawn at exactly the camera's
@@ -1676,12 +1727,13 @@ final class MapboxGlideDriver: NSObject {
         let paddingMoved = abs(padding.top - before.padding.top) + abs(padding.bottom - before.padding.bottom)
             + abs(padding.left - before.padding.left) + abs(padding.right - before.padding.right)
         let moved = abs(shownLat - before.lat) + abs(shownLon - before.lon)
-        let turned = abs(bearing - before.bearing) + abs(puckBearing - before.puck)
-            + abs(zoom - before.zoom) + abs(pitch - before.pitch) + paddingMoved
+        // Bearings the short way round: 359° to 1° is a 2° turn, not 358°.
+        let turned = Self.angleBetween(bearing, before.bearing) + Self.angleBetween(puckBearing, before.puck)
+            + abs(pitch - before.pitch) + paddingMoved
         // Not while the dot is still on its way somewhere with no new fix to wake the link: the
         // wait before settling back to a stopped car looks still, and a paused link would hold
         // the dot past the car until the next fix.
-        if recenterOrigin == nil, !dot.isCorrecting, Self.isStill(moved: moved, turned: turned) {
+        if recenterOrigin == nil, !dot.isCorrecting, Self.isStill(moved: moved, turned: turned, zoomed: abs(zoom - before.zoom), dt: dt, settled: settled) {
             idle(link)
         } else {
             stillSeconds = 0
