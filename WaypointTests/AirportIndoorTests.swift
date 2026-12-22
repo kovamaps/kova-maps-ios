@@ -633,7 +633,7 @@ final class BundledAirportCoverageTests: XCTestCase {
     func testJFKTerminalsEachTakeTheirOwnMapboxBuilding() throws {
         let all = try features("JFK")
         let buildings = all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
-        let t4 = try XCTUnwrap(buildings.first { $0.id == 284907688 }, "Terminal 4's outline")
+        let t4 = try XCTUnwrap(buildings.first { $0.id == 2276480700 }, "Terminal 4's outline")
         let t5 = try XCTUnwrap(buildings.first { $0.id == 284907689 }, "Terminal 5's outline")
         XCTAssertFalse(IndoorViewModel.contains(t4.coordinates, t4.centroid), "the case this guards: centre outside the walls")
         XCTAssertEqual(IndoorViewModel.outline(coveredByStructureAt: t4.centroid, among: buildings), t4.id)
@@ -943,7 +943,7 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         model.cameraChanged(center: .init(latitude: 40.6580, longitude: -73.7850), distance: 600)
         let deadline = Date().addingTimeInterval(5)
         while model.groundPlaces.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(model.groundPlaces.contains { $0.name == "Terminal 7 Pick-Up A" }, "the neighbour's ground places")
+        XCTAssertTrue(model.groundPlaces.contains { $0.name == "Orange Parking Garage" }, "the neighbour's ground places")
         XCTAssertFalse(model.nearbyGates.isEmpty, "and its gates")
         // End the load (its retries would otherwise keep calling the shared stub).
         model.cameraChanged(center: .init(latitude: 40.6580, longitude: -73.7850), distance: 5_000)
@@ -1481,7 +1481,7 @@ final class AirportPlanOwnershipTests: XCTestCase {
         let cell = IndoorMapService.Cell(t4)
         for each in [cell] + IndoorMapService.neighbours(of: cell) { await service.loadStoredOnly(each) }
         let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
-        let ring = try XCTUnwrap(hood.buildings.first { $0.id == 284907688 })
+        let ring = try XCTUnwrap(hood.buildings.first { $0.id == 2276480700 })
         model.mapboxStructureCenters = [ring.centroid]
         XCTAssertTrue(model.mapboxDrawsPlan)
         XCTAssertFalse(model.drawsOwnFloorPlan, "Mapbox draws Terminal 4: ours steps aside")
@@ -1654,7 +1654,7 @@ final class AirportPlanOwnershipTests: XCTestCase {
         let t4Centre = CLLocationCoordinate2D(latitude: 40.64164, longitude: -73.78087)
         let model = try await loadedModel(at: t4Centre, venue: "Terminal 4")
         let hood = await neighbourhood(around: t4Centre)
-        let t4 = try XCTUnwrap(hood.buildings.first { $0.id == 284907688 })
+        let t4 = try XCTUnwrap(hood.buildings.first { $0.id == 2276480700 })
         let t5 = try XCTUnwrap(hood.buildings.first { $0.id == 284907689 })
         let here = CLLocation(latitude: t4.centroid.latitude, longitude: t4.centroid.longitude)
         let far = try XCTUnwrap(hood.features.first { gate in

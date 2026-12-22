@@ -32,6 +32,12 @@ struct IndoorFeature: Identifiable, Sendable {
     /// list just reported floors (`IndoorMapParsing.reportedGateFloorAirports`). The floor still
     /// counts toward the plan's floors; the directory shows it as unconfirmed.
     var floorIsGuess = false
+    /// The terminal a place with no mapped floor stands in (`within:terminal`, written by
+    /// Scripts/nyc_airport_sync.py). Such a place is for the airport's directory only: it is never
+    /// part of a floor plan, and never counts towards a building's floors.
+    var unflooredIn: String? = nil
+    /// What a station or stop is on: "AirTrain JFK", or a bus stop's routes.
+    var detail: String? = nil
 
     var centroid: CLLocationCoordinate2D {
         guard !coordinates.isEmpty else { return CLLocationCoordinate2D(latitude: 0, longitude: 0) }
@@ -113,6 +119,8 @@ enum IndoorMapParsing {
         default: break
         }
         if tags["aeroway"] == "passenger_pickup" { return .pickup }
+        // Only a terminal's own stops are in the cells (`nyc_airport_sync.terminal_stop`).
+        if tags["highway"] == "bus_stop" { return .busStation }
         if tags["railway"] == "station" || tags["public_transport"] == "station" {
             return tags["station"] == "bus" ? .busStation : .railStation
         }
@@ -149,6 +157,7 @@ enum IndoorMapParsing {
     /// "Station 1"; an unnamed restroom or lift is still worth a label where it's mapped.
     static func placeName(for tags: [String: String]) -> String? {
         if let name = tags["name"]?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+            if tags["highway"] == "bus_stop" { return busStopName(name) }
             if name.allSatisfy(\.isNumber), [.railStation, .busStation].contains(landside(for: tags)) { return "Station \(name)" }
             return name
         }
@@ -160,6 +169,38 @@ enum IndoorMapParsing {
         if tags["amenity"] == "toilets" || ["toilets", "toilet", "bathroom"].contains(tags["room"] ?? "") { return "Restroom" }
         if tags["highway"] == "elevator" { return "Elevator" }
         return tags["ref"]
+    }
+
+    /// "LGA Terminal B" is a bus stop's name in OpenStreetMap, and "Terminal C" both a terminal and
+    /// its AirTrain stop: "Terminal B Bus Stop" says which it is.
+    static func busStopName(_ name: String) -> String {
+        var words = name.split(separator: " ").map(String.init)
+        if words.count > 1, words[1] == "Terminal", words[0].count == 3, words[0].allSatisfy(\.isUppercase) { words.removeFirst() }
+        let place = words.joined(separator: " ")
+        return place.lowercased().hasSuffix("stop") ? place : place + " Bus Stop"
+    }
+
+    /// The line under a station's or stop's name: the network it's on, or the buses that call.
+    static func transitDetail(for tags: [String: String]) -> String? {
+        guard [.railStation, .busStation].contains(landside(for: tags)),
+              let raw = tags["highway"] == "bus_stop" ? tags["route_ref"] ?? tags["network"] : tags["network"] else { return nil }
+        let parts = raw.split(whereSeparator: { ";,".contains($0) })
+            // OSM writes Select Bus Service both ways; the sign on the bus says "M60 SBS".
+            .map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "-SBS", with: " SBS") }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    /// The tag `Scripts/nyc_airport_sync.py` puts on a place mapped inside a terminal with no floor.
+    static let withinTerminalTag = "within:terminal"
+
+    /// What an unnamed one is called; nil for a kind that needs a name of its own.
+    static func genericName(forAmenity amenity: String?) -> String? {
+        switch amenity {
+        case "toilets": "Restroom"
+        case "atm": "ATM"
+        case "bureau_de_change": "Currency Exchange"
+        default: nil
+        }
     }
 
     static func isPrivate(_ tags: [String: String]) -> Bool {
@@ -318,10 +359,32 @@ struct OverpassIndoorResponse: Decodable {
 
     var features: [IndoorFeature] {
         elements.flatMap { element -> [IndoorFeature] in
+            if let place = Self.unflooredPlace(from: element) { return [place] }
             if element.type == "relation" { return Self.footprints(from: element) }
             guard let feature = Self.feature(from: element) else { return [] }
             return [feature] + [Self.stationInside(feature, tags: element.tags)].compactMap { $0 }
         }
+    }
+
+    /// A place in a terminal that nobody has mapped a floor for (`unflooredIn`), as a point however
+    /// it was drawn. One given a floor since is an ordinary place again.
+    private static func unflooredPlace(from element: Element) -> IndoorFeature? {
+        guard let tags = element.tags, let terminal = tags[IndoorMapParsing.withinTerminalTag], !terminal.isEmpty,
+              IndoorMapParsing.floors(from: tags).isEmpty, !IndoorMapParsing.isPrivate(tags),
+              let name = tags["name"].flatMap({ $0.isEmpty ? nil : $0 }) ?? IndoorMapParsing.genericName(forAmenity: tags["amenity"])
+        else { return nil }
+        let points: [Point]
+        if let lat = element.lat, let lon = element.lon {
+            points = [Point(lat: lat, lon: lon)]
+        } else {
+            points = element.geometry ?? (element.members ?? []).filter { $0.role != "inner" }.flatMap { $0.geometry ?? [] }
+        }
+        guard !points.isEmpty else { return nil }
+        let centre = CLLocationCoordinate2D(latitude: points.map(\.lat).reduce(0, +) / Double(points.count),
+                                            longitude: points.map(\.lon).reduce(0, +) / Double(points.count))
+        return IndoorFeature(id: element.type == "relation" ? element.id * 100 : element.id,
+                             kind: tags["shop"] != nil ? .shop : .amenity, name: name, levels: [], coordinates: [centre],
+                             isArea: false, subtype: tags["shop"] ?? tags["amenity"] ?? tags["tourism"], unflooredIn: terminal)
     }
 
     /// Terminal and station outlines are often multipolygon relations: big buildings get split
@@ -344,7 +407,8 @@ struct OverpassIndoorResponse: Decodable {
                 levels: isPlace ? [0] : (landside != nil ? [] : IndoorMapParsing.floors(from: tags)),
                 coordinates: ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
                 isArea: true,
-                subtype: subtype(kind: kind, tags: tags))
+                subtype: subtype(kind: kind, tags: tags),
+                detail: IndoorMapParsing.transitDetail(for: tags))
         }
     }
 
@@ -355,7 +419,8 @@ struct OverpassIndoorResponse: Decodable {
               !IndoorMapParsing.isPrivate(tags), !IndoorMapParsing.isIndoorLandside(tags) else { return nil }
         return IndoorFeature(id: -feature.id, kind: .landside, name: IndoorMapParsing.placeName(for: tags), levels: [],
                              coordinates: feature.coordinates, isArea: true,
-                             subtype: IndoorMapParsing.Landside.railStation.rawValue)
+                             subtype: IndoorMapParsing.Landside.railStation.rawValue,
+                             detail: IndoorMapParsing.transitDetail(for: tags))
     }
 
     /// Joins way segments end to end until each ring closes; segments that never close are dropped.
@@ -399,6 +464,7 @@ struct OverpassIndoorResponse: Decodable {
             subtype: Self.subtype(kind: kind, tags: tags)
         )
         feature.floorIsGuess = IndoorMapParsing.gateFloorIsGuess(tags, at: feature.centroid)
+        feature.detail = IndoorMapParsing.transitDetail(for: tags)
         return feature
     }
 
@@ -448,7 +514,8 @@ struct OverpassIndoorResponse: Decodable {
             coordinates: [CLLocationCoordinate2D(latitude: lat, longitude: lon)],
             isArea: false,
             subtype: subtype(kind: kind, tags: tags),
-            floorIsGuess: IndoorMapParsing.gateFloorIsGuess(tags, at: CLLocationCoordinate2D(latitude: lat, longitude: lon))
+            floorIsGuess: IndoorMapParsing.gateFloorIsGuess(tags, at: CLLocationCoordinate2D(latitude: lat, longitude: lon)),
+            detail: IndoorMapParsing.transitDetail(for: tags)
         )
     }
 }
@@ -504,18 +571,38 @@ struct IndoorPOI: Identifiable, Sendable {
     /// True when the category is the mall-tenant default (`.shop` for a bare named room): a
     /// twin's real category (Apple's "Restaurant") is kept over it.
     var categoryIsGuess = false
+    /// The terminal it's in at an airport, as signs name it ("Terminal 4"): the directory's second line.
+    var terminal: String? = nil
+    /// What a station or stop is on ("AirTrain JFK", "M60 SBS, Q70 SBS").
+    var detail: String? = nil
 
     /// Whether the directory's search finds this place: every word of the query in its name, its
     /// kind ("coffee", "restroom", "lounge") or its category. "gate b22" finds the gate labelled
-    /// "B22"; "coffee" finds a café whose name doesn't say so.
+    /// "B22"; "coffee" finds a café whose name doesn't say so. At an airport a terminal narrows it:
+    /// "coffee terminal 4" and "coffee t4" find only Terminal 4's.
     func matches(query: String) -> Bool {
         let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard !words.isEmpty else { return true }
+        if matches(words: words) { return true }
+        guard let own = terminal.flatMap(IndoorViewModel.terminalDesignation) else { return false }
+        var rest = words
+        if let index = rest.firstIndex(of: "terminal"), index + 1 < rest.count, rest[index + 1] == own {
+            rest.removeSubrange(index...(index + 1))
+        } else if let index = rest.firstIndex(of: "t" + own) {
+            rest.remove(at: index)
+        } else {
+            return false
+        }
+        return rest.isEmpty || matches(words: rest)
+    }
+
+    private func matches(words: [String]) -> Bool {
         let kind = (hint ?? "").replacingOccurrences(of: "MKPOICategory", with: "")
             .replacingOccurrences(of: "_", with: " ").lowercased()
-        let synonyms: [String: String] = ["cafe": "coffee", "fast food": "food", "restaurant": "food",
+        let synonyms: [String: String] = ["bus station": "bus stop", "rail station": "train airtrain", "atm": "cash",
+                                          "bureau de change": "currency money", "cafe": "coffee", "fast food": "food", "restaurant": "food",
                                           "toilets": "restroom bathroom", "restroom": "bathroom toilet"]
-        let haystack = [name, mapLabel, category.title, category == .gate ? "gate" : "", kind, synonyms[kind] ?? ""]
+        let haystack = [name, mapLabel, category.title, category == .gate ? "gate" : "", kind, synonyms[kind] ?? "", detail ?? ""]
             .joined(separator: " ").lowercased()
         return words.allSatisfy { haystack.contains($0) }
     }

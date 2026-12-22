@@ -418,6 +418,13 @@ final class IndoorViewModel {
     /// Every named gate in the loaded map cells, whichever terminal outline it falls in.
     private(set) var nearbyGates: [IndoorPOI] = []
 
+    /// The named places of every terminal in the loaded cells, those with no mapped floor included
+    /// (`Neighbourhood.places`): an airport's directory covers the airport, not only the terminal
+    /// the camera is over.
+    private(set) var nearbyPlaces: [IndoorPOI] = []
+    /// The terminal showing, as the directory's rows name theirs.
+    private(set) var currentTerminal: String?
+
     /// Outside the terminals: garages and lots, rental cars, AirTrain and rail stations, bus
     /// stations, taxi ranks and pick-up curbs, from every loaded cell. Only airports show them
     /// (`groundContent`, while `isNearAirport`); a taxi rank on a city street isn't a venue's.
@@ -441,17 +448,18 @@ final class IndoorViewModel {
     /// The directory: the terminal's places, plus how to get in and out at an airport.
     var directoryPOIs: [IndoorPOI] {
         guard isAtAirport else { return pois }
-        return Self.directoryRows(pois: pois, gates: nearbyGates, ground: groundPlaces)
+        return Self.directoryRows(pois: pois, gates: nearbyGates, ground: groundPlaces, places: nearbyPlaces)
     }
 
     /// An airport's directory: one row per physical gate, from every gate in the loaded cells
     /// (`airportGates`, terminal-qualified where a name repeats), the terminal's other places,
     /// then the ways in and out, one row per name and kind. A gate row from the terminal's own
     /// places (OSM, or Apple's twin of one) gives way to the canonical row for the same gate:
-    /// same name, within 150 m. An Apple gate with no mapped twin stays.
-    static func directoryRows(pois: [IndoorPOI], gates: [IndoorPOI], ground: [IndoorPOI]) -> [IndoorPOI] {
+    /// same name, within 150 m. An Apple gate with no mapped twin stays. `places` are the rest of
+    /// the airport's (`airportPlaces`), each giving way to a row already there for the same place.
+    static func directoryRows(pois: [IndoorPOI], gates: [IndoorPOI], ground: [IndoorPOI], places: [IndoorPOI] = []) -> [IndoorPOI] {
         func base(_ name: String) -> String { name.components(separatedBy: " · ").first ?? name }
-        let others = pois.filter { poi in
+        let own = pois.filter { poi in
             guard poi.category == .gate else { return true }
             let here = CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude)
             return !gates.contains { gate in
@@ -459,9 +467,26 @@ final class IndoorViewModel {
                     && CLLocation(latitude: gate.coordinate.latitude, longitude: gate.coordinate.longitude).distance(from: here) < 150
             }
         }
+        // The terminal showing has its own rows (with Apple's names and floors): the same place from
+        // the airport-wide list isn't repeated.
+        let known = Dictionary(grouping: own, by: { nameKey($0.name) })
+        let elsewhere = places.filter { place in
+            !(known[nameKey(place.name)] ?? []).contains { isSamePlace($0, place) }
+        }
+        let others = own + elsewhere
         // One row per name and kind: two "Taxi" ranks are one entry to look up.
         var listed = Set((others + gates).map { "\($0.category.rawValue)|\($0.name)" })
         return gates + others + ground.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
+    }
+
+    /// Whether two rows of one name are one place: the same mapped element, or within a shopfront or
+    /// two. Restrooms and cash machines share a name with the next one along, so only right on top
+    /// of each other.
+    nonisolated static func isSamePlace(_ a: IndoorPOI, _ b: IndoorPOI) -> Bool {
+        if a.id == b.id { return true }
+        guard sameName(a.name, b.name) else { return false }
+        let isGeneric = [.restroom, .service, .other, .info].contains(b.category)
+        return metres(from: a.coordinate, to: b.coordinate) < (isGeneric ? duplicateReach : 60)
     }
 
     /// The venue's plan, every floor of it, as the map's layers draw it: built once per change of
@@ -582,6 +607,7 @@ final class IndoorViewModel {
             lastCell = nil
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
+            if !nearbyPlaces.isEmpty { nearbyPlaces = [] }
             // Coming back to the same cells applies them afresh (ground places were just cleared).
             neighbourhood = .empty
             if mapboxStructureCenters != nil { mapboxStructureCenters = nil }
@@ -677,6 +703,7 @@ final class IndoorViewModel {
 
     /// Every outline with enough inside it to be a venue, with what's inside.
     nonisolated static func venueOutlines(in all: [IndoorFeature]) -> [(footprint: IndoorFeature, contents: [IndoorFeature])] {
+        let all = all.filter { $0.unflooredIn == nil }
         let footprints = withoutMallCopies(all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 })
         return footprints.compactMap { footprint in
             let contents = all.filter { $0.kind != .footprint && $0.kind != .landside && isInside(footprint.coordinates, $0) }
@@ -775,14 +802,24 @@ final class IndoorViewModel {
         /// building mapped twice (JFK's Terminal 5 is a way and, again, a multipolygon) or in rings
         /// that don't touch (Terminal 8's hall and its satellite concourse).
         let sameBuilding: [Int64: Set<Int64>]
+        /// Every terminal's named places (`airportPlaces`), gates and ground places aside. Empty
+        /// away from an airport.
+        let places: [IndoorPOI]
+        /// What each terminal outline is called in the directory (`terminalLabels`), by outline id.
+        let terminalLabels: [Int64: String]
 
         static let empty = Neighbourhood(revision: -1, features: [], venues: [], buildings: [], gates: [], ground: [],
-                                         hulls: [:], pierGates: [:], shapeKeys: [:], buildingsKey: "", touching: [:], sameBuilding: [:])
+                                         hulls: [:], pierGates: [:], shapeKeys: [:], buildingsKey: "", touching: [:], sameBuilding: [:],
+                                         places: [], terminalLabels: [:])
     }
 
     nonisolated static func makeNeighbourhood(from all: [IndoorFeature], revision: Int) -> Neighbourhood {
         var seen = Set<Int64>()
-        let unique = all.filter { seen.insert($0.id).inserted }
+        let everything = all.filter { seen.insert($0.id).inserted }
+        // A place with no floor is the directory's alone: kept away from everything that picks a
+        // building, its floors or its plan.
+        let unique = everything.filter { $0.unflooredIn == nil }
+        let unfloored = everything.filter { $0.unflooredIn != nil }
         let venues = venueOutlines(in: unique)
         let buildings = withoutMallCopies(unique.filter { $0.kind == .footprint && $0.coordinates.count >= 4 })
         // Gates on a terminal's piers, drawn outside its outline but nearest its wall (ORD B22,
@@ -819,14 +856,81 @@ final class IndoorViewModel {
                 sameBuilding[b.id, default: [b.id]].insert(a.id)
             }
         }
+        let terminals = buildings.filter { $0.subtype == "terminal" }
+        let labels = terminalLabels(of: terminals, touching: touching)
+        var gates = airportGateRows(in: unique)
+        if !terminals.isEmpty {
+            for index in gates.indices {
+                gates[index].gate.terminal = owner(of: gates[index].gate.coordinate, among: terminals).flatMap { labels[$0] }
+            }
+        }
         return Neighbourhood(
             revision: revision, features: unique, venues: venues, buildings: buildings,
-            gates: airportGateRows(in: unique), ground: groundPlaces(in: unique),
+            gates: gates, ground: groundPlaces(in: unique),
             hulls: Dictionary(buildings.map { ($0.id, convexHull($0.coordinates)) }, uniquingKeysWith: { a, _ in a }),
             pierGates: piers,
             shapeKeys: Dictionary(keys, uniquingKeysWith: { a, _ in a }),
             buildingsKey: keys.map(\.1).joined(separator: "\n"),
-            touching: touching, sameBuilding: sameBuilding)
+            touching: touching, sameBuilding: sameBuilding,
+            places: airportPlaces(in: unique, unfloored: unfloored, terminals: terminals, labels: labels),
+            terminalLabels: labels)
+    }
+
+    /// What a traveller calls each terminal outline: the terminal a part of it belongs to where its
+    /// own name doesn't say ("Eastern Concourse" and "Terminal B East Pedestrian Bridge" are
+    /// Terminal B at LaGuardia, "Marine Air Terminal" is Terminal A), else its own name. A part
+    /// touching two terminals keeps its own.
+    nonisolated static func terminalLabels(of terminals: [IndoorFeature], touching: [Int64: Set<Int64>]) -> [Int64: String] {
+        /// "Terminal B" from a name that starts with it; "New Terminal 1" is a building of its own.
+        func own(_ outline: IndoorFeature) -> String? {
+            guard let name = outline.name, let designation = terminalDesignation(name) else { return nil }
+            let words = name.split(separator: " ")
+            guard words.first?.lowercased() == "terminal", words.count >= 2,
+                  words[1].lowercased() == designation else { return name }
+            return "Terminal \(words[1])"
+        }
+        let named = Dictionary(terminals.compactMap { outline in own(outline).map { (outline.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        var labels = named
+        for outline in terminals where named[outline.id] == nil {
+            // Two steps, as `parts`: a concourse, its bridge, the headhouse.
+            var reached = Set<Int64>(), names = Set<String>(), edge: Set<Int64> = [outline.id]
+            for _ in 0..<2 where names.isEmpty {
+                edge = edge.reduce(into: Set<Int64>()) { $0.formUnion(touching[$1] ?? []) }.subtracting(reached).subtracting([outline.id])
+                reached.formUnion(edge)
+                names = Set(edge.compactMap { named[$0] })
+            }
+            labels[outline.id] = names.count == 1 ? names.first : outline.name
+        }
+        return labels
+    }
+
+    /// Every terminal's named places, one row each: those on a mapped floor, then those with none
+    /// that aren't one of them again. Not the gates or the ways in and out, which have their own rows.
+    nonisolated static func airportPlaces(in features: [IndoorFeature], unfloored: [IndoorFeature], terminals: [IndoorFeature],
+                                          labels: [Int64: String]) -> [IndoorPOI] {
+        guard !terminals.isEmpty else { return [] }
+        let candidates = features.filter { ![.footprint, .gate, .landside].contains($0.kind) && $0.name != nil }
+        func placed(_ pois: [IndoorPOI]) -> [IndoorPOI] {
+            pois.compactMap { poi in
+                // In a terminal, or on its wall: not a shop across the road.
+                guard let home = owner(of: poi.coordinate, among: terminals), let outline = terminals.first(where: { $0.id == home }),
+                      contains(outline.coordinates, poi.coordinate) || boundaryDistance(outline.coordinates, to: poi.coordinate) < 1.5
+                else { return nil }
+                var poi = poi
+                poi.terminal = labels[home]
+                return poi
+            }
+        }
+        // A lift is found on the plan, not looked up in an airport's directory.
+        var kept = placed(mappedPlaces(in: candidates, isAirport: true)).filter { $0.hint != "elevator" }
+        var byName = Dictionary(grouping: kept, by: { nameKey($0.name) })
+        for place in placed(mappedPlaces(in: unfloored, isAirport: true)) {
+            let key = nameKey(place.name)
+            guard !(byName[key] ?? []).contains(where: { isSamePlace($0, place) }) else { continue }
+            byName[key, default: []].append(place)
+            kept.append(place)
+        }
+        return kept
     }
 
     static func selectVenue(from outlines: [(footprint: IndoorFeature, contents: [IndoorFeature])],
@@ -945,6 +1049,7 @@ final class IndoorViewModel {
             let gates = hood.gates.map(\.gate)
             if gates.map(Self.shownKey) != nearbyGates.map(Self.shownKey) { nearbyGates = gates }
             if hood.ground.map(Self.shownKey) != groundPlaces.map(Self.shownKey) { groundPlaces = hood.ground }
+            if hood.places.map(Self.shownKey) != nearbyPlaces.map(Self.shownKey) { nearbyPlaces = hood.places }
         }
         guard let venue = Self.selectVenue(from: venues, around: center, radius: Self.venueRadius(forCameraDistance: distance),
                                            keeping: Self.venueToKeep(current: venueID, pending: pendingOwnerReached)) else {
@@ -978,6 +1083,8 @@ final class IndoorViewModel {
             reset()
             venueID = venue.footprint.id
         }
+        let terminal = hood.terminalLabels[venue.footprint.id]
+        if terminal != currentTerminal { currentTerminal = terminal }
         let shape = hood.shapeKeys[venue.footprint.id]
         if venueChanged || (isNew && shape != venueShapeKey) {
             venueShapeKey = shape
@@ -1054,7 +1161,7 @@ final class IndoorViewModel {
     }
 
     nonisolated static func shownKey(_ poi: IndoorPOI) -> String {
-        "\(poi.id)|\(poi.name)|\(poi.mapLabel)|\(poi.category.rawValue)|\(poi.floors)|\(poi.coordinate.latitude),\(poi.coordinate.longitude)"
+        "\(poi.id)|\(poi.name)|\(poi.mapLabel)|\(poi.category.rawValue)|\(poi.floors)|\(poi.terminal ?? "")|\(poi.detail ?? "")|\(poi.coordinate.latitude),\(poi.coordinate.longitude)"
     }
 
     /// A place belongs to a terminal when it's inside the outline or within 150 m of its wall:
@@ -1306,7 +1413,7 @@ final class IndoorViewModel {
             }
             kept.append(IndoorPOI(id: "ground:\(feature.id)", name: name, category: category,
                                   level: nil, coordinate: coordinate, hint: feature.subtype,
-                                  label: shortLabel(name, at: coordinate, terminals: terminals)))
+                                  label: shortLabel(name, at: coordinate, terminals: terminals), detail: feature.detail))
         }
         return kept
     }
@@ -1387,6 +1494,7 @@ final class IndoorViewModel {
         pois = []
         venueName = nil
         venueCenter = nil
+        currentTerminal = nil
         statedFloorOffset = nil
     }
 
@@ -1501,6 +1609,9 @@ final class IndoorViewModel {
             merged.append(poi)
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }
+        if let currentTerminal {
+            for index in merged.indices where merged[index].terminal == nil { merged[index].terminal = currentTerminal }
+        }
         pois = merged
         venueName = Self.venueName(from: applePlaces, osm: features, near: venueCenter)
     }
@@ -1645,14 +1756,16 @@ final class IndoorViewModel {
         return abs(sum) / 2
     }
 
+    /// A name's letters and digits, for comparing. "Gate B22" (Apple) and "B22" (the sign, as the
+    /// map labels it) are one gate.
+    nonisolated static func nameKey(_ text: String) -> String {
+        let lower = text.lowercased()
+        let bare = lower.hasPrefix("gate ") ? String(lower.dropFirst(5)) : lower
+        return bare.filter { $0.isLetter || $0.isNumber }
+    }
+
     nonisolated static func sameName(_ a: String, _ b: String) -> Bool {
-        // "Gate B22" (Apple) and "B22" (the sign, as the map labels it) are one gate.
-        func key(_ text: String) -> String {
-            let lower = text.lowercased()
-            let bare = lower.hasPrefix("gate ") ? String(lower.dropFirst(5)) : lower
-            return bare.filter { $0.isLetter || $0.isNumber }
-        }
-        let x = key(a), y = key(b)
+        let x = nameKey(a), y = nameKey(b)
         guard !x.isEmpty, !y.isEmpty else { return false }
         return x == y
     }

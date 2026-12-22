@@ -521,9 +521,9 @@ struct MapScreen: View {
             guard newValue != nil else { return }
             Task { await handlePendingIntent() }
         }
-        // The floor list closes with its button when zooming out hides our plan.
+        // The floor list closes with its button when zooming out hides the plan.
         .onChange(of: indoor.isPlanShown) { _, shown in
-            if !shown, indoor.drawsOwnFloorPlan { isFloorListOpen = false }
+            if !shown { isFloorListOpen = false }
         }
         #if DEBUG
         // `-WaypointPerfSweep`: the sweep steps a floor the way the floor button does.
@@ -1767,7 +1767,8 @@ struct MapScreen: View {
         .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
-                                countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
+                                countsFromZeroSettled: indoor.directoryCountsFromZero,
+                                currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil) { poi in
                 focusDirectoryPlace(poi)
             }
         }
@@ -1799,7 +1800,7 @@ struct MapScreen: View {
         // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
-        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark, is3D: is3D)
+        MapboxIndoorLayers(phase: airportIndoor.phase, isDark: dark, is3D: is3D)
         // The venues' own tap targets, under the plan and its places (hit after them). Empty on
         // a trip or a route preview, as building taps are.
         VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
@@ -3419,7 +3420,7 @@ struct MapScreen: View {
                                                       openRequested: $floorListOpenRequested)
                                         .transition(.scale.combined(with: .opacity))
                                 }
-                            } else if airportIndoor.levels.count > 1 {
+                            } else if indoor.isPlanShown, airportIndoor.levels.count > 1 {
                                 IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
                                                   openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
@@ -3505,7 +3506,7 @@ struct MapScreen: View {
                                                       openRequested: $floorListOpenRequested)
                                         .transition(.scale.combined(with: .opacity))
                                 }
-                            } else if airportIndoor.levels.count > 1 {
+                            } else if indoor.isPlanShown, airportIndoor.levels.count > 1 {
                                 IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
                                                   openRequested: $floorListOpenRequested)
                                     .transition(.scale.combined(with: .opacity))
@@ -3632,7 +3633,7 @@ struct MapScreen: View {
             let level = ownPlan ? indoor.selectedLevel : airportIndoor.pickedLevel
             let venue = indoor.knownVenue.map { $0.isAirport && $0.shortName != $0.name ? "\($0.name) (\($0.shortName))" : $0.name }
                 ?? indoor.directoryTitle
-            IndoorFloorBanner(level: level, venue: venue)
+            IndoorFloorBanner(level: level, venue: venue, purpose: ownPlan ? nil : airportIndoor.selectedFloorDescription)
                 .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
                 .padding(.bottom, 8)
                 .transition(.move(edge: .bottom).combined(with: .opacity))

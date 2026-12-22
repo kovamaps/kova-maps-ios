@@ -84,11 +84,22 @@ Source layers used from `mapbox.indoor-v3`:
   gate, others).
 - `indoor_label`: named places. Has `name`, `class`, `type`, `shape_type`, `floor_id`. Shown
   when `shape_type` is poi, occupant, room or carousel, the class is not a corridor/vacant
-  kind, and the name is not empty. Lifts, stairs and escalators keep a dot but no name.
+  kind, and the name is not empty.
 - `indoor_floor_metadata`: one feature per floor: `id`, `name` ("1"), `description`
   ("Gates Level"), `structure_ids`, `z_index`, `is_default`, `connected_floor_ids`,
   `conflicted_floor_ids`. The three list fields are `;`-separated strings.
 - `indoor_structure_metadata`: one per building: `id`, `name`, `center_lat`, `center_lon`.
+
+How places and floors draw (`MapboxIndoorLayers`): the plan fades in over zoom 15.6 to 16.4, as
+our own does, and gates come in with it as black-on-yellow plates that win every collision.
+Places are badges with our own plan's glyphs, one symbol layer per tier: wayfinding (class
+security, ticketing, travel, transportation, or a carousel) from 15.9, food and shops from 16.3,
+restrooms (type `restrooms`) from 16.8, other named places from 17.2, lifts and stairs from 17.5.
+Restrooms, lifts and stairs are a badge with no name. A place whose badge has no room keeps a
+small dot. A floor change cross-fades between two sets of plan layers over 0.22 s
+(`MapboxIndoorPhase`), but only when a building swaps one of its floors for another: a building
+arriving with its tiles joins the set showing. The venue probe asks both sets and counts only
+rooms whose `floor_id` is one of the floors it asked about.
 
 How it is read: on every map idle, at zoom 14 or closer, query the loaded source features of
 the two metadata layers and de-duplicate by `id`. Below zoom 14, report nothing (no tiles).
@@ -108,6 +119,12 @@ Floor button value: the floor's `name` if it parses as a number, otherwise its `
 Tapping an indoor label opens the normal place card using the label's own coordinate and name.
 
 ## 5. Our own plan: cells
+
+At JFK, LGA and EWR the cells also carry places with no mapped floor, marked
+`within:terminal=<terminal outline's name>` and with no `level`, and terminal bus stops
+(`highway=bus_stop`, routes in `route_ref`); stations carry `network`
+(`Scripts/nyc_airport_sync.py`, `docs/OPEN_MAP_DATA.md`). A `within:terminal` place belongs in the
+directory only: never draw it on a floor, and never count it when picking a building or its floors.
 
 The world is cut into cells of 0.006 degrees (about 660 m):
 `row = floor(latitude / 0.006)`, `column = floor(longitude / 0.006)`.
@@ -501,9 +518,9 @@ settled before a waiting tap is tried on each report. The tapped row is marked o
 more than 400 m from it, so a gate mapped without a floor (JFK's B30) is still found on arrival.
 While airport ground places draw, the style's own transit labels are off
 (`hidesStyleTransitLabels`), so each stop is named once, by us (JFK's Terminal 4 AirTrain stop was
-printed twice, ours over the style's). At an airport-wide zoom Mapbox's indoor dots and names fade out (from zoom 15.75 down to 15):
-every terminal's carousels and restrooms were a speckle there. Mapbox's indoor names sit left or right of their
-dot, whichever has room (`textVariableAnchor`). A tap settles only once the row's floor is in its
+printed twice, ours over the style's). At an airport-wide zoom no indoor place or gate draws (section 4's
+tiers): every terminal's carousels and restrooms were a speckle there. Mapbox's indoor names sit on
+whichever side of their badge has room (`textVariableAnchor`). A tap settles only once the row's floor is in its
 building's loaded floors (they can arrive over two reports); a part chain stops at any outline
 named for another terminal before stepping through it. A terminal named without a number ("Tom Bradley
 International Terminal") takes no numbered terminal as a part; a concourse or bridge may reach
@@ -513,7 +530,7 @@ the same kind of building merges (EWR's "Terminal A" AirTrain station isn't Term
 gives a part back the floor it had. The directory's pick isn't also drawn as its own badge or gate
 tag in our plan. The pick's marker goes when tapped, when another place is picked, when directions
 or a trip start, or when the camera pans 400 m away or zooms out past the floor plans; Mapbox's
-indoor dots and names are removed below zoom 15 (not only faded) so a hidden one can't take a tap.
+indoor places are removed below their tier's zoom (not only faded) so a hidden one can't take a tap.
 
 Camera settles: what doesn't depend on the camera (every feature once, the outlines that can be a
 venue, every terminal and station outline with its convex hull, each venue's pier gates, the gate
@@ -641,13 +658,19 @@ and the web has none; treat floor following as optional there.
 
 ## 7. Controls
 
-- Floor button: shown when the building on screen has more than one floor. Mapbox's floors take
+- Floor button: shown when the building on screen has more than one floor and the plan is visibly
+  drawn (`IndoorViewModel.isPlanShown`, for Mapbox's plans as for ours). Zooming out past the plan
+  takes it away, with its open list. The banner over the open list adds the floor's purpose where
+  Mapbox gives one ("Level 4 · Gates Level"). Mapbox's floors take
   priority over our own. Labels read "B1" below ground, otherwise the number. Listed highest
   floor first.
 - Browse button ("Browse JFK"): shown when a listed or detected venue is under the camera, the
   map is not navigating, and at least 300 pt of map is visible. Opens the directory.
 - Directory: every place in the venue, grouped by category; tapping one switches to its floor
-  and flies to it at 220 m.
+  and flies to it at 220 m. At an airport it covers every terminal in the loaded cells
+  (`IndoorViewModel.airportPlaces`), the one on screen first. A row's second line is its terminal,
+  or what a stop is on ("AirTrain JFK", "M60 SBS, Q70 SBS"). Kinds narrow it by a row of chips and
+  terminals by a menu; search takes a terminal too ("coffee t4", "coffee terminal 4").
 - 3D buildings are flattened while either plan is showing.
 
 ## 7a. Florida (added 2026-11-11)

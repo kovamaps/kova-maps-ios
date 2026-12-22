@@ -57,8 +57,11 @@ enum MapboxBuildingMatch: Sendable {
 
 enum MapboxIndoor {
     static let sourceID = "waypoint-indoor"
-    /// The layer drawing the rooms of Mapbox's chosen floors (`MapboxIndoorLayers`).
-    static let floorplanLayerID = "waypoint-indoor-floorplan"
+    /// The two sets of plan layers that take turns, so a floor change cross-fades.
+    enum LayerSet: String, CaseIterable { case a, b }
+    /// The layer drawing the rooms of Mapbox's chosen floors (`MapboxIndoorLayers`): one of the
+    /// two draws the floor showing, the other the floor just left.
+    static func floorplanLayerID(_ set: LayerSet) -> String { "waypoint-indoor-floorplan-\(set.rawValue)" }
     static let tilesetURL = "mapbox://mapbox.indoor-v3"
 
     /// Floors to draw: every building's default floor, except where the chosen floor (and the
@@ -135,6 +138,30 @@ enum MapboxIndoor {
     }
 }
 
+/// Which of the two plan layer sets draws the chosen floors: the other holds the floors just left,
+/// fading out (`MapboxIndoorLayers`).
+struct MapboxIndoorPhase: Equatable {
+    private(set) var current: [String] = []
+    private(set) var previous: [String] = []
+    /// Flips on a floor change, so the incoming floor is drawn by the set that was hidden.
+    private(set) var front = true
+
+    /// A building's floor swapped for another of its floors cross-fades. Buildings coming and
+    /// going with the tiles, as you pan or zoom, are added to and taken from the set showing:
+    /// fading the whole airport for a terminal arriving at the edge would flicker.
+    mutating func show(_ floorIDs: [String], among floors: [MapboxIndoorFloor]) {
+        guard floorIDs != current else { return }
+        let buildings = Dictionary(floors.map { ($0.id, $0.structureIDs) }, uniquingKeysWith: { a, _ in a })
+        func structures(_ ids: Set<String>) -> Set<String> { Set(ids.flatMap { buildings[$0] ?? [] }) }
+        let old = Set(current), new = Set(floorIDs)
+        if !structures(old.subtracting(new)).isDisjoint(with: structures(new.subtracting(old))) {
+            previous = current
+            front.toggle()
+        }
+        current = floorIDs
+    }
+}
+
 /// Which airport building is on screen and which of its floors is showing.
 @MainActor
 @Observable
@@ -187,8 +214,23 @@ final class MapboxIndoorViewModel {
         structure.map { MapboxIndoor.floors(of: $0, in: floors) } ?? []
     }
 
-    var visibleFloorIDs: [String] {
-        MapboxIndoor.visibleFloorIDs(floors: floors, selected: structure.flatMap { selection[$0.id] })
+    /// The floors drawn, and the ones fading out. Worked out once per change, not on every read:
+    /// the map screen asks several times a pass.
+    private(set) var phase = MapboxIndoorPhase()
+    var visibleFloorIDs: [String] { phase.current }
+
+    /// After anything that can change the floors drawn: new tiles, another building, another floor.
+    private func refreshPhase() {
+        var next = phase
+        next.show(MapboxIndoor.visibleFloorIDs(floors: floors, selected: structure.flatMap { selection[$0.id] }), among: floors)
+        if next != phase { phase = next }
+    }
+
+    /// What the floor showing is for ("Gates Level"), where Mapbox says.
+    var selectedFloorDescription: String? {
+        let shown = Set(visibleFloorIDs)
+        let text = structureFloors.first { shown.contains($0.id) }?.description.trimmingCharacters(in: .whitespaces)
+        return text?.isEmpty == false ? text : nil
     }
 
     /// The floor button's choices for the building on screen.
@@ -209,6 +251,7 @@ final class MapboxIndoorViewModel {
             guard let structure, let newValue,
                   let floor = structureFloors.first(where: { MapboxIndoor.levelValue(of: $0) == newValue }) else { return }
             selection[structure.id] = floor.id
+            refreshPhase()
         }
     }
 
@@ -224,6 +267,7 @@ final class MapboxIndoorViewModel {
     }
 
     func update(floors: [MapboxIndoorFloor], structures: [MapboxIndoorStructure], center: CLLocationCoordinate2D?) {
+        defer { refreshPhase() }
         if floors != self.floors { self.floors = floors }
         self.structures = structures
         lastCenter = center
@@ -269,6 +313,7 @@ final class MapboxIndoorViewModel {
     /// doesn't have leaves the building as it is rather than guessing.
     func focus(at coordinate: CLLocationCoordinate2D, floors wanted: [Double],
                match: (@Sendable (MapboxIndoorStructure) -> MapboxBuildingMatch?)? = nil) {
+        defer { refreshPhase() }
         // A new tap replaces the last one entirely: its building no longer holds the floor button.
         anchor = nil
         provisional = nil

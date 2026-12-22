@@ -443,10 +443,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 return true
             }
             // Hit-test the rendered indoor layers, so hidden floors cannot be selected.
-            TapInteraction(.layer("waypoint-indoor-names"), action: selectIndoorPlace)
-            TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
-            TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
-            TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
+            ForEvery(MapboxIndoorLayers.tapLayerIDs, id: \.self) { layer in
+                TapInteraction(.layer(layer), action: selectIndoorPlace)
+            }
             // Standard's landmark icons (a library, a tower), named as its POIs are.
             TapInteraction(.standardLandmarkIcons, radius: Self.placeTapRadius) { landmark, _ in
                 guard let item = MapboxTapSelection.landmarkItem(name: landmark.name, shortName: landmark.shortName,
@@ -899,6 +898,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             if generation == IndoorProbeGeneration.current { answer(probe, nil) }
             return
         }
+        // Both plan layers are asked (either may be the one showing) but only a room of the floors
+        // asked about counts: the floor just left can still be in the other.
+        let options = RenderedQueryOptions(layerIds: MapboxIndoor.LayerSet.allCases.map(MapboxIndoor.floorplanLayerID),
+                                           filter: Exp(.inExpression) { Exp(.get) { "floor_id" }; Exp(.literal) { probe.floorIDs } })
         func finish(_ drawn: Bool?) {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -909,7 +912,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         func ask(_ remaining: ArraySlice<CGRect>, failed: Bool) {
             guard let rect = remaining.first else { finish(failed ? nil : false); return }
-            map.queryRenderedFeatures(with: rect, options: RenderedQueryOptions(layerIds: [MapboxIndoor.floorplanLayerID], filter: nil)) { result in
+            map.queryRenderedFeatures(with: rect, options: options) { result in
                 switch result {
                 case .success(let features) where !features.isEmpty: finish(true)
                 case .success: ask(remaining.dropFirst(), failed: failed)
