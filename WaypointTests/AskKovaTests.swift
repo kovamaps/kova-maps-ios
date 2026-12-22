@@ -11,7 +11,7 @@ final class AskKovaTests: XCTestCase {
 
     private func client(_ proxy: GoogleProxy) -> AskKova {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [StubbedURLProtocol.self]
+        config.protocolClasses = [StubbedURLProtocol.self] + (config.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return AskKova(proxy: proxy, session: URLSession(configuration: config), gated: false)
     }
 

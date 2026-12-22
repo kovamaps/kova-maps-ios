@@ -67,14 +67,26 @@ final class TrafficSignalService {
 
     /// The route being driven. Cheap to call on every fix: the same route is a comparison.
     private var routeCoordinates: [CLLocationCoordinate2D] = []
+    /// `NavigationViewModel.geometryRevision` of `routeCoordinates`, when the caller knows it.
+    private var routeRevision: Int?
+    /// Times a new route was taken (and matched against). For tests.
+    @ObservationIgnored private(set) var routesSet = 0
 
-    func setRoute(id: UUID?, coordinates: [CLLocationCoordinate2D]) {
+    /// `revision` is the route's `NavigationViewModel.geometryRevision`: with it the same route
+    /// is two integer comparisons, where the line itself (thousands of points on a long drive)
+    /// was compared point by point on every fix.
+    func setRoute(id: UUID?, revision: Int? = nil, coordinates: @autoclosure () -> [CLLocationCoordinate2D]) {
+        if let revision, revision == routeRevision, id == routeID { return }
+        let coordinates = coordinates()
         // Same id and same line is the same route; a line swapped onto the map's roads keeps
-        // its id, so the line is compared too.
-        guard id != routeID || coordinates.count != routeCoordinates.count
-                || !zip(coordinates, routeCoordinates).allSatisfy({ $0.latitude == $1.latitude && $0.longitude == $1.longitude })
-        else { return }
+        // its id, so without a revision the line is compared too.
+        guard id != routeID || !MapboxLiveRoute.sameLine(coordinates, routeCoordinates) else {
+            routeRevision = revision
+            return
+        }
+        routesSet += 1
         routeCoordinates = coordinates
+        routeRevision = revision
         routeID = id
         routeMeasure = id == nil || coordinates.count < 2 ? nil : RouteLineMeasure(coordinates)
         publish()

@@ -258,6 +258,22 @@ final class SpeedLimitService {
     /// Once the driver is close to that, the next stretch is pulled.
     private var tableValidUntilMetresRemaining: Double?
     private var prefetchTask: Task<Void, Never>?
+    /// The table reaches the end of the route: nothing further to pull on this geometry.
+    /// Without it the last 2 km asked again on every fix (`tableValidUntilMetresRemaining`
+    /// clamps to zero there, so "still inside the stretch" was never true), as did a whole
+    /// drive shorter than that.
+    @ObservationIgnored private var prefetchCoversDestination = false
+    /// No prefetch before this: a stretch that came back empty waits, longer each time.
+    @ObservationIgnored private var prefetchRetryAt: Date = .distantPast
+    @ObservationIgnored private var prefetchFailures = 0
+    /// `NavigationViewModel.geometryRevision` of the route the table was built for. A new line
+    /// (reroute, a swap onto the map's roads) starts the bookkeeping over.
+    @ObservationIgnored private var prefetchRevision: Int?
+    /// Which prefetch holds `prefetchTask`, so a cancelled one finishing can't clear its
+    /// successor's slot.
+    @ObservationIgnored private var prefetchGeneration = 0
+    /// Prefetches actually started (not skipped). For tests.
+    @ObservationIgnored private(set) var prefetchesStarted = 0
 
     /// One road with a posted limit, kept as its own geometry so a lookup is "which road am I on",
     /// not "what was the answer near here last time".
@@ -460,6 +476,8 @@ final class SpeedLimitService {
         prefetchTask = nil
         table = []
         tableValidUntilMetresRemaining = nil
+        resetPrefetchSchedule()
+        prefetchRevision = nil
         speedLimitKph = nil
         answerGeneration += 1
         travelled = 0
@@ -528,14 +546,31 @@ final class SpeedLimitService {
     /// Pulls the posted limits for the next stretch of a trip in one request, ahead of needing
     /// them.
     ///
-    /// Called when a trip starts and again as the driver eats through what's already been pulled.
-    /// `metresRemaining` is what navigation already tracks, so "have I run out of prefetched road"
-    /// is a comparison rather than another geometry walk.
-    func prefetch(along coordinates: [CLLocationCoordinate2D], metresRemaining: Double) {
+    /// Called when a trip starts and again on every fix as the driver eats through what's
+    /// already been pulled. `metresRemaining` is what navigation already tracks, so "have I run
+    /// out of prefetched road" is a comparison rather than another geometry walk, and it is made
+    /// before `coordinates` is evaluated: the caller's slice of the route ahead is only built
+    /// when a prefetch is actually due. `geometryRevision` is the route's
+    /// `NavigationViewModel.geometryRevision`; a new one starts the bookkeeping over.
+    func prefetch(along coordinates: @autoclosure () -> [CLLocationCoordinate2D], metresRemaining: Double,
+                  geometryRevision: Int? = nil) {
         guard RemoteFlags.allows(.speedLimits) else { return }
-        // Still well inside the stretch already pulled.
-        if let until = tableValidUntilMetresRemaining, metresRemaining > until + 2_000 { return }
-        guard prefetchTask == nil || prefetchTask?.isCancelled == true else { return }
+        if let geometryRevision, geometryRevision != prefetchRevision {
+            // A new line (the car's own reroute, which doesn't go through `invalidatePrefetch`,
+            // or a swap onto the map's roads): what was pulled is measured against the old one.
+            // The table stays on the sign until the new stretch replaces it.
+            if prefetchRevision != nil {
+                prefetchTask?.cancel()
+                prefetchTask = nil
+                tableValidUntilMetresRemaining = nil
+                resetPrefetchSchedule()
+            }
+            prefetchRevision = geometryRevision
+        }
+        guard Self.prefetchDue(metresRemaining: metresRemaining, validUntil: tableValidUntilMetresRemaining,
+                               coversDestination: prefetchCoversDestination, retryAt: prefetchRetryAt, now: Date()),
+              prefetchTask == nil || prefetchTask?.isCancelled == true else { return }
+        let coordinates = coordinates()
         guard coordinates.count > 1 else { return }
 
         let samples = Self.sample(
@@ -545,6 +580,14 @@ final class SpeedLimitService {
         )
         guard !samples.isEmpty else { return }
 
+        prefetchesStarted += 1
+        prefetchGeneration += 1
+        let generation = prefetchGeneration
+        let window = prefetchWindowMetres
+        // The window reaches the end of the route: once answered, nothing is left to pull. With
+        // a kilometre to spare: the slice starts at the route point behind the car, which on a
+        // highway can be a few hundred metres back, so the window ends that much short.
+        let reachesDestination = metresRemaining + 1_000 <= window
         prefetchTask = Task { [weak self] in
             guard let self else { return }
             async let tiled = loadSegments(around: samples)
@@ -556,21 +599,52 @@ final class SpeedLimitService {
             let matched = await mapboxSegments(along: samples)
             if !Task.isCancelled, !matched.isEmpty {
                 table = matched
-                tableValidUntilMetresRemaining = max(0, metresRemaining - prefetchWindowMetres)
+                tableValidUntilMetresRemaining = metresRemaining - window
             }
             let segments = await tiled + matched
-            guard !Task.isCancelled, !segments.isEmpty else {
+            // Superseded (a reroute, a reset): the successor owns the slot and the schedule.
+            guard !Task.isCancelled, generation == prefetchGeneration else { return }
+            prefetchTask = nil
+            guard !segments.isEmpty else {
                 // Nothing known about this stretch (a rural road, or no signal). Without this the
                 // next GPS fix asked again, a billed request a second for as long as it lasted;
-                // now it waits until the car is a kilometre further on.
-                if !Task.isCancelled { tableValidUntilMetresRemaining = max(0, metresRemaining - 3_000) }
-                prefetchTask = nil
+                // now it waits until the car is a kilometre further on, and for a while longer
+                // after each empty answer in a row.
+                tableValidUntilMetresRemaining = metresRemaining - 3_000
+                prefetchRetryAt = Date().addingTimeInterval(Self.prefetchRetryDelay(afterFailures: prefetchFailures))
+                prefetchFailures += 1
                 return
             }
             table = segments
-            tableValidUntilMetresRemaining = max(0, metresRemaining - prefetchWindowMetres)
-            prefetchTask = nil
+            tableValidUntilMetresRemaining = metresRemaining - window
+            prefetchCoversDestination = reachesDestination
+            prefetchFailures = 0
+            prefetchRetryAt = .distantPast
         }
+    }
+
+    /// Whether the road ahead needs pulling. Not once the table reaches the destination, not
+    /// while an empty answer's wait runs, and not while more than 2 km of the pulled stretch is
+    /// still ahead. `validUntil` is unclamped: near the end it goes negative rather than
+    /// sticking at zero, where "still inside the stretch" could never be true again.
+    nonisolated static func prefetchDue(metresRemaining: Double, validUntil: Double?, coversDestination: Bool,
+                                        retryAt: Date, now: Date) -> Bool {
+        if coversDestination { return false }
+        if now < retryAt { return false }
+        if let validUntil, metresRemaining > validUntil + 2_000 { return false }
+        return true
+    }
+
+    /// The wait after `failures` empty answers in a row before the next: 30 s, doubling, at
+    /// most five minutes.
+    nonisolated static func prefetchRetryDelay(afterFailures failures: Int) -> TimeInterval {
+        min(30 * pow(2, Double(min(failures, 4))), 300)
+    }
+
+    private func resetPrefetchSchedule() {
+        prefetchCoversDestination = false
+        prefetchRetryAt = .distantPast
+        prefetchFailures = 0
     }
 
     /// Builds the road table for a stretch tile by tile: anything a previous drive already put on
@@ -711,6 +785,7 @@ final class SpeedLimitService {
         prefetchTask = nil
         table = []
         tableValidUntilMetresRemaining = nil
+        resetPrefetchSchedule()
     }
 
     /// The posted limit for the road the driver is on, from the prefetched table, or nil when the
