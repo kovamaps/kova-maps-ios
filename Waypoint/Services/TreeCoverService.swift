@@ -306,10 +306,7 @@ final class TreeCoverService {
     /// them (or the block's other tiles too, never more than four).
     nonisolated static func request(for tiles: [(x: Int, y: Int)]) -> URLRequest? {
         guard !tiles.isEmpty,
-              let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
-              let base = SupabaseBackend.projectURL(from: rawURL) else { return nil }
+              let base = SupabaseBackend.configuredProjectURL, let anonKey = SupabaseBackend.configuredAnonKey else { return nil }
         return request(for: tiles, base: base, anonKey: anonKey)
     }
 
@@ -320,8 +317,7 @@ final class TreeCoverService {
                             + "/rest/v1/tree_cover_tiles?select=x,y,mask,trees,heights&x=in.(\(xs))&y=in.(\(ys))") else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        request.setValue(anonKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        SupabaseBackend.applyPublicKey(anonKey, to: &request)
         return request
     }
 

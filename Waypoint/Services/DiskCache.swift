@@ -90,6 +90,8 @@ actor DiskCache<Value: Codable> {
     /// So a lookup made just after a switch can't be served the previous person's entries in the
     /// moments before `CacheMaintenance.clearPlaceData` gets to them.
     private let accountBound: Bool
+    /// Whether the cache belongs to the open account. For tests.
+    nonisolated var isAccountBound: Bool { accountBound }
     /// The in-process generation the entries belong to.
     private var entriesGeneration = AccountSession.generation
 
