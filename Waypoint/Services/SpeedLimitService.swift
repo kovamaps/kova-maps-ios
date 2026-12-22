@@ -426,7 +426,7 @@ final class SpeedLimitService {
     private let prefetchSampleSpacingMetres: Double = 200
 
     init(
-        session: URLSession = .shared,
+        session: URLSession = MapMatchingSession.shared,
         matchingCache: DiskCache<Data>? = nil,
         matchingToken: String? = nil
     ) {
@@ -1014,12 +1014,8 @@ final class SpeedLimitService {
     /// neighbourhood streets loaded a city square holds thousands of roads, and the function
     /// answers in one value, state records first, where a table read stops at 1,000 rows.
     static func kovaRequest(south: Double, west: Double, north: Double, east: Double, limit: Int) -> URLRequest? {
-        guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
-              let base = SupabaseBackend.projectURL(from: rawURL),
-              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                            + "/rest/v1/rpc/speed_limits_in_box"),
+        guard let base = SupabaseBackend.configuredProjectURL, let anonKey = SupabaseBackend.configuredAnonKey,
+              let url = SupabaseBackend.restURL("rpc/speed_limits_in_box", base: base),
               let body = try? JSONSerialization.data(withJSONObject: [
                 "p_south": south, "p_west": west, "p_north": north, "p_east": east, "p_max": limit,
               ]) else { return nil }
@@ -1028,8 +1024,7 @@ final class SpeedLimitService {
         request.httpBody = body
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(anonKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        SupabaseBackend.applyPublicKey(anonKey, to: &request)
         return request
     }
 
