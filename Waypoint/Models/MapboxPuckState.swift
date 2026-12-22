@@ -45,8 +45,31 @@ struct MapboxPuckState: Equatable {
 
     var kind: Kind { isNavigating ? .navigation : (bearing != nil ? .browsing : .dot) }
 
-    /// Width of the direction cone in degrees, from the heading accuracy (clamped, whole degrees).
-    var coneSpread: Double { min(max(headingAccuracy, 18), 70).rounded() }
+    /// Width of the direction cone in degrees, from the heading accuracy: clamped to 18...70, in
+    /// steps of 5 (20...70).
+    ///
+    /// It was whole degrees, and the compass's accuracy drifts by a degree or two every few
+    /// updates, so the cone image was redrawn and the puck's three layers torn down and rebuilt
+    /// that often, for a change nobody could see.
+    var coneSpread: Double { Self.spreadStep(headingAccuracy) }
+
+    static let spreadStepWidth: Double = 5
+    /// How far the accuracy must move from the cone being drawn before it changes: past the
+    /// middle of the next step by 1.5°, so an accuracy sitting on a step's edge can't flip it.
+    static let spreadHysteresis: Double = 4
+
+    static func spreadStep(_ headingAccuracy: Double) -> Double {
+        let clamped = min(max(headingAccuracy, 18), 70)
+        return (clamped / spreadStepWidth).rounded() * spreadStepWidth
+    }
+
+    /// The cone to draw, given the one drawn now (`holding`): kept until the accuracy has moved
+    /// `spreadHysteresis` away from it, then the step the accuracy is in.
+    static func heldSpread(_ headingAccuracy: Double, holding current: Double?) -> Double {
+        let clamped = min(max(headingAccuracy, 18), 70)
+        if let current, abs(clamped - current) < spreadHysteresis { return current }
+        return spreadStep(clamped)
+    }
 
     /// True when the two states draw the same puck. Timestamp, speed and the prediction path only
     /// feed the glide driver, so a fix that changes just those needn't touch the map's layers.

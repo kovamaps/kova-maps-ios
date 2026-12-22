@@ -102,6 +102,25 @@ private enum MapboxPuckImages {
     }
 }
 
+/// The cone images, drawn once for each kind and step and kept. There are at most 22 (two kinds,
+/// eleven steps of 5° from 20 to 70), and a step the compass comes back to costs nothing.
+@MainActor
+enum MapboxPuckBearingImages {
+    private static var cache: [String: UIImage] = [:]
+    /// Tests: how many images have been drawn.
+    private(set) static var rendered = 0
+
+    static func image(kind: MapboxPuckState.Kind, spread: Double) -> UIImage? {
+        let key = "\(kind == .navigation ? "navigation" : "browsing")-\(Int(spread))"
+        if let cached = cache[key] { return cached }
+        let drawn = kind == .navigation ? MapboxPuckImages.navigationBearing(spread: spread)
+                                        : MapboxPuckImages.browsingBearing(spread: spread)
+        rendered += 1
+        if let drawn { cache[key] = drawn }
+        return drawn
+    }
+}
+
 struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -1187,17 +1206,26 @@ final class MapboxPuckFeed {
         }
         let layersPresent = map.layerExists(withId: Self.layerID) && map.layerExists(withId: Self.symbolID)
             && map.layerExists(withId: Self.uprightID)
-        if layersPresent, let lastPushed, state.rendersSame(as: lastPushed) { return }
+        let spread = MapboxPuckState.heldSpread(state.headingAccuracy, holding: lastSpread)
+        // The held cone is checked too: it can move on while the state stays within one step.
+        if layersPresent, let lastPushed, state.rendersSame(as: lastPushed),
+           state.kind == .dot || spread == lastSpread { return }
         lastPushed = state
         routeLine.trim(to: state.coordinate)
         let kind = state.kind
-        // The cone's width is baked into its image, so a change in heading accuracy needs a redraw too.
-        if !layersPresent || kind != lastKind || (kind != .dot && state.coneSpread != lastSpread) {
-            rebuild(map, state: state, kind: kind)
+        if !layersPresent || kind != lastKind {
+            rebuild(map, state: state, kind: kind, spread: spread)
             // The layers are new and start with the screen-aligned arrow hidden; forget which
             // one was showing so it is set again. (After a day or night switch while heading
             // up, the wrong arrow stayed on.)
             lastUpright = nil
+        } else if kind != .dot, spread != lastSpread {
+            // The cone's width is baked into its image. Replacing the image under the same id is
+            // all a new width needs; the layers, and which arrow is showing, stay as they are.
+            lastSpread = spread
+            if let image = MapboxPuckBearingImages.image(kind: kind, spread: spread) {
+                Self.attempt { try map.addImage(image, id: "waypoint-puck-bearing") }
+            }
         }
         map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
         // Runs every display frame while gliding. `updateLayer` reads the layer's whole property
@@ -1234,16 +1262,14 @@ final class MapboxPuckFeed {
         ]) }
     }
 
-    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: MapboxPuckState.Kind) {
+    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: MapboxPuckState.Kind, spread: Double) {
         lastKind = kind
-        let spread = state.coneSpread
         lastSpread = spread
         lastUpright = nil
         if map.layerExists(withId: Self.layerID) { Self.attempt { try map.removeLayer(withId: Self.layerID) } }
         let images: [(String, UIImage?)] = [
             ("waypoint-puck-dot", MapboxPuckImages.dot),
-            ("waypoint-puck-bearing", kind == .navigation ? MapboxPuckImages.navigationBearing(spread: spread)
-                                                     : MapboxPuckImages.browsingBearing(spread: spread)),
+            ("waypoint-puck-bearing", MapboxPuckBearingImages.image(kind: kind == .dot ? .browsing : kind, spread: spread)),
         ]
         for (id, image) in images {
             guard let image else { continue }
