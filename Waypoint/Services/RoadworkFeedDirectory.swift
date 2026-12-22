@@ -29,7 +29,7 @@ final class RoadworkFeedDirectory {
     }
 
     static let shared = RoadworkFeedDirectory()
-    static let bundled: [Feed] = [
+    nonisolated static let bundled: [Feed] = [
         Feed(state: "MN", name: "Minnesota DOT", url: "https://mn.carsprogram.org/carsapi_v1/api/wzdx", format: "wzdx", enabled: true),
         Feed(state: "NJ", name: "New Jersey NJIT", url: "https://smartworkzones.njit.edu/nj/wzdx", format: "wzdx", enabled: true),
         Feed(state: "WA", name: "Washington DOT", url: "https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed", format: "wzdx", enabled: true),
@@ -58,15 +58,13 @@ final class RoadworkFeedDirectory {
     }
 
     private func refresh() async {
-        guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-              let key = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-              !key.isEmpty, key != "YOUR_SUPABASE_ANON_KEY",
-              let base = SupabaseBackend.projectURL(from: rawURL),
-              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/incident_feeds?select=state,name,url,format,enabled&enabled=eq.true") else { return }
+        // Disabled rows are fetched too: they are the remote kill switch for a bundled feed,
+        // which a filtered query could never switch off.
+        guard let base = SupabaseBackend.configuredProjectURL, let key = SupabaseBackend.configuredAnonKey,
+              let url = SupabaseBackend.restURL("incident_feeds?select=state,name,url,format,enabled", base: base) else { return }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue(key, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        SupabaseBackend.applyPublicKey(key, to: &request)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
@@ -82,8 +80,14 @@ final class RoadworkFeedDirectory {
     }
 
     private func merge(_ rows: [Feed]) {
-        var merged = Dictionary(uniqueKeysWithValues: Self.bundled.map { ($0.url, $0) })
+        feeds = Self.merged(rows)
+    }
+
+    /// Table rows over the bundled list by URL. A row with `enabled` false switches its feed off,
+    /// bundled or not: that is how a feed is pulled without a release.
+    nonisolated static func merged(_ rows: [Feed]) -> [Feed] {
+        var merged = Dictionary(uniqueKeysWithValues: bundled.map { ($0.url, $0) })
         for row in rows where row.format == "wzdx" && URL(string: row.url)?.scheme == "https" { merged[row.url] = row }
-        feeds = merged.values.filter(\.enabled).sorted { $0.url < $1.url }
+        return merged.values.filter(\.enabled).sorted { $0.url < $1.url }
     }
 }

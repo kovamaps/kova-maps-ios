@@ -263,10 +263,8 @@ struct ProfileSheet: View {
     /// `GIDSignIn` needs a `UIViewController` to present its sheet from — SwiftUI has no direct
     /// equivalent, so this reaches into the key window the same way `UIApplication` itself would.
     private func topViewController() -> UIViewController? {
-        guard
-            let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
-            let root = scene.windows.first(where: \.isKeyWindow)?.rootViewController
-        else { return nil }
+        // The phone's window scene, never a connected car's (see `PhoneWindow`).
+        guard let root = PhoneWindow.key?.rootViewController else { return nil }
         var top = root
         while let presented = top.presentedViewController {
             top = presented

@@ -1,5 +1,6 @@
 import AuthenticationServices
 import Foundation
+import UIKit
 
 /// Turns Apple's authorization result into our `Account`.
 ///
@@ -37,12 +38,16 @@ enum AppleSignIn {
         let controller = ASAuthorizationController(authorizationRequests: [request])
         let delegate = CodeDelegate()
         controller.delegate = delegate
+        // Without an anchor the sheet has no window to present over, and with a CarPlay scene
+        // connected the system could pick the car's.
+        controller.presentationContextProvider = delegate
         let authorization: ASAuthorization = try await withCheckedThrowingContinuation { continuation in
             delegate.continuation = continuation
             controller.performRequests()
         }
-        // Keeps the delegate alive until Apple answers; the controller only holds it weakly.
-        withExtendedLifetime(delegate) {}
+        // Keeps the controller and its delegate alive until Apple answers: nothing else holds
+        // the controller, and it only holds the delegate weakly.
+        withExtendedLifetime((controller, delegate)) {}
         guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
               let data = credential.authorizationCode,
               let code = String(data: data, encoding: .utf8) else {
@@ -51,8 +56,13 @@ enum AppleSignIn {
         return code
     }
 
-    private final class CodeDelegate: NSObject, ASAuthorizationControllerDelegate {
+    @MainActor
+    private final class CodeDelegate: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding {
         var continuation: CheckedContinuation<ASAuthorization, Error>?
+
+        func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
+            PhoneWindow.key ?? ASPresentationAnchor()
+        }
 
         func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
             continuation?.resume(returning: authorization)
@@ -63,5 +73,17 @@ enum AppleSignIn {
             continuation?.resume(throwing: error)
             continuation = nil
         }
+    }
+}
+
+/// The phone's own key window. `connectedScenes` also holds the CarPlay scenes, which are not
+/// window scenes: taking the first foreground scene and then casting it found nothing whenever a
+/// car was connected and came first.
+enum PhoneWindow {
+    @MainActor
+    static var key: UIWindow? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first { $0.activationState == .foregroundInactive }
+        return scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first
     }
 }

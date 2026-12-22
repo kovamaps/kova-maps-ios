@@ -18,7 +18,7 @@ final class VenueDirectory {
     private var refreshing = false
 
     private init() {
-        if let stored = Self.loadStored() { merge(stored) }
+        if let stored = Self.loadStored() { merge(stored.venues, disabled: stored.disabled) }
     }
 
     /// Fetches the table once per launch; the stored copy covers launches without a network.
@@ -26,15 +26,13 @@ final class VenueDirectory {
         guard !refreshed, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
-              let base = SupabaseBackend.projectURL(from: rawURL),
-              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/venues?select=short_name,name,latitude,longitude,radius_m,kind,sources&enabled=eq.true") else { return }
+        // Disabled rows are fetched too: they are the remote kill switch for a bundled venue.
+        guard let base = SupabaseBackend.configuredProjectURL, let anonKey = SupabaseBackend.configuredAnonKey,
+              let url = SupabaseBackend.restURL("venues?select=short_name,name,latitude,longitude,radius_m,kind,sources,enabled",
+                                                base: base) else { return }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue(anonKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        SupabaseBackend.applyPublicKey(anonKey, to: &request)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
@@ -42,9 +40,9 @@ final class VenueDirectory {
                 return
             }
             let rows = try JSONDecoder().decode([Row].self, from: data)
-            let remote = rows.compactMap(\.venue)
+            let (remote, disabled) = Self.split(rows)
             refreshed = true
-            merge(remote)
+            merge(remote, disabled: disabled)
             Self.store(data)
             Logger.navigation.info("Venue list: \(remote.count, privacy: .public) from the table, \(self.venues.count, privacy: .public) in all")
         } catch {
@@ -53,11 +51,12 @@ final class VenueDirectory {
     }
 
     /// Remote rows win over bundled ones with the same short name; the rest of the bundle stays.
-    private func merge(_ remote: [KnownVenue]) {
-        venues = Self.merged(remote)
+    /// A short name the table marks disabled is dropped, bundled or not.
+    private func merge(_ remote: [KnownVenue], disabled: Set<String>) {
+        venues = Self.merged(remote, disabled: disabled)
     }
 
-    nonisolated static func merged(_ remote: [KnownVenue]) -> [KnownVenue] {
+    nonisolated static func merged(_ remote: [KnownVenue], disabled: Set<String> = []) -> [KnownVenue] {
         var byShortName = Dictionary(KnownVenue.bundled.map { ($0.shortName, $0) }, uniquingKeysWith: { a, _ in a })
         for venue in remote {
             var venue = venue
@@ -72,10 +71,24 @@ final class VenueDirectory {
             }
             byShortName[venue.shortName] = venue
         }
+        for shortName in disabled { byShortName[shortName] = nil }
         return Array(byShortName.values)
     }
 
-    private struct Row: Decodable {
+    /// The enabled rows as venues, and the short names switched off. A disabled row counts
+    /// even if the rest of it would not parse: switching a venue off must always work.
+    nonisolated static func split(_ rows: [Row]) -> (venues: [KnownVenue], disabled: Set<String>) {
+        let disabled = Set(rows.filter { $0.enabled == false }.map(\.short_name))
+        return (rows.filter { $0.enabled != false }.compactMap(\.venue), disabled)
+    }
+
+    /// For tests: the venues a downloaded (or stored) table body produces.
+    nonisolated static func merged(tableBody data: Data) throws -> [KnownVenue] {
+        let (venues, disabled) = split(try JSONDecoder().decode([Row].self, from: data))
+        return merged(venues, disabled: disabled)
+    }
+
+    struct Row: Decodable, Sendable {
         let short_name: String
         let name: String
         let latitude: Double
@@ -85,6 +98,9 @@ final class VenueDirectory {
         /// Where the floor plan comes from: "mapbox", "osm" or both. Missing in copies saved
         /// by older builds.
         let sources: [String]?
+        /// The kill switch. Missing (copies saved by older builds, which only held enabled
+        /// rows) means enabled.
+        let enabled: Bool?
 
         var venue: KnownVenue? {
             guard (-90...90).contains(latitude), (-180...180).contains(longitude), radius_m > 0 else { return nil }
@@ -101,10 +117,10 @@ final class VenueDirectory {
             .appendingPathComponent("venues.json")
     }
 
-    private static func loadStored() -> [KnownVenue]? {
+    private static func loadStored() -> (venues: [KnownVenue], disabled: Set<String>)? {
         guard let url = storeURL, let data = try? Data(contentsOf: url),
               let rows = try? JSONDecoder().decode([Row].self, from: data) else { return nil }
-        return rows.compactMap(\.venue)
+        return split(rows)
     }
 
     private static func store(_ data: Data) {
