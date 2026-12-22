@@ -34,6 +34,30 @@ final class AuditPrivacyTests: XCTestCase {
         XCTAssertTrue(CacheMaintenance.placeDataCaches.isSuperset(of: ["speed-limits", "mapbox-speed-limits-v1"]))
     }
 
+    /// Lane-guidance junction keys trace the roads someone drove: all three caches belong to the
+    /// account and are emptied at sign-out with the place data.
+    @MainActor
+    func testLaneGuidanceCachesAreAccountBoundAndClearedWithPlaceData() {
+        let caches = LaneGuidanceService.accountBoundCaches
+        XCTAssertEqual(Set(caches.keys), ["lane-guidance-mapbox-v6", "lane-guidance-row-fails-turn-v1", "lane-guidance-unmatched-v1"])
+        for (name, bound) in caches {
+            XCTAssertTrue(bound, "\(name) must be account-bound")
+            XCTAssertTrue(CacheMaintenance.placeDataCaches.contains(name), "\(name) must be cleared at sign-out")
+        }
+    }
+
+    /// A lane write that began under one account is dropped once another account is open.
+    func testLaneStyleWriteSinceAnOldGenerationIsDropped() async {
+        let cache = DiskCache<Bool>(name: "test-lane-since-" + UUID().uuidString, ttl: 3600, persistent: false, accountBound: true)
+        let stale = AccountSession.generation - 1
+        await cache.store(true, forKey: "junction", since: stale)
+        let dropped = await cache.cached(forKey: "junction")
+        XCTAssertNil(dropped)
+        await cache.store(true, forKey: "junction", since: AccountSession.generation)
+        let kept = await cache.cached(forKey: "junction")
+        XCTAssertEqual(kept?.value, true)
+    }
+
     @MainActor
     func testSwitchBeforeUpgradeDiscardsUnscopedTraceAndSkipsPendingTraps() async throws {
         let suite = UUID().uuidString

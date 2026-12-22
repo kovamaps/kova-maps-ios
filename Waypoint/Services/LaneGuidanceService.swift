@@ -242,7 +242,9 @@ final class LaneGuidanceService {
     private static let laneCache = DiskCache<CachedLanes>(
         name: "lane-guidance-mapbox-v6",
         ttl: 30 * 24 * 3600,
-        retention: 90 * 24 * 3600
+        retention: 90 * 24 * 3600,
+        // Junction keys trace the roads someone drove: cleared at sign-out with the place data.
+        accountBound: true
     )
     /// Arms Mapbox could not match to the route's junction (the trace matched elsewhere, or the
     /// junction's ways disagreed with the route's): not asked again for a week, so an unmatched
@@ -253,12 +255,14 @@ final class LaneGuidanceService {
     private static let rowFailsTurnCache = DiskCache<Bool>(
         name: "lane-guidance-row-fails-turn-v1",
         ttl: 24 * 3600,
-        retention: 24 * 3600
+        retention: 24 * 3600,
+        accountBound: true
     )
     private static let notMatchedCache = DiskCache<Bool>(
         name: "lane-guidance-unmatched-v1",
         ttl: 7 * 24 * 3600,
-        retention: 7 * 24 * 3600
+        retention: 7 * 24 * 3600,
+        accountBound: true
     )
 
     /// `raw` is nil when the junction genuinely carries no lane tags — a real answer, worth
@@ -317,7 +321,7 @@ final class LaneGuidanceService {
         (speed ?? 0) >= 20 ? 800 : 400
     }
 
-    init(session: URLSession = .shared, clock: Clock = .uptime) {
+    init(session: URLSession = MapMatchingSession.shared, clock: Clock = .uptime) {
         self.session = session
         self.clock = clock
     }
@@ -500,6 +504,7 @@ final class LaneGuidanceService {
 
     /// Puts one junction's row in the disk cache, unless it is there or known unmatched.
     private func warm(_ junction: Junction, token: UUID) async {
+        let generation = AccountSession.generation
         if let cached = await Self.laneCache.cached(forKey: junction.cacheKey), cached.isFresh { return }
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
         if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
@@ -537,7 +542,7 @@ final class LaneGuidanceService {
             return
         }
         await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
-                                   forKey: junction.cacheKey)
+                                   forKey: junction.cacheKey, since: generation)
         SpeedLimitService.diag("lanes prefetched \(junction.cacheKey) -> \(raw)")
     }
 
@@ -546,6 +551,7 @@ final class LaneGuidanceService {
     /// once and the junction being approached has no lookup running (it keeps priority); a
     /// usable row is stored as the live lookup would store it.
     private func warmFromOSM(_ junction: Junction, token: UUID) async {
+        let generation = AccountSession.generation
         // A prefetch cancelled (off the route) or let go (a new step, route or line) takes no
         // slot and queues nothing.
         guard Self.osmCanPaint(junction.maneuver), !Task.isCancelled, prefetchToken == token else { return }
@@ -560,7 +566,7 @@ final class LaneGuidanceService {
         guard !Task.isCancelled, case .answered(let raw?, _) = osm,
               !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
         await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
-                                   forKey: junction.cacheKey)
+                                   forKey: junction.cacheKey, since: generation)
         SpeedLimitService.diag("lanes prefetched from osm \(junction.cacheKey) -> \(raw)")
     }
 
@@ -640,6 +646,8 @@ final class LaneGuidanceService {
     }
 
     private func lookUp(_ junction: Junction, allowOverpass: Bool = true) async -> Lookup {
+        // The account open when the lookup began: a write after a sign-out is dropped.
+        let generation = AccountSession.generation
         var lookup: Lookup = .failed
         var mapboxUnmatched = false
         var mapboxRowWrong = false
@@ -658,14 +666,14 @@ final class LaneGuidanceService {
                 // on the short backoff rather than written off for a week.
                 SpeedLimitService.diag("lanes mapbox row fails the turn \(junction.maneuver ?? "-"): \(raw)")
                 mapboxRowWrong = true
-                await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
+                await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey, since: generation)
             case .noLanes:
                 lookup = .answered(nil)
             case .armMismatch:
                 // Mapbox followed the fork's other arm: OSM is asked, and Mapbox is left alone
                 // here for a day.
                 mapboxRowWrong = true
-                await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
+                await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey, since: generation)
             case .notMatched:
                 mapboxUnmatched = true
             case .failed, .displaced:
@@ -715,7 +723,7 @@ final class LaneGuidanceService {
             if case .answered(.some, _) = lookup {} else {
                 // Written only when Mapbox itself said so: re-writing it from the cached entry
                 // pushed the week's retry back on every commute, for ever.
-                if !unmatchedFromCache { await Self.notMatchedCache.store(true, forKey: junction.cacheKey) }
+                if !unmatchedFromCache { await Self.notMatchedCache.store(true, forKey: junction.cacheKey, since: generation) }
                 return .failed
             }
         }
@@ -891,6 +899,7 @@ final class LaneGuidanceService {
         inFlightKey = key
         let token = UUID()
         inFlightToken = token
+        let generation = AccountSession.generation
         let task = Task { @MainActor [weak self] in
             // Cleared only by the request that holds the slot, never an older one.
             defer { if self?.inFlightToken == token { self?.inFlight = nil; self?.inFlightKey = nil } }
@@ -917,7 +926,7 @@ final class LaneGuidanceService {
             // An answer for a line no longer on show is not written down either.
             if owns, cacheOnDisk {
                 await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
-                                           forKey: cacheKey)
+                                           forKey: cacheKey, since: generation)
             }
             guard owns, !Task.isCancelled, self.inFlightToken == token, self.loaded == key else { return }
             self.lanes = raw.map { Self.parse($0, for: junction.maneuver, bend: junction.bend) } ?? []
@@ -2032,6 +2041,13 @@ final class LaneGuidanceService {
 /// before the live load claims anything), and waiting for the prefetch to finish.
 extension LaneGuidanceService {
     var pendingOSMPrefetchCount: Int { osmPending.count }
+
+    /// Whether each lane-guidance disk cache is cleared with the account, by cache name.
+    static var accountBoundCaches: [String: Bool] {
+        ["lane-guidance-mapbox-v6": laneCache.isAccountBound,
+         "lane-guidance-row-fails-turn-v1": rowFailsTurnCache.isAccountBound,
+         "lane-guidance-unmatched-v1": notMatchedCache.isAccountBound]
+    }
 
     /// Stores a fresh "no lanes" row on disk for the junction being approached (as a prefetch
     /// or another trip would have), and returns its key for `removeRow` afterwards.

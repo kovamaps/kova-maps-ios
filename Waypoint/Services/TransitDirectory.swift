@@ -151,10 +151,7 @@ final class TransitDirectory {
     }
 
     private func fetch<Row: Decodable & Sendable>(_ table: String, _ query: [URLQueryItem]) async -> [Row]? {
-        guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
-              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
-              let base = SupabaseBackend.projectURL(from: rawURL),
+        guard let base = SupabaseBackend.configuredProjectURL, let anonKey = SupabaseBackend.configuredAnonKey,
               var components = URLComponents(
                 string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/" + table)
         else { return nil }
@@ -170,8 +167,7 @@ final class TransitDirectory {
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue(anonKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        SupabaseBackend.applyPublicKey(anonKey, to: &request)
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
