@@ -83,7 +83,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     @MainActor
     static func handle(_ url: URL) {
         Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard")
-            .notice("Car link ignored unless it only opens the screen: \(url.host() ?? "", privacy: .public)")
+            .notice("Car link ignored unless it only opens the screen: \(url.host() ?? "", privacy: .private)")
     }
 
     // On show and off: only one Kova map draws on the car at a time.

@@ -512,7 +512,7 @@ enum RouteRoadMatcher {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await MapMatchingSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
                 // 429 is the rate limit: the fix is off for this stretch, which should be seen.
@@ -528,7 +528,7 @@ enum RouteRoadMatcher {
             }
             return line.count > 1 ? .matched(line) : .refused
         } catch {
-            log.info("Route matching failed: \(error.localizedDescription, privacy: .public)")
+            log.info("Route matching failed: \(error.localizedDescription, privacy: .private)")
             return .failed
         }
     }
@@ -746,4 +746,18 @@ extension RouteRoadMatcher {
         }
         return best.map { ($0.0, $0.1) }
     }
+}
+
+/// For Mapbox map matching and the road lookups made along a drive: the request URL carries the
+/// driven trace (and the access token), so nothing is kept. Ephemeral, with no URL cache and no
+/// cookie store: `URLSession.shared` wrote each matched trace into the app's on-disk URL cache,
+/// where it outlived the trip and the account that drove it.
+enum MapMatchingSession {
+    static let shared: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpCookieStorage = nil
+        return URLSession(configuration: configuration)
+    }()
 }

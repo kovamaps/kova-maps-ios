@@ -204,19 +204,23 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func watchTrees() {
+        guard !isTornDown else { return }
         withObservationTracking { _ = trees.cover } onChange: { [weak self] in
             Task { @MainActor in
-                self?.syncTrees()
-                self?.watchTrees()
+                guard let self, !self.isTornDown else { return }
+                self.syncTrees()
+                self.watchTrees()
             }
         }
     }
 
     private func watchSpeedLimit() {
+        guard !isTornDown else { return }
         withObservationTracking { _ = (CarScreen.shared.speedLimit, CarScreen.shared.speedLimitUnit, CarScreen.shared.isVoiceMuted) } onChange: { [weak self] in
             Task { @MainActor in
-                self?.syncSpeedLimit()
-                self?.watchSpeedLimit()
+                guard let self, !self.isTornDown else { return }
+                self.syncSpeedLimit()
+                self.watchSpeedLimit()
             }
         }
         syncSpeedLimit()
@@ -321,19 +325,23 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func watchGreen() {
+        guard !isTornDown else { return }
         withObservationTracking { _ = green.cover } onChange: { [weak self] in
             Task { @MainActor in
-                self?.syncGreen()
-                self?.watchGreen()
+                guard let self, !self.isTornDown else { return }
+                self.syncGreen()
+                self.watchGreen()
             }
         }
     }
 
     private func watchFootprints() {
+        guard !isTornDown else { return }
         withObservationTracking { _ = footprints.buildings } onChange: { [weak self] in
             Task { @MainActor in
-                self?.syncBuildings()
-                self?.watchFootprints()
+                guard let self, !self.isTornDown else { return }
+                self.syncBuildings()
+                self.watchFootprints()
             }
         }
     }

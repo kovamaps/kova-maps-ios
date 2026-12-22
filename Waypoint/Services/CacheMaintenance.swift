@@ -67,12 +67,13 @@ enum CacheMaintenance {
 
     /// The caches that hold places someone looked at: place cards, nearby lists, transit and bike
     /// routes, menu-photo verdicts and Kova's street places. Speed-limit tile and trace keys
-    /// can reveal the route from the trip origin.
+    /// can reveal the route from the trip origin, and lane-guidance junction keys the roads driven.
     static let placeDataCaches: Set<String> = [
         "details-v2", "details-by-id-v2", "details-ids-v1", "details-misses-v1", "nearby", "nearby-longlived",
         "transit-routes", "bicycle-routes", "menu-photo-verdicts",
         "speed-limits", "mapbox-speed-limits-v1",
         "street-places", "street-places-empty-until",
+        "lane-guidance-mapbox-v6", "lane-guidance-row-fails-turn-v1", "lane-guidance-unmatched-v1",
     ]
 
     /// At sign-out (and account deletion or a session that ended): the place data and photos

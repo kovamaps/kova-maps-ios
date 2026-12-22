@@ -380,30 +380,35 @@ final class CarPlayController: NSObject {
 
     /// Re-lays the bar out when Home is set or cleared on the phone while the car is connected.
     private func observeFavorites() {
+        guard !isTornDown else { return }
         withObservationTracking {
             _ = favorites.favorites
         } onChange: { [weak self] in
             Task { @MainActor in
-                self?.configureButtons()
-                self?.observeFavorites()
+                guard let self, !self.isTornDown else { return }
+                self.configureButtons()
+                self.observeFavorites()
             }
         }
     }
 
     /// Watches the shared trip, so one started, rerouted or ended on the phone shows here too.
     private func observeTrip() {
+        guard !isTornDown else { return }
         withObservationTracking {
             _ = navigation.route?.id
         } onChange: { [weak self] in
             Task { @MainActor in
-                self?.syncWithTrip()
-                self?.observeTrip()
+                guard let self, !self.isTornDown else { return }
+                self.syncWithTrip()
+                self.observeTrip()
             }
         }
     }
 
     /// Watches places chosen on the phone, so the driver gets the trip there without typing.
     private func observeHandoff() {
+        guard !isTornDown else { return }
         withObservationTracking {
             _ = CarHandoff.shared.latest
         } onChange: { [weak self] in
