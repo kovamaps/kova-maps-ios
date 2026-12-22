@@ -116,6 +116,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var viewport: Viewport?
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
+    /// Between `onAppear` and `onDisappear`: the glide only runs while the map is on screen
+    /// (another tab showing hides it without leaving the app).
+    @State private var isOnScreen = false
     @State private var cameraReports = MapboxCameraReports()
     @State private var baseMapQuery = MapboxBaseMapQuery()
     /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
@@ -533,12 +536,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             puckFeed.install(on: proxy)
             puckFeed.push(puck)
             puckFeed.routeLine.set(liveRoute)
-            if !reduceMotion, scenePhase == .active, let map = proxy.map {
-                glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                glideDriver.followsCamera = glide
-                glideDriver.courseUp = courseUp
-                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-            }
+            restartGlide(proxy: proxy, geometry: geometry)
             guard !appliedInitialCamera else { return }
             appliedInitialCamera = true
             if var startingCamera, let map = proxy.map {
@@ -650,6 +648,31 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
+    /// Starts the glide from the surface's current state: the map, the dot's feed, whether it
+    /// follows the camera, heading-up, the camera target, and the dot as it is now. The one
+    /// place every start goes through (map loaded, back on screen, follow turned on, app active
+    /// again, Reduce Motion off), so none of them forgets a piece. Does nothing while the map
+    /// is off screen, the app inactive or Reduce Motion on; a glide already running on this map
+    /// with the same follow setting is updated in place, not torn down, so a second start in a
+    /// row (appearing and loading together) doesn't throw the dot's prediction away.
+    private func restartGlide(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy, onScreen: Bool? = nil) {
+        let action = MapboxGlideLifecycle.action(onScreen: onScreen ?? isOnScreen, active: scenePhase == .active,
+                                                 reduceMotion: reduceMotion, hasMap: proxy.map != nil,
+                                                 running: proxy.map.map { glideDriver.isRunning(on: $0, feed: puckFeed) } ?? false,
+                                                 followsCamera: glideDriver.followsCamera, glide: glide)
+        guard action != .none, let map = proxy.map else { return }
+        if action == .start {
+            glideDriver.start(map: map, feed: puckFeed, fix: puck)
+            // The new glide starts from the fix; the dot is shown there now rather than where
+            // it was left when the glide stopped. Not on an update: the running glide is already
+            // drawing the dot, and a raw fix pushed over it would flash for a frame.
+            puckFeed.push(puck)
+        }
+        glideDriver.followsCamera = glide
+        glideDriver.courseUp = courseUp
+        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+    }
+
     private var mapFrameRate: (range: ClosedRange<Float>, preferred: Float) {
         MapboxFrameRate.map(preferred: MapboxFrameRate.current(following: glide), cap: frameRateCap,
                             carScreen: CarScreen.shared.isDrawingOnCar)
@@ -667,35 +690,31 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
         .onChange(of: glide) { _, value in
-            if value, scenePhase == .active, let map = proxy.map {
-                glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                glideDriver.courseUp = courseUp
-                if let camera = position.camera {
-                    glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
-                }
+            if value {
+                // Following again: started afresh from the camera as it is now (a pan or the
+                // whole-route view moved it), as before.
+                restartGlide(proxy: proxy, geometry: geometry)
             } else {
                 glideDriver.followsCamera = false
                 if reduceMotion { glideDriver.stop() }
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, !reduceMotion, let map = proxy.map {
-                glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                glideDriver.followsCamera = glide
-                glideDriver.courseUp = courseUp
-                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-            } else { glideDriver.stop() }
+            if phase == .active { restartGlide(proxy: proxy, geometry: geometry) } else { glideDriver.stop() }
         }
         .onChange(of: reduceMotion) { _, value in
             if value { glideDriver.stop(); puckFeed.push(puck) }
-            else if scenePhase == .active, let map = proxy.map {
-                glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                glideDriver.followsCamera = glide
-                glideDriver.courseUp = courseUp
-                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-            }
+            else { restartGlide(proxy: proxy, geometry: geometry) }
+        }
+        // Back from another tab: `onMapLoaded` doesn't fire again for a map that stayed loaded,
+        // so without this the glide stopped by `onDisappear` stayed stopped and the dot and the
+        // follow camera froze until the app was backgrounded or Reduce Motion toggled.
+        .onAppear {
+            isOnScreen = true
+            restartGlide(proxy: proxy, geometry: geometry, onScreen: true)
         }
         .onDisappear {
+            isOnScreen = false
             glideDriver.stop()
             onTeardown()
         }
@@ -1277,6 +1296,20 @@ enum MapboxImageryError {
     }
 }
 
+/// When `MapboxMapSurface.restartGlide` starts the glide driver, updates the running one, or
+/// leaves it alone.
+enum MapboxGlideLifecycle {
+    enum Action: Equatable { case none, start, update }
+
+    static func action(onScreen: Bool, active: Bool, reduceMotion: Bool, hasMap: Bool, running: Bool,
+                       followsCamera: Bool, glide: Bool) -> Action {
+        guard onScreen, active, !reduceMotion, hasMap else { return .none }
+        // Already gliding on this map the way it's wanted: a second start would only throw the
+        // dot's prediction away. Turning follow on is a real start (it re-reads the camera).
+        return running && followsCamera == glide ? .update : .start
+    }
+}
+
 /// How fast the map and the glide driver ask the display to run, and how much 3D detail the
 /// map carries.
 ///
@@ -1483,6 +1516,11 @@ final class MapboxGlideDriver: NSObject {
     /// True when a frame's change is too small to see: well under a millimetre and a tenth of a degree.
     nonisolated static func isStill(moved degrees: Double, turned: Double) -> Bool {
         degrees < 1e-8 && turned < 0.1
+    }
+
+    /// Whether the glide is running on this map and feed.
+    func isRunning(on map: MapboxMap, feed: MapboxPuckFeed) -> Bool {
+        link != nil && self.map === map && self.feed === feed
     }
 
     func stop() {

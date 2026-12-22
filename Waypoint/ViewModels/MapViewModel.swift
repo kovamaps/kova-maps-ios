@@ -37,17 +37,48 @@ final class MapViewModel {
 
     private let locationManager: LocationManager
     private var hasCenteredOnUser = false
+    /// The phone's one location stream, owned here rather than by the map's `.task`. A view
+    /// task is cancelled every time the Explore tab goes away, which either left its stream
+    /// running beside the next one (before) or would pause tracking, and a trip's guidance,
+    /// whenever another tab was showing. Lives until `stopLocationUpdates()` or until the
+    /// stream ends on its own (permission revoked), after which `startLocationUpdates()` may
+    /// start a fresh one.
+    @ObservationIgnored private var locationTask: Task<Void, Never>?
+    /// Which `locationTask` is current, so an older one finishing can't clear a newer one.
+    @ObservationIgnored private var locationTaskGeneration = 0
 
     init(locationManager: LocationManager = LocationManager()) {
         self.locationManager = locationManager
     }
 
-    func start() async {
+    /// Whether the location stream is owned and running. For tests.
+    var isTrackingLocation: Bool { locationTask != nil }
+
+    /// Starts the location stream once. Safe to call every time the map appears: a call while
+    /// the stream is running does nothing.
+    func startLocationUpdates() {
+        guard locationTask == nil else { return }
         locationManager.requestPermission()
-        await locationManager.startUpdating { [weak self] location in
-            self?.centerOnUserLocation(location)
-            self?.onLocationUpdate?(location)
+        locationTaskGeneration += 1
+        let generation = locationTaskGeneration
+        let locationManager = locationManager
+        locationTask = Task { [weak self] in
+            await locationManager.startUpdating { [weak self] location in
+                self?.centerOnUserLocation(location)
+                self?.onLocationUpdate?(location)
+            }
+            // Ended on its own (or stopped): a later start may try again.
+            guard let self, generation == self.locationTaskGeneration else { return }
+            self.locationTask = nil
         }
+    }
+
+    /// Ends the location stream for good (until the next `startLocationUpdates()`).
+    func stopLocationUpdates() {
+        locationTaskGeneration += 1
+        locationTask?.cancel()
+        locationTask = nil
+        locationManager.stop()
     }
 
     /// Called when turn-by-turn navigation starts — the contextually-right moment to ask for
