@@ -239,6 +239,8 @@ final class MapboxIndoorViewModel {
     private(set) var placeQuery: MapboxIndoorPlaceQuery?
     @ObservationIgnored private var placeQueries = 0
     @ObservationIgnored private var placeFloors: [Double] = []
+    /// How long a tapped row may wait for its building, its label and the camera.
+    @ObservationIgnored var patience: TimeInterval = 15
     static let anchorReach = 120.0
     static let arrivalReach = 50.0
     static let partReach = 500.0
@@ -342,19 +344,18 @@ final class MapboxIndoorViewModel {
         guard distance <= Self.anchorReach else {
             if current.arrived || Date() >= current.expires {
                 anchor = nil
-                // Left the row after getting there: a provisional choice isn't waited on any more,
+                // Left the row, or never got there: a provisional choice isn't waited on any more,
                 // and the part gets back the floor it showed before (unless changed by hand).
-                if current.arrived {
-                    pendingFocus = nil
-                    placeQuery = nil
-                    undoProvisional()
-                }
+                pendingFocus = nil
+                placeQuery = nil
+                undoProvisional()
             }
             return nil
         }
-        if !current.arrived, distance <= Self.arrivalReach { current.arrived = true; anchor = current }
         // Settled 50–120 m from the row and never closer: the hold lasts its 15 s, not for good.
-        if !current.arrived, Date() >= current.expires { anchor = nil; return nil }
+        // The anchor stays until the camera leaves, which is when a lent floor is given back.
+        if !current.arrived, Date() >= current.expires { return nil }
+        if !current.arrived, distance <= Self.arrivalReach { current.arrived = true; anchor = current }
         return structures.first { $0.id == current.structureID }
     }
 
@@ -383,9 +384,9 @@ final class MapboxIndoorViewModel {
         placeQueries += 1
         placeQuery = name.map { MapboxIndoorPlaceQuery(id: placeQueries, names: MapboxIndoorPlaceQuery.names(for: $0),
                                                        latitude: coordinate.latitude, longitude: coordinate.longitude,
-                                                       expires: Date().addingTimeInterval(15)) }
+                                                       expires: Date().addingTimeInterval(patience)) }
         guard !wanted.isEmpty else { pendingFocus = nil; return }
-        let focus = Focus(coordinate: coordinate, floors: wanted, match: match, expires: Date().addingTimeInterval(15))
+        let focus = Focus(coordinate: coordinate, floors: wanted, match: match, expires: Date().addingTimeInterval(patience))
         pendingFocus = choose(focus) ? nil : focus
     }
 
@@ -410,7 +411,7 @@ final class MapboxIndoorViewModel {
         pendingFocus = nil
         selection[building.id] = floor.id
         anchor = Anchor(structureID: building.id, coordinate: .init(latitude: query.latitude, longitude: query.longitude),
-                        arrived: false, expires: Date().addingTimeInterval(15))
+                        arrived: false, expires: Date().addingTimeInterval(patience))
         if let shown = anchored(at: lastCenter), shown != structure { structure = shown }
     }
 
@@ -464,7 +465,7 @@ final class MapboxIndoorViewModel {
         let floor = MapboxIndoor.floor(in: building, matching: focus.floors, among: floors)
         if let floor { selection[building.id] = floor.id }
         anchor = Anchor(structureID: building.id, coordinate: focus.coordinate, arrived: false,
-                        expires: Date().addingTimeInterval(15))
+                        expires: Date().addingTimeInterval(patience))
         // Shown at once if the camera is already at the row (a tap in the building on screen).
         if let shown = anchored(at: lastCenter), shown != structure { structure = shown }
         // Settled only once the row's floor is there: a building's floors can arrive over more than

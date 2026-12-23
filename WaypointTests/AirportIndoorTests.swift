@@ -1336,6 +1336,17 @@ final class AirportPlanOwnershipTests: XCTestCase {
         XCTAssertEqual(replaced.visibleFloorIDs, ["p1-2"])
         replaced.focus(at: .init(latitude: 40.7800, longitude: -73.8600), floors: [1], match: { _ in nil })
         XCTAssertEqual(replaced.visibleFloorIDs, ["p1-1"])
+
+        // The flight stopped 80 m short and the wait ran out: given back on panning away.
+        let interrupted = MapboxIndoorViewModel()
+        interrupted.patience = 0
+        let short = CLLocationCoordinate2D(latitude: row.latitude + 80 / 111_320, longitude: row.longitude)
+        interrupted.update(floors: floors1, structures: [first], center: short)
+        interrupted.focus(at: row, floors: [2], match: match)
+        interrupted.update(floors: floors1, structures: [first], center: short)
+        XCTAssertEqual(interrupted.visibleFloorIDs, ["p1-2"], "not switched under the camera")
+        interrupted.update(floors: floors1, structures: [first], center: .init(latitude: 40.7800, longitude: -73.8600))
+        XCTAssertEqual(interrupted.visibleFloorIDs, ["p1-1"])
     }
 
     /// A whole airport is often one chain of touching outlines: a part stops at two steps and is
