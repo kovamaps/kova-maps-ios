@@ -11,6 +11,13 @@ struct SearchResult: Identifiable, Equatable {
     var isParkedCar = false
     /// Tapped where the map already shows it (a building, the venue): the camera stays put.
     var keepsCamera = false
+    /// Tapped on a floor plan: the map stays inside, at the zoom it's at, and only slides the
+    /// place into view above its card.
+    var isIndoors = false
+    /// Part of a building, not a business (a restroom, a lift, a gate, a checkpoint): its card is
+    /// its name and place, with no lookup. Searched for by name, a restroom at Newark came back
+    /// with NJ Transit's website.
+    var isFacility = false
     /// The subtitle a favorite or recent was saved with, for one reopened from its list: its map
     /// item is built from the saved position alone, so without this the subtitle would be empty
     /// and the star couldn't tell it is the saved place (`PlaceIdentity`).

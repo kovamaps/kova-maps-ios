@@ -591,6 +591,14 @@ struct IndoorPOI: Identifiable, Sendable {
     /// airport's directory leaves out that one and not another of the same name.
     var mappedID: String? = nil
 
+    /// Part of the building rather than a business (`SearchResult.isFacility`).
+    var isFacility: Bool {
+        switch category {
+        case .gate, .checkIn, .security, .baggage, .restroom, .info: true
+        case .transit, .ground, .parking, .food, .shop, .lounge, .attraction, .service, .other: false
+        }
+    }
+
     func isListed(under name: String) -> Bool { terminal == name || serves.contains(name) }
 
     /// Whether the directory's search finds this place: every word of the query in its name, its

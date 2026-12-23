@@ -14,6 +14,15 @@ enum MapboxIndoorSelection {
         return item
     }
 
+    /// Whether the place is part of the building rather than a business someone would look up:
+    /// everything but shops, eateries, lounges, hotels and services with a counter.
+    static func isFacility(_ properties: JSONObject?) -> Bool {
+        let type = properties?["type"]??.string ?? "", kind = properties?["class"]??.string ?? ""
+        if ["atm", "restrooms"].contains(type) { return true }
+        return !["restaurants", "retail", "services", "experiences", "uncategorized"].contains(kind)
+            && !["airport_lounges", "lodging"].contains(type)
+    }
+
     /// The label's name, else what its badge shows: a restroom or a lift is drawn whether or not
     /// it's named (`MapboxIndoorLayers.Tier.isNamed`), so a tap on one opens too.
     static func name(in properties: JSONObject?) -> String? {

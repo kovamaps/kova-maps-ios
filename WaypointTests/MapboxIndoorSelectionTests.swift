@@ -1,5 +1,7 @@
 import CoreLocation
-import MapboxMaps
+import MapKit
+@_spi(Experimental) import MapboxMaps
+import SwiftUI
 import XCTest
 @testable import Waypoint
 
@@ -40,6 +42,42 @@ final class MapboxIndoorSelectionTests: XCTestCase {
         var feature = label(name: "Wheelchairlift")
         feature.properties = ["type": .string("wheelchairlift"), "name": .string("Wheelchairlift")]
         XCTAssertEqual(MapboxIndoorSelection.mapItem(for: feature)?.name, "Wheelchair Lift")
+    }
+
+    func testOnlyBusinessesAreLookedUp() {
+        func isFacility(_ kind: String, _ type: String) -> Bool {
+            MapboxIndoorSelection.isFacility(["class": .string(kind), "type": .string(type)])
+        }
+        for (kind, type) in [("venue_services", "restrooms"), ("connector", "elevator"), ("travel", "gates"), ("security", "security"),
+                             ("travel", "baggage_carousels"), ("travel", "ticketing"), ("venue_services", "atm"), ("healthcare", "healthcare")] {
+            XCTAssertTrue(isFacility(kind, type), type)
+        }
+        for (kind, type) in [("restaurants", "bar"), ("retail", "retail"), ("travel", "airport_lounges"), ("travel", "lodging"), ("services", "salons_and_spas")] {
+            XCTAssertFalse(isFacility(kind, type), type)
+        }
+    }
+
+    /// A tap in the terminal keeps the zoom and puts the place in the map above its card.
+    @MainActor
+    func testATappedPlaceStaysInsideAndClearOfItsCard() {
+        let place = CLLocationCoordinate2D(latitude: 40.696, longitude: -74.177)
+        let camera = MapCamera(centerCoordinate: place, distance: 300, heading: 90, pitch: 0)
+        let uncovered = MapViewModel.centre(showing: place, camera: camera, coveredFraction: 0)
+        XCTAssertEqual(uncovered.latitude, place.latitude, accuracy: 1e-9)
+        let centre = MapViewModel.centre(showing: place, camera: camera, coveredFraction: 0.6)
+        XCTAssertEqual(centre.latitude, place.latitude, accuracy: 1e-5, "facing east, down the screen is west")
+        XCTAssertEqual(IndoorViewModel.metres(from: centre, to: place), 0.3 * 300 * 2 * tan(.pi / 8), accuracy: 0.5)
+        XCTAssertLessThan(centre.longitude, place.longitude)
+    }
+
+    @MainActor
+    func testAFacilitysCardNeedsNoLookupAndIsNoRecent() async {
+        let item = MKMapItem(location: CLLocation(latitude: 40.696, longitude: -74.177), address: nil)
+        item.name = "Restroom"
+        let model = PlaceDetailViewModel()
+        await model.load(for: SearchResult(mapItem: item, isIndoors: true, isFacility: true))
+        XCTAssertEqual(model.place?.displayName?.text, "Restroom")
+        XCTAssertNil(model.place?.websiteUri)
     }
 
     func testInvalidCoordinatesAndNonPointFeaturesAreRejected() {

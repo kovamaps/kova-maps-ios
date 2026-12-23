@@ -251,6 +251,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onBearingChange: (Double) -> Void = { _ in }
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
+    /// A place on Mapbox's floor plan, and whether it's part of the building (`MapboxIndoorSelection.isFacility`).
+    var onSelectIndoorPlace: (MKMapItem, Bool) -> Void = { _, _ in }
     /// A building was tapped, at a point inside it. Its address is looked up by whoever owns
     /// selection (`SearchViewModel.selectBuilding`), so a newer tap or a dismiss outdates it.
     var onSelectBuilding: (CLLocationCoordinate2D) -> Void = { _ in }
@@ -345,7 +347,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
-        onSelectPlace(item)
+        onSelectIndoorPlace(item, MapboxIndoorSelection.isFacility(feature.originalFeature.properties))
         return true
     }
 

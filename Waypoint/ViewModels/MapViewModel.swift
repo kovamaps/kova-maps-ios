@@ -168,6 +168,15 @@ final class MapViewModel {
         return Self.coordinate(from: coordinate, bearing: heading + 180, metres: offset)
     }
 
+    /// Where to centre `camera`, zoom, turn and tilt unchanged, so that `coordinate` lands in the
+    /// middle of the map left above a card covering `coveredFraction` of the window.
+    static func centre(showing coordinate: CLLocationCoordinate2D, camera: MapCamera,
+                       coveredFraction: Double) -> CLLocationCoordinate2D {
+        // The ground the window's height takes in (`MapboxCameraBridge`'s 45-degree framing).
+        let ground = camera.distance * 2 * tan(Double.pi / 8)
+        return Self.coordinate(from: coordinate, bearing: camera.heading + 180, metres: min(max(coveredFraction, 0), 0.9) / 2 * ground)
+    }
+
     // MARK: Heading continuity
 
     /// The last heading we asked the camera for, in the un-normalised form we asked for it in.

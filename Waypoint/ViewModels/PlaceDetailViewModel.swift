@@ -66,7 +66,8 @@ final class PlaceDetailViewModel {
         reviewsTask?.cancel()
         reviewsTask = nil
         // A nearby business match could shift the directions destination away from the dock.
-        if result.isBikeStation {
+        // Nor is a restroom or a gate anything a search by name would find.
+        if result.isBikeStation || result.isFacility {
             place = DetailedPlace(mapItem: result.mapItem)
             isLoading = false
             return

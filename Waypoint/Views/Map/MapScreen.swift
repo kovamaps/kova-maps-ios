@@ -1093,6 +1093,13 @@ struct MapScreen: View {
             trackingMode = .off
             // A building or venue tapped on the map is already in view: the camera stays.
             guard !newValue.keepsCamera else { return }
+            // On a floor plan the usual 1,200 m is back outside, with the plan gone.
+            if newValue.isIndoors, let camera = liveCamera {
+                let covered = isSheetDockedLeading ? 0 : HomeDetent.height(forWindow: screenHeight) / max(screenHeight, 1)
+                flyCamera(to: MapViewModel.centre(showing: newValue.coordinate, camera: camera, coveredFraction: covered),
+                          distance: camera.distance, pitch: camera.pitch, heading: camera.heading)
+                return
+            }
             // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
@@ -1666,6 +1673,7 @@ struct MapScreen: View {
                 cameraFlightEndsAt = .distantPast
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
+            onSelectIndoorPlace: { searchViewModel.selectMapItem($0, isIndoors: true, isFacility: $1) },
             onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
             // Moving the map outdates a building's address still being looked up. A tap doesn't:
             // Mapbox reports it after the tap's own handler has started the lookup.
@@ -1792,7 +1800,7 @@ struct MapScreen: View {
         guard let poi = indoor.place(withID: id) else { return }
         let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
         item.name = poi.name
-        searchViewModel.selectMapItem(item)
+        searchViewModel.selectMapItem(item, isIndoors: true, isFacility: poi.isFacility)
     }
 
     @MapboxMaps.MapContentBuilder

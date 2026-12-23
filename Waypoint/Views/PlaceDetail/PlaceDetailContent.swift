@@ -122,7 +122,7 @@ struct PlaceDetailContent: View {
                                 if near { viewModel.loadReviews() }
                             }
 
-                        if !place.isFromGoogle {
+                        if !place.isFromGoogle, !result.isFacility {
                             appleCardPrompt
                             if viewModel.signInForMore {
                                 Text("Sign in from your profile to see photos, ratings and hours here.")
@@ -876,12 +876,15 @@ struct PlaceDetailContent: View {
                 // belongs here on the merits: Google's reviews, photos and hours are richer in
                 // most places anyone actually searches for, so Apple's card is the second
                 // opinion, not the default. Both, not either.
-                detailRow(
-                    label: "Apple Maps",
-                    value: isResolvingAppleCard ? "Loading…" : "View place card",
-                    isLink: true
-                ) {
-                    Task { await showAppleCard() }
+                // Nothing for Apple to find by the name "Restroom" or "Gate C102".
+                if !result.isFacility {
+                    detailRow(
+                        label: "Apple Maps",
+                        value: isResolvingAppleCard ? "Loading…" : "View place card",
+                        isLink: true
+                    ) {
+                        Task { await showAppleCard() }
+                    }
                 }
             }
         }

@@ -58,7 +58,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         planLayers(set: MapboxIndoor.LayerSet.a, floorIDs: phase.front ? phase.current : phase.previous, shown: phase.front)
         planLayers(set: MapboxIndoor.LayerSet.b, floorIDs: phase.front ? phase.previous : phase.current, shown: !phase.front)
 
-        // 3D: the terminals as blocks from afar, settling to a slab's edge as you step in, then
+        // 3D: the terminals as blocks from afar, sinking away as you step in, then
         // the chosen floor's rooms as short walls. Hidden on a flat map, so it pays nothing for them.
         let rise = StyleTransition(duration: 0.35, delay: 0)
         FillExtrusionLayer(id: "waypoint-indoor-block", source: MapboxIndoor.sourceID)
@@ -66,7 +66,9 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .fillExtrusionColor(palette.structure)
             .fillExtrusionHeight(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 14; is3D ? 16 : 0; 16.6; is3D ? 1.2 : 0 })
             .fillExtrusionHeightTransition(rise)
-            .fillExtrusionOpacity(0.92)
+            // Gone once inside: even a slab's height of it stood over the flat floor plan, so in 3D
+            // the corridors never showed and at night the terminal was one dark shape.
+            .fillExtrusionOpacity(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.9; 0.92; 16.6; 0 })
             // Hidden, not just transparent, when flat: a layer at zero opacity gets no tile
             // buckets, so tilting a map opened flat drew nothing until new tiles loaded.
             .shown(is3D)
@@ -92,7 +94,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             // Hidden, not just transparent, when flat: a layer at zero opacity gets no tile
             // buckets, so tilting a map opened flat drew nothing until new tiles loaded.
             .shown(is3D)
-            .fillExtrusionEmissiveStrength(0.7)
+            .fillExtrusionEmissiveStrength(0.85)
             .slot(.middle)
 
         // Mapbox places the topmost layer's symbols first, so the tiers go least wanted first and
