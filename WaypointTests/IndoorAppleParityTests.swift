@@ -5,8 +5,9 @@ import XCTest
 
 final class IndoorAppleParityTests: XCTestCase {
     func testBannerNamesTheFloor() {
-        XCTAssertEqual(IndoorFloorBanner.title(for: 3), "Level 3")
-        XCTAssertEqual(IndoorFloorBanner.title(for: -1), "Level B1")
+        XCTAssertEqual(IndoorFloorBanner.title(for: IndoorLevel(value: 3)), "Level 3")
+        XCTAssertEqual(IndoorFloorBanner.title(for: IndoorLevel(value: -1)), "Level B1")
+        XCTAssertEqual(IndoorFloorBanner.title(for: IndoorLevel(value: 2.5, name: "M")), "Level M")
         XCTAssertEqual(IndoorFloorBanner.title(for: nil), "Level")
     }
 

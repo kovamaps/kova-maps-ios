@@ -72,6 +72,12 @@ enum IndoorPOIStyle {
         case .gate: return "airplane"
         case .info: return "info"
         case .service, .other:
+            switch hint {
+            case "lodging": return "bed.double.fill"
+            case "medical": return "cross.fill"
+            case "pets": return "pawprint.fill"
+            default: break
+            }
             if has("currency", "exchange", "bank", "atm") { return "dollarsign" }
             if has("spa", "xwell", "massage", "salon", "beauty") { return "leaf.fill" }
             if has("lounge") { return "sofa.fill" }
@@ -79,7 +85,7 @@ enum IndoorPOIStyle {
             if has("elevator") { return "arrow.up.arrow.down" }
             if has("escalator", "stairs") { return "stairs" }
             if has("check-in", "ticket", "baggage") { return "suitcase.fill" }
-            return "circle.fill"
+            return "mappin"
         }
     }
 }
@@ -130,7 +136,7 @@ struct IndoorFloorButton: View {
         isExpanded = true
     }
 
-    private var currentLabel: String { selected.map { IndoorLevel(value: $0).label } ?? "–" }
+    private var currentLabel: String { selected.map { value in (levels.first { $0.value == value } ?? IndoorLevel(value: value)).label } ?? "–" }
 
     var body: some View {
         Group {
@@ -263,14 +269,14 @@ struct IndoorFloorButton: View {
 /// Apple's banner while the floor list is open: the floor in words over the venue's name,
 /// "Level 3 / John F. Kennedy International Airport (JFK)".
 struct IndoorFloorBanner: View {
-    let level: Double?
+    let level: IndoorLevel?
     let venue: String
     /// What the floor is for, where the plan says: "Gates Level".
     var purpose: String? = nil
 
-    static func title(for level: Double?) -> String {
+    static func title(for level: IndoorLevel?) -> String {
         guard let level else { return "Level" }
-        return "Level \(IndoorLevel(value: level).label)"
+        return "Level \(level.label)"
     }
 
     var body: some View {

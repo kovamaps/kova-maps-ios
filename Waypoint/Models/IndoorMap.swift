@@ -50,10 +50,19 @@ struct IndoorFeature: Identifiable, Sendable {
 /// A floor, as the level picker shows it.
 struct IndoorLevel: Identifiable, Equatable {
     let value: Double
+    /// What the building's signs call it when that isn't a number: Newark's "M", LaGuardia's "3A".
+    let name: String?
     var id: Double { value }
 
-    /// "B1" below ground, otherwise the number — the way Apple's picker reads.
+    init(value: Double) { self.init(value: value, name: nil) }
+    init(value: Double, name: String?) {
+        self.value = value
+        self.name = name
+    }
+
+    /// Its own name, else "B1" below ground, otherwise the number — the way Apple's picker reads.
     var label: String {
+        if let name { return name }
         if value < 0 {
             let magnitude = abs(value)
             return magnitude == magnitude.rounded() ? "B\(Int(magnitude))" : "B" + String(format: "%g", magnitude)

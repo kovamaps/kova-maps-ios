@@ -68,7 +68,8 @@ final class MapboxIndoorLayersTests: XCTestCase {
                 + ["waypoint-indoor-walls-a", "waypoint-indoor-walls-b", "waypoint-indoor-structure", "waypoint-indoor-block", "waypoint-indoor-room-walls"]
             for id in ids { XCTAssertTrue(map.layerExists(withId: id), id) }
             for image in MapboxIndoorLayers.images { XCTAssertTrue(map.imageExists(withId: image.id), image.id) }
-            XCTAssertEqual(MapboxIndoorLayers.images.count, 12, "eleven badges and the gate plate")
+            XCTAssertEqual(Set(MapboxIndoorLayers.images.map(\.id)).count, MapboxIndoorLayers.Kind.allCases.count + 1,
+                           "a badge of its own for every kind, and the gate plate")
         }
     }
 
@@ -104,6 +105,51 @@ final class MapboxIndoorLayersTests: XCTestCase {
         XCTAssertEqual(shops, ["named"])
         XCTAssertEqual(restrooms, ["restroom", "blank"])
         XCTAssertEqual(connectors, ["lift"])
+    }
+
+    /// Places as JFK's, LaGuardia's and Newark's tiles have them, by the tier that should draw each:
+    /// their class alone put check-in desks and lounges under a train, and left out checkpoints.
+    func testRealPlacesComeInWithTheirKind() async throws {
+        let expected: [MapboxIndoorLayers.Tier: [(String, [String: String])]] = [
+            .wayfinding: [("Security", ["class": "security", "type": "security", "shape_type": "area"]),
+                          ("Baggage Claim Area", ["class": "baggage_claim_area", "type": "baggage_claim_area", "shape_type": "area"]),
+                          ("Finnair Check-In", ["class": "travel", "type": "ticketing"]), ("Self Check-In", ["class": "check-in", "type": "self_check-in"]),
+                          ("Delta Air Lines Baggage Services", ["class": "travel", "type": "airline_services"]),
+                          ("AirTrain", ["class": "train_station", "type": "train_station"]), ("Shuttle", ["class": "shuttle", "type": "shuttle"]),
+                          ("Uber", ["class": "transportation", "type": "ride_sharing_services"])],
+            .shops: [("United Club", ["class": "travel", "type": "airport_lounges"]), ("Hudson", ["class": "retail", "type": "retail"])],
+            .services: [("TWA Hotel", ["class": "travel", "type": "lodging"]), ("ATM", ["class": "venue_services", "type": "atm"]),
+                        ("AED", ["class": "healthcare", "type": "healthcare"]), ("Information", ["class": "information", "type": "information"]),
+                        ("Animal Relief Area", ["class": "venue_services", "type": "pet_area", "shape_type": "area"])],
+        ]
+        let hidden: [(String, [String: String])] = [("SecurityZoneExit", ["class": "security", "type": "security", "shape_type": "area"]),
+                                                    ("Post Security", ["class": "post_security", "type": "post_security", "shape_type": "area"]),
+                                                    ("Navigation", ["class": "navigation", "type": "navigation", "shape_type": "area"]),
+                                                    ("Vacant Space", ["class": "vacant", "type": "vacant"])]
+        var features: [Feature] = []
+        for (index, place) in (expected.values.flatMap { $0 } + hidden).enumerated() {
+            var feature = Feature(geometry: .point(Point(.init(latitude: 40.6423 + Double(index / 5) * 0.0002, longitude: -73.7814 + Double(index % 5) * 0.0002))))
+            feature.properties = ["shape_type": .string("occupant"), "floor_id": .string("f1"), "name": .string(place.0)]
+                .merging(place.1.mapValues { .string($0) }) { _, new in new }
+            features.append(feature)
+        }
+        var phase = MapboxIndoorPhase()
+        phase.show(["f1"], among: [])
+        let map = try await mounted(MapboxIndoorLayers(phase: phase, isDark: false), features: features)
+        func drawn(_ tier: MapboxIndoorLayers.Tier) async -> Set<String> {
+            await withCheckedContinuation { done in
+                map.queryRenderedFeatures(with: CGRect(x: 0, y: 0, width: 2_000, height: 3_000),
+                                          options: RenderedQueryOptions(layerIds: [tier.dotLayerID], filter: nil)) { result in
+                    done.resume(returning: Set(((try? result.get()) ?? []).compactMap { $0.queriedFeature.feature.properties?["name"]??.string }))
+                }
+            }
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while await drawn(.shops).isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        for tier in MapboxIndoorLayers.Tier.allCases {
+            let shown = await drawn(tier)
+            XCTAssertEqual(shown, Set((expected[tier] ?? []).map(\.0)), tier.rawValue)
+        }
     }
 
     private var window: UIWindow?

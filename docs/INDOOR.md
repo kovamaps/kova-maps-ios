@@ -83,8 +83,8 @@ Source layers used from `mapbox.indoor-v3`:
   retail, restaurants, services, venue_services, ticketing) and `shape_type` (area, carousel,
   gate, others).
 - `indoor_label`: named places. Has `name`, `class`, `type`, `shape_type`, `floor_id`. Shown
-  when `shape_type` is poi, occupant, room or carousel, the class is not a corridor/vacant
-  kind, and the name is not empty (restrooms, lifts, stairs and escalators need no name: they draw
+  when `shape_type` is poi, occupant, room, carousel or area (a checkpoint, a baggage claim hall),
+  the class is not a corridor/vacant/`navigation` kind or a security exit, and the name is not empty (restrooms, lifts, stairs and escalators need no name: they draw
   as a badge, and a tap on an unnamed one opens "Restroom", "Elevator" and so on).
 - `indoor_floor_metadata`: one feature per floor: `id`, `name` ("1"), `description`
   ("Gates Level"), `structure_ids`, `z_index`, `is_default`, `connected_floor_ids`,
@@ -93,9 +93,12 @@ Source layers used from `mapbox.indoor-v3`:
 
 How places and floors draw (`MapboxIndoorLayers`): the plan fades in over zoom 15.6 to 16.4, as
 our own does, and gates come in with it as black-on-yellow plates that win every collision.
-Places are badges with our own plan's glyphs, one symbol layer per tier: wayfinding (class
-security, ticketing, travel, transportation, or a carousel) from 15.9, food and shops from 16.3,
-restrooms (type `restrooms`) from 16.8, other named places from 17.2, lifts and stairs from 17.5.
+Places are badges with our own plan's glyphs. What a place is comes from `class`, `type` and name
+together (`MapboxIndoorLayers.Kind`; the class alone calls check-in desks, lounges, baggage offices
+and hotels all "travel"), and that decides its badge, colours and tier. One symbol layer per tier:
+wayfinding (checkpoints, check-in, baggage claim, trains, shuttles, taxis) from 15.9, food, shops
+and lounges from 16.3, restrooms from 16.8, other named places from 17.2, lifts and stairs from
+17.5. The "Look Inside" label fades out over 15.9 to 16.4, as the plan comes in.
 Restrooms, lifts and stairs are a badge with no name. A place whose badge has no room keeps a
 small dot. A floor change cross-fades between two sets of plan layers over 0.22 s
 (`MapboxIndoorPhase`), but only when a building swaps one of its floors for another: a building
@@ -115,7 +118,16 @@ Which building the floor button is for: the structure whose centre is nearest th
 within 700 m, ignoring structures with "parking" in the name unless nothing else is near.
 The chosen floor is remembered per building, so panning to the next terminal and back keeps it.
 
-Floor button value: the floor's `name` if it parses as a number, otherwise its `z_index`.
+Floor button value (`MapboxIndoor.levels(of:)`): the floor's `name` if it parses as a number. A
+floor named otherwise ("M", where the gates are at Newark's Terminals B and C; "3A" at LaGuardia's
+B) shows its name, and takes a value between its neighbours' (2.5): its `z_index` when that lies
+between them. Never the bare `z_index`: Newark's "M" is 2, floor 2's number, and was unreachable.
+
+A directory row's floor: OpenStreetMap's level is a first guess only (Terminal 4's upstairs gates
+are level 1 there and floor 3 in Mapbox; most of Newark's and LaGuardia's have none). Once the tiles
+at the row have loaded, the `indoor_label` features with the row's name are asked for, and the
+nearest within 60 m says the building and floor (`MapboxIndoorPlaceQuery`, `placeFound`). With the
+name as near on two floors (stacked restrooms) the row's own level stands.
 
 Tapping an indoor label opens the normal place card using the label's own coordinate and name.
 

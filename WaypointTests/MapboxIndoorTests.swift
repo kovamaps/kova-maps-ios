@@ -40,8 +40,103 @@ final class MapboxIndoorTests: XCTestCase {
         XCTAssertEqual(MapboxIndoor.structure(near: here, in: structures)?.id, "t4")
     }
 
+    private func labels(_ floors: [MapboxIndoorFloor]) -> [String] { MapboxIndoor.levels(of: floors).map(\.level.label) }
+    private func values(_ floors: [MapboxIndoorFloor]) -> [Double] { MapboxIndoor.levels(of: floors).map(\.level.value) }
+
     func testFloorButtonUsesTheFloorsName() {
-        XCTAssertEqual(MapboxIndoor.levelValue(of: floor("x", "4", structure: "t4", z: 3)), 4)
-        XCTAssertEqual(MapboxIndoor.levelValue(of: floor("x", "Departures", structure: "t4", z: 3)), 3)
+        XCTAssertEqual(labels([floor("x", "4", structure: "t4", z: 3)]), ["4"])
+        XCTAssertEqual(labels([floor("x", "-1", structure: "t8", z: -1), floor("y", "1", structure: "t8", z: 0)]), ["B1", "1"])
+        XCTAssertEqual(values([floor("x", "Departures", structure: "t4", z: 3)]), [3])
+        XCTAssertEqual(labels([floor("x", "", structure: "t4", z: 3)]), ["3"])
+    }
+
+    /// Newark's Terminals B and C as Mapbox has them: "M", where the gates are, is third in order,
+    /// which was floor 2's number, so the button left it out. LaGuardia's Terminal B has a "3A".
+    func testAFloorNamedByALetterKeepsItsPlaceAndName() {
+        let newark = [("1", 0), ("2", 1), ("M", 2), ("3", 3), ("4", 4)].map { floor($0.0, $0.0, structure: "c", z: $0.1) }
+        XCTAssertEqual(labels(newark), ["1", "2", "M", "3", "4"])
+        XCTAssertEqual(values(newark), [1, 2, 2.5, 3, 4])
+        let laguardia = [("1", 0), ("2", 1), ("3", 2), ("3A", 3), ("4", 4)].map { floor($0.0, $0.0, structure: "b", z: $0.1) }
+        XCTAssertEqual(labels(laguardia), ["1", "2", "3", "3A", "4"])
+        XCTAssertEqual(values(laguardia), [1, 2, 3, 3.5, 4])
+        let odd = [("P", -2), ("1", 0), ("M1", 1), ("M2", 2), ("2", 3), ("2", 4), ("Roof", 5)].map { floor("\($0.1)", $0.0, structure: "o", z: $0.1) }
+        XCTAssertEqual(values(odd), values(odd).sorted())
+        XCTAssertEqual(Set(values(odd)).count, odd.count, "every floor can be picked")
+        let b = MapboxIndoorStructure(id: "c", name: "EWR Terminal C", center: .init(latitude: 40.696, longitude: -74.177))
+        XCTAssertEqual(MapboxIndoor.floor(in: b, matching: [2], among: newark)?.id, "2")
+    }
+
+    @MainActor
+    func testPickingTheLetteredFloorShowsIt() {
+        let floors = [("1", 0), ("2", 1), ("M", 2), ("3", 3)].map {
+            MapboxIndoorFloor(id: $0.0, name: $0.0, description: "", structureIDs: ["c"], zIndex: $0.1, isDefault: $0.1 == 0,
+                              connectedFloorIDs: [], conflictedFloorIDs: [])
+        }
+        let c = MapboxIndoorStructure(id: "c", name: "EWR Terminal C", center: .init(latitude: 40.696, longitude: -74.177))
+        let model = MapboxIndoorViewModel()
+        model.update(floors: floors, structures: [c], center: c.center)
+        model.pickedLevel = IndoorFloorButton.neighbour(of: 2, in: model.levels, step: 1)
+        XCTAssertEqual(model.visibleFloorIDs, ["M"])
+        XCTAssertEqual(model.levels.first { $0.value == model.pickedLevel }?.label, "M")
+    }
+
+    // MARK: A directory row's floor from Mapbox's label of it
+
+    private let t4 = MapboxIndoorStructure(id: "t4", name: "JFK Terminal 4", center: .init(latitude: 40.6420, longitude: -73.7815))
+    private var t4Floors: [MapboxIndoorFloor] {
+        (0...2).map { MapboxIndoorFloor(id: "f\($0 + 1)", name: "\($0 + 1)", description: "", structureIDs: ["t4"], zIndex: $0,
+                                        isDefault: $0 == 0, connectedFloorIDs: [], conflictedFloorIDs: []) }
+    }
+    private func match(_ floor: String, metresNorth: Double) -> MapboxIndoorPlaceMatch {
+        .init(floorID: floor, coordinate: .init(latitude: 40.6420 + metresNorth / 111_000, longitude: -73.7815))
+    }
+
+    @MainActor
+    private func picked(floors wanted: [Double], loaded: Bool = true) -> MapboxIndoorViewModel {
+        let model = MapboxIndoorViewModel()
+        if loaded { model.update(floors: t4Floors, structures: [t4], center: t4.center) }
+        model.focus(at: t4.center, floors: wanted, name: "Gate B20 · Terminal 4")
+        return model
+    }
+
+    @MainActor
+    func testAGateOpensOnTheFloorMapboxHasItOn() throws {
+        // OpenStreetMap says level 1; Mapbox's label is on floor 3.
+        let model = picked(floors: [1])
+        XCTAssertEqual(model.selectedLevel, 1)
+        let query = try XCTUnwrap(model.placeQuery)
+        XCTAssertTrue(query.names.contains("b20"))
+        model.placeFound(query, matches: [match("f1", metresNorth: 900), match("f3", metresNorth: 20)])
+        XCTAssertEqual(model.selectedLevel, 3)
+        XCTAssertNil(model.placeQuery)
+        // A gate with no floor at all, its building's tiles still to come.
+        let early = picked(floors: [], loaded: false)
+        let waiting = try XCTUnwrap(early.placeQuery)
+        early.placeFound(waiting, matches: [])
+        early.placeFound(waiting, matches: [match("f3", metresNorth: 5)])
+        XCTAssertNotNil(early.placeQuery, "the label's floor isn't known yet")
+        early.update(floors: t4Floors, structures: [t4], center: t4.center)
+        early.placeFound(waiting, matches: [match("f3", metresNorth: 5)])
+        XCTAssertEqual(early.selectedLevel, 3)
+    }
+
+    @MainActor
+    func testALabelThatDoesntSettleItLeavesTheFloor() throws {
+        let far = picked(floors: [2])
+        far.placeFound(try XCTUnwrap(far.placeQuery), matches: [match("f3", metresNorth: 90)])
+        XCTAssertEqual(far.selectedLevel, 2, "another place of that name")
+        let stacked = picked(floors: [2])
+        stacked.placeFound(try XCTUnwrap(stacked.placeQuery), matches: [match("f3", metresNorth: 1), match("f2", metresNorth: 4)])
+        XCTAssertEqual(stacked.selectedLevel, 2, "as near on two floors: the row's own number stands")
+        let byHand = picked(floors: [1])
+        let query = try XCTUnwrap(byHand.placeQuery)
+        byHand.pickedLevel = 2
+        byHand.placeFound(query, matches: [match("f3", metresNorth: 1)])
+        XCTAssertEqual(byHand.selectedLevel, 2, "a floor picked by hand stands")
+        let again = picked(floors: [1])
+        let old = try XCTUnwrap(again.placeQuery)
+        again.focus(at: t4.center, floors: [2], name: "Gate B22")
+        again.placeFound(old, matches: [match("f3", metresNorth: 1)])
+        XCTAssertEqual(again.selectedLevel, 2, "an answer about the row before")
     }
 }

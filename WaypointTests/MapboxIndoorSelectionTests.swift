@@ -36,6 +36,12 @@ final class MapboxIndoorSelectionTests: XCTestCase {
         }
     }
 
+    func testAWheelchairLiftIsTwoWords() {
+        var feature = label(name: "Wheelchairlift")
+        feature.properties = ["type": .string("wheelchairlift"), "name": .string("Wheelchairlift")]
+        XCTAssertEqual(MapboxIndoorSelection.mapItem(for: feature)?.name, "Wheelchair Lift")
+    }
+
     func testInvalidCoordinatesAndNonPointFeaturesAreRejected() {
         XCTAssertNil(MapboxIndoorSelection.mapItem(for: label(name: "Shop", coordinate: CLLocationCoordinate2D(latitude: 100, longitude: 0))))
         var feature = Feature(geometry: .lineString(LineString([

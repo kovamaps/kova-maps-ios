@@ -46,6 +46,37 @@ struct MapboxIndoorProbe: Equatable {
     }
 }
 
+/// A directory row to find among Mapbox's own labels, which say which floor each place is on.
+/// OpenStreetMap's floors don't settle it: most of Newark's and LaGuardia's gates have none, and
+/// JFK Terminal 4's upstairs gates are level 1 there and floor 3 here.
+struct MapboxIndoorPlaceQuery: Equatable, Sendable {
+    /// One per tap, so the same row picked twice is asked twice.
+    let id: Int
+    /// The names it may go by, lower case.
+    let names: [String]
+    let latitude: Double
+    let longitude: Double
+    let expires: Date
+
+    /// A label this near with the row's name is the row's place. Of the 285 gates in the December
+    /// 2026 data that both maps name, 282 are within it.
+    static let reach = 60.0
+
+    /// "Gate 1 · Terminal 7" is "1" on the map; an apostrophe may be straight or curly.
+    static func names(for name: String) -> [String] {
+        let base = (name.components(separatedBy: " · ").first ?? name).lowercased().trimmingCharacters(in: .whitespaces)
+        let bare = base.hasPrefix("gate ") ? String(base.dropFirst(5)) : base
+        let spellings = [base, bare].flatMap { [$0, $0.replacingOccurrences(of: "’", with: "'"), $0.replacingOccurrences(of: "'", with: "’")] }
+        return Set(spellings.filter { !$0.isEmpty }).sorted()
+    }
+}
+
+/// A label with the name asked for: its floor and where it is.
+struct MapboxIndoorPlaceMatch: Sendable {
+    let floorID: String
+    let coordinate: CLLocationCoordinate2D
+}
+
 /// How a Mapbox building stands to the outline of ours a directory row is in.
 enum MapboxBuildingMatch: Sendable {
     /// Its centre is in the row's own outline.
@@ -102,13 +133,33 @@ enum MapboxIndoor {
     /// The building's floor showing one of `levels` (the floor button's numbers), the first of
     /// them it has.
     static func floor(in structure: MapboxIndoorStructure, matching levels: [Double], among floors: [MapboxIndoorFloor]) -> MapboxIndoorFloor? {
-        let own = Self.floors(of: structure, in: floors)
-        return levels.lazy.compactMap { level in own.first { levelValue(of: $0) == level } }.first
+        let own = Self.levels(of: Self.floors(of: structure, in: floors))
+        return levels.lazy.compactMap { level in own.first { $0.level.value == level }?.floor }.first
     }
 
-    /// The floor button's number for a floor: its name when that's a number, otherwise its order.
-    static func levelValue(of floor: MapboxIndoorFloor) -> Double {
-        Double(floor.name.trimmingCharacters(in: .whitespaces)) ?? Double(floor.zIndex)
+    /// The floor button's entry for each of a building's floors, given lowest first: its name when
+    /// that's a number. One named otherwise keeps its name and gets a value of its own between its
+    /// neighbours': Newark's gates are on "M", between 2 and 3, and its place in the order (2) was
+    /// floor 2's number, so the floor with every gate on it was missing from the button.
+    static func levels(of floors: [MapboxIndoorFloor]) -> [(floor: MapboxIndoorFloor, level: IndoorLevel)] {
+        let names = floors.map { $0.name.trimmingCharacters(in: .whitespaces) }
+        let numbers = names.map { Double($0).flatMap { $0.isFinite ? $0 : nil } }
+        var last: Double?
+        return floors.indices.map { index in
+            func isAbove(_ value: Double) -> Bool { last.map { value > $0 } ?? true }
+            if let number = numbers[index], isAbove(number) {
+                last = number
+                return (floors[index], IndoorLevel(value: number))
+            }
+            let next = numbers[(index + 1)...].lazy.compactMap { $0 }.first(where: isAbove)
+            let order = Double(floors[index].zIndex)
+            let value: Double = if isAbove(order), next.map({ order < $0 }) ?? true { order }
+                else if let last, let next { (last + next) / 2 }
+                else if let last { last + 0.5 }
+                else { (next ?? order) - 0.5 }
+            last = value
+            return (floors[index], IndoorLevel(value: value, name: names[index].isEmpty ? nil : names[index]))
+        }
     }
 
     // MARK: Parsing query results
@@ -183,6 +234,11 @@ final class MapboxIndoorViewModel {
     /// it never arrives.
     @ObservationIgnored private var anchor: Anchor?
     @ObservationIgnored private var lastCenter: CLLocationCoordinate2D?
+    /// The tapped row, while its floor is still to be found among Mapbox's labels (`placeFound`).
+    /// The map asks as this changes and at each idle until it's answered or 15 s have gone.
+    private(set) var placeQuery: MapboxIndoorPlaceQuery?
+    @ObservationIgnored private var placeQueries = 0
+    @ObservationIgnored private var placeFloors: [Double] = []
     static let anchorReach = 120.0
     static let arrivalReach = 50.0
     static let partReach = 500.0
@@ -234,22 +290,17 @@ final class MapboxIndoorViewModel {
     }
 
     /// The floor button's choices for the building on screen.
-    var levels: [IndoorLevel] {
-        var seen = Set<Double>()
-        return structureFloors.map { MapboxIndoor.levelValue(of: $0) }
-            .filter { seen.insert($0).inserted }
-            .map(IndoorLevel.init(value:))
-    }
+    var levels: [IndoorLevel] { MapboxIndoor.levels(of: structureFloors).map(\.level) }
 
     /// The building's floor that's showing — chosen, or its default.
     var selectedLevel: Double? {
         get {
             let shown = Set(visibleFloorIDs)
-            return structureFloors.first { shown.contains($0.id) }.map(MapboxIndoor.levelValue(of:))
+            return MapboxIndoor.levels(of: structureFloors).first { shown.contains($0.floor.id) }?.level.value
         }
         set {
             guard let structure, let newValue,
-                  let floor = structureFloors.first(where: { MapboxIndoor.levelValue(of: $0) == newValue }) else { return }
+                  let floor = MapboxIndoor.levels(of: structureFloors).first(where: { $0.level.value == newValue })?.floor else { return }
             selection[structure.id] = floor.id
             refreshPhase()
         }
@@ -263,6 +314,7 @@ final class MapboxIndoorViewModel {
             selectedLevel = newValue
             pendingFocus = nil
             provisional = nil
+            placeQuery = nil
         }
     }
 
@@ -274,6 +326,7 @@ final class MapboxIndoorViewModel {
         // Arrival and departure first: leaving the row after arriving ends its wait, so a building
         // loading on this same report can't switch floors behind the camera.
         _ = anchored(at: center)
+        if let query = placeQuery, Date() >= query.expires { placeQuery = nil }
         if let pending = pendingFocus {
             if Date() >= pending.expires || choose(pending) { pendingFocus = nil }
         }
@@ -293,6 +346,7 @@ final class MapboxIndoorViewModel {
                 // and the part gets back the floor it showed before (unless changed by hand).
                 if current.arrived {
                     pendingFocus = nil
+                    placeQuery = nil
                     if let earlier = provisional, selection[earlier.structureID] == earlier.floorID {
                         selection[earlier.structureID] = earlier.previous
                     }
@@ -310,16 +364,50 @@ final class MapboxIndoorViewModel {
     /// A directory row was tapped where Mapbox draws the plan: show the row's floor in its
     /// building, so the camera lands on the place rather than on whatever floor was showing.
     /// Floors are matched by the number the floor button shows; a row whose floor Mapbox
-    /// doesn't have leaves the building as it is rather than guessing.
-    func focus(at coordinate: CLLocationCoordinate2D, floors wanted: [Double],
+    /// doesn't have leaves the building as it is rather than guessing. Given the row's `name`, the
+    /// map is asked for Mapbox's own label of it, and the floor that's on wins (`placeFound`).
+    func focus(at coordinate: CLLocationCoordinate2D, floors wanted: [Double], name: String? = nil,
                match: (@Sendable (MapboxIndoorStructure) -> MapboxBuildingMatch?)? = nil) {
         defer { refreshPhase() }
         // A new tap replaces the last one entirely: its building no longer holds the floor button.
         anchor = nil
         provisional = nil
+        placeFloors = wanted
+        placeQueries += 1
+        placeQuery = name.map { MapboxIndoorPlaceQuery(id: placeQueries, names: MapboxIndoorPlaceQuery.names(for: $0),
+                                                       latitude: coordinate.latitude, longitude: coordinate.longitude,
+                                                       expires: Date().addingTimeInterval(15)) }
         guard !wanted.isEmpty else { pendingFocus = nil; return }
         let focus = Focus(coordinate: coordinate, floors: wanted, match: match, expires: Date().addingTimeInterval(15))
         pendingFocus = choose(focus) ? nil : focus
+    }
+
+    /// Mapbox's labels with the tapped row's name, in the tiles loaded so far. The nearest within
+    /// reach says the row's building and floor, over any floor chosen from OpenStreetMap's number.
+    /// None yet leaves the request open: the camera may still be on its way.
+    func placeFound(_ query: MapboxIndoorPlaceQuery, matches: [MapboxIndoorPlaceMatch]) {
+        guard query == placeQuery, Date() < query.expires else { return }
+        let row = CLLocation(latitude: query.latitude, longitude: query.longitude)
+        let near = matches
+            .map { (floorID: $0.floorID, distance: CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude).distance(from: row)) }
+            .filter { $0.distance <= MapboxIndoorPlaceQuery.reach }
+            .sorted { $0.distance < $1.distance }
+        guard let found = near.first, let floor = floors.first(where: { $0.id == found.floorID }),
+              let building = structures.first(where: { floor.structureIDs.contains($0.id) }) else { return }
+        placeQuery = nil
+        // Restrooms stand one over another: with the name as near on another floor, the row's own
+        // floor number is the better witness, where it has one.
+        if !placeFloors.isEmpty, near.contains(where: { $0.floorID != found.floorID && $0.distance - found.distance < 15 }) { return }
+        defer { refreshPhase() }
+        if let earlier = provisional, earlier.structureID != building.id, selection[earlier.structureID] == earlier.floorID {
+            selection[earlier.structureID] = earlier.previous
+        }
+        provisional = nil
+        pendingFocus = nil
+        selection[building.id] = floor.id
+        anchor = Anchor(structureID: building.id, coordinate: .init(latitude: query.latitude, longitude: query.longitude),
+                        arrived: false, expires: Date().addingTimeInterval(15))
+        if let shown = anchored(at: lastCenter), shown != structure { structure = shown }
     }
 
     /// Picks the row's building and floor. True once that's settled: its own building (by our

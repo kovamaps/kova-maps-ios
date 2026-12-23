@@ -186,32 +186,108 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     /// The layers a tap opens a place from (`MapboxMapSurface`).
     static let tapLayerIDs = [gateLayerID] + Tier.allCases.flatMap { [$0.layerID, $0.dotLayerID] }
 
-    private static let wayfindingClasses = ["security", "ticketing", "travel", "transportation"]
-    private static let shopClasses = ["restaurants", "retail"]
+    // MARK: Kinds
+
+    /// What a place is, read from the tiles' `class`, `type` and name. The class alone doesn't say:
+    /// check-in desks, lounges, baggage offices and hotels are all "travel". It decides the badge,
+    /// the colours and the tier, so the three can't disagree. Checked against every label of JFK's,
+    /// LaGuardia's and Newark's tiles (2026-12-22).
+    enum Kind: String, CaseIterable {
+        case food, shop, lounge, security, checkIn, baggage, rail, bus, taxi
+        case restroom, elevator, stairs
+        case info, money, lodging, medical, pets, parking, service
+
+        var tier: Tier {
+            switch self {
+            case .security, .checkIn, .baggage, .rail, .bus, .taxi: .wayfinding
+            case .food, .shop, .lounge: .shops
+            case .restroom: .restrooms
+            case .elevator, .stairs: .connectors
+            case .info, .money, .lodging, .medical, .pets, .parking, .service: .services
+            }
+        }
+
+        /// A place of this kind as our own plan has it, for its badge and colour.
+        fileprivate var sample: IndoorPOI {
+            let (category, hint): (IndoorPOI.Category, String?) = switch self {
+            case .food: (.food, nil)
+            case .shop: (.shop, nil)
+            case .lounge: (.lounge, nil)
+            case .security: (.security, nil)
+            case .checkIn: (.checkIn, nil)
+            case .baggage: (.baggage, nil)
+            case .rail: (.transit, nil)
+            case .bus: (.transit, "bus_station")
+            case .taxi: (.ground, nil)
+            case .restroom: (.restroom, nil)
+            case .elevator: (.service, "elevator")
+            case .stairs: (.service, "stairs")
+            case .info: (.info, nil)
+            case .money: (.service, "atm")
+            case .lodging: (.service, "lodging")
+            case .medical: (.service, "medical")
+            case .pets: (.service, "pets")
+            case .parking: (.parking, nil)
+            case .service: (.service, nil)
+            }
+            return IndoorPOI(id: "", name: "", category: category, level: nil, coordinate: .init(), hint: hint)
+        }
+
+        fileprivate var image: IndoorPlanLayers.PlanImage? { IndoorPlanLayers.discImage(for: sample, prefix: MapboxIndoor.sourceID) }
+    }
+
+    /// The place's `Kind`, as its raw value. The first rule that fits wins.
+    private static let kind: Exp = {
+        func has(_ key: String, _ values: [String]) -> Exp { Exp(.match) { Exp(.get) { key }; values; true; false } }
+        func named(_ text: String) -> Exp { Exp(.inExpression) { text; Exp(.toString) { Exp(.get) { "name" } } } }
+        return Exp(.switchCase) {
+            has("type", ["restrooms"]); Kind.restroom.rawValue
+            has("type", ["elevator"]); Kind.elevator.rawValue
+            has("class", ["connector"]); Kind.stairs.rawValue
+            has("class", ["restaurants"]); Kind.food.rawValue
+            has("class", ["retail"]); Kind.shop.rawValue
+            Exp(.any) { has("class", ["security"]); has("type", ["security_checkpoint"]) }; Kind.security.rawValue
+            // An airline's lounge elsewhere has no type of its own; its name says it.
+            Exp(.any) { has("type", ["airport_lounges"]); named("Lounge") }; Kind.lounge.rawValue
+            // "ticketing)" is a slip in the tiles.
+            Exp(.any) { has("class", ["ticketing", "check-in", "self_check-in"]); has("type", ["ticketing", "ticketing)"]) }; Kind.checkIn.rawValue
+            Exp(.any) {
+                has("shape_type", ["carousel"])
+                has("class", ["baggage_claim_area", "baggage_services"])
+                has("type", ["baggage_claim", "baggage_carousels"])
+                named("Baggage")
+            }; Kind.baggage.rawValue
+            Exp(.any) { has("class", ["train_station"]); has("type", ["rail_services", "transports"]) }; Kind.rail.rawValue
+            Exp(.any) { has("class", ["shuttle"]); has("type", ["shuttle_bus"]) }; Kind.bus.rawValue
+            has("class", ["transportation"]); Kind.taxi.rawValue
+            has("class", ["parking"]); Kind.parking.rawValue
+            has("type", ["lodging"]); Kind.lodging.rawValue
+            Exp(.any) {
+                has("class", ["information", "customer_services", "travel"])
+                has("type", ["customer_service_desks"])
+                named("Information")
+            }; Kind.info.rawValue
+            has("type", ["atm", "money_exchanges", "banking_and_financial", "credit_unions"]); Kind.money.rawValue
+            has("class", ["healthcare"]); Kind.medical.rawValue
+            Exp(.any) { has("class", ["animal_relief_area"]); has("type", ["pet_area"]) }; Kind.pets.rawValue
+            Kind.service.rawValue
+        }
+    }()
+
+    /// One value per kind, the last given to any kind not listed.
+    private static func perKind<Value: ExpressionArgumentConvertible>(_ value: (Kind) -> Value) -> Exp {
+        let others = Kind.allCases.filter { $0 != .service }
+        return Exp(operator: .match, arguments: kind.expressionArguments
+                   + others.flatMap { $0.rawValue.expressionArguments + value($0).expressionArguments }
+                   + value(.service).expressionArguments)
+    }
 
     /// The tier's places on the chosen floors. Every named place is in exactly one tier; one that
     /// is drawn as a badge alone needs no name.
     private func filter(for tier: Tier) -> Exp {
-        tier.isNamed ? Exp(.all) { hasName; kinds(of: tier) } : kinds(of: tier)
-    }
-
-    private func kinds(of tier: Tier) -> Exp {
-        let isCarousel = Exp(.eq) { Exp(.get) { "shape_type" }; "carousel" }
-        let isRestroom = Exp(.eq) { Exp(.get) { "type" }; "restrooms" }
-        func isClass(_ classes: [String]) -> Exp { Exp(.match) { Exp(.get) { "class" }; classes; true; false } }
-        return switch tier {
-        case .wayfinding: Exp(.all) { placeFilter; Exp(.any) { isCarousel; isClass(Self.wayfindingClasses) } }
-        case .shops: Exp(.all) { placeFilter; Exp(.not) { isCarousel }; isClass(Self.shopClasses) }
-        case .restrooms: Exp(.all) { placeFilter; Exp(.not) { isCarousel }; isClass(["venue_services"]); isRestroom }
-        case .connectors: Exp(.all) { placeFilter; Exp(.not) { isCarousel }; isClass(["connector"]) }
-        case .services:
-            Exp(.all) {
-                placeFilter
-                Exp(.not) { isCarousel }
-                Exp(.not) { isClass(Self.wayfindingClasses + Self.shopClasses + ["connector"]) }
-                Exp(.not) { Exp(.all) { isClass(["venue_services"]); isRestroom } }
-            }
-        }
+        let kinds = Kind.allCases.filter { $0.tier == tier }.map(\.rawValue)
+        let inTier = Exp(.match) { Self.kind; kinds; true; false }
+        return tier.isNamed ? Exp(.all) { hasName; placeFilter; inTier } : Exp(.all) { placeFilter; inTier }
     }
 
     /// In over a quarter of a zoom level, not at once.
@@ -226,7 +302,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             // Gone, not just faded, further out: an invisible restroom mustn't take a tap.
             .minZoom(tier.minZoom)
             .filter(filter(for: tier))
-            .circleColor(categoryColor)
+            .circleColor(Self.categoryColor)
             .circleRadius(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 2; 18; 3.5 })
             .circleOpacity(Self.fadeIn(from: tier.minZoom))
             .circleStrokeColor(isDark ? UIColor(white: 0.1, alpha: 0.6) : UIColor.white)
@@ -242,12 +318,14 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .sourceLayer("indoor_label")
             .minZoom(tier.minZoom)
             .filter(filter(for: tier))
-            .iconImage(badge)
+            .iconImage(Self.badge)
             .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.7; 18; 0.9; 20; 1 })
             .iconOpacity(Self.fadeIn(from: tier.minZoom))
             .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             .iconAllowOverlap(false)
             .iconEmissiveStrength(1)
+            // The checkpoint and baggage claim before the desks and carousels in them.
+            .symbolSortKey(Self.perKind { kind in [.security, .rail].contains(kind) ? 0.0 : kind == .checkIn ? 2.0 : 1.0 })
             .slot(.top)
         guard tier.isNamed else { return layer }
         return layer
@@ -260,7 +338,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .textRadialOffset(1.05)
             .textMaxWidth(7)
             .textJustify(.auto)
-            .textColor(labelColor)
+            .textColor(isDark ? Self.darkLabelColor : Self.lightLabelColor)
             .textOpacity(Self.fadeIn(from: tier.minZoom))
             .textHaloColor(palette.halo)
             .textHaloWidth(1.4)
@@ -300,108 +378,52 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
     // MARK: Badges
 
-    /// The badge for each of Mapbox's kinds, drawn as our own plan's are for the same thing.
-    private enum Badge: CaseIterable {
-        case food, shop, security, checkIn, baggage, transit, restroom, lounge, elevator, stairs, service
-
-        private var sample: IndoorPOI {
-            let (category, hint): (IndoorPOI.Category, String?) = switch self {
-            case .food: (.food, nil)
-            case .shop: (.shop, nil)
-            case .security: (.security, nil)
-            case .checkIn: (.checkIn, nil)
-            case .baggage: (.baggage, nil)
-            case .transit: (.transit, nil)
-            case .restroom: (.restroom, nil)
-            case .lounge: (.lounge, nil)
-            case .elevator: (.service, "elevator")
-            case .stairs: (.service, "stairs")
-            case .service: (.service, nil)
-            }
-            return IndoorPOI(id: "", name: "", category: category, level: nil, coordinate: .init(), hint: hint)
-        }
-
-        var image: IndoorPlanLayers.PlanImage? { IndoorPlanLayers.discImage(for: sample, prefix: MapboxIndoor.sourceID) }
-        var id: String { image?.id ?? "" }
-    }
-
-    private static let badgeIDs = Dictionary(uniqueKeysWithValues: Badge.allCases.map { ($0, $0.id) })
+    private static let badge = perKind { $0.image?.id ?? "" }
     private static let gateImage = IndoorPlanLayers.gateImage(floorKnown: true, prefix: MapboxIndoor.sourceID)
     private static let gateImageID = gateImage?.id ?? ""
     /// Drawn once: `body` runs on every SwiftUI pass of the map.
-    static let images = Badge.allCases.compactMap(\.image) + [gateImage].compactMap { $0 }
-
-    private var badge: Exp {
-        func id(_ badge: Badge) -> String { Self.badgeIDs[badge] ?? "" }
-        return Exp(.switchCase) {
-            Exp(.eq) { Exp(.get) { "shape_type" }; "carousel" }; id(.baggage)
-            Exp(.eq) { Exp(.get) { "type" }; "restrooms" }; id(.restroom)
-            Exp(.eq) { Exp(.get) { "type" }; "elevator" }; id(.elevator)
-            Exp(.match) {
-                Exp(.get) { "class" }
-                "restaurants"; id(.food)
-                "retail"; id(.shop)
-                "security"; id(.security)
-                "ticketing"; id(.checkIn)
-                ["travel", "transportation"]; id(.transit)
-                "connector"; id(.stairs)
-                // An airline's lounge has no class of its own; its name says it.
-                Exp(.switchCase) {
-                    Exp(.inExpression) { "Lounge"; Exp(.toString) { Exp(.get) { "name" } } }; id(.lounge)
-                    id(.service)
-                }
-            }
-        }
-    }
+    static let images = Kind.allCases.compactMap(\.image) + [gateImage].compactMap { $0 }
 
     // MARK: Filters and colours
 
     private var hasName: Exp { Exp(.neq) { Exp(.coalesce) { Exp(.get) { "name" }; "" }; "" } }
 
     /// Places on the chosen floors — not the "floor" and "building" captions, corridors
-    /// or blank rooms.
+    /// or blank rooms. An "area" is a checkpoint, a baggage claim hall, a play area; a way out
+    /// through security isn't a checkpoint.
     private var placeFilter: Exp {
         Exp(.all) {
             onFloor
-            Exp(.match) { Exp(.get) { "shape_type" }; ["poi", "occupant", "room", "carousel"]; true; false }
-            Exp(.match) { Exp(.get) { "class" }; ["corridor", "vacant", "inaccessible", "pre_security", "post_security"]; false; true }
+            Exp(.match) { Exp(.get) { "shape_type" }; ["poi", "occupant", "room", "carousel", "area"]; true; false }
+            Exp(.match) { Exp(.get) { "class" }; ["corridor", "vacant", "inaccessible", "pre_security", "post_security", "navigation"]; false; true }
             Exp(.match) { Exp(.get) { "type" }; "inaccessible"; false; true }
+            Exp(.not) {
+                Exp(.all) {
+                    Exp(.eq) { Exp(.get) { "class" }; "security" }
+                    Exp(.inExpression) { "Exit"; Exp(.toString) { Exp(.get) { "name" } } }
+                }
+            }
         }
     }
 
-    /// Apple's category colours: orange food, gold shops, blue travel and restrooms, grey lifts and stairs.
-    private var categoryColor: Exp {
-        Exp(.match) {
-            Exp(.get) { "class" }
-            "restaurants"; UIColor(red: 0.96, green: 0.48, blue: 0.20, alpha: 1)
-            "retail"; UIColor(red: 0.95, green: 0.74, blue: 0.16, alpha: 1)
-            ["travel", "transportation", "ticketing"]; UIColor(red: 0.20, green: 0.45, blue: 0.95, alpha: 1)
-            "security"; UIColor(red: 0.90, green: 0.27, blue: 0.33, alpha: 1)
-            "venue_services"; Exp(.match) {
-                Exp(.get) { "type" }
-                "restrooms"; UIColor(red: 0.36, green: 0.55, blue: 0.94, alpha: 1)
-                UIColor(white: 0.55, alpha: 1)
-            }
-            UIColor(white: 0.55, alpha: 1)
+    /// The badge's own colour, for its dot.
+    private static let categoryColor = perKind { UIColor(IndoorPOIStyle.color(for: $0.sample.category)) }
+
+    /// Food, shops and checkpoints named in their badge's colour, the rest in the map's ink.
+    private static let darkLabelColor = perKind { kind -> UIColor in
+        switch kind {
+        case .food: UIColor(red: 1.0, green: 0.68, blue: 0.45, alpha: 1)
+        case .shop: UIColor(red: 1.0, green: 0.84, blue: 0.40, alpha: 1)
+        case .security: UIColor(red: 1.0, green: 0.55, blue: 0.58, alpha: 1)
+        default: UIColor(white: 0.95, alpha: 1)
         }
     }
-
-    private var labelColor: Exp {
-        if isDark {
-            return Exp(.match) {
-                Exp(.get) { "class" }
-                "restaurants"; UIColor(red: 1.0, green: 0.68, blue: 0.45, alpha: 1)
-                "retail"; UIColor(red: 1.0, green: 0.84, blue: 0.40, alpha: 1)
-                "security"; UIColor(red: 1.0, green: 0.55, blue: 0.58, alpha: 1)
-                UIColor(white: 0.95, alpha: 1)
-            }
-        }
-        return Exp(.match) {
-            Exp(.get) { "class" }
-            "restaurants"; UIColor(red: 0.78, green: 0.33, blue: 0.08, alpha: 1)
-            "retail"; UIColor(red: 0.58, green: 0.42, blue: 0.0, alpha: 1)
-            "security"; UIColor(red: 0.75, green: 0.15, blue: 0.20, alpha: 1)
-            UIColor(white: 0.25, alpha: 1)
+    private static let lightLabelColor = perKind { kind -> UIColor in
+        switch kind {
+        case .food: UIColor(red: 0.78, green: 0.33, blue: 0.08, alpha: 1)
+        case .shop: UIColor(red: 0.58, green: 0.42, blue: 0.0, alpha: 1)
+        case .security: UIColor(red: 0.75, green: 0.15, blue: 0.20, alpha: 1)
+        default: UIColor(white: 0.25, alpha: 1)
         }
     }
 

@@ -20,6 +20,8 @@ enum MapboxIndoorSelection {
         func text(_ key: String) -> String {
             (properties?[key]??.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        // The tiles spell this one as a single word.
+        if text("type") == "wheelchairlift" { return "Wheelchair Lift" }
         let name = text("name")
         guard name.isEmpty else { return name }
         return switch text("type") {

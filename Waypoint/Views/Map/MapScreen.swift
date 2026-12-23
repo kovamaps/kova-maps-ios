@@ -1720,7 +1720,9 @@ struct MapScreen: View {
                 indoor.mapboxStructureCenters = nil
             },
             indoorProbe: indoor.mapboxProbe(floorIDs: airportIndoor.visibleFloorIDs),
-            onIndoorProbe: { probe, drawn in indoor.mapboxProbeAnswered(probe, drawn: drawn) }
+            onIndoorProbe: { probe, drawn in indoor.mapboxProbeAnswered(probe, drawn: drawn) },
+            indoorPlace: airportIndoor.placeQuery,
+            onIndoorPlace: { query, matches in airportIndoor.placeFound(query, matches: matches) }
         ) {
             mapOverlays(streetLayer: streetLayer)
         }
@@ -1780,7 +1782,7 @@ struct MapScreen: View {
         directoryPick = poi
         // Where Mapbox draws the terminal, its floor is Mapbox's to change.
         // A floor only guessed (`floorIsGuess`) isn't switched to.
-        airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
+        airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors, name: poi.name,
                             match: indoor.mapboxBuildingTest(for: poi.coordinate))
         flyCamera(to: poi.coordinate, distance: 220)
     }
@@ -3630,7 +3632,8 @@ struct MapScreen: View {
     private var floorBanner: some View {
         if isFloorListOpen, !navigationViewModel.isActive {
             let ownPlan = indoor.drawsOwnFloorPlan && indoor.levels.count > 1
-            let level = ownPlan ? indoor.selectedLevel : airportIndoor.pickedLevel
+            let value = ownPlan ? indoor.selectedLevel : airportIndoor.pickedLevel
+            let level = (ownPlan ? indoor.levels : airportIndoor.levels).first { $0.value == value }
             let venue = indoor.knownVenue.map { $0.isAirport && $0.shortName != $0.name ? "\($0.name) (\($0.shortName))" : $0.name }
                 ?? indoor.directoryTitle
             IndoorFloorBanner(level: level, venue: venue, purpose: ownPlan ? nil : airportIndoor.selectedFloorDescription)
