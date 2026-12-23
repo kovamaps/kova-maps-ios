@@ -66,7 +66,12 @@ class Sync(unittest.TestCase):
         ell = way(1, {}, [(0, 0), (0, 9), (1, 9), (1, 1), (9, 1), (9, 0), (0, 0)])
         self.assertTrue(sync.reaches(ell, (0.5, 5, 2, 6)))
         self.assertFalse(sync.reaches(ell, (5, 5, 6, 6)), "in its box, not in it")
-        self.assertTrue(sync.reaches(way(1, {}, [(0, 0), (0, 9), (9, 9), (9, 0), (0, 0)]), (4, 4, 5, 5)), "a cell wholly inside")
+        block = [(0, 0), (0, 9), (9, 9), (9, 0), (0, 0)]
+        self.assertTrue(sync.reaches(way(1, {}, block), (4, 4, 5, 5)), "a cell wholly inside")
+        court = {"type": "relation", "id": 1, "members": [{"role": role, "geometry": way(1, {}, ring)["geometry"]} for role, ring in
+                 (("outer", block), ("inner", [(2, 2), (2, 7), (7, 7), (7, 2), (2, 2)]))]}
+        self.assertFalse(sync.reaches(court, (4, 4, 5, 5)), "wholly in its courtyard")
+        self.assertTrue(sync.reaches(court, (6, 6, 8, 8)))
 
     def test_a_partial_snapshot_is_refused(self):
         whole = {"osm3s": {"timestamp_osm_base": "2026-12-22T00:00:00Z"}, "elements": [TERMINAL]}

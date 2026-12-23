@@ -193,7 +193,10 @@ def reaches(element, box):
             if start <= end:
                 return True
     centre = ((south + north) / 2, (west + east) / 2)
-    return any(prune.in_ring(centre, ring) for ring in prune.outline_rings(element))
+    # Wholly inside it, and not in a courtyard.
+    holes = [[(p["lat"], p["lon"]) for p in m["geometry"]] for m in element.get("members", []) if m.get("role") == "inner" and m.get("geometry")]
+    return (any(prune.in_ring(centre, ring) for ring in prune.outline_rings(element))
+            and not any(prune.in_ring(centre, hole) for hole in holes))
 
 
 def checked(data):

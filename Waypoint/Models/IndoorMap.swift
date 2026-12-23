@@ -578,6 +578,9 @@ struct IndoorPOI: Identifiable, Sendable {
     /// The terminals a way in or out is named for: "Terminal C Bus Stop", or both of JFK's
     /// "Terminals 5 6". It isn't in them (`terminal`), but belongs under each.
     var serves: [String] = []
+    /// The mapped place an Apple listing was matched to (`IndoorViewModel.mappedTwin`), so the
+    /// airport's directory leaves out that one and not another of the same name.
+    var mappedID: String? = nil
 
     func isListed(under name: String) -> Bool { terminal == name || serves.contains(name) }
 

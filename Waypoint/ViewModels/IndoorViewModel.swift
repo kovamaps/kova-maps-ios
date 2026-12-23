@@ -117,7 +117,12 @@ final class IndoorViewModel {
         guard let venue = knownVenue, venue.isAirport else { return }
         let cells = IndoorMapService.cells(around: venue.center, within: venue.radius + Self.groundReach)
         // One at a time, so the camera's own cells never wait behind all of them.
-        for cell in cells { await service.loadStoredOnly(cell) }
+        for cell in cells {
+            // Left the airport, or the cells, meanwhile: whoever came after does this again.
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            await service.loadStoredOnly(cell)
+        }
+        guard !Task.isCancelled, generation == loadGeneration else { return }
         let whole = await service.airportNeighbourhood(in: cells)
         guard generation == loadGeneration, knownVenue?.name == venue.name else { return }
         airportName = venue.name
@@ -493,12 +498,21 @@ final class IndoorViewModel {
         // nearest: the next Hudson along is another.
         let byName = Dictionary(grouping: places, by: { nameKey($0.name) })
         var taken = Set<String>()
+        // Rows that know their mapped place claim it first; then the listings with none on a mapped
+        // floor take the nearest left.
+        var unmatched: [IndoorPOI] = []
         for row in own {
-            let twins = (byName[nameKey(row.name)] ?? []).filter { !taken.contains($0.id) }
+            let namesakes = byName[nameKey(row.name)] ?? []
             if row.id.hasPrefix("osm:") {
-                for twin in twins where isMappedTwice(row, twin) { taken.insert(twin.id) }
-            } else if let twin = twins.min(by: { metres(from: $0.coordinate, to: row.coordinate) < metres(from: $1.coordinate, to: row.coordinate) }),
-                      metres(from: twin.coordinate, to: row.coordinate) < 60 {
+                for twin in namesakes where isMappedTwice(row, twin) { taken.insert(twin.id) }
+            } else if let id = row.mappedID, namesakes.contains(where: { $0.id == id }) {
+                taken.insert(id)
+            } else {
+                unmatched.append(row)
+            }
+        }
+        for row in unmatched {
+            if let twin = mappedTwin(of: row, among: (byName[nameKey(row.name)] ?? []).filter { !taken.contains($0.id) }) {
                 taken.insert(twin.id)
             }
         }
@@ -508,6 +522,17 @@ final class IndoorViewModel {
         func entry(_ poi: IndoorPOI) -> String { "\(poi.category.rawValue)|\(poi.name)|\(poi.detail ?? "")" }
         var listed = Set((others + gates).map(entry))
         return gates + others + ground.filter { listed.insert(entry($0)).inserted }
+    }
+
+    /// The mapped place an Apple listing is: the nearest of its name within 60 m. The nearest, not
+    /// the first: JFK's Terminal 4 has two Eatalys 20 m apart.
+    nonisolated static func mappedTwin(of place: IndoorPOI, among mapped: [IndoorPOI]) -> IndoorPOI? {
+        mapped.lazy
+            // "Gate 1 · Terminal 7" is Apple's "Gate 1".
+            .filter { sameName($0.name.components(separatedBy: " · ").first ?? $0.name, place.name) }
+            .map { (poi: $0, distance: metres(from: $0.coordinate, to: place.coordinate)) }
+            .filter { $0.distance < 60 }
+            .min { $0.distance < $1.distance }?.poi
     }
 
     /// One place mapped twice: the same element, or the same name a shopfront away. Two mapped
@@ -1583,14 +1608,18 @@ final class IndoorViewModel {
                       Self.showsPartialPlaces(now: Date(), lastShown: self.lastApplePlacesShown,
                                               lastCameraMotion: self.lastCameraMotion) else { return }
                 self.lastApplePlacesShown = Date()
-                self.applePlaces = found.filter { Self.contains(self.venueBoundary, $0.coordinate) }
-                self.rebuildPOIs()
+                self.show(applePlaces: found)
             })
             guard !Task.isCancelled, self.venueID == requestedVenue else { return }
-            self.applePlaces = places.filter { Self.contains(self.venueBoundary, $0.coordinate) }
             self.applePlacesLoaded = true
-            self.rebuildPOIs()
+            self.show(applePlaces: places)
         }
+    }
+
+    /// Apple's listings inside the venue, merged with the mapped places.
+    func show(applePlaces found: [IndoorPOI]) {
+        applePlaces = found.filter { Self.contains(venueBoundary, $0.coordinate) }
+        rebuildPOIs()
     }
 
     /// How long the camera stays on a venue before its places are searched (`loadApplePlacesIfNeeded`).
@@ -1625,15 +1654,7 @@ final class IndoorViewModel {
         let osm = gates + Self.mappedPlaces(in: mapped, isAirport: isAirport, isMall: isMall)
         var matchedOSM = Set<String>()
         var merged: [IndoorPOI] = []
-        let twins = applePlaces.map { place in
-            let location = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
-            return osm.first { candidate in
-                // "Gate 1 · Terminal 7" is Apple's "Gate 1".
-                Self.sameName(candidate.name.components(separatedBy: " · ").first ?? candidate.name, place.name)
-                    && CLLocation(latitude: candidate.coordinate.latitude, longitude: candidate.coordinate.longitude)
-                        .distance(from: location) < 60
-            }
-        }
+        let twins = applePlaces.map { Self.mappedTwin(of: $0, among: osm) }
         // How this venue numbers its floors against the addresses' "Level 2", from the places
         // that have both.
         // One vote per mapped place: two Apple listings of one store are one piece of evidence.
@@ -1660,6 +1681,7 @@ final class IndoorViewModel {
                                 level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
                                 hint: place.hint ?? twin?.hint)
             poi.floorIsGuess = resolved.source == .mainFloor && venueLevels.count > 1
+            poi.mappedID = twin?.id
             merged.append(poi)
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }

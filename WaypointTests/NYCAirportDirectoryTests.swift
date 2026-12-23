@@ -203,6 +203,43 @@ final class NYCAirportDirectoryTests: XCTestCase {
         model.cameraChanged(center: inside, distance: 5_000)
     }
 
+    /// Terminal 4 has two Eatalys 20 m apart. An Apple listing at either is that one, in the
+    /// terminal's own places and again in the airport's directory: two rows, never three.
+    func testAnAppleListingIsTheSameMappedPlaceInBothMerges() async throws {
+        let mapped = [CLLocationCoordinate2D(latitude: 40.639208, longitude: -73.78142),
+                      CLLocationCoordinate2D(latitude: 40.639387, longitude: -73.781461)]
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        StubURLProtocol.reset()
+        let center = CLLocationCoordinate2D(latitude: 40.64164, longitude: -73.78087)
+        model.cameraChanged(center: center, distance: 600)
+        let deadline = Date().addingTimeInterval(15)
+        while !(model.currentTerminal == "Terminal 4" && IndoorDirectoryListing.terminals(in: model.directoryPOIs).count == 4), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        func eatalys() -> [IndoorPOI] { model.directoryPOIs.filter { $0.name == "Eataly" } }
+        model.show(applePlaces: [])
+        XCTAssertEqual(eatalys().count, 2)
+        for (index, coordinate) in mapped.enumerated() {
+            model.show(applePlaces: [poi("apple", "Eataly", .food, at: coordinate)])
+            let rows = eatalys()
+            XCTAssertEqual(rows.count, 2, "\(rows.map(\.id))")
+            let other = try XCTUnwrap(rows.first { $0.id != "apple" })
+            XCTAssertLessThan(IndoorViewModel.metres(from: other.coordinate, to: mapped[1 - index]), 1, "the other one stays")
+            XCTAssertEqual(rows.first { $0.id == "apple" }?.floors, [2])
+        }
+        model.cameraChanged(center: center, distance: 5_000)
+    }
+
+    /// A listing that knows its mapped place claims it before one that doesn't can take it.
+    func testAMatchedListingClaimsItsPlaceFirst() {
+        func at(_ metres: Double) -> CLLocationCoordinate2D { .init(latitude: 40.64 + metres / 111_000, longitude: -73.78) }
+        var matched = poi("b", "Hudson", .shop, at: at(30))
+        matched.mappedID = "osm:1"
+        let rows = IndoorViewModel.directoryRows(pois: [poi("a", "Hudson", .shop, at: at(8)), matched], gates: [], ground: [],
+                                                 places: [poi("osm:1", "Hudson", .shop, at: at(10)), poi("osm:2", "Hudson", .shop, at: at(50))])
+        XCTAssertEqual(rows.map(\.id), ["a", "b"])
+    }
+
     func testATerminalsStopsAreListedUnderIt() throws {
         XCTAssertEqual(IndoorViewModel.terminalsServed(by: "Terminal C Bus Stop"), ["Terminal C"])
         XCTAssertEqual(IndoorViewModel.terminalsServed(by: "Terminals 5 6"), ["Terminal 5", "Terminal 6"])

@@ -571,8 +571,8 @@ the camera distance the second is a dot.
 ### Places and labels
 
 Places come from OpenStreetMap (with floors) merged with Apple's place search (better names, no
-floors; iOS only, `AppleIndoorPlacesService`). An Apple place takes the floor of an OSM place
-with the same name within 60 m, else the floor its address states, else the smallest room
+floors; iOS only, `AppleIndoorPlacesService`). An Apple place takes the floor of the nearest OSM
+place with the same name within 60 m (`IndoorViewModel.mappedTwin`), else the floor its address states, else the smallest room
 containing it, else the nearest place within 25 m, else the venue's main floor
 (`IndoorViewModel.resolvedFloors`, which says which of these it was: `FloorSource`). Android and
 web have no Apple search; use the OSM places alone or a Google Places nearby search in its place.
