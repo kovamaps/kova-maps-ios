@@ -41,6 +41,23 @@ class Sync(unittest.TestCase):
                           node(7, {"shop": "gift", "name": "In the old one"}, (40.009, -73.996)), node(8, {"amenity": "toilets"})])
         self.assertEqual({i for t, i in now if t == "node"}, {8})
 
+    def test_a_way_with_a_missing_point_is_skipped_and_its_old_copy_kept(self):
+        def broken(i, tags):
+            return {**way(i, tags), "geometry": way(i, tags)["geometry"][:2] + [None] + way(i, tags)["geometry"][3:]}
+        self.assertIsNone(sync.inv.centre(broken(20, {})))
+        shop, room = {"shop": "gift", "name": "Gifts"}, {"indoor": "room", "level": "1", "name": "Hall"}
+        old = [way(21, room)]
+        now, counts = run(old, [TERMINAL, broken(20, shop), broken(21, room), broken(22, room),
+                                broken(23, {"aeroway": "terminal", "building": "yes", "name": "Terminal 9"}),
+                                node(24, {"amenity": "cafe", "name": "Beans"})])
+        self.assertEqual(set(now), {("way", 1), ("way", 21), ("node", 24)})
+        self.assertEqual(now["way", 21], old[0])
+        self.assertNotIn(("way", 21), counts)
+        self.assertEqual(now["node", 24]["tags"]["within:terminal"], "Terminal 4")
+        # The terminal's own outline has the gap: its places stay in it, by the outline on hand.
+        now, counts = run([TERMINAL, now["node", 24]], [broken(1, TERMINAL["tags"]), node(24, {"amenity": "cafe", "name": "Beans"})])
+        self.assertEqual((set(now), counts), ({("way", 1), ("node", 24)}, {}))
+
     def test_a_relation_with_no_usable_outline_is_left_out(self):
         points = [{"lat": a, "lon": b} for a, b in SQUARE]
         shop = {"type": "relation", "id": 11, "tags": {"shop": "gift", "name": "Gifts"},

@@ -135,6 +135,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var viewport: Viewport?
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
+    /// The flight in the air, to stop it. A plain holder: nothing is drawn from it.
+    @State private var flying = Flying()
+    private final class Flying { var animation: MapboxMaps.Cancelable? }
     /// Between `onAppear` and `onDisappear`: the glide only runs while the map is on screen
     /// (another tab showing hides it without leaving the app).
     @State private var isOnScreen = false
@@ -820,12 +823,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             if let map = proxy.map { MapboxIndoorPlaceSearch.find(query, on: map, answer: onIndoorPlace) }
         }
         .onChange(of: flight) { _, value in
+            // Let go of, or replaced. The glide sets the camera frame by frame, which leaves a
+            // flight running under it to land once the dot rests, so it is stopped by name.
+            // (Already ended by a pan, or by an ease that took over: this does nothing.)
+            flying.animation?.cancel()
+            flying.animation = nil
             guard !followsPuck, let value else { return }
             // A flight leaves the framing as surely as a pan does.
             movedSinceFit = true
             let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
                                    heading: value.heading, pitch: value.pitch)
-            proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
+            flying.animation = proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
                               duration: reduceMotion ? 0 : value.duration)
         }
     }

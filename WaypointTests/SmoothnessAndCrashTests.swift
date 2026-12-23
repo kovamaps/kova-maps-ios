@@ -129,6 +129,43 @@ final class SmoothnessAndCrashTests: XCTestCase {
         XCTAssertEqual(model.picks, open, "closing one chooses nothing")
     }
 
+    /// A recent opened and closed while Siri looks something up leaves no place selected, as
+    /// before it: it still counts, so Siri's late answer stays out of the way (#135).
+    func testAPlaceOpenedAndClosedStillCounts() {
+        let model = SearchViewModel()
+        let recent = RecentSearch(id: UUID(), title: "Bakery", subtitle: "", latitude: 40.7, longitude: -74, date: .now)
+        let bakery = SearchViewModel.reopened(recent)
+        for open in [{ model.selectRecent(recent) },
+                     { model.selectResult(bakery) }, { model.selectResult(bakery) }] {
+            let before = model.selections
+            open()
+            model.clearSelection()
+            XCTAssertNil(model.selectedResult)
+            XCTAssertEqual(model.selections, before + 1, "opened once; closing isn't a choice")
+        }
+    }
+
+    /// Look Around opens the street under the tap: a coast coming to rest doesn't call it off,
+    /// moving on afterwards does (#135).
+    func testALookAroundTapOutlivesOnlyItsOwnCoast() {
+        let settled = CLLocationCoordinate2D(latitude: 40.7000, longitude: -74), live = CLLocationCoordinate2D(latitude: 40.7100, longitude: -74)
+        let coastEnd = LookAroundTap.key(.init(latitude: 40.7150, longitude: -74)), next = LookAroundTap.key(.init(latitude: 40.72, longitude: -74))
+        var coasting = LookAroundTap(at: live, settled: settled)
+        XCTAssertTrue(coasting.survives(settlingAt: coastEnd))
+        XCTAssertFalse(coasting.survives(settlingAt: next))
+        var still = LookAroundTap(at: settled, settled: settled)
+        XCTAssertFalse(still.survives(settlingAt: coastEnd))
+        // In a flight the tap is for where it lands.
+        var flying = LookAroundTap(at: live, settled: settled)
+        XCTAssertTrue(flying.survives(settlingAt: LookAroundTap.key(live)))
+        XCTAssertNotEqual(LookAroundTap.key(live), LookAroundTap.key(settled), "the last street's scene isn't this one's")
+    }
+
+    func testAPhotoLetGoIsSimplyBackWithReduceMotion() {
+        XCTAssertNil(PhotoLightbox.springBack(reduceMotion: true))
+        XCTAssertNotNil(PhotoLightbox.springBack(reduceMotion: false))
+    }
+
     /// Siri asked, a building tapped or a trip begun after a pick: whichever answers first, the
     /// older pick stays out of it.
     func testNothingPickedBeforeASiriRequestLandsOverIt() async {

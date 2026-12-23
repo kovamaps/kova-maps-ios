@@ -17,11 +17,18 @@ struct PhotoLightbox: View {
     @State private var index: Int
     /// The pull that dismisses. Springs back however it ends: handed to the pager part-way, or
     /// taken by a call, it used to leave the photo hanging halfway down the screen.
-    @GestureState(resetTransaction: Transaction(animation: .smooth(duration: 0.3))) private var pull: CGFloat = 0
+    /// With Reduce Motion it is simply back; asked as it lets go, so a change of the setting counts.
+    @GestureState(reset: { _, transaction in
+        transaction.animation = PhotoLightbox.springBack(reduceMotion: UIAccessibility.isReduceMotionEnabled)
+    }) private var pull: CGFloat = 0
     /// Where the photo was let go to be dismissed: it leaves from there.
     @State private var released: CGFloat = 0
     /// The photo on show is zoomed in, so a drag looks around it.
     @State private var isZoomed = false
+
+    nonisolated static func springBack(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.3)
+    }
 
     private var dragOffset: CGFloat { max(pull, released) }
 

@@ -152,6 +152,12 @@ actor IndoorMapService {
     private var manifestReadFromDisk = false
     private var manifestFetch: Task<Void, Never>?
     private var manifestRetryAfter: Date?
+    /// When each cell was last asked for, by `useCounter`: the order they are let go in.
+    private var lastUsed: [Cell: Int] = [:]
+    private var useCounter = 0
+    /// The cells the map is showing (`keepOnScreen`): never let go.
+    private var onScreen: Set<Cell> = []
+    private var onScreenOrder = 0
     private var lastNeighbourhood: (key: [Cell: Int], cells: [Cell], value: IndoorViewModel.Neighbourhood)?
     private let session: URLSession
 
@@ -181,9 +187,80 @@ actor IndoorMapService {
         cells.flatMap { cache[$0] ?? [] }
     }
 
+    // MARK: Letting go
+
+    /// Cells kept that aren't on screen: several venues' worth, so going back to one is instant.
+    static let offScreenLimit = 64
+
+    /// The cells the map is showing or about to load; the last ones may be let go from here on.
+    /// Said before they are loaded. `order`: calls can arrive out of order, and an older
+    /// camera's cells never replace a newer one's.
+    func keepOnScreen(_ cells: Set<Cell>, order: Int) {
+        guard order > onScreenOrder else { return }
+        onScreenOrder = order
+        // In use until now, however long ago they were loaded.
+        touch(onScreen)
+        touch(cells)
+        onScreen = cells
+        trim()
+    }
+
+    /// iOS is short of memory: only what's on screen, or being fetched, stays.
+    func releaseMemory() { trim(to: 0) }
+
+    private func touch(_ cells: some Sequence<Cell>) {
+        useCounter += 1
+        for cell in cells { lastUsed[cell] = useCounter }
+    }
+
+    /// Lets the longest unused cells go until `limit` are left off screen. Never one with an
+    /// operation running, which is about to land in it. Called once a cell is wholly loaded, not
+    /// from inside `remember`, so none goes half written.
+    private func trim(to limit: Int = offScreenLimit) {
+        let idle = lastUsed.filter { !onScreen.contains($0.key) && operations[$0.key] == nil }
+        guard idle.count > limit else { return }
+        let oldestFirst = idle.sorted { ($0.value, $0.key.row, $0.key.column) < ($1.value, $1.key.row, $1.key.column) }
+        for (cell, _) in oldestFirst.prefix(idle.count - limit) { forget(cell) }
+    }
+
+    /// The one place a cell is let go, from every table at once: afterwards it is a cell never
+    /// visited since launch, and loads again from the bundle or disk. A copy that couldn't be saved
+    /// is asked for again, as it would be at the next launch; so is one waiting out a failure, which
+    /// takes leaving the venue first, so a pan never re-asks a busy Overpass early. A table added for cells is
+    /// cleared here too (`IndoorCellEvictionTests` finds any that isn't).
+    private func forget(_ cell: Cell) {
+        lastUsed[cell] = nil
+        cache[cell] = nil
+        sources[cell] = nil
+        revisions[cell] = nil
+        fetchedAt[cell] = nil
+        expiresAt[cell] = nil
+        indexRecheckAt[cell] = nil
+        landsideCells.remove(cell)
+        landsideFailures[cell] = nil
+        landsideRetryAfter[cell] = nil
+        retryAfter[cell] = nil
+        cdnRetryAfter[cell] = nil
+        failureCounts[cell] = nil
+        misses[cell] = nil
+        pagesMisses[cell] = nil
+        emptyCheckedAgainst[cell] = nil
+        provisionalOwners[cell] = nil
+        standIns[cell] = nil
+        displacedStandIns[cell] = nil
+        pagesSourced.remove(cell)
+        pagesFinal.remove(cell)
+        pagesCheckedAgainst[cell] = nil
+        manifestAnswers[cell] = nil
+        // The pictures worked out from it hold its features too.
+        if lastNeighbourhood?.key[cell] != nil { lastNeighbourhood = nil }
+        if lastAirport?.key[cell] != nil { lastAirport = nil }
+    }
+
     /// The camera-independent picture of these cells (see `IndoorViewModel.Neighbourhood`), worked
     /// out here, off the main thread, and reused until one of the cells changes.
     func neighbourhood(in cells: [Cell]) -> IndoorViewModel.Neighbourhood {
+        touch(cells)
         let key = Dictionary(cells.map { ($0, revisions[$0] ?? 0) }, uniquingKeysWith: { a, _ in a })
         if let last = lastNeighbourhood, last.cells == cells, last.key == key { return last.value }
         revisionCounter += 1
@@ -195,6 +272,7 @@ actor IndoorMapService {
     /// The same for a whole airport (`cells(around:)`), whatever the camera is over: for its
     /// directory. Kept apart from the camera's, so neither pushes the other out.
     func airportNeighbourhood(in cells: [Cell]) -> IndoorViewModel.Neighbourhood {
+        touch(cells)
         let key = Dictionary(cells.map { ($0, revisions[$0] ?? 0) }, uniquingKeysWith: { a, _ in a })
         if let last = lastAirport, last.key == key { return last.value }
         revisionCounter += 1
@@ -522,13 +600,20 @@ actor IndoorMapService {
 
     /// What is stored for these cells (memory, bundle or disk), never the network.
     func storedFeatures(in cells: [Cell]) -> [IndoorFeature] {
-        for cell in cells { loadStoredOnly(cell) }
+        for cell in cells { rememberStored(cell) }
+        defer { trim() }
         return cachedFeatures(in: cells)
     }
 
     /// Loads a cell only from what's bundled or already on disk — never the network, so
     /// neighbouring cells cost nothing.
     func loadStoredOnly(_ cell: Cell) {
+        rememberStored(cell)
+        trim()
+    }
+
+    private func rememberStored(_ cell: Cell) {
+        touch([cell])
         if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
     }
 
@@ -565,6 +650,7 @@ actor IndoorMapService {
         guard let operation = operations[cell], operation.id == id else { return }
         operations[cell] = nil
         for waiter in operation.waiters.values { waiter.resume() }
+        trim()
     }
 
     /// Waits for a cell's operation; returns at once when the waiter is cancelled. An operation
@@ -615,6 +701,7 @@ actor IndoorMapService {
         operation.task.cancel()
         operations[cell] = nil
         orphanProvisional(cell, id)
+        trim()
     }
 
     /// A slot for one neighbour cell's CDN work (R2 and its Pages hedge together); false when
@@ -657,9 +744,10 @@ actor IndoorMapService {
     /// without this its other halves stay blank on a cold cache. Each is drawn as it lands (`onChange`).
     func loadNeighboursFromCDN(_ cells: [Cell]) async {
         guard RemoteFlags.allows(.indoorMaps), !stopped, !Task.isCancelled else { return }
+        defer { trim() }
         var joins: [(Cell, UUID)] = []
         for cell in cells {
-            if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
+            rememberStored(cell)
             if hasLoaded(cell) { continue }
             if let running = operations[cell] { joins.append((cell, running.id)); continue }
             let due = refreshDue(cell)
@@ -689,7 +777,9 @@ actor IndoorMapService {
         }
         let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
         let listBefore = manifestSavedAt
-        switch await fetchPublished(cell, limited: true, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
+        let answer = await fetchPublished(cell, limited: true, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) })
+        guard owns(cell) else { return }   // abandoned meanwhile: it leaves nothing behind
+        switch answer {
         case .hit(let stored):
             // A list that arrived meanwhile says empty: that, not the older copy, is recorded.
             // (Over a Pages copy only: R2's own copy may be newer than the edge's list.)
@@ -759,7 +849,8 @@ actor IndoorMapService {
     func load(_ cell: Cell, includesLandside: Bool = false) async -> Bool {
         // Switched off from Kova Tower: nothing new is fetched. Plans already on screen stay.
         guard RemoteFlags.allows(.indoorMaps), !stopped else { return cache[cell] != nil }
-        if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
+        defer { trim() }
+        rememberStored(cell)
         // At most: someone else's operation, a recheck, a download, then the landside upgrade.
         for _ in 0..<5 {
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
@@ -901,7 +992,9 @@ actor IndoorMapService {
             cdnLacks = false
             let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
             let listBefore = manifestSavedAt
-            switch await fetchPublished(cell, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
+            let answer = await fetchPublished(cell, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) })
+            guard owns(cell) else { return .nothing }   // abandoned meanwhile: it leaves nothing behind
+            switch answer {
             case .hit(let published):
                 // A list that arrived while the CDN was asked says empty: it beats a Pages copy. Not
                 // R2's own copy: the list can be an hour behind R2 at the edge (a just-published cell).

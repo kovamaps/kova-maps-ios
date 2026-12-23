@@ -62,6 +62,9 @@ final class MapboxIndoorSelectionTests: XCTestCase {
         }
         for hint in ["elevator", "atm", "dog_toilet"] { XCTAssertTrue(own(.service, hint), hint) }
         XCTAssertTrue(own(.gate, nil))
+        // Apple's word for a cash machine, whatever category a mapped twin gave it; a bank isn't one.
+        for category in [IndoorPOI.Category.service, .shop, .other] { XCTAssertTrue(own(category, "MKPOICategoryATM"), category.rawValue) }
+        XCTAssertFalse(own(.service, "MKPOICategoryBank"))
         XCTAssertFalse(own(.service, "salon"))
         XCTAssertFalse(own(.food, nil))
     }

@@ -1392,8 +1392,9 @@ final class SpeedLimitService {
 
             let candidates = decoded.elements.compactMap { element -> (distance: Double, rank: Int, kph: Int)? in
                 guard let raw = element.tags?["maxspeed"], let kph = Self.parseMaxspeed(raw),
-                      let geometry = element.geometry, !geometry.isEmpty else { return nil }
-                let line = geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+                      let geometry = element.geometry, !geometry.isEmpty,
+                      let line = Self.onTheGlobe(geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) })
+                else { return nil }
                 return (Self.distance(from: coordinate, to: line), Self.roadRank(element.tags?["highway"]), kph)
             }
             let best = Self.pickLiveRoad(candidates)

@@ -99,10 +99,16 @@ def is_open(tags):
             and not (tags.get("name") or "").lower().startswith("former "))
 
 
+def has_gap(element):
+    """Whether Overpass left a point of its outline out (null), so its shape isn't known."""
+    lines = [element.get("geometry")] + [m.get("geometry") for m in element.get("members") or []]
+    return any(None in line for line in lines if line)
+
+
 def terminals(elements):
     """[(name, ring)] of the named, open terminals, smallest first (a concourse in its terminal)."""
     rings = [(fv.NAME_FIXES.get((e["type"], e["id"]), e["tags"]["name"]), ring)
-             for e in elements if e["type"] != "node" and is_open(e.get("tags") or {}) and e["tags"].get("name")
+             for e in elements if e["type"] != "node" and not has_gap(e) and is_open(e.get("tags") or {}) and e["tags"].get("name")
              for ring in prune.outline_rings(e)]
     return sorted(rings, key=lambda r: prune.ring_area(r[1]))
 
@@ -160,7 +166,7 @@ def terminal_stop(element, outlines):
 def compact(element, outlines):
     """What the cells carry for a snapshot element: the importer's own pick, else ours, else None."""
     tags = element.get("tags") or {}
-    if tags.get("access") == "employees":
+    if tags.get("access") == "employees" or (element["type"] == "way" and has_gap(element)):
         return None
     base = fv.compact(element)
     if base:
@@ -259,8 +265,12 @@ def sync(cells, snapshot, box, airport_box=None):
     door is never touched. `airport_box` limits what is added to the airport itself.
     """
     counts = Counter()
-    outlines = terminals(snapshot)
+    # A terminal sent without its shape still has the one in the cells, and its places with it.
+    held = {key(e): e for data in cells.values() for e in data["elements"]}
+    outlines = terminals([held.get(key(e), e) if has_gap(e) else e for e in snapshot])
     fresh = {key(c): c for c in (compact(e, outlines) for e in snapshot) if c}
+    # Still in OSM but sent without its shape: the cells keep the copy they have.
+    broken = {key(e) for e in snapshot if has_gap(e)} - fresh.keys()
     south, west, north, east = box
 
     def ours(element):
@@ -272,7 +282,7 @@ def sync(cells, snapshot, box, airport_box=None):
         kept = []
         for element in data["elements"]:
             known[key(element)] = True
-            if not ours(element):
+            if not ours(element) or key(element) in broken:
                 kept.append(element)
             elif key(element) not in fresh:
                 counts["retired", key(element)] += 1

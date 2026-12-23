@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import MapKit
 
 /// One drawable thing inside a building — a shop, a corridor, a wall, a staircase — taken from
 /// OpenStreetMap's indoor tagging.
@@ -595,11 +596,17 @@ struct IndoorPOI: Identifiable, Sendable {
     /// airport's directory leaves out that one and not another of the same name.
     var mappedID: String? = nil
 
+    /// A cash machine, as OpenStreetMap or Apple says it (Apple's word is kept when the two are
+    /// merged). A bank's own ("Chase ATM") counts too: a machine in the building, not a branch.
+    private var isATM: Bool { hint == "atm" || hint == MKPointOfInterestCategory.atm.rawValue }
+
     /// Part of the building rather than a business (`SearchResult.isFacility`).
     var isFacility: Bool {
-        switch category {
+        // Whatever category a mapped twin gave it.
+        if isATM { return true }
+        return switch category {
         case .gate, .checkIn, .security, .baggage, .restroom, .info: true
-        case .service: ["elevator", "atm", "dog_toilet"].contains(hint ?? "")
+        case .service: ["elevator", "dog_toilet"].contains(hint ?? "")
         case .transit, .ground, .parking, .food, .shop, .lounge, .attraction, .other: false
         }
     }

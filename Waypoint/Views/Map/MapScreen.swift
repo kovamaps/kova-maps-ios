@@ -143,6 +143,7 @@ struct MapScreen: View {
     /// Where the camera is this frame. A plain holder: nothing redraws as it changes, and only
     /// commands read it (`liveCamera`).
     @State private var movingCamera = MovingMapCamera()
+    @State private var mapPans = MapPans()
     /// The camera a button has just asked for, while the map eases to it, so a second button
     /// starts from there and not from somewhere along the way.
     @State private var askedCamera: MapCamera?
@@ -372,15 +373,17 @@ struct MapScreen: View {
     /// What the person has chosen by hand: a place, a route being looked at, a trip under way.
     private struct IntentContext: Equatable {
         let place: SearchResult.ID?
-        /// Also a place picked and still being looked up.
+        /// Also a place picked and still being looked up,
         let picks: Int
+        /// or opened and closed again since.
+        let selections: Int
         let preview: DirectionsViewModel.Choices
         let trip: Int
         let isNavigating: Bool
     }
 
     private var intentContext: IntentContext {
-        IntentContext(place: searchViewModel.selectedResult?.id, picks: searchViewModel.picks,
+        IntentContext(place: searchViewModel.selectedResult?.id, picks: searchViewModel.picks, selections: searchViewModel.selections,
                       preview: directionsViewModel.choices, trip: navigationViewModel.tripGeneration,
                       isNavigating: navigationViewModel.isActive)
     }
@@ -1502,7 +1505,7 @@ struct MapScreen: View {
     private static let wideNavigationWidth: CGFloat = 520
 
     /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
-    private static let guideStripHeight: CGFloat = 150
+    private static let guideStripHeight: CGFloat = 154
 
     /// Room the bottom-left controls leave above the tab bar for Mapbox's wordmark/(i) and the
     /// scale bar, so 3D, Look Around, the floor picker and "Browse" never sit on top of them.
@@ -1742,7 +1745,10 @@ struct MapScreen: View {
             onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
             // Moving the map outdates a building's address still being looked up. A tap doesn't:
             // Mapbox reports it after the tap's own handler has started the lookup.
-            onMapMoveGesture: { searchViewModel.cancelBuildingLookup() },
+            onMapMoveGesture: {
+                searchViewModel.cancelBuildingLookup()
+                mapPans.count += 1
+            },
             onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
             venueAt: { venueTargets.venue(at: $0, zoom: $1) },
             hasOpenCard: searchViewModel.selectedResult != nil,
@@ -3142,6 +3148,8 @@ struct MapScreen: View {
     /// and the flight's landing would put it back over the place it was going to.
     private func releaseCamera() {
         cameraFlightToken += 1
+        // The map stops it too: following the dot moves the camera without ending a flight.
+        cameraFlight = nil
         cameraFlightEndsAt = .distantPast
         askedCameraUntil = .distantPast
     }
@@ -3159,12 +3167,15 @@ struct MapScreen: View {
     /// `currentCamera` can still be the look over the whole route from before Go, and is written
     /// down here for the fixes that follow.
     private func restAfterTrip() {
-        guard Date() >= cameraFlightEndsAt else { return }
         let pitch = MapViewModel.restingPitch()
         lastCameraAnimation = .distantPast
         guard viewModel.currentLocation != nil else {
+            // No user to come back to: a flight in the air lands where it was going, not mid-arc.
+            guard Date() >= cameraFlightEndsAt else { return }
             return animateCamera(duration: 0.6) { viewModel.resetTo2D(from: movingCamera.camera ?? currentCamera) }
         }
+        // One still in the air (a directory place, Look Inside) would land away from the user.
+        releaseCamera()
         animateCamera(duration: 0.6) {
             viewModel.recenterOnUser(camera: (movingCamera.camera ?? currentCamera).map { camera in
                 MapCamera(centerCoordinate: camera.centerCoordinate, distance: max(camera.distance, 1200),
@@ -3283,8 +3294,7 @@ struct MapScreen: View {
 
     /// Back to the route camera, keeping whichever of heading-up and north-up was in use.
     private func resumeRouteTracking() {
-        cameraFlightToken += 1
-        cameraFlightEndsAt = .distantPast
+        releaseCamera()
         lastCameraAnimation = .distantPast
         lastHeadingAnimation = .distantPast
         isCameraUserControlled = false
@@ -3319,10 +3329,8 @@ struct MapScreen: View {
     private func handleLocationButtonTap() {
         // Read before anything below lets go of a flight or starts following.
         let camera = liveCamera
-        askedCameraUntil = .distantPast
         // During navigation this returns to the route camera, heading-up.
-        cameraFlightToken += 1
-        cameraFlightEndsAt = .distantPast
+        releaseCamera()
         lastCameraAnimation = .distantPast
         lastHeadingAnimation = .distantPast
 
@@ -3613,7 +3621,7 @@ struct MapScreen: View {
                                     Text(is3D ? "2D" : "3D")
                                         .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                                 }
-                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate) { lookAround = LookAroundSelection(scene: $0) }
+                                lookAroundButton
                             }
                         }
                     }
@@ -3697,7 +3705,7 @@ struct MapScreen: View {
                                     Text(is3D ? "2D" : "3D")
                                         .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                                 }
-                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate) { lookAround = LookAroundSelection(scene: $0) }
+                                lookAroundButton
                             }
                         }
                     }
@@ -4115,6 +4123,11 @@ struct MapScreen: View {
         guard let camera = currentCamera else { return nil }
         return MapCamera(centerCoordinate: moving?.centerCoordinate ?? camera.centerCoordinate, distance: camera.distance,
                          heading: liveBearing.degrees ?? camera.heading, pitch: camera.pitch)
+    }
+
+    private var lookAroundButton: some View {
+        LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate,
+                         liveCoordinate: { liveCamera?.centerCoordinate }, pans: mapPans) { lookAround = LookAroundSelection(scene: $0) }
     }
 
     private var isMapRotated: Bool { mapIsRotated }
@@ -4594,8 +4607,7 @@ struct MapScreen: View {
                         trackingMode = .off
                         // The overview was asked for; it stays until the driver recentres.
                         routeTrackingResumeToken += 1
-                        cameraFlightToken += 1
-                        cameraFlightEndsAt = .distantPast
+                        releaseCamera()
                         animateCamera(duration: 0.6) {
                             viewModel.fitCamera(toRoute: route.boundingMapRect)
                         }
@@ -4776,7 +4788,11 @@ private struct FusedRightControls: View {
 /// Apple Maps–style Look Around (binoculars). Fetches a street-level scene for the
 /// current map center and presents it; the button is disabled where no scene exists.
 private struct LookAroundButton: View {
+    /// Where the map last came to rest.
     let coordinate: CLLocationCoordinate2D?
+    /// Where it is now, asked at the tap: a pan still coasting has left `coordinate` behind.
+    let liveCoordinate: () -> CLLocationCoordinate2D?
+    let pans: MapPans
     /// Shown by the screen, not from here: with a card up this button's own window is covered.
     let onOpen: (MKLookAroundScene) -> Void
 
@@ -4785,11 +4801,14 @@ private struct LookAroundButton: View {
     @State private var sceneKey: String?
     @State private var isLoading = false
     @State private var opening: Task<Void, Never>?
+    @State private var tap: LookAroundTap?
 
     var body: some View {
         Button {
             opening?.cancel()
-            opening = Task { await presentIfAvailable() }
+            guard let spot = liveCoordinate() ?? coordinate else { return }
+            tap = LookAroundTap(at: spot, settled: coordinate)
+            opening = Task { await open(at: spot) }
         } label: {
             Group {
                 if isLoading {
@@ -4806,11 +4825,16 @@ private struct LookAroundButton: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Circle())
         .accessibilityIdentifier("lookAroundButton")
-        .task(id: coordinateKey) {
-            _ = await refreshScene()
-        }
-        // Panned on: a tap still being answered was for the last street.
+        .task(id: coordinateKey) { await refreshScene() }
+        // Panned on: a tap still being answered was for the last street. Unless this is only the
+        // coast it was made in coming to rest.
         .onChange(of: coordinateKey) {
+            if tap?.survives(settlingAt: coordinateKey) == true { return }
+            opening?.cancel()
+            isLoading = false
+        }
+        // Dragged again before the answer came: on to somewhere else.
+        .onChange(of: pans.count) {
             opening?.cancel()
             isLoading = false
         }
@@ -4824,31 +4848,54 @@ private struct LookAroundButton: View {
     }
 
     private var coordinateKey: String {
-        guard let coordinate else { return "none" }
-        return "\(coordinate.latitude.rounded(toPlaces: 3)),\(coordinate.longitude.rounded(toPlaces: 3))"
+        coordinate.map(LookAroundTap.key) ?? "none"
     }
 
-    /// The scene here, or nil when there is none or the lookup was called off.
-    private func refreshScene() async -> MKLookAroundScene? {
+    /// The scene where the map rests, for the button to open at once.
+    private func refreshScene() async {
         let key = coordinateKey
-        guard let coordinate else { scene = nil; return nil }
-        let request = MKLookAroundSceneRequest(coordinate: coordinate)
-        let found = try? await request.scene
+        guard let coordinate else { scene = nil; return }
+        let found = try? await MKLookAroundSceneRequest(coordinate: coordinate).scene
         // Called off: a newer lookup owns the button now.
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return }
         scene = found
         sceneKey = key
-        return found
     }
 
-    private func presentIfAvailable() async {
+    private func open(at spot: CLLocationCoordinate2D) async {
         guard !Task.isCancelled else { return }
-        if let scene, sceneKey == coordinateKey { return onOpen(scene) }
+        let key = LookAroundTap.key(spot)
+        if let scene, sceneKey == key { return onOpen(scene) }
         isLoading = true
-        let found = await refreshScene()
+        let found = try? await MKLookAroundSceneRequest(coordinate: spot).scene
         guard !Task.isCancelled else { return }
         isLoading = false
+        // Kept for the next tap only if the map rests here: the button is on or off by it.
+        if key == coordinateKey { scene = found; sceneKey = key }
         if let found { onOpen(found) }
+    }
+}
+
+/// A tap on Look Around: for the street under it, even while a pan is still coasting.
+struct LookAroundTap {
+    private let key: String
+    /// Made with the map moving: the first place it settles is the end of that same move.
+    private var awaitsRest: Bool
+
+    init(at spot: CLLocationCoordinate2D, settled: CLLocationCoordinate2D?) {
+        key = Self.key(spot)
+        awaitsRest = settled.map { IndoorViewModel.metres(from: $0, to: spot) > 1 } ?? true
+    }
+
+    /// Whether the tap still stands once the map settles somewhere else.
+    mutating func survives(settlingAt settled: String) -> Bool {
+        defer { awaitsRest = false }
+        return awaitsRest || settled == key
+    }
+
+    /// One street corner from the next (about 100 m).
+    static func key(_ coordinate: CLLocationCoordinate2D) -> String {
+        "\(coordinate.latitude.rounded(toPlaces: 3)),\(coordinate.longitude.rounded(toPlaces: 3))"
     }
 }
 

@@ -35,6 +35,14 @@ final class MovingMapCamera {
     var camera: MapCamera?
 }
 
+/// Gestures that moved the map so far. Read only by the views that let go of something then
+/// (Look Around): in the screen's own state, each pan would redraw the whole screen.
+@Observable
+@MainActor
+final class MapPans {
+    var count = 0
+}
+
 /// How far past its limits a dragged card gives: less and less the harder it is pulled.
 enum RubberBand {
     static let reach: CGFloat = 36

@@ -1338,12 +1338,20 @@ final class AirportPlanOwnershipTests: XCTestCase {
         XCTAssertEqual(replaced.visibleFloorIDs, ["p1-1"])
 
         // A floor picked by hand for another building: the headhouse still gets its own back.
+        // Stopped 80 m short of the row, so the camera never arrives: leaving gives nothing back
+        // by itself, and only the pick does.
         let elsewhere = MapboxIndoorViewModel()
-        elsewhere.update(floors: floors1, structures: [first], center: row)
+        let nearRow = CLLocationCoordinate2D(latitude: row.latitude + 80 / 111_320, longitude: row.longitude)
+        elsewhere.update(floors: floors1, structures: [first], center: nearRow)
         elsewhere.focus(at: row, floors: [2], match: { $0.id == "p1" ? .part : nil })
+        XCTAssertEqual(elsewhere.selectedLevel, 2, "lent the row's floor")
         elsewhere.update(floors: floors1 + floorsE, structures: [first, own], center: .init(latitude: 40.7746, longitude: -73.8689))
+        XCTAssertEqual(elsewhere.visibleFloorIDs, ["e-1", "p1-2"], "still lent: the camera never arrived")
         elsewhere.pickedLevel = 2
         XCTAssertEqual(elsewhere.visibleFloorIDs, ["e-2", "p1-1"])
+        // Back over the headhouse: its own floor, not the one the tap lent it.
+        elsewhere.update(floors: floors1 + floorsE, structures: [first, own], center: first.center)
+        XCTAssertEqual(elsewhere.selectedLevel, 1)
 
         // The flight stopped 80 m short and the wait ran out: given back on panning away.
         let interrupted = MapboxIndoorViewModel()

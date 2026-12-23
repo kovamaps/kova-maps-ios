@@ -1,7 +1,9 @@
+import Combine
 import CoreLocation
 import Foundation
 import MapKit
 import Observation
+import UIKit
 
 /// Decides when the map is looking into a building that has floor plans, and which floor to show.
 @MainActor
@@ -62,8 +64,12 @@ final class IndoorViewModel {
 
     private let service: IndoorMapService
 
+    @ObservationIgnored private var memoryWarning: AnyCancellable?
+
     init(service: IndoorMapService = IndoorMapService()) {
         self.service = service
+        memoryWarning = NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .sink { [service] _ in Task { await service.releaseMemory() } }
         // Each cell is drawn as it lands (a neighbour from R2 while the camera's own cell is still
         // stalled on Overpass), not when the whole batch is done.
         Task { [weak self] in
@@ -114,8 +120,10 @@ final class IndoorViewModel {
     @ObservationIgnored private var airportName: String?
 
     private func refreshAirport(generation: Int) async {
-        guard let venue = knownVenue, venue.isAirport else { return }
-        let cells = IndoorMapService.cells(around: venue.center, within: venue.radius + Self.groundReach)
+        guard let venue = knownVenue, venue.isAirport, let cell = lastCell, generation == loadGeneration else { return }
+        let cells = Self.airportCells(venue)
+        // The airport may only have been recognised since the cells were asked for.
+        await service.keepOnScreen(cellsInUse(around: cell), order: nextOrder())
         // One at a time, so the camera's own cells never wait behind all of them.
         for cell in cells {
             // Left the airport, or the cells, meanwhile: whoever came after does this again.
@@ -128,6 +136,28 @@ final class IndoorViewModel {
         airportName = venue.name
         if airport?.revision != whole.revision { airport = whole }
     }
+
+    private static func airportCells(_ venue: KnownVenue) -> [IndoorMapService.Cell] {
+        IndoorMapService.cells(around: venue.center, within: venue.radius + groundReach)
+    }
+
+    /// What the screen draws from: the camera's cell and those around it, and at an airport all of
+    /// the airport's, which its directory lists.
+    private func cellsInUse(around cell: IndoorMapService.Cell) -> Set<IndoorMapService.Cell> {
+        var cells = Set([cell] + IndoorMapService.neighbours(of: cell))
+        if let venue = knownVenue, venue.isAirport { cells.formUnion(Self.airportCells(venue)) }
+        return cells
+    }
+
+    /// Out of range, or no map: no cell is on screen any more.
+    private func releaseCells() {
+        let order = nextOrder()
+        Task { [service] in await service.keepOnScreen([], order: order) }
+    }
+
+    /// Numbers what the service is told is on screen, so it can tell the latest.
+    private func nextOrder() -> Int { cellsOrder += 1; return cellsOrder }
+    @ObservationIgnored private var cellsOrder = 0
     private var loadTask: Task<Void, Never>?
     private var lastCell: IndoorMapService.Cell?
     /// Whether the current cell's load asked for the airport's surroundings; turning true in the
@@ -679,6 +709,8 @@ final class IndoorViewModel {
             neighbourhood = .empty
             if mapboxStructureCenters != nil { mapboxStructureCenters = nil }
             if mapboxReportCenter != nil { mapboxReportCenter = nil }
+            // Out of range: no cell is on screen any more.
+            releaseCells()
             return
         }
         let cell = IndoorMapService.Cell(center)
@@ -693,6 +725,8 @@ final class IndoorViewModel {
             isLoadingDirectory = true
             loadTask = Task { [service] in
                 let neighbours = IndoorMapService.neighbours(of: cell)
+                // Before any of them loads, so a memory warning can't take one straight back.
+                await service.keepOnScreen(self.cellsInUse(around: cell), order: self.nextOrder())
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
                 // shows straight away, while the network or the airport's surroundings load.
                 await service.loadStoredOnly(cell)
@@ -704,7 +738,7 @@ final class IndoorViewModel {
                 // Draws whatever is on hand for the cell and its neighbours: over an airport road
                 // whose own cell has nothing (or failed), the bundled terminal next door still shows;
                 // and over open water nothing is on hand, which clears the terminal just left (the
-                // service never forgets a cell, so empty really means nothing near).
+                // service never lets go of a cell on screen, so empty really means nothing near).
                 @MainActor func show() async {
                     // Worked out on the service's actor, off the main thread, and only again
                     // when these cells' contents change.
@@ -745,6 +779,8 @@ final class IndoorViewModel {
             let generation = loadGeneration
             refreshTask?.cancel()
             refreshTask = Task { [service] in
+                // Panned into or out of an airport, all of whose cells are kept, within one cell.
+                await service.keepOnScreen(self.cellsInUse(around: cell), order: self.nextOrder())
                 // The same cells as last time: the service hands back the neighbourhood it already
                 // worked out, and only the venue under the camera is picked again.
                 let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
@@ -1591,6 +1627,7 @@ final class IndoorViewModel {
         refreshTask?.cancel()
         isLoadingDirectory = false
         lastCell = nil
+        releaseCells()
         // A search cut short has no answer: asked again when the venue is next on screen.
         if let placesTask, !applePlacesLoaded {
             placesTask.cancel()

@@ -46,6 +46,7 @@ final class SearchViewModel {
             // Any selection or dismiss outdates a building's address still being looked up.
             cancelBuildingLookup()
             suggestionToken += 1
+            if selectedResult != nil { selections += 1 }
             if let selectedResult, !selectedResult.isParkedCar {
                 carHandoff.post(name: selectedResult.title, coordinate: selectedResult.coordinate)
             }
@@ -73,6 +74,9 @@ final class SearchViewModel {
     /// Things picked by hand that `selectedResult` doesn't show, or not until a lookup answers (a
     /// suggestion, a building, a category, a guide), counted as they are picked: something slower asked for before, like Siri's, mustn't land over one.
     private(set) var picks = 0
+    /// Places opened so far. One opened and closed again leaves `selectedResult` as it was and,
+    /// picked straight from a list, isn't in `picks`; it was still a choice (`MapScreen.IntentContext`).
+    private(set) var selections = 0
     /// A choice made on the map itself (a directory place, another stop of the guide).
     func pickedOnMap() {
         dropPendingPicks()
