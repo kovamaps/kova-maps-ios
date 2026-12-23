@@ -581,7 +581,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: { floors, structures in
                     onIndoorData(floors, structures)
                     // After the floors: a label is only of use once its floor is known.
-                    Self.findIndoorPlace(indoorPlace, on: map, answer: onIndoorPlace)
+                    MapboxIndoorPlaceSearch.find(indoorPlace, on: map, answer: onIndoorPlace)
                 }, failed: onIndoorReadFailed)
             }
             Self.probeAtIdle(indoorProbe, on: map, size: geometry.size, answer: onIndoorProbe)
@@ -796,7 +796,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         // A row picked in the terminal on screen may not move the camera: asked at once too.
         .onChange(of: indoorPlace) { _, query in
-            if let map = proxy.map { Self.findIndoorPlace(query, on: map, answer: onIndoorPlace) }
+            if let map = proxy.map { MapboxIndoorPlaceSearch.find(query, on: map, answer: onIndoorPlace) }
         }
         .onChange(of: flight) { _, value in
             guard !followsPuck, let value, let map = proxy.map else { return }
@@ -932,27 +932,6 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
         ask(rects[...], failed: false)
-    }
-
-    /// The labels in the loaded indoor tiles with the row's name, on whatever floor: drawn or not.
-    @MainActor
-    private static func findIndoorPlace(_ query: MapboxIndoorPlaceQuery?, on map: MapboxMap,
-                                        answer: ((MapboxIndoorPlaceQuery, [MapboxIndoorPlaceMatch]) -> Void)?) {
-        guard let query, let answer else { return }
-        let filter = Exp(.inExpression) {
-            Exp(.downcase) { Exp(.toString) { Exp(.get) { "name" } } }
-            Exp(.literal) { query.names }
-        }
-        map.querySourceFeatures(for: MapboxIndoor.sourceID,
-                                options: SourceQueryOptions(sourceLayerIds: ["indoor_label"], filter: filter)) { result in
-            let matches = ((try? result.get()) ?? []).compactMap { found -> MapboxIndoorPlaceMatch? in
-                let feature = found.queriedFeature.feature
-                guard case .point(let point) = feature.geometry,
-                      let floorID = feature.properties?["floor_id"]??.string else { return nil }
-                return MapboxIndoorPlaceMatch(floorID: floorID, coordinate: point.coordinates)
-            }
-            DispatchQueue.main.async { MainActor.assumeIsolated { answer(query, matches) } }
-        }
     }
 
     /// Indoor tiles only exist from zoom 14; below that there's nothing to read.

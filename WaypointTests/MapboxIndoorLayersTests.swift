@@ -152,6 +152,32 @@ final class MapboxIndoorLayersTests: XCTestCase {
         }
     }
 
+    /// Asked of the renderer itself: a filter it can't read is an exception, not an error.
+    func testADirectoryRowIsFoundAmongTheLabelsOnAnyFloor() async throws {
+        func label(_ name: String, _ floor: String, _ east: Double) -> Feature {
+            var feature = Feature(geometry: .point(Point(.init(latitude: 40.643, longitude: -73.781 + east * 0.0002))))
+            feature.properties = ["name": .string(name), "floor_id": .string(floor), "shape_type": .string("gate"), "class": .string("travel")]
+            return feature
+        }
+        var phase = MapboxIndoorPhase()
+        phase.show(["f1"], among: [])
+        let map = try await mounted(MapboxIndoorLayers(phase: phase, isDark: false),
+                                    features: [label("B31", "f3", 0), label("B32", "f1", 1), label("Peet’s Coffee", "f2", 2)])
+        func floors(_ name: String) async -> [String] {
+            let query = MapboxIndoorPlaceQuery(id: 1, names: MapboxIndoorPlaceQuery.names(for: name), latitude: 40.643, longitude: -73.781,
+                                               expires: .distantFuture)
+            return await withCheckedContinuation { done in
+                MapboxIndoorPlaceSearch.find(query, on: map) { _, matches in done.resume(returning: Array(Set(matches.map(\.floorID)))) }
+            }
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while await floors("B32").isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        let gate = await floors("Gate B31 · Terminal 4"), shop = await floors("Peet's Coffee"), none = await floors("B3")
+        XCTAssertEqual(gate, ["f3"], "though floor 1 is the one drawn")
+        XCTAssertEqual(shop, ["f2"])
+        XCTAssertEqual(none, [])
+    }
+
     private var window: UIWindow?
     override func tearDown() async throws { window?.isHidden = true; window = nil }
 

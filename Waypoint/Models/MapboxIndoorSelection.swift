@@ -33,3 +33,29 @@ enum MapboxIndoorSelection {
         }
     }
 }
+
+/// Finds a directory row among Mapbox's indoor labels (`MapboxIndoorPlaceQuery`).
+enum MapboxIndoorPlaceSearch {
+    /// Plain JSON, not an `Exp`: a source query hands its filter straight to the renderer, which
+    /// throws an Objective-C exception (a crash) at anything else.
+    static func filter(for names: [String]) -> [Any] {
+        ["in", ["downcase", ["to-string", ["get", "name"]]], ["literal", names]]
+    }
+
+    /// The labels in the loaded tiles with the row's name, on whatever floor, drawn or not.
+    @MainActor
+    static func find(_ query: MapboxIndoorPlaceQuery?, on map: MapboxMap,
+                     answer: ((MapboxIndoorPlaceQuery, [MapboxIndoorPlaceMatch]) -> Void)?) {
+        guard let query, let answer else { return }
+        map.querySourceFeatures(for: MapboxIndoor.sourceID,
+                                options: SourceQueryOptions(sourceLayerIds: ["indoor_label"], filter: filter(for: query.names))) { result in
+            let matches = ((try? result.get()) ?? []).compactMap { found -> MapboxIndoorPlaceMatch? in
+                let feature = found.queriedFeature.feature
+                guard case .point(let point) = feature.geometry,
+                      let floorID = feature.properties?["floor_id"]??.string else { return nil }
+                return MapboxIndoorPlaceMatch(floorID: floorID, coordinate: point.coordinates)
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { answer(query, matches) } }
+        }
+    }
+}
