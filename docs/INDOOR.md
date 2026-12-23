@@ -130,10 +130,10 @@ nearest within 60 m says the building and floor (`MapboxIndoorPlaceQuery`, `plac
 name as near on two floors (stacked restrooms) the row's own level stands.
 
 Tapping an indoor label opens the normal place card using the label's own coordinate and name.
-The camera keeps its zoom, turn and tilt and slides the place into the map above the card
-(`MapViewModel.centre(showing:camera:coveredFraction:)`); so does a tap on our own plan. A place
+The camera keeps its zoom, turn and tilt and slides the place into the map its card leaves,
+above it or beside it on a wide window (`MapViewModel.centre(showing:camera:bottom:left:)`); so does a tap on our own plan. A place
 that is part of the building (`SearchResult.isFacility`: restroom, gate, lift, checkpoint, check-in,
-baggage claim, ATM) gets a card with no Google or Apple lookup, and isn't kept in Recents.
+baggage claim, ATM) gets a card with no Google or Apple lookup and no Look Around, and isn't kept in Recents.
 
 In 3D the terminal blocks fade out over zoom 15.9 to 16.6, leaving the floor plan and the chosen
 floor's low room walls.

@@ -137,7 +137,8 @@ struct PlaceDetailContent: View {
                         ratingsSection(place)
                         goodToKnowSection(place)
                         hoursSection(place)
-                        detailsSection(place)
+                        // A facility has a row there only if it came with an address.
+                        if !result.isFacility || place.formattedAddress != nil { detailsSection(place) }
                         if place.isFromGoogle {
                             GoogleMapsAttribution()
                                 .padding(.horizontal)
@@ -188,7 +189,8 @@ struct PlaceDetailContent: View {
         }
         .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
-            if result.isParkedCar {
+            // The street outside says nothing about a lift or a gate.
+            if result.isParkedCar || result.isFacility {
                 lookAroundScene = nil
                 await viewModel.load(for: result)
                 return

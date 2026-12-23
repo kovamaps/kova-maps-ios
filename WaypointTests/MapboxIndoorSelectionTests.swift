@@ -62,12 +62,22 @@ final class MapboxIndoorSelectionTests: XCTestCase {
     func testATappedPlaceStaysInsideAndClearOfItsCard() {
         let place = CLLocationCoordinate2D(latitude: 40.696, longitude: -74.177)
         let camera = MapCamera(centerCoordinate: place, distance: 300, heading: 90, pitch: 0)
-        let uncovered = MapViewModel.centre(showing: place, camera: camera, coveredFraction: 0)
+        let uncovered = MapViewModel.centre(showing: place, camera: camera)
         XCTAssertEqual(uncovered.latitude, place.latitude, accuracy: 1e-9)
-        let centre = MapViewModel.centre(showing: place, camera: camera, coveredFraction: 0.6)
+        let centre = MapViewModel.centre(showing: place, camera: camera, bottom: 0.6)
         XCTAssertEqual(centre.latitude, place.latitude, accuracy: 1e-5, "facing east, down the screen is west")
         XCTAssertEqual(IndoorViewModel.metres(from: centre, to: place), 0.3 * 300 * 2 * tan(.pi / 8), accuracy: 0.5)
         XCTAssertLessThan(centre.longitude, place.longitude)
+        // Beside a card docked on the left, facing east: the centre moves north, by half the card.
+        let beside = MapViewModel.centre(showing: place, camera: camera, left: 0.8)
+        XCTAssertGreaterThan(beside.latitude, place.latitude)
+        XCTAssertEqual(IndoorViewModel.metres(from: beside, to: place), 0.4 * 300 * 2 * tan(.pi / 8), accuracy: 0.5)
+        XCTAssertLessThan(MapViewModel.centre(showing: place, camera: camera, left: -0.8).latitude, place.latitude, "docked on the right")
+        // Tilted, project the place back through the camera: the same spot on the screen.
+        let tilted = MapCamera(centerCoordinate: place, distance: 300, heading: 0, pitch: 55)
+        let back = IndoorViewModel.metres(from: MapViewModel.centre(showing: place, camera: tilted, bottom: 0.6), to: place)
+        let tilt = 55 * Double.pi / 180
+        XCTAssertEqual(300 * back * cos(tilt) / (300 + back * sin(tilt)), 0.3 * 300 * 2 * tan(.pi / 8), accuracy: 0.5)
     }
 
     @MainActor

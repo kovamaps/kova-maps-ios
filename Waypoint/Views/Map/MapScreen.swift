@@ -1095,8 +1095,11 @@ struct MapScreen: View {
             guard !newValue.keepsCamera else { return }
             // On a floor plan the usual 1,200 m is back outside, with the plan gone.
             if newValue.isIndoors, let camera = liveCamera {
-                let covered = isSheetDockedLeading ? 0 : HomeDetent.height(forWindow: screenHeight) / max(screenHeight, 1)
-                flyCamera(to: MapViewModel.centre(showing: newValue.coordinate, camera: camera, coveredFraction: covered),
+                let height = max(screenHeight, 1), docked = isSheetDockedLeading
+                let left = docked ? (searchSheetReach ?? dockedCardFallbackEdge) / height : 0
+                flyCamera(to: MapViewModel.centre(showing: newValue.coordinate, camera: camera,
+                                                  bottom: docked ? 0 : HomeDetent.height(forWindow: screenHeight) / height,
+                                                  left: layoutDirection == .rightToLeft ? -left : left),
                           distance: camera.distance, pitch: camera.pitch, heading: camera.heading)
                 return
             }
