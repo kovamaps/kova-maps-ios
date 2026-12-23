@@ -1032,11 +1032,8 @@ struct MapScreen: View {
         .overlay { carTripOverlay }
         // A notice belongs to the trip it happened on. Here, on the screen itself, and not on the
         // map, which is taken away while a car has it: the next trip opened with the last one's.
-        .onChange(of: navigationViewModel.isActive) { _, active in if !active { clearStopNotice() } }
-        .onChange(of: navigationViewModel.tripGeneration) { _, _ in
-            clearStopNotice()
-            isSearchingAlongRoute = false
-        }
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { closeTripSearches() } }
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in closeTripSearches() }
         .onChange(of: CarScreen.shared.isConnected) { _, connected in if !connected { phoneMapWhileCar = false } }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
             searchSheetContent
@@ -3180,6 +3177,14 @@ struct MapScreen: View {
         commandedPitchUntil = Date().addingTimeInterval(2.5)
     }
 
+    /// The trip ended or another began: what was open over it goes. Left set, Add Stop opened by
+    /// itself on the next drive.
+    private func closeTripSearches() {
+        clearStopNotice()
+        isSearchingAlongRoute = false
+        isAddingNavStop = false
+    }
+
     /// Straightens the map to north from wherever it is.
     private func straightenMap() {
         guard let camera = liveCamera else { return }
@@ -4837,6 +4842,7 @@ private struct LookAroundButton: View {
     }
 
     private func presentIfAvailable() async {
+        guard !Task.isCancelled else { return }
         if let scene, sceneKey == coordinateKey { return onOpen(scene) }
         isLoading = true
         let found = await refreshScene()

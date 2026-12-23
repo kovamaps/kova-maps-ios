@@ -495,8 +495,11 @@ struct DiscoverTabView: View {
                     },
                     onSelectPlace: { place in
                         openGuide = nil
-                        searchViewModel.showGuide(guide, focusing: place)
-                        show(place)
+                        // Together: a guide alone for a moment framed itself first.
+                        onShowOnMap {
+                            searchViewModel.showGuide(guide, focusing: place)
+                            searchViewModel.selectDiscover(place)
+                        }
                     },
                     onClose: { openGuide = nil }
                 )
