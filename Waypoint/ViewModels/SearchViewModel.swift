@@ -64,6 +64,12 @@ final class SearchViewModel {
     /// up no longer opens over it. Not on any change of the text: picking one ends the typing,
     /// which can still correct a word or add a spoken one.
     func outdateSuggestion() { suggestionToken += 1 }
+    /// Something newer was asked for (by Siri, or a route began): no pick still being looked up
+    /// opens over it.
+    func dropPendingPicks() {
+        outdateSuggestion()
+        cancelBuildingLookup()
+    }
     /// Places picked by hand that take a lookup (a suggestion, a building), counted as they are
     /// picked: something slower asked for before, like Siri's, mustn't land over one.
     private(set) var picks = 0
@@ -519,7 +525,7 @@ final class SearchViewModel {
     func selectBuilding(at coordinate: CLLocationCoordinate2D) {
         // At tap time: the touch that closed a card can land on the building under its X.
         guard !justClosedACard, allowsBuildingSelection() else { return }
-        cancelBuildingLookup()
+        dropPendingPicks()
         picks += 1
         let token = buildingToken
         let geocoder = buildingGeocoder
@@ -587,7 +593,7 @@ final class SearchViewModel {
 
     /// A route preview or a trip began: a building's card shouldn't open over it.
     func routeDidStart() {
-        cancelBuildingLookup()
+        dropPendingPicks()
     }
 
     /// When the last card was closed. The same touch that closes a card can also land on a

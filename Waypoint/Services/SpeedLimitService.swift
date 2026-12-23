@@ -982,6 +982,12 @@ final class SpeedLimitService {
         }
     }
 
+    /// A line as the map can use it, or nil with a point of it off the globe: one bad row's
+    /// longitude of 1e20 has no tile, and working one out for it crashed.
+    nonisolated private static func onTheGlobe(_ line: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D]? {
+        line.allSatisfy(CLLocationCoordinate2DIsValid) ? line : nil
+    }
+
     /// Turns a Map Matching reply into per-stretch limits. `unknown`/`none` entries (no posted
     /// limit, or the German-autobahn kind) are skipped rather than guessed. If the annotation
     /// count doesn't line up with the geometry the whole matching is dropped, since a misaligned
@@ -1002,12 +1008,12 @@ final class SpeedLimitService {
                 default: return nil
                 }
                 let a = coordinates[index], b = coordinates[index + 1]
-                guard a.count == 2, b.count == 2 else { return nil }
+                guard a.count == 2, b.count == 2, let line = onTheGlobe([
+                    CLLocationCoordinate2D(latitude: a[1], longitude: a[0]),
+                    CLLocationCoordinate2D(latitude: b[1], longitude: b[0])
+                ]) else { return nil }
                 return RoadSegment(
-                    coordinates: [
-                        CLLocationCoordinate2D(latitude: a[1], longitude: a[0]),
-                        CLLocationCoordinate2D(latitude: b[1], longitude: b[0])
-                    ],
+                    coordinates: line,
                     kph: kph, isAuthoritative: false, tier: 1
                 )
             }
@@ -1078,9 +1084,11 @@ final class SpeedLimitService {
         let segments = decoded.elements.compactMap { element -> RoadSegment? in
             guard let raw = element.tags?["maxspeed"],
                   let kph = Self.parseMaxspeed(raw),
-                  let geometry = element.geometry, geometry.count > 1 else { return nil }
+                  let geometry = element.geometry, geometry.count > 1,
+                  let line = onTheGlobe(geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) })
+            else { return nil }
             return RoadSegment(
-                coordinates: geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+                coordinates: line,
                 kph: kph,
                 isAuthoritative: false
             )
@@ -1097,9 +1105,11 @@ final class SpeedLimitService {
                 guard let mph = Int(feature.properties.postvz_sl ?? ""), postedSpeeds.contains(Double(mph)) else { return [] }
                 let kph = Int((Double(mph) * 1.60934).rounded())
                 return feature.geometry.lineStrings.compactMap { line in
-                    guard line.count > 1, line.allSatisfy({ $0.count >= 2 }) else { return nil }
+                    guard line.count > 1, line.allSatisfy({ $0.count >= 2 }),
+                          let road = onTheGlobe(line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) })
+                    else { return nil }
                     return RoadSegment(
-                        coordinates: line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) },
+                        coordinates: road,
                         kph: kph,
                         isAuthoritative: true
                     )
@@ -1155,9 +1165,11 @@ final class SpeedLimitService {
         guard let rows = try? JSONDecoder().decode([KovaRow].self, from: data) else { return nil }
         let segments = rows.compactMap { row -> RoadSegment? in
             let line = row.path.filter { $0.count >= 2 }
-            guard postedSpeeds.contains(Double(row.mph)), line.count > 1 else { return nil }
+            guard postedSpeeds.contains(Double(row.mph)), line.count > 1,
+                  let road = onTheGlobe(line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) })
+            else { return nil }
             return RoadSegment(
-                coordinates: line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) },
+                coordinates: road,
                 kph: Int((Double(row.mph) * 1.60934).rounded()),
                 isAuthoritative: row.authoritative ?? true
             )

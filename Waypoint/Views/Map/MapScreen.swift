@@ -316,6 +316,8 @@ struct MapScreen: View {
         PendingIntent.shared.request = nil
         intentGeneration &+= 1
         let generation = intentGeneration
+        // Asked for after them.
+        searchViewModel.dropPendingPicks()
 
         let query: String
         let startsDirections: Bool

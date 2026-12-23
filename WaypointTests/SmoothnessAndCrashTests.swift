@@ -119,6 +119,29 @@ final class SmoothnessAndCrashTests: XCTestCase {
         XCTAssertEqual(model.picks, during, "the answer isn't another pick")
     }
 
+    /// Siri asked, a building tapped or a trip begun after a pick: whichever answers first, the
+    /// older pick stays out of it.
+    func testNothingPickedBeforeASiriRequestLandsOverIt() async {
+        let model = SearchViewModel(), answers = Answers()
+        model.resolveSuggestion = { _ in try await withCheckedThrowingContinuation { answers.waiting.append($0) } }
+        for (index, newer) in [{ model.dropPendingPicks() }, { model.routeDidStart() },
+                               { model.selectBuilding(at: CLLocationCoordinate2D(latitude: 40.7, longitude: -74)) }].enumerated() {
+            let pick = Task { await model.select(MKLocalSearchCompletion())?.title }
+            await pending(model, answers, count: index + 1)
+            newer()
+            answers.waiting[index].resume(returning: Self.item("Older"))
+            let late = await pick.value
+            XCTAssertNil(late)
+            XCTAssertNil(model.selectedResult)
+        }
+        model.cancelBuildingLookup()
+    }
+
+    func testARoadOffTheGlobeIsSkipped() throws {
+        let rows = Data(#"[{"mph":25,"path":[[-74,40.7],[1e20,40.7]]},{"mph":25,"path":[[-74,40.7],[-74.01,40.7]]}]"#.utf8)
+        XCTAssertEqual(try XCTUnwrap(SpeedLimitService.parseKovaRows(rows)).segments.count, 1)
+    }
+
     func testReorderedStopsAreAChoice() {
         let model = DirectionsViewModel()
         model.addStop(Self.item("A"))
