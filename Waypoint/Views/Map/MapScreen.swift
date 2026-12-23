@@ -701,7 +701,8 @@ struct MapScreen: View {
             viewModel.onFirstFix = {
                 guard !hasAppliedInitialTracking else { return }
                 hasAppliedInitialTracking = true
-                guard trackingMode == .off, !isCameraUserControlled else { return }
+                // A route asked for before the first fix is framed, not the dot.
+                guard trackingMode == .off, !isCameraUserControlled, !directionsViewModel.isActive else { return }
                 trackingMode = .follow
                 pendingInitialCentering = true
                 restoresHeadingUp = Preferences.browsingHeadingUp()
@@ -862,6 +863,8 @@ struct MapScreen: View {
             directionsViewModel.onRoutesChanged = { _, selected in
                 if let selected, !navigationViewModel.isActive {
                     releaseCamera()
+                    // Repeated from history while following: the next fix went back to the dot.
+                    trackingMode = .off
                     viewModel.fitCamera(toRoute: selected.boundingMapRect)
                 }
             }
@@ -1223,6 +1226,7 @@ struct MapScreen: View {
                 searchDetent = .directionsRest
             } else if oldValue == true {
                 searchDetent = .home
+                isAddingDirectionsStop = false
                 // A fit owed to the directions card is void once it has closed.
                 pendingRouteFit.cancel()
                 routeFitDeadline?.cancel()
@@ -1852,6 +1856,7 @@ struct MapScreen: View {
 
     private func focusDirectoryPlace(_ poi: IndoorPOI) {
         trackingMode = .off
+        searchViewModel.pickedOnMap()
         indoor.focus(on: poi)
         directoryPick = poi
         // Where Mapbox draws the terminal, its floor is Mapbox's to change.
@@ -3446,6 +3451,7 @@ struct MapScreen: View {
         switch kind {
         case .explicit:
             releaseCamera()
+            trackingMode = .off
             viewModel.fitCamera(toRoute: selected.boundingMapRect)
         case .layout: layoutRefitRevision &+= 1
         }
@@ -4493,15 +4499,19 @@ struct MapScreen: View {
             .sheet(isPresented: $isAddingNavStop) {
                 // Presented from MapScreen's root while navigating, when the search sheet is
                 // down — so this one is a genuine top-level sheet and renders fine.
+                // A stop still being looked up belongs to the trip it was picked for.
+                let trip = navigationViewModel.tripGeneration
                 AddStopSheet(
                     currentRegion: originRegionForAddStop,
                     suggestions: AddStopSheet.Suggestion.list(favorites: searchViewModel.favoritesStore.orderedFavorites,
                                                               recents: searchViewModel.recentsStore.recents),
                     onCancel: { isAddingNavStop = false }
                 ) { item in
+                    guard navigationViewModel.isActive, navigationViewModel.tripGeneration == trip else { return }
                     navigationViewModel.addStop(item.placemark.coordinate)
                     isAddingNavStop = false
                 }
+                .onChange(of: trip) { isAddingNavStop = false }
             }
             .overlay {
                 if isReportingIncident {
@@ -4756,6 +4766,8 @@ private struct LookAroundButton: View {
     let onOpen: (MKLookAroundScene) -> Void
 
     @State private var scene: MKLookAroundScene?
+    /// Where `scene` is: panned to another street, the last one doesn't open in its place.
+    @State private var sceneKey: String?
     @State private var isLoading = false
     @State private var opening: Task<Void, Never>?
 
@@ -4780,7 +4792,7 @@ private struct LookAroundButton: View {
         .glassEffect(.regular.interactive(), in: Circle())
         .accessibilityIdentifier("lookAroundButton")
         .task(id: coordinateKey) {
-            await refreshScene()
+            _ = await refreshScene()
         }
         .disabled(scene == nil && !isLoading)
         .opacity(scene == nil && !isLoading ? 0.5 : 1)
@@ -4796,23 +4808,26 @@ private struct LookAroundButton: View {
         return "\(coordinate.latitude.rounded(toPlaces: 3)),\(coordinate.longitude.rounded(toPlaces: 3))"
     }
 
-    private func refreshScene() async {
-        guard let coordinate else { scene = nil; return }
+    /// The scene here, or nil when there is none or the lookup was called off.
+    private func refreshScene() async -> MKLookAroundScene? {
+        let key = coordinateKey
+        guard let coordinate else { scene = nil; return nil }
         let request = MKLookAroundSceneRequest(coordinate: coordinate)
         let found = try? await request.scene
         // Called off: a newer lookup owns the button now.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled else { return nil }
         scene = found
+        sceneKey = key
+        return found
     }
 
     private func presentIfAvailable() async {
-        if scene == nil {
-            isLoading = true
-            await refreshScene()
-            guard !Task.isCancelled else { return }
-            isLoading = false
-        }
-        if let scene { onOpen(scene) }
+        if let scene, sceneKey == coordinateKey { return onOpen(scene) }
+        isLoading = true
+        let found = await refreshScene()
+        guard !Task.isCancelled else { return }
+        isLoading = false
+        if let found { onOpen(found) }
     }
 }
 

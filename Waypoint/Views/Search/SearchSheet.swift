@@ -142,16 +142,21 @@ struct SearchSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             if directionsViewModel.isActive, isAddingStop {
+                // A stop still being looked up belongs to the route it was picked for.
+                let preview = directionsViewModel.ridePreviewID
                 AddStopSheet(
                     currentRegion: originRegionForAddStop,
                     suggestions: AddStopSheet.Suggestion.list(favorites: viewModel.favoritesStore.orderedFavorites,
                                                               recents: viewModel.recentsStore.recents),
                     onCancel: { isAddingStop = false }
                 ) { item in
+                    guard directionsViewModel.ridePreviewID == preview else { return }
                     directionsViewModel.addStop(item)
                     isAddingStop = false
                 }
                 .frame(maxHeight: .infinity)
+                // Replaced by another route ("Take Me Home"): that one's card, not this picker.
+                .onChange(of: preview) { isAddingStop = false }
             } else if directionsViewModel.isActive {
                 DirectionsCard(
                     viewModel: directionsViewModel,

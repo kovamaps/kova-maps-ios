@@ -1190,11 +1190,15 @@ struct DirectionsCard: View {
                 Button(action: onRemove) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
-                        // A thumb's worth of target without moving the glyph: the reorder grip is
-                        // a few points away, and a near miss picked the stop up instead.
-                        .frame(width: 40, height: 44)
+                        // A thumb's worth of target: out to the row's edge, and clear of the
+                        // reorder grip, whose own reaches 8 pt past it. A near miss there picked
+                        // the stop up instead.
+                        .padding(.leading, 10)
+                        .padding(.trailing, 14)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
-                        .padding(.horizontal, -10)
+                        .padding(.leading, -4)
+                        .padding(.trailing, -14)
                         .padding(.vertical, -12)
                 }
                 .buttonStyle(.plain)

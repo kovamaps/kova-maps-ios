@@ -119,6 +119,14 @@ final class SmoothnessAndCrashTests: XCTestCase {
         XCTAssertEqual(model.picks, during, "the answer isn't another pick")
         model.showGuide(ActiveGuide(id: "g", title: "Guide", subtitle: "", symbol: "map", footer: "", places: [], photoURL: { _, _ in nil }))
         XCTAssertNotEqual(model.picks, during)
+        for pick in [{ model.guideFocusID = "another stop" }, { model.pickedOnMap() }] {
+            let before = model.picks
+            pick()
+            XCTAssertNotEqual(model.picks, before)
+        }
+        let open = model.picks
+        model.closeGuide()
+        XCTAssertEqual(model.picks, open, "closing one chooses nothing")
     }
 
     /// Siri asked, a building tapped or a trip begun after a pick: whichever answers first, the

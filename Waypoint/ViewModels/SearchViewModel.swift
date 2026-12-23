@@ -73,6 +73,11 @@ final class SearchViewModel {
     /// Things picked by hand that `selectedResult` doesn't show, or not until a lookup answers (a
     /// suggestion, a building, a category, a guide), counted as they are picked: something slower asked for before, like Siri's, mustn't land over one.
     private(set) var picks = 0
+    /// A choice made on the map itself (a directory place, another stop of the guide).
+    func pickedOnMap() {
+        dropPendingPicks()
+        picks += 1
+    }
     /// Lookups begun, so only the latest one's end turns the spinner off.
     private var suggestionLookups = 0
     /// Resolves a suggestion to its place. Swapped in tests.
@@ -87,7 +92,9 @@ final class SearchViewModel {
     var showSearchHereButton = false
     /// The guide currently laid out on the map, and which of its stops is in focus.
     var activeGuide: ActiveGuide?
-    var guideFocusID: String?
+    var guideFocusID: String? {
+        didSet { if guideFocusID != nil, guideFocusID != oldValue { pickedOnMap() } }
+    }
 
     /// Apple's completer hands back the same place more than once for a landmark (the building,
     /// its business listing, its observation deck), so the list showed "Empire State Building"
