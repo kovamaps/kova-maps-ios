@@ -631,6 +631,9 @@ actor IndoorMapService {
         }
         if Self.usesManifest { refreshManifestIfDue() }
         operations[cell] = Operation(id: id, work: work, task: task, manifestStamp: manifestSavedAt)
+        // Let go as its last load ended, while a waiter was about to ask again: what lands now must
+        // be there to let go too.
+        if lastUsed[cell] == nil { touch([cell]) }
         tasks[id] = task
         return id
     }
