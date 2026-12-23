@@ -527,15 +527,24 @@ final class IndoorViewModel {
     /// The mapped place an Apple listing is: the nearest of its name within 60 m. The nearest, not
     /// the first: JFK's Terminal 4 has two Eatalys 20 m apart.
     nonisolated static func mappedTwin(of place: IndoorPOI, among mapped: [IndoorPOI]) -> IndoorPOI? {
-        // Where before what: this runs for every listing against every mapped place, on the main
-        // thread, and spelling out a thousand names each time held up the map over a big airport.
         mapped.lazy
             .filter { isWithin(60, $0.coordinate, place.coordinate) }
             .map { (poi: $0, distance: metres(from: $0.coordinate, to: place.coordinate)) }
             .filter { $0.distance < 60 }
-            // "Gate 1 · Terminal 7" is Apple's "Gate 1".
-            .filter { sameName($0.poi.name.components(separatedBy: " · ").first ?? $0.poi.name, place.name) }
+            .filter { sameName(unqualified($0.poi.name), place.name) }
             .min { $0.distance < $1.distance }?.poi
+    }
+
+    /// "Gate 1 · Terminal 7" is Apple's "Gate 1".
+    nonisolated private static func unqualified(_ name: String) -> String {
+        name.components(separatedBy: " · ").first ?? name
+    }
+
+    /// Mapped places by the name `mappedTwin` goes by, each name spelled out once: comparing
+    /// every listing with every mapped place, on the main thread, held up the map over a big
+    /// airport.
+    nonisolated static func twinsByName(_ mapped: [IndoorPOI]) -> [String: [IndoorPOI]] {
+        Dictionary(grouping: mapped) { nameKey(unqualified($0.name)) }
     }
 
     /// One place mapped twice: the same element, or the same name a shopfront away. Two mapped
@@ -1189,6 +1198,9 @@ final class IndoorViewModel {
                 ?? Self.defaultLevel(in: venue.contents + pierGates)
             loadApplePlacesIfNeeded(around: venueCenter ?? center)
             rebuildPOIs()
+        } else if applePlacesCenter == nil {
+            // The same plan, its search cut short when the car took the map (`stop`).
+            loadApplePlacesIfNeeded(around: venueCenter ?? center)
         }
         if newLevels != levels { levels = newLevels }
         // A pending row's floor applies in its own building; one with no outline to go by, when
@@ -1688,7 +1700,8 @@ final class IndoorViewModel {
         let osm = gates + Self.mappedPlaces(in: mapped, isAirport: isAirport, isMall: isMall)
         var matchedOSM = Set<String>()
         var merged: [IndoorPOI] = []
-        let twins = applePlaces.map { Self.mappedTwin(of: $0, among: osm) }
+        let osmByName = Self.twinsByName(osm)
+        let twins = applePlaces.map { Self.mappedTwin(of: $0, among: osmByName[Self.nameKey($0.name)] ?? []) }
         // How this venue numbers its floors against the addresses' "Level 2", from the places
         // that have both.
         // One vote per mapped place: two Apple listings of one store are one piece of evidence.
@@ -1765,11 +1778,14 @@ final class IndoorViewModel {
 
     nonisolated static func deduplicated(_ places: [IndoorPOI]) -> [IndoorPOI] {
         var kept: [IndoorPOI] = []
+        // Compared only with those of its own name; one with no letters or numbers matches none.
+        var byName: [String: [IndoorPOI]] = [:]
         for place in places {
-            if kept.contains(where: { other in
-                isWithin(duplicateReach, other.coordinate, place.coordinate) && other.floors == place.floors
-                    && metres(from: other.coordinate, to: place.coordinate) < duplicateReach && sameName(other.name, place.name)
+            let key = nameKey(place.name)
+            if !key.isEmpty, byName[key, default: []].contains(where: { other in
+                other.floors == place.floors && metres(from: other.coordinate, to: place.coordinate) < duplicateReach
             }) { continue }
+            byName[key, default: []].append(place)
             kept.append(place)
         }
         return kept

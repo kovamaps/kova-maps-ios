@@ -353,11 +353,9 @@ struct MapScreen: View {
         }
         // The lookup can take seconds. A newer request, or a place, route or trip chosen by hand
         // meanwhile, is what the person wants now; the late answer used to replace it.
-        let chosenBefore = searchViewModel.selectedResult?.id
-        let wasIdle = !directionsViewModel.isActive && !navigationViewModel.isActive
+        let before = intentContext
         let found = try? await MKLocalSearch(request: searchRequest).start().mapItems.first
-        guard generation == intentGeneration, searchViewModel.selectedResult?.id == chosenBefore,
-              !wasIdle || (!directionsViewModel.isActive && !navigationViewModel.isActive) else { return }
+        guard generation == intentGeneration, intentContext == before else { return }
         guard let item = found else {
             Logger.navigation.error("Intent query had no match: \(query)")
             return
@@ -367,6 +365,22 @@ struct MapScreen: View {
         if startsDirections {
             directionsViewModel.start(destination: item, from: viewModel.currentLocation)
         }
+    }
+
+    /// What the person has chosen by hand: a place, a route being looked at, a trip under way.
+    private struct IntentContext: Equatable {
+        let place: SearchResult.ID?
+        /// Changes with every start, close and mode of a route preview.
+        let preview: Int
+        let stops: Int
+        let trip: Int
+        let isNavigating: Bool
+    }
+
+    private var intentContext: IntentContext {
+        IntentContext(place: searchViewModel.selectedResult?.id, preview: directionsViewModel.ridePreviewID,
+                      stops: directionsViewModel.stops.count, trip: navigationViewModel.tripGeneration,
+                      isNavigating: navigationViewModel.isActive)
     }
 
     private var mapContent: some View {
@@ -520,9 +534,9 @@ struct MapScreen: View {
         // the app is already open, which `.task` alone would miss.
         .task {
             await handlePendingIntent()
-            // Only offered when nothing is running — an intent that started a trip on launch is
-            // the newer intention.
-            if !navigationViewModel.isActive {
+            // Only offered when nothing is running — an intent that started a trip, or asked for
+            // directions, on launch is the newer intention.
+            if !navigationViewModel.isActive, !directionsViewModel.isActive {
                 resumableTrip = ActiveTripStore.shared.resumableTrip().map { ActiveTripStore.ResumeOffer(trip: $0) }
             }
         }
@@ -844,7 +858,8 @@ struct MapScreen: View {
                 Task { await weatherService.refresh(for: location) }
             }
             directionsViewModel.onRoutesChanged = { _, selected in
-                if let selected {
+                if let selected, !navigationViewModel.isActive {
+                    releaseCamera()
                     viewModel.fitCamera(toRoute: selected.boundingMapRect)
                 }
             }
@@ -2599,37 +2614,7 @@ struct MapScreen: View {
                     if Preferences.turnNotifications() {
                         Task { await navigationNotifications.requestAuthorization() }
                     }
-                    // Starting navigation always takes the camera back, even if the user had
-                    // panned away while choosing a route.
-                    isCameraUserControlled = false
-                    lastCameraAnimation = .distantPast
-                    // Zoom straight into the user's pin the moment GO is tapped, instead of
-                    // waiting for the next GPS fix to snap the camera into follow-mode.
-                    isNavigationNorthUp = Preferences.navigationNorthUp()
-                    trackingMode = .follow
-                    if let location = viewModel.currentLocation {
-                        // Same course-up camera the trip will hold from here, so tapping GO
-                        // settles straight into it instead of swinging round on the first fix.
-                        let heading = navigationViewModel.travelCourse
-                            ?? (location.course >= 0 ? location.course : nil)
-                            ?? viewModel.currentHeading
-                            ?? 0
-                        // Flown rather than cut. Apple's GO drops the camera out of the flat
-                        // overview and tilts it into the road in one continuous move, and that
-                        // descent is what tells you the map has changed job — from something you
-                        // were reading to something you're driving. Aimed at the exact camera the
-                        // trip then holds, so the first fix has nothing left to correct.
-                        let entry = viewModel.followCamera(
-                            at: location, heading: heading, speed: location.speed,
-                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                        )
-                        flyCamera(
-                            to: entry.centerCoordinate,
-                            distance: entry.distance,
-                            pitch: entry.pitch,
-                            heading: entry.heading
-                        )
-                    }
+                    takeTripCamera()
                 },
                 onShowSteps: { route in stepsRoute = route },
                 onShowConnectionLab: { showsConnectionLab = true },
@@ -2993,7 +2978,44 @@ struct MapScreen: View {
         lastLiveActivityUpdate = Date()
     }
 
+    /// The camera a trip begins with, from Go or from Resume.
+    private func takeTripCamera() {
+        // Starting navigation always takes the camera back, even if the user had
+        // panned away while choosing a route.
+        isCameraUserControlled = false
+        lastCameraAnimation = .distantPast
+        // Zoom straight into the user's pin the moment GO is tapped, instead of
+        // waiting for the next GPS fix to snap the camera into follow-mode.
+        isNavigationNorthUp = Preferences.navigationNorthUp()
+        trackingMode = .follow
+        if let location = viewModel.currentLocation {
+            // Same course-up camera the trip will hold from here, so tapping GO
+            // settles straight into it instead of swinging round on the first fix.
+            let heading = navigationViewModel.travelCourse
+                ?? (location.course >= 0 ? location.course : nil)
+                ?? viewModel.currentHeading
+                ?? 0
+            // Flown rather than cut. Apple's GO drops the camera out of the flat
+            // overview and tilts it into the road in one continuous move, and that
+            // descent is what tells you the map has changed job — from something you
+            // were reading to something you're driving. Aimed at the exact camera the
+            // trip then holds, so the first fix has nothing left to correct.
+            let entry = viewModel.followCamera(
+                at: location, heading: heading, speed: location.speed,
+                distanceToManeuver: navigationViewModel.distanceToNextManeuver
+            )
+            flyCamera(
+                to: entry.centerCoordinate,
+                distance: entry.distance,
+                pitch: entry.pitch,
+                heading: entry.heading
+            )
+        }
+    }
+
     private func resume(_ trip: ActiveTripStore.SavedTrip) {
+        // Directions asked for while the offer was up: their route drew beside the trip's.
+        directionsViewModel.stop()
         let mode = DirectionsViewModel.Mode.restoring(trip.travelMode)
         directionsViewModel.mode = mode
         navigationViewModel.isWalking = mode == .walking
@@ -3019,6 +3041,7 @@ struct MapScreen: View {
                 }
             }
         }
+        takeTripCamera()
         Haptics.commit()
     }
 
@@ -3096,11 +3119,18 @@ struct MapScreen: View {
         }
     }
 
+    /// Lets go of a flight in the air and of a button's target: something newer frames the map,
+    /// and the flight's landing would put it back over the place it was going to.
+    private func releaseCamera() {
+        cameraFlightToken += 1
+        cameraFlightEndsAt = .distantPast
+        askedCameraUntil = .distantPast
+    }
+
     /// Eases the map to the camera a button asked for: a flight in the air is let go (its landing
     /// would otherwise undo the button), and the next command starts from this one's end.
     private func command(_ camera: MapCamera, duration: Double = 0.4) {
-        cameraFlightToken += 1
-        cameraFlightEndsAt = .distantPast
+        releaseCamera()
         askedCamera = camera
         askedCameraUntil = Date().addingTimeInterval(duration + 0.05)
     }
@@ -3384,7 +3414,9 @@ struct MapScreen: View {
         guard directionsViewModel.isActive, !navigationViewModel.isActive,
               let selected = directionsViewModel.selectedRoute else { return }
         switch kind {
-        case .explicit: viewModel.fitCamera(toRoute: selected.boundingMapRect)
+        case .explicit:
+            releaseCamera()
+            viewModel.fitCamera(toRoute: selected.boundingMapRect)
         case .layout: layoutRefitRevision &+= 1
         }
     }
@@ -4018,7 +4050,8 @@ struct MapScreen: View {
     ///
     /// In a flight, or on the way to the last command, it is where the map is going; while it
     /// follows the dot, the zoom and tilt it rests at (a value caught halfway through an ease
-    /// would stick), with the bearing as it is now; otherwise, the camera on screen this frame.
+    /// would stick), with the place and bearing as they are now (it may not have rested for
+    /// miles); otherwise, the camera on screen this frame.
     private var liveCamera: MapCamera? {
         let now = Date()
         if let flight = cameraFlight, now < cameraFlightEndsAt {
@@ -4026,11 +4059,11 @@ struct MapScreen: View {
                              heading: flight.heading, pitch: flight.pitch)
         }
         if let askedCamera, now < askedCameraUntil { return askedCamera }
-        if trackingMode == .off, let moving = movingCamera.camera { return moving }
+        let moving = movingCamera.camera
+        if trackingMode == .off, let moving { return moving }
         guard let camera = currentCamera else { return nil }
-        guard let degrees = liveBearing.degrees, degrees != camera.heading else { return camera }
-        return MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
-                         heading: degrees, pitch: camera.pitch)
+        return MapCamera(centerCoordinate: moving?.centerCoordinate ?? camera.centerCoordinate, distance: camera.distance,
+                         heading: liveBearing.degrees ?? camera.heading, pitch: camera.pitch)
     }
 
     private var isMapRotated: Bool { mapIsRotated }

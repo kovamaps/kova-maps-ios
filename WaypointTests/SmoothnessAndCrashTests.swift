@@ -83,6 +83,19 @@ final class SmoothnessAndCrashTests: XCTestCase {
         XCTAssertFalse(model.isSearching)
     }
 
+    func testTypingOnOutdatesAPick() async {
+        let model = SearchViewModel(), answers = Answers()
+        model.resolveSuggestion = { _ in try await withCheckedThrowingContinuation { answers.waiting.append($0) } }
+        model.queryText = "cof"
+        let pick = Task { await model.select(MKLocalSearchCompletion())?.title }
+        await pending(model, answers, count: 1)
+        model.queryText = "pizza"
+        answers.waiting[0].resume(returning: Self.item("Coffee"))
+        let late = await pick.value
+        XCTAssertNil(late)
+        XCTAssertEqual(model.queryText, "pizza")
+    }
+
     // MARK: Route line
 
     func testNewTrafficIsTheSameLine() {
@@ -141,6 +154,11 @@ final class SmoothnessAndCrashTests: XCTestCase {
         let mapped = [poi("far", "Hudson", 40.6410), poi("near", "Hudson", 40.6403), poi("other", "Eataly", 40.6400)]
         XCTAssertEqual(IndoorViewModel.mappedTwin(of: poi("a", "Hudson", 40.6400), among: mapped)?.id, "near")
         XCTAssertNil(IndoorViewModel.mappedTwin(of: poi("a", "Hudson", 40.6390), among: mapped))
+        // As a whole plan is matched: by name first, a gate without its terminal.
+        let named = IndoorViewModel.twinsByName(mapped + [poi("gate", "Gate 1 · Terminal 7", 40.6400)])
+        XCTAssertEqual(named[IndoorViewModel.nameKey("HUDSON")]?.map(\.id), ["far", "near"])
+        XCTAssertEqual(named[IndoorViewModel.nameKey("Gate 1")]?.map(\.id), ["gate"])
+        XCTAssertEqual(IndoorViewModel.deduplicated([poi("1", "–", 40.64), poi("2", "–", 40.64)]).count, 2, "no name to compare")
         XCTAssertEqual(IndoorViewModel.deduplicated([poi("1", "Hudson", 40.6400), poi("2", "Hudson", 40.64005), poi("3", "Hudson", 40.6403)]).map(\.id), ["1", "3"])
     }
 

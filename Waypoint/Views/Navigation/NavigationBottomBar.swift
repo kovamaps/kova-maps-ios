@@ -123,6 +123,8 @@ struct NavigationBottomBar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // It lies over the summary, so where the card itself can't be pulled it needs its own.
+            .simultaneousGesture(pull, isEnabled: listScrolls)
             .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
             .accessibilityIdentifier("navigationBottomBarToggle")
         }

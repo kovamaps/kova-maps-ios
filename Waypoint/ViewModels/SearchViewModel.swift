@@ -8,7 +8,11 @@ final class SearchViewModel {
     var queryText: String = "" {
         didSet {
             completerService.updateQuery(queryText)
-            if queryText != oldValue { updateOfflinePlaces() }
+            if queryText != oldValue {
+                updateOfflinePlaces()
+                // Typing on outdates a suggestion still being looked up, too.
+                suggestionToken += 1
+            }
             // Typing a search outdates a building's address still on its way: landing, it would
             // open over the search and replace what was typed. (A card's own title, set as it
             // opens, comes after its lookup has finished.)
