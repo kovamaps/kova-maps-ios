@@ -1254,6 +1254,12 @@ struct MapScreen: View {
             }
         }
         .onChange(of: navigationViewModel.isActive) { oldValue, active in
+            if active {
+                // Open over a card when the car started the drive: the card goes, and these would
+                // come up again over the drive.
+                lookAround = nil
+                isShowingVenueDirectory = false
+            }
             if !active && oldValue == true {
                 isStepListExpanded = false
                 isTripListExpanded = false
@@ -1278,17 +1284,15 @@ struct MapScreen: View {
                 viewModel.navigationUsesRoadCamera = false
                 viewModel.navigationIsWalking = false
                 trackingMode = .follow
-                animateCamera(duration: 0.6) {
-                    viewModel.recenterOnUser(camera: liveCamera.map { camera in
-                        MapCamera(centerCoordinate: camera.centerCoordinate, distance: max(camera.distance, 1200), heading: 0, pitch: 0)
-                    })
-                }
-                // The last navigation fix can land after this and re-tilt the camera; flatten
-                // again once it has settled.
+                restAfterTrip(duration: 0.6)
+                // The last navigation fix can land after this and re-tilt the camera; put it
+                // back once it has settled.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(900))
-                    guard !navigationViewModel.isActive, let camera = liveCamera else { return }
-                    animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
+                    guard !navigationViewModel.isActive, trackingMode == .follow,
+                          let asked = viewModel.cameraPosition.camera,
+                          !MapViewModel.isAtRest(asked) else { return }
+                    restAfterTrip(duration: 0.4)
                 }
             }
         }
@@ -2344,8 +2348,6 @@ struct MapScreen: View {
         // is a circle either way, so the vertical scale is the one that matters.
         let visibleMetres = context.region.span.latitudeDelta * 111_320
         metresPerPoint = max(visibleMetres / max(screenHeight, 1), 0.0001)
-        viewModel.metresPerPoint = metresPerPoint
-        viewModel.viewportHeightPoints = screenHeight
         var camera = context.camera
         // A tilt that was just asked for (the 2D/3D button, the Settings choice) wins over
         // whatever the map reports while it is still getting there. Following the dot, a
@@ -3072,24 +3074,24 @@ struct MapScreen: View {
         // The shared presentation driver owns navigation transitions. A separate Mapbox
         // flight would compete with it and defer the GO target until the flight timer ended.
         if navigationViewModel.isActive, !isCameraUserControlled {
-            cameraFlightToken += 1
-            cameraFlightEndsAt = .distantPast
+            releaseCamera()
             viewModel.adoptCamera(MapCamera(centerCoordinate: coordinate, distance: distance,
                                              heading: heading, pitch: pitch))
             return
         }
+        let facing = liveCamera?.heading ?? 0
         if reduceMotion {
+            releaseCamera()
             viewModel.adoptCamera(
                 MapCamera(
                     centerCoordinate: coordinate,
                     distance: distance,
-                    heading: MapViewModel.shortWay(to: heading, from: liveCamera?.heading ?? 0),
+                    heading: MapViewModel.shortWay(to: heading, from: facing),
                     pitch: pitch
                 )
             )
             return
         }
-        let facing = liveCamera?.heading ?? 0
         // From where the map is, not where it last rested: panned across town and still coasting,
         // the flight took longer than the time set aside here, and was cut off short of landing.
         let start = movingCamera.camera ?? currentCamera
@@ -3143,6 +3145,29 @@ struct MapScreen: View {
         releaseCamera()
         askedCamera = camera
         askedCameraUntil = Date().addingTimeInterval(duration + 0.05)
+    }
+
+    /// The trip is over: centred on the user, north up, at the tilt the map rests at, no closer
+    /// than a few streets. Taken from the camera on screen: a drive never lets the map rest, so
+    /// `currentCamera` can still be the look over the whole route from before Go, and is written
+    /// down here for the fixes that follow.
+    private func restAfterTrip(duration: Double) {
+        guard Date() >= cameraFlightEndsAt else { return }
+        let pitch = MapViewModel.restingPitch()
+        lastCameraAnimation = .distantPast
+        guard viewModel.currentLocation != nil else {
+            return animateCamera(duration: duration) { viewModel.resetTo2D(from: movingCamera.camera ?? currentCamera) }
+        }
+        animateCamera(duration: duration) {
+            viewModel.recenterOnUser(camera: (movingCamera.camera ?? currentCamera).map { camera in
+                MapCamera(centerCoordinate: camera.centerCoordinate, distance: max(camera.distance, 1200),
+                          heading: camera.heading, pitch: pitch)
+            })
+        }
+        guard let target = viewModel.cameraPosition.camera else { return }
+        currentCamera = target
+        commandedPitch = pitch
+        commandedPitchUntil = Date().addingTimeInterval(2.5)
     }
 
     /// Straightens the map to north from wherever it is.
@@ -4741,6 +4766,7 @@ private struct LookAroundButton: View {
 
     var body: some View {
         Button {
+            opening?.cancel()
             opening = Task { await presentIfAvailable() }
         } label: {
             Group {

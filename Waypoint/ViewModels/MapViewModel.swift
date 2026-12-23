@@ -104,6 +104,11 @@ final class MapViewModel {
     nonisolated static let tiltedPitch: CGFloat = 55
     nonisolated static func restingPitch(prefers3D: Bool = Preferences.prefers3DMap()) -> CGFloat { prefers3D ? tiltedPitch : 0 }
 
+    /// North up, at the resting tilt.
+    nonisolated static func isAtRest(_ camera: MapCamera, pitch: CGFloat = restingPitch()) -> Bool {
+        abs(camera.pitch - pitch) <= 1 && abs(shortWay(to: 0, from: camera.heading) - camera.heading) <= 1
+    }
+
     func centerCamera(on coordinate: CLLocationCoordinate2D) {
         lastCommandedHeading = 0
         if Preferences.prefers3DMap() {
@@ -145,25 +150,23 @@ final class MapViewModel {
     /// and is not where Apple puts you. Apple centres you in the *exposed* map. Set by
     /// `MapScreen` as the sheet moves between detents.
     var bottomInsetFraction: Double = 0
-    /// Ground metres per screen point at the current zoom, and the viewport's height — together
-    /// they turn "half the covered height, in points" into a distance to shift the camera by.
-    var metresPerPoint: Double = 1
-    var viewportHeightPoints: Double = 0
 
     /// How far to drop the camera centre below the user so they come to rest in the middle of the
     /// visible map. Half the covered height, because moving the centre down by *h* moves the user
-    /// up by *h*.
-    private var centringOffsetMetres: Double {
-        guard bottomInsetFraction > 0.01, viewportHeightPoints > 0, metresPerPoint > 0 else { return 0 }
-        return bottomInsetFraction * viewportHeightPoints / 2 * metresPerPoint
+    /// up by *h*. Worked out from the distance being asked for (`MapboxCameraBridge`'s 45-degree
+    /// framing), not the zoom the map last rested at: following never lets it rest, and a trip
+    /// ended after looking over a long route came back to open water miles from the dot.
+    private func centringOffsetMetres(distance: Double) -> Double {
+        guard bottomInsetFraction > 0.01 else { return 0 }
+        return bottomInsetFraction * tan(Double.pi / 8) * distance
     }
 
     /// The coordinate to hand the camera so that `coordinate` itself lands in the middle of the
     /// exposed map rather than the middle of the window. `heading` is where the camera is
     /// pointing, since "down the screen" is only due south on a north-up map.
     private func centred(on coordinate: CLLocationCoordinate2D,
-                         heading: CLLocationDirection) -> CLLocationCoordinate2D {
-        let offset = centringOffsetMetres
+                         heading: CLLocationDirection, distance: Double) -> CLLocationCoordinate2D {
+        let offset = centringOffsetMetres(distance: distance)
         guard offset > 1 else { return coordinate }
         return Self.coordinate(from: coordinate, bearing: heading + 180, metres: offset)
     }
@@ -294,11 +297,12 @@ final class MapViewModel {
             return
         }
         let usefulRange: ClosedRange<Double> = 150...6_000
+        let kept = usefulRange.contains(distance) ? distance : 1_200
         let heading = commanding(0, liveHeading: camera?.heading)
         cameraPosition = .camera(
             MapCamera(
-                centerCoordinate: centred(on: location.coordinate, heading: heading),
-                distance: usefulRange.contains(distance) ? distance : 1_200,
+                centerCoordinate: centred(on: location.coordinate, heading: heading, distance: kept),
+                distance: kept,
                 heading: heading,
                 pitch: camera?.pitch ?? Self.restingPitch()
             )
@@ -316,7 +320,7 @@ final class MapViewModel {
         let resolved = commanding(heading >= 0 ? heading : 0, liveHeading: camera?.heading)
         cameraPosition = .camera(
             MapCamera(
-                centerCoordinate: centred(on: location.coordinate, heading: resolved),
+                centerCoordinate: centred(on: location.coordinate, heading: resolved, distance: camera?.distance ?? 1000),
                 distance: camera?.distance ?? 1000,
                 heading: resolved,
                 pitch: camera?.pitch ?? Self.restingPitch()
@@ -330,7 +334,7 @@ final class MapViewModel {
         let heading = commanding(0, liveHeading: camera?.heading)
         cameraPosition = .camera(
             MapCamera(
-                centerCoordinate: centred(on: location.coordinate, heading: heading),
+                centerCoordinate: centred(on: location.coordinate, heading: heading, distance: camera?.distance ?? 1000),
                 distance: camera?.distance ?? 1000,
                 heading: heading,
                 pitch: camera?.pitch ?? Self.restingPitch()
@@ -349,7 +353,7 @@ final class MapViewModel {
         let heading = commanding(0, liveHeading: camera?.heading)
         cameraPosition = .camera(
             MapCamera(
-                centerCoordinate: centred(on: location.coordinate, heading: heading),
+                centerCoordinate: centred(on: location.coordinate, heading: heading, distance: camera?.distance ?? 1000),
                 distance: camera?.distance ?? 1000,
                 heading: heading,
                 pitch: camera?.pitch ?? Self.restingPitch()
