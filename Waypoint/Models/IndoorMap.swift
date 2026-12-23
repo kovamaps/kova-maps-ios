@@ -575,6 +575,11 @@ struct IndoorPOI: Identifiable, Sendable {
     var terminal: String? = nil
     /// What a station or stop is on ("AirTrain JFK", "M60 SBS, Q70 SBS").
     var detail: String? = nil
+    /// The terminals a way in or out is named for: "Terminal C Bus Stop", or both of JFK's
+    /// "Terminals 5 6". It isn't in them (`terminal`), but belongs under each.
+    var serves: [String] = []
+
+    func isListed(under name: String) -> Bool { terminal == name || serves.contains(name) }
 
     /// Whether the directory's search finds this place: every word of the query in its name, its
     /// kind ("coffee", "restroom", "lounge") or its category. "gate b22" finds the gate labelled
@@ -584,16 +589,17 @@ struct IndoorPOI: Identifiable, Sendable {
         let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard !words.isEmpty else { return true }
         if matches(words: words) { return true }
-        guard let own = terminal.flatMap(IndoorViewModel.terminalDesignation) else { return false }
-        var rest = words
-        if let index = rest.firstIndex(of: "terminal"), index + 1 < rest.count, rest[index + 1] == own {
-            rest.removeSubrange(index...(index + 1))
-        } else if let index = rest.firstIndex(of: "t" + own) {
-            rest.remove(at: index)
-        } else {
-            return false
+        return ([terminal].compactMap { $0 } + serves).compactMap(IndoorViewModel.terminalDesignation).contains { own in
+            var rest = words
+            if let index = rest.firstIndex(of: "terminal"), index + 1 < rest.count, rest[index + 1] == own {
+                rest.removeSubrange(index...(index + 1))
+            } else if let index = rest.firstIndex(of: "t" + own) {
+                rest.remove(at: index)
+            } else {
+                return false
+            }
+            return rest.isEmpty || matches(words: rest)
         }
-        return rest.isEmpty || matches(words: rest)
     }
 
     private func matches(words: [String]) -> Bool {

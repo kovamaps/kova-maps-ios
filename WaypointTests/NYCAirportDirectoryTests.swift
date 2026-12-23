@@ -138,10 +138,95 @@ final class NYCAirportDirectoryTests: XCTestCase {
         let near = CLLocationCoordinate2D(latitude: 40.6402, longitude: -73.78)   // 22 m
         let far = CLLocationCoordinate2D(latitude: 40.65, longitude: -73.78)
         let rows = IndoorViewModel.directoryRows(
-            pois: [poi("apple", "Shake Shack", .food, level: 2), poi("r1", "Restroom", .restroom, level: 1)], gates: [], ground: [],
+            pois: [poi("apple", "Shake Shack", .food, level: 2), poi("osm:r1", "Restroom", .restroom, level: 1)], gates: [], ground: [],
             places: [poi("osm-1", "Shake Shack", .food, at: near), poi("osm-2", "Shake Shack", .food, terminal: "Terminal 8", at: far),
                      poi("r2", "Restroom", .restroom, at: near)])
-        XCTAssertEqual(rows.map(\.id), ["apple", "r1", "osm-2", "r2"], "the next restroom along is another restroom")
+        XCTAssertEqual(rows.map(\.id), ["apple", "osm:r1", "osm-2", "r2"], "the next restroom along is another restroom")
+    }
+
+    func testTheNextShopOfTheSameNameIsAnotherShop() {
+        func at(_ metres: Double) -> CLLocationCoordinate2D { .init(latitude: 40.64 + metres / 111_000, longitude: -73.78) }
+        // One Apple Hudson stands for the nearest mapped one, not for both within 60 m.
+        let rows = IndoorViewModel.directoryRows(pois: [poi("apple", "Hudson", .shop, level: 2)], gates: [], ground: [],
+                                                 places: [poi("osm:1", "Hudson", .shop, at: at(26)), poi("osm:2", "Hudson", .shop, at: at(3))])
+        XCTAssertEqual(rows.map(\.id), ["apple", "osm:1"])
+        XCTAssertFalse(IndoorViewModel.isMappedTwice(poi("a", "Hudson", .shop), poi("b", "Hudson", .shop, at: at(26))))
+        XCTAssertTrue(IndoorViewModel.isMappedTwice(poi("a", "Hudson", .shop), poi("b", "Hudson", .shop, at: at(5))))
+    }
+
+    /// From Terminal 8 the camera's own cells stop short of Terminal 5, a kilometre away; from
+    /// LaGuardia's Terminal B, of Terminal A. The directory has them all the same.
+    func testTheDirectoryCoversTheAirportFromAnyTerminal() async throws {
+        let cases = [(CLLocationCoordinate2D(latitude: 40.6466, longitude: -73.7895), ["Terminal 1", "Terminal 4", "Terminal 5", "Terminal 8"]),
+                     (CLLocationCoordinate2D(latitude: 40.7738, longitude: -73.8715), ["Terminal A", "Terminal B", "Terminal C"]),
+                     (CLLocationCoordinate2D(latitude: 40.6838, longitude: -74.1865), ["Terminal A", "Terminal B", "Terminal C"])]
+        for (center, terminals) in cases {
+            let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+            StubURLProtocol.reset()   // offline: what's bundled
+            model.cameraChanged(center: center, distance: 600)
+            let started = Date(), deadline = started.addingTimeInterval(15)
+            while IndoorDirectoryListing.terminals(in: model.directoryPOIs) != terminals, Date() < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertEqual(IndoorDirectoryListing.terminals(in: model.directoryPOIs), terminals)
+            XCTAssertTrue(model.directoryPOIs.filter { $0.category == .gate }.allSatisfy { $0.terminal != nil }, "every gate says its terminal")
+            print("AIRPORT ready after", Date().timeIntervalSince(started))
+            // A far row's own building is known, so its tap can't change a nearer terminal's floor.
+            for terminal in terminals {
+                let gate = try XCTUnwrap(model.directoryPOIs.first { $0.category == .gate && $0.terminal == terminal })
+                XCTAssertNotNil(model.mapboxBuildingTest(for: gate.coordinate), terminal)
+            }
+            model.cameraChanged(center: center, distance: 5_000)
+            XCTAssertTrue(IndoorDirectoryListing.terminals(in: model.directoryPOIs).isEmpty, "gone with the airport")
+        }
+    }
+
+    /// From just outside JFK's radius to just inside, in one cell: no new cell loads, and the
+    /// directory is still the whole airport's.
+    func testPanningIntoTheAirportWithinACellBringsAllOfIt() async throws {
+        let jfk = try XCTUnwrap(KnownVenue.bundled.first { $0.shortName == "JFK" })
+        let edge = jfk.radius / 111_000
+        // Along the meridian through the centre, look for a cell the radius crosses.
+        let inside = CLLocationCoordinate2D(latitude: jfk.center.latitude + edge - 0.0006, longitude: jfk.center.longitude)
+        let outside = CLLocationCoordinate2D(latitude: jfk.center.latitude + edge + 0.0006, longitude: jfk.center.longitude)
+        XCTAssertEqual(IndoorMapService.Cell(inside), IndoorMapService.Cell(outside), "one cell")
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        StubURLProtocol.reset()
+        model.cameraChanged(center: outside, distance: 600)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(model.isAtAirport)
+        model.cameraChanged(center: inside, distance: 600)
+        XCTAssertTrue(model.isAtAirport)
+        let all = ["Terminal 1", "Terminal 4", "Terminal 5", "Terminal 8"], deadline = Date().addingTimeInterval(10)
+        while IndoorDirectoryListing.terminals(in: model.directoryPOIs) != all, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(IndoorDirectoryListing.terminals(in: model.directoryPOIs), all)
+        model.cameraChanged(center: inside, distance: 5_000)
+    }
+
+    func testATerminalsStopsAreListedUnderIt() throws {
+        XCTAssertEqual(IndoorViewModel.terminalsServed(by: "Terminal C Bus Stop"), ["Terminal C"])
+        XCTAssertEqual(IndoorViewModel.terminalsServed(by: "Terminals 5 6"), ["Terminal 5", "Terminal 6"])
+        XCTAssertEqual(IndoorViewModel.terminalsServed(by: "Orange Parking Garage"), [])
+        func rows(_ code: String, _ terminal: String, _ query: String = "") throws -> [String] {
+            IndoorDirectoryListing.groups(of: try neighbourhood(code).ground, query: query, category: .transit, terminal: terminal)
+                .flatMap(\.places).map(\.name)
+        }
+        for terminal in ["Terminal A", "Terminal B", "Terminal C"] {
+            XCTAssertEqual(try rows("LGA", terminal), ["\(terminal) Bus Stop"])
+            XCTAssertEqual(Set(try rows("EWR", terminal)), [terminal, "\(terminal) Bus Stop"])
+        }
+        XCTAssertEqual(try rows("LGA", "Terminal C", "m60"), ["Terminal C Bus Stop"])
+        XCTAssertEqual(try rows("LGA", "Terminal A", "q70"), [])
+        XCTAssertEqual(try rows("JFK", "Terminal 5"), ["Terminals 5 6"])
+    }
+
+    func testAStationOnTwoLinesKeepsBoth() throws {
+        let hood = IndoorViewModel.makeNeighbourhood(from: try parse("""
+        {"type":"node","id":1,"lat":40.704186,"lon":-74.190089,"tags":{"railway":"station","name":"Newark Liberty Airport","network":"AirTrain Newark"}},
+        {"type":"node","id":2,"lat":40.70442,"lon":-74.190735,"tags":{"railway":"station","name":"Newark Liberty Airport","network":"Amtrak;NJ Transit"}}
+        """), revision: 0)
+        let rows = IndoorViewModel.directoryRows(pois: [], gates: [], ground: hood.ground)
+        XCTAssertEqual(rows.map(\.detail), ["AirTrain Newark", "Amtrak, NJ Transit"])
     }
 
     func testRowsSortAsPeopleCountWithTheTerminalShowingFirst() {

@@ -103,7 +103,25 @@ final class IndoorViewModel {
             let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
             guard generation == self.loadGeneration, cell == self.lastCell, let center = self.latestCenter else { return }
             self.apply(hood, around: center, distance: self.cameraDistance)
+            await self.refreshAirport(generation: generation)
         }
+    }
+
+    /// The whole airport, from what's on hand (bundle, disk, memory; never the network): the
+    /// camera's own cells reach about 600 m, and JFK's Terminal 5 is 1 km from Terminal 8. For the
+    /// directory and for flying to its rows only; the plan stays the camera's (`neighbourhood`).
+    private var airport: Neighbourhood?
+    @ObservationIgnored private var airportName: String?
+
+    private func refreshAirport(generation: Int) async {
+        guard let venue = knownVenue, venue.isAirport else { return }
+        let cells = IndoorMapService.cells(around: venue.center, within: venue.radius + Self.groundReach)
+        // One at a time, so the camera's own cells never wait behind all of them.
+        for cell in cells { await service.loadStoredOnly(cell) }
+        let whole = await service.airportNeighbourhood(in: cells)
+        guard generation == loadGeneration, knownVenue?.name == venue.name else { return }
+        airportName = venue.name
+        if airport?.revision != whole.revision { airport = whole }
     }
     private var loadTask: Task<Void, Never>?
     private var lastCell: IndoorMapService.Cell?
@@ -448,7 +466,10 @@ final class IndoorViewModel {
     /// The directory: the terminal's places, plus how to get in and out at an airport.
     var directoryPOIs: [IndoorPOI] {
         guard isAtAirport else { return pois }
-        return Self.directoryRows(pois: pois, gates: nearbyGates, ground: groundPlaces, places: nearbyPlaces)
+        guard let airport else {
+            return Self.directoryRows(pois: pois, gates: nearbyGates, ground: groundPlaces, places: nearbyPlaces)
+        }
+        return Self.directoryRows(pois: pois, gates: airport.gates.map(\.gate), ground: airport.ground, places: airport.places)
     }
 
     /// An airport's directory: one row per physical gate, from every gate in the loaded cells
@@ -468,25 +489,31 @@ final class IndoorViewModel {
             }
         }
         // The terminal showing has its own rows (with Apple's names and floors): the same place from
-        // the airport-wide list isn't repeated.
-        let known = Dictionary(grouping: own, by: { nameKey($0.name) })
-        let elsewhere = places.filter { place in
-            !(known[nameKey(place.name)] ?? []).contains { isSamePlace($0, place) }
+        // the airport-wide list isn't repeated. An Apple row stands for one mapped place, the
+        // nearest: the next Hudson along is another.
+        let byName = Dictionary(grouping: places, by: { nameKey($0.name) })
+        var taken = Set<String>()
+        for row in own {
+            let twins = (byName[nameKey(row.name)] ?? []).filter { !taken.contains($0.id) }
+            if row.id.hasPrefix("osm:") {
+                for twin in twins where isMappedTwice(row, twin) { taken.insert(twin.id) }
+            } else if let twin = twins.min(by: { metres(from: $0.coordinate, to: row.coordinate) < metres(from: $1.coordinate, to: row.coordinate) }),
+                      metres(from: twin.coordinate, to: row.coordinate) < 60 {
+                taken.insert(twin.id)
+            }
         }
-        let others = own + elsewhere
-        // One row per name and kind: two "Taxi" ranks are one entry to look up.
-        var listed = Set((others + gates).map { "\($0.category.rawValue)|\($0.name)" })
-        return gates + others + ground.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
+        let others = own + places.filter { !taken.contains($0.id) }
+        // One row per name, kind and line: two "Taxi" ranks are one entry to look up, but Newark's
+        // AirTrain stop and the railway station of the same name are two.
+        func entry(_ poi: IndoorPOI) -> String { "\(poi.category.rawValue)|\(poi.name)|\(poi.detail ?? "")" }
+        var listed = Set((others + gates).map(entry))
+        return gates + others + ground.filter { listed.insert(entry($0)).inserted }
     }
 
-    /// Whether two rows of one name are one place: the same mapped element, or within a shopfront or
-    /// two. Restrooms and cash machines share a name with the next one along, so only right on top
-    /// of each other.
-    nonisolated static func isSamePlace(_ a: IndoorPOI, _ b: IndoorPOI) -> Bool {
-        if a.id == b.id { return true }
-        guard sameName(a.name, b.name) else { return false }
-        let isGeneric = [.restroom, .service, .other, .info].contains(b.category)
-        return metres(from: a.coordinate, to: b.coordinate) < (isGeneric ? duplicateReach : 60)
+    /// One place mapped twice: the same element, or the same name a shopfront away. Two mapped
+    /// further apart are two (JFK has a Hudson 26 m from a Hudson).
+    nonisolated static func isMappedTwice(_ a: IndoorPOI, _ b: IndoorPOI) -> Bool {
+        a.id == b.id || (sameName(a.name, b.name) && metres(from: a.coordinate, to: b.coordinate) < duplicateReach)
     }
 
     /// The venue's plan, every floor of it, as the map's layers draw it: built once per change of
@@ -549,6 +576,8 @@ final class IndoorViewModel {
         let inside = zoomGate.isActive
         let venue = inside ? (IndoorZoomGate.venue(at: center, current: knownVenue, in: VenueDirectory.shared.venues) ?? airportHint) : nil
         if venue != knownVenue { knownVenue = venue }
+        // Another airport, or none: the last one's directory isn't this one's.
+        if self.airport != nil, venue?.name != airportName { self.airport = nil }
         let airport = !inside ? nil
             : (venue?.isAirport == true ? venue : KnownVenue.airport(near: center, reach: Self.groundReach))
         if airport != nearbyAirport { nearbyAirport = airport }
@@ -608,6 +637,7 @@ final class IndoorViewModel {
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
             if !nearbyPlaces.isEmpty { nearbyPlaces = [] }
+            if airport != nil { airport = nil }
             // Coming back to the same cells applies them afresh (ground places were just cleared).
             neighbourhood = .empty
             if mapboxStructureCenters != nil { mapboxStructureCenters = nil }
@@ -667,9 +697,11 @@ final class IndoorViewModel {
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 if !loaded { self.loadTask = nil }
                 await show()
+                await self.refreshAirport(generation: generation)
                 await cdnNeighbours
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 await show()
+                await self.refreshAirport(generation: generation)
                 if generation == self.loadGeneration { self.isLoadingDirectory = false }
             }
         } else {
@@ -681,6 +713,9 @@ final class IndoorViewModel {
                 let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
                 guard generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
                 self.apply(hood, around: currentCenter, distance: self.cameraDistance)
+                // Panned into the airport within one cell: no load follows to bring the rest of it.
+                if self.airport == nil { await self.refreshAirport(generation: generation) }
+                guard !Task.isCancelled else { return }
                 // Settled in the same cell: a copy that has gone stale, or a recheck that has come
                 // due, is fetched now, for the cell and its neighbours alike (a neighbour can go
                 // stale while the centre is current). `load` joins one already running, so this
@@ -864,9 +899,12 @@ final class IndoorViewModel {
                 gates[index].gate.terminal = owner(of: gates[index].gate.coordinate, among: terminals).flatMap { labels[$0] }
             }
         }
+        var ground = groundPlaces(in: unique)
+        let names = Set(labels.values)
+        for index in ground.indices { ground[index].serves = terminalsServed(by: ground[index].name).filter(names.contains) }
         return Neighbourhood(
             revision: revision, features: unique, venues: venues, buildings: buildings,
-            gates: gates, ground: groundPlaces(in: unique),
+            gates: gates, ground: ground,
             hulls: Dictionary(buildings.map { ($0.id, convexHull($0.coordinates)) }, uniquingKeysWith: { a, _ in a }),
             pierGates: piers,
             shapeKeys: Dictionary(keys, uniquingKeysWith: { a, _ in a }),
@@ -874,6 +912,16 @@ final class IndoorViewModel {
             touching: touching, sameBuilding: sameBuilding,
             places: airportPlaces(in: unique, unfloored: unfloored, terminals: terminals, labels: labels),
             terminalLabels: labels)
+    }
+
+    /// The terminals a stop, curb or car park is named for: "Terminal C Bus Stop" and "Terminals
+    /// 5 6" say so themselves. By name only: the nearest terminal can be the wrong one.
+    nonisolated static func terminalsServed(by name: String) -> [String] {
+        let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        guard let index = words.firstIndex(where: { ["terminal", "terminals"].contains($0.lowercased()) }) else { return [] }
+        let rest = words[(index + 1)...]
+        if words[index].lowercased() == "terminal" { return rest.first.map { ["Terminal \($0)"] } ?? [] }
+        return rest.prefix { $0.count <= 2 }.map { "Terminal \($0)" }
     }
 
     /// What a traveller calls each terminal outline: the terminal a part of it belongs to where its
@@ -926,7 +974,7 @@ final class IndoorViewModel {
         var byName = Dictionary(grouping: kept, by: { nameKey($0.name) })
         for place in placed(mappedPlaces(in: unfloored, isAirport: true)) {
             let key = nameKey(place.name)
-            guard !(byName[key] ?? []).contains(where: { isSamePlace($0, place) }) else { continue }
+            guard !(byName[key] ?? []).contains(where: { isMappedTwice($0, place) }) else { continue }
             byName[key, default: []].append(place)
             kept.append(place)
         }
@@ -1199,13 +1247,16 @@ final class IndoorViewModel {
     /// Mapbox building whose centre goes to one of the parts: a building on a touching part is
     /// `.part`, which `MapboxIndoorViewModel` only settles on once the camera is at the row.
     func mapboxBuildingTest(for coordinate: CLLocationCoordinate2D) -> (@Sendable (MapboxIndoorStructure) -> MapboxBuildingMatch?)? {
-        let ownerID = Self.owner(of: coordinate, among: buildingOutlines)
-        guard let owner = buildingOutlines.first(where: { $0.id == ownerID }) else { return nil }
-        let outlines = buildingOutlines, hulls = neighbourhood.hulls
+        // The whole airport where it's known: a row in a far terminal, matched against the camera's
+        // cells alone, would have no outline and take whichever building was nearest.
+        let hood = airport ?? neighbourhood
+        let outlines = airport?.buildings ?? buildingOutlines, hulls = hood.hulls
+        let ownerID = Self.owner(of: coordinate, among: outlines)
+        guard let owner = outlines.first(where: { $0.id == ownerID }) else { return nil }
         // `sameBuilding` and `touching` come worked out with the neighbourhood (off the main actor);
         // `parts` is a two-step walk over them, cheap here.
-        let own = neighbourhood.sameBuilding[owner.id] ?? [owner.id]
-        let parts = Self.parts(of: owner, among: outlines, touching: neighbourhood.touching).subtracting(own)
+        let own = hood.sameBuilding[owner.id] ?? [owner.id]
+        let parts = Self.parts(of: owner, among: outlines, touching: hood.touching).subtracting(own)
         return { structure in
             guard let outline = Self.outline(coveredByStructureAt: structure.center, among: outlines, hulls: hulls) else { return nil }
             if own.contains(outline) { return .exact }
@@ -1261,7 +1312,8 @@ final class IndoorViewModel {
 
     /// Called when a directory row is tapped, before the camera flies there.
     func focus(on poi: IndoorPOI) {
-        let owner = Self.owner(of: poi.coordinate, among: outlines)
+        // The row can be in a terminal the camera's cells don't reach.
+        let owner = Self.owner(of: poi.coordinate, among: airport?.venues.map(\.footprint) ?? outlines)
         let inShowingBuilding = venueID.map { id in owner.map({ $0 == id }) ?? Self.belongs(poi.coordinate, to: venueBoundary) } ?? false
         if inShowingBuilding {
             pendingFocus = nil
@@ -1407,7 +1459,9 @@ final class IndoorViewModel {
             let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             // SFO's "Garage A" is both a car park and the AirTrain stop beside it: same name,
             // different places, so only the same kind of place merges.
+            // Different lines (Newark's AirTrain stop beside the NJ Transit platforms) are two.
             if kept.contains(where: { $0.name == name && $0.category == category
+                && ($0.detail == nil || feature.detail == nil || $0.detail == feature.detail)
                 && CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude).distance(from: here) < 150 }) {
                 continue
             }

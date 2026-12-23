@@ -380,7 +380,7 @@ enum IndoorDirectoryListing {
 
     /// The kinds with a row in `terminal` (nil for all), in the directory's order.
     static func categories(in places: [IndoorPOI], terminal: String?) -> [IndoorPOI.Category] {
-        let present = Set(places.lazy.filter { terminal == nil || $0.terminal == terminal }.map(\.category))
+        let present = Set(places.lazy.filter { terminal.map($0.isListed) ?? true }.map(\.category))
         return IndoorPOI.Category.allCases.filter(present.contains)
     }
 
@@ -389,13 +389,13 @@ enum IndoorDirectoryListing {
     static func groups(of places: [IndoorPOI], query: String = "", category: IndoorPOI.Category? = nil,
                        terminal: String? = nil, current: String? = nil) -> [Group] {
         let matching = places.filter {
-            (category == nil || $0.category == category) && (terminal == nil || $0.terminal == terminal) && $0.matches(query: query)
+            (category == nil || $0.category == category) && (terminal.map($0.isListed) ?? true) && $0.matches(query: query)
         }
         let byCategory = Dictionary(grouping: matching, by: \.category)
         return IndoorPOI.Category.allCases.compactMap { category in
             guard let rows = byCategory[category] else { return nil }
             return Group(category: category, places: rows.sorted { a, b in
-                let aHere = current != nil && a.terminal == current, bHere = current != nil && b.terminal == current
+                let aHere = current.map(a.isListed) ?? false, bHere = current.map(b.isListed) ?? false
                 if aHere != bHere { return aHere }
                 let order = a.name.localizedStandardCompare(b.name)
                 if order != .orderedSame { return order == .orderedAscending }

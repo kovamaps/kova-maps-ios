@@ -49,6 +49,35 @@ class Sync(unittest.TestCase):
         self.assertNotIn(("node", 10), now)
         self.assertEqual(actions["node", 10], "retired")
 
+    def test_a_place_that_moves_to_another_cell_leaves_the_old_ones(self):
+        cells = {rc: {"elements": []} for rc in fv.cells_in(BOX)}
+        def holding():
+            return {rc for rc, data in cells.items() for e in data["elements"] if e["id"] == 9}
+        def reached(e):
+            return {rc for rc in cells if fv.touches(e, fv.cell_box(*rc))}
+        gate, moved = node(9, {"aeroway": "gate", "ref": "1"}), node(9, {"aeroway": "gate", "ref": "1"}, (40.009, -73.990))
+        self.assertNotEqual(reached(gate), reached(moved))
+        for where in (gate, moved, moved):
+            sync.sync(cells, [TERMINAL, where], BOX)
+            self.assertEqual(holding(), reached(where))
+            self.assertEqual(sum(e["id"] == 9 for d in cells.values() for e in d["elements"]), len(reached(where)), "once a cell")
+
+    def test_a_cell_is_reached_by_the_shape_not_its_box(self):
+        ell = way(1, {}, [(0, 0), (0, 9), (1, 9), (1, 1), (9, 1), (9, 0), (0, 0)])
+        self.assertTrue(sync.reaches(ell, (0.5, 5, 2, 6)))
+        self.assertFalse(sync.reaches(ell, (5, 5, 6, 6)), "in its box, not in it")
+        self.assertTrue(sync.reaches(way(1, {}, [(0, 0), (0, 9), (9, 9), (9, 0), (0, 0)]), (4, 4, 5, 5)), "a cell wholly inside")
+
+    def test_a_partial_snapshot_is_refused(self):
+        whole = {"osm3s": {"timestamp_osm_base": "2026-12-22T00:00:00Z"}, "elements": [TERMINAL]}
+        self.assertEqual(sync.checked(whole), [TERMINAL])
+        for broken in ({**whole, "remark": "timed out"}, {**whole, "elements": []}, {"elements": [TERMINAL]}):
+            with self.assertRaises(SystemExit):
+                sync.checked(broken)
+        sync.check_retired("JFK", 49, 900)
+        with self.assertRaises(SystemExit):
+            sync.check_retired("JFK", 400, 900)
+
     def test_a_floor_our_scripts_inferred_stands_until_osm_reports_one(self):
         old = {"tags": {"aeroway": "gate", "ref": "1", "level": "2", "level:inferred": "terminal"}}
         self.assertEqual(sync.refreshed(old, {"tags": {"aeroway": "gate", "ref": "1"}})["tags"]["level:inferred"], "terminal")
@@ -75,6 +104,20 @@ class Cells(unittest.TestCase):
                 if sync.MARK in t:
                     self.assertFalse({"level", "level:inferred", "repeat_on"} & t.keys(), t)
                     self.assertFalse(t[sync.MARK].startswith("Former"), t)
+
+    def test_each_element_is_in_every_cell_it_reaches(self):
+        for airport in nyc.BOUNDS:
+            cells = sync.load_cells(airport)[1]
+            for rc, data in cells.items():
+                for e in data["elements"]:
+                    if sync.MARK in e["tags"] or e["tags"].get("aeroway") == "gate":
+                        self.assertTrue(fv.touches(e, fv.cell_box(*rc)), (airport, rc, sync.key(e)))
+            # The other way round for the outlines, which decide what terminal a place is in.
+            outlines = {sync.key(e): e for d in cells.values() for e in d["elements"] if e["tags"].get("aeroway") == "terminal"}
+            for k, e in outlines.items():
+                for rc, data in cells.items():
+                    if sync.reaches(e, fv.cell_box(*rc)):
+                        self.assertIn(k, {sync.key(x) for x in data["elements"]}, (airport, rc))
 
     def test_jfk_terminal_7_is_gone(self):
         self.assertEqual([t for t in self.airports["JFK"].values() if "Terminal 7" in json.dumps(t)], [])

@@ -96,4 +96,6 @@ git commit IndoorCells                                   # the bundle's date is 
 python3 Scripts/indoor_bundle_core.py
 ```
 
+The sync refuses an incomplete Overpass reply, and one that would retire more than a third of an airport. An element that moved is put in the cells it reaches now and taken out of the ones it left.
+
 A general `fetch_indoor_venues.py` refresh of these cells drops the `within:terminal` places and bus stops: run the sync after it. The cells here ship in the app's bundle; publishing them to the CDN (`publish_indoor.py`) is a separate, production step and has not been run.

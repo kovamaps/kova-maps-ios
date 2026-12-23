@@ -168,6 +168,47 @@ def key(element):
     return element["type"], element["id"]
 
 
+def shape(element):
+    """Where the element is, without its tags."""
+    return {k: v for k, v in element.items() if k in ("lat", "lon", "geometry", "members")}
+
+
+def reaches(element, box):
+    """Whether the element's own line, or the area it encloses, is in the cell, as Overpass picks
+    them. Its bounding box can reach cells an L-shaped terminal doesn't."""
+    if element["type"] == "node":
+        return fv.touches(element, box)
+    south, west, north, east = box
+    lines = [element["geometry"]] if "geometry" in element else [m["geometry"] for m in element["members"] if m.get("geometry")]
+    for line in lines:
+        for a, b in zip(line, line[1:]):
+            start, end = 0.0, 1.0  # the part of a-b inside the box (Liang-Barsky)
+            for at, step, low, high in ((a["lat"], b["lat"] - a["lat"], south, north), (a["lon"], b["lon"] - a["lon"], west, east)):
+                if step == 0:
+                    if not low <= at <= high:
+                        start, end = 1.0, 0.0
+                    continue
+                near, far = sorted(((low - at) / step, (high - at) / step))
+                start, end = max(start, near), min(end, far)
+            if start <= end:
+                return True
+    centre = ((south + north) / 2, (west + east) / 2)
+    return any(prune.in_ring(centre, ring) for ring in prune.outline_rings(element))
+
+
+def checked(data):
+    """A saved snapshot's elements, or an error: a partial reply would retire what it left out."""
+    if "remark" in data or not data.get("osm3s", {}).get("timestamp_osm_base") or not data.get("elements"):
+        raise SystemExit(f"not a complete Overpass reply: {data.get('remark', 'no timestamp or no elements')}")
+    return data["elements"]
+
+
+def check_retired(airport, retired, total):
+    """A terminal closing is one thing (JFK's took 5%); a third of an airport gone is a bad snapshot."""
+    if retired * 3 > total:
+        raise SystemExit(f"{airport}: the snapshot lacks {retired} of {total} elements; not applied")
+
+
 def refreshed(old, new):
     """`old` with the snapshot's geometry and tags, keeping what our scripts worked out."""
     tags = dict(new["tags"])
@@ -217,7 +258,7 @@ def sync(cells, snapshot, box, airport_box=None):
         point = inv.centre(element)
         return point is not None and south <= point[0] <= north and west <= point[1] <= east
 
-    known = {}
+    known, moved = {}, {}
     for rc, data in cells.items():
         kept = []
         for element in data["elements"]:
@@ -230,8 +271,15 @@ def sync(cells, snapshot, box, airport_box=None):
                 new = refreshed(element, fresh[key(element)])
                 if new != element:
                     counts["refreshed", key(element)] += 1
+                if shape(new) != shape(element):
+                    moved[key(element)] = new
+                    continue  # put back below, in the cells it reaches now
                 kept.append(new)
         data["elements"] = kept
+    for element in moved.values():
+        for rc, data in cells.items():
+            if reaches(element, fv.cell_box(*rc)):
+                data["elements"] = [e for e in data["elements"] if key(e) != key(element)] + [element]
     s, w, n, e = airport_box or box
     for k, element in fresh.items():
         point = inv.centre(element)
@@ -266,8 +314,9 @@ def main():
         files, cells = load_cells(airport)
         before = {rc: json.dumps(data) for rc, data in cells.items()}
         old = {key(e): e for data in cells.values() for e in data["elements"]}
-        snapshot = json.loads((directory / f"{airport}.json").read_bytes())["elements"]
+        snapshot = checked(json.loads((directory / f"{airport}.json").read_bytes()))
         counts = sync(cells, snapshot, box_of(airport), bounds)
+        check_retired(airport, sum(action == "retired" for action, _ in counts), len(old))
         now = {key(e): e for data in cells.values() for e in data["elements"]}
         print(f"== {airport}", dict(Counter(action for action, _ in counts)))
         if command == "retired":

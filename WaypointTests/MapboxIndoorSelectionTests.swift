@@ -26,6 +26,16 @@ final class MapboxIndoorSelectionTests: XCTestCase {
         XCTAssertNil(MapboxIndoorSelection.mapItem(for: label(name: " \n ")))
     }
 
+    func testAnUnnamedRestroomOrLiftOpensByWhatItsBadgeShows() {
+        for (type, name) in [("restrooms", "Restroom"), ("elevator", "Elevator"), ("stairs", "Stairs"), ("escalator", "Escalator")] {
+            var feature = label(name: nil)
+            feature.properties = ["type": .string(type)]
+            XCTAssertEqual(MapboxIndoorSelection.mapItem(for: feature)?.name, name)
+            feature.properties = ["type": .string(type), "name": .string(" ")]
+            XCTAssertEqual(MapboxIndoorSelection.mapItem(for: feature)?.name, name)
+        }
+    }
+
     func testInvalidCoordinatesAndNonPointFeaturesAreRejected() {
         XCTAssertNil(MapboxIndoorSelection.mapItem(for: label(name: "Shop", coordinate: CLLocationCoordinate2D(latitude: 100, longitude: 0))))
         var feature = Feature(geometry: .lineString(LineString([

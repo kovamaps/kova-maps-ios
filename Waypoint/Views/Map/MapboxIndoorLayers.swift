@@ -189,8 +189,13 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     private static let wayfindingClasses = ["security", "ticketing", "travel", "transportation"]
     private static let shopClasses = ["restaurants", "retail"]
 
-    /// The tier's places on the chosen floors. Every named place is in exactly one tier.
+    /// The tier's places on the chosen floors. Every named place is in exactly one tier; one that
+    /// is drawn as a badge alone needs no name.
     private func filter(for tier: Tier) -> Exp {
+        tier.isNamed ? Exp(.all) { hasName; kinds(of: tier) } : kinds(of: tier)
+    }
+
+    private func kinds(of tier: Tier) -> Exp {
         let isCarousel = Exp(.eq) { Exp(.get) { "shape_type" }; "carousel" }
         let isRestroom = Exp(.eq) { Exp(.get) { "type" }; "restrooms" }
         func isClass(_ classes: [String]) -> Exp { Exp(.match) { Exp(.get) { "class" }; classes; true; false } }
@@ -353,7 +358,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
     private var hasName: Exp { Exp(.neq) { Exp(.coalesce) { Exp(.get) { "name" }; "" }; "" } }
 
-    /// Named places on the chosen floors — not the "floor" and "building" captions, corridors
+    /// Places on the chosen floors — not the "floor" and "building" captions, corridors
     /// or blank rooms.
     private var placeFilter: Exp {
         Exp(.all) {
@@ -361,7 +366,6 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             Exp(.match) { Exp(.get) { "shape_type" }; ["poi", "occupant", "room", "carousel"]; true; false }
             Exp(.match) { Exp(.get) { "class" }; ["corridor", "vacant", "inaccessible", "pre_security", "post_security"]; false; true }
             Exp(.match) { Exp(.get) { "type" }; "inaccessible"; false; true }
-            hasName
         }
     }
 

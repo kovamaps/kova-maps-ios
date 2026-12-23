@@ -72,12 +72,46 @@ final class MapboxIndoorLayersTests: XCTestCase {
         }
     }
 
+    /// What each tier draws, asked of the renderer: a restroom or a lift needs no name, a shop does,
+    /// and nothing off the floor shown.
+    func testBadgeOnlyPlacesDrawWithoutAName() async throws {
+        func place(_ id: String, _ east: Double, _ properties: [String: String]) -> Feature {
+            var feature = Feature(geometry: .point(Point(.init(latitude: 40.643, longitude: -73.781 + east * 0.0002))))
+            feature.properties = ["id": .string(id), "shape_type": .string("poi"), "floor_id": .string("f1")]
+                .merging(properties.mapValues { .string($0) }) { _, new in new }
+            return feature
+        }
+        let features = [place("restroom", -3, ["class": "venue_services", "type": "restrooms"]),
+                        place("blank", -2, ["class": "venue_services", "type": "restrooms", "name": ""]),
+                        place("lift", -1, ["class": "connector", "type": "elevator"]),
+                        place("shop", 0, ["class": "retail"]), place("named", 1, ["class": "retail", "name": "Hudson"]),
+                        place("upstairs", 2, ["class": "venue_services", "type": "restrooms", "floor_id": "f2"])]
+        var phase = MapboxIndoorPhase()
+        phase.show(["f1"], among: [])
+        let map = try await mounted(MapboxIndoorLayers(phase: phase, isDark: false), features: features)
+        func drawn(_ tier: MapboxIndoorLayers.Tier) async -> Set<String> {
+            await withCheckedContinuation { done in
+                map.queryRenderedFeatures(with: CGRect(x: 0, y: 0, width: 2_000, height: 3_000),
+                                          options: RenderedQueryOptions(layerIds: [tier.dotLayerID], filter: nil)) { result in
+                    let found = (try? result.get()) ?? []
+                    done.resume(returning: Set(found.compactMap { $0.queriedFeature.feature.properties?["id"]??.string }))
+                }
+            }
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while await drawn(.shops).isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        let shops = await drawn(.shops), restrooms = await drawn(.restrooms), connectors = await drawn(.connectors)
+        XCTAssertEqual(shops, ["named"])
+        XCTAssertEqual(restrooms, ["restroom", "blank"])
+        XCTAssertEqual(connectors, ["lift"])
+    }
+
     private var window: UIWindow?
     override func tearDown() async throws { window?.isHidden = true; window = nil }
 
-    private func mounted(_ layers: MapboxIndoorLayers) async throws -> MapboxMap {
+    private func mounted(_ layers: MapboxIndoorLayers, features: [Feature] = []) async throws -> MapboxMap {
         let view = MapboxMaps.Map(initialViewport: .camera(center: .init(latitude: 40.643, longitude: -73.781), zoom: 17.8)) {
-            GeoJSONSource(id: MapboxIndoor.sourceID).data(.featureCollection(FeatureCollection(features: [])))
+            GeoJSONSource(id: MapboxIndoor.sourceID).data(.featureCollection(FeatureCollection(features: features)))
             layers.layers
         }
         .mapStyle(MapStyle(json: #"{"version":8,"sources":{},"layers":[{"id":"middle","type":"slot"},{"id":"top","type":"slot"}]}"#))

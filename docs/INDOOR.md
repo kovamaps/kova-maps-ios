@@ -84,7 +84,8 @@ Source layers used from `mapbox.indoor-v3`:
   gate, others).
 - `indoor_label`: named places. Has `name`, `class`, `type`, `shape_type`, `floor_id`. Shown
   when `shape_type` is poi, occupant, room or carousel, the class is not a corridor/vacant
-  kind, and the name is not empty.
+  kind, and the name is not empty (restrooms, lifts, stairs and escalators need no name: they draw
+  as a badge, and a tap on an unnamed one opens "Restroom", "Elevator" and so on).
 - `indoor_floor_metadata`: one feature per floor: `id`, `name` ("1"), `description`
   ("Gates Level"), `structure_ids`, `z_index`, `is_default`, `connected_floor_ids`,
   `conflicted_floor_ids`. The three list fields are `;`-separated strings.
@@ -667,8 +668,12 @@ and the web has none; treat floor following as optional there.
 - Browse button ("Browse JFK"): shown when a listed or detected venue is under the camera, the
   map is not navigating, and at least 300 pt of map is visible. Opens the directory.
 - Directory: every place in the venue, grouped by category; tapping one switches to its floor
-  and flies to it at 220 m. At an airport it covers every terminal in the loaded cells
-  (`IndoorViewModel.airportPlaces`), the one on screen first. A row's second line is its terminal,
+  and flies to it at 220 m. At a listed or detected airport it covers the
+  whole airport, the terminal on screen first: every cell on hand within the venue's radius plus
+  700 m (`IndoorMapService.airportNeighbourhood`, never the network), since the camera's own nine
+  cells reach only about 600 m. Two mapped shops of one name are one only within 15 m; an Apple row
+  stands for the nearest mapped one within 60 m. A stop, curb or car park named for a terminal
+  ("Terminal C Bus Stop", "Terminals 5 6") is listed under it (`IndoorPOI.serves`). A row's second line is its terminal,
   or what a stop is on ("AirTrain JFK", "M60 SBS, Q70 SBS"). Kinds narrow it by a row of chips and
   terminals by a menu; search takes a terminal too ("coffee t4", "coffee terminal 4").
 - 3D buildings are flattened while either plan is showing.

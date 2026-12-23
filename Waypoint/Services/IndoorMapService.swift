@@ -192,6 +192,26 @@ actor IndoorMapService {
         return value
     }
 
+    /// The same for a whole airport (`cells(around:)`), whatever the camera is over: for its
+    /// directory. Kept apart from the camera's, so neither pushes the other out.
+    func airportNeighbourhood(in cells: [Cell]) -> IndoorViewModel.Neighbourhood {
+        let key = Dictionary(cells.map { ($0, revisions[$0] ?? 0) }, uniquingKeysWith: { a, _ in a })
+        if let last = lastAirport, last.key == key { return last.value }
+        revisionCounter += 1
+        let value = IndoorViewModel.makeNeighbourhood(from: cachedFeatures(in: cells), revision: revisionCounter)
+        lastAirport = (key, value)
+        return value
+    }
+    private var lastAirport: (key: [Cell: Int], value: IndoorViewModel.Neighbourhood)?
+
+    /// The cells within `metres` of a point, by their box.
+    nonisolated static func cells(around center: CLLocationCoordinate2D, within metres: Double) -> [Cell] {
+        let lat = metres / 111_000, lon = lat / max(0.2, cos(center.latitude * .pi / 180))
+        let first = Cell(.init(latitude: center.latitude - lat, longitude: center.longitude - lon))
+        let last = Cell(.init(latitude: center.latitude + lat, longitude: center.longitude + lon))
+        return (first.row...last.row).flatMap { row in (first.column...last.column).map { Cell(row: row, column: $0) } }
+    }
+
     private enum Refresh { case recheck, download }
 
     /// What this cell's copy still owes: an R2 check of an index answer, or a fresh download of a
