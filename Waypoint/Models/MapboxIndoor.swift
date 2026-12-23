@@ -313,10 +313,12 @@ final class MapboxIndoorViewModel {
     var pickedLevel: Double? {
         get { selectedLevel }
         set {
+            // Picked for another building, it says nothing of the floor a part was lent.
+            if provisional?.structureID == structure?.id { provisional = nil } else { undoProvisional() }
             selectedLevel = newValue
             pendingFocus = nil
-            provisional = nil
             placeQuery = nil
+            refreshPhase()
         }
     }
 

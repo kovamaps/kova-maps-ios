@@ -1337,6 +1337,14 @@ final class AirportPlanOwnershipTests: XCTestCase {
         replaced.focus(at: .init(latitude: 40.7800, longitude: -73.8600), floors: [1], match: { _ in nil })
         XCTAssertEqual(replaced.visibleFloorIDs, ["p1-1"])
 
+        // A floor picked by hand for another building: the headhouse still gets its own back.
+        let elsewhere = MapboxIndoorViewModel()
+        elsewhere.update(floors: floors1, structures: [first], center: row)
+        elsewhere.focus(at: row, floors: [2], match: { $0.id == "p1" ? .part : nil })
+        elsewhere.update(floors: floors1 + floorsE, structures: [first, own], center: .init(latitude: 40.7746, longitude: -73.8689))
+        elsewhere.pickedLevel = 2
+        XCTAssertEqual(elsewhere.visibleFloorIDs, ["e-2", "p1-1"])
+
         // The flight stopped 80 m short and the wait ran out: given back on panning away.
         let interrupted = MapboxIndoorViewModel()
         interrupted.patience = 0

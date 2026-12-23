@@ -523,7 +523,7 @@ follower doesn't count), or leaving the place after arriving ends the wait.
 Which outlines touch which is worked out with the neighbourhood (boxes first), off the main
 actor. A Mapbox building's centre also covers, for drawing, the outlines that are the same building as
 the one it goes to (`mapboxCoveredOutlines`). The floor chosen is the one whose button
-number (`MapboxIndoor.levelValue`) equals one of the place's floors; if the building's floors
+number (`MapboxIndoor.levels(of:)`) equals one of the place's floors; if the building's floors
 aren't loaded yet the request waits up to 15 s (a neighbouring building's arriving first doesn't
 use it up), and if no floor matches the building is left as it is (OSM levels and Mapbox floor
 names are matched by number only; there is no verified mapping between them). The building

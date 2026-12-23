@@ -41,6 +41,14 @@ class Sync(unittest.TestCase):
                           node(7, {"shop": "gift", "name": "In the old one"}, (40.009, -73.996)), node(8, {"amenity": "toilets"})])
         self.assertEqual({i for t, i in now if t == "node"}, {8})
 
+    def test_a_relation_with_no_usable_outline_is_left_out(self):
+        points = [{"lat": a, "lon": b} for a, b in SQUARE]
+        shop = {"type": "relation", "id": 11, "tags": {"shop": "gift", "name": "Gifts"},
+                "members": [{"type": "way", "ref": 12, "role": "outer", "geometry": points}]}
+        self.assertIn(("relation", 11), run([], [TERMINAL, shop])[0])
+        shop["members"][0]["geometry"] = points + [None]
+        self.assertNotIn(("relation", 11), run([], [TERMINAL, shop])[0])
+
     def test_what_osm_removed_is_retired_and_what_moved_is_moved(self):
         gate = node(9, {"aeroway": "gate", "ref": "1"})
         moved = node(9, {"aeroway": "gate", "ref": "1"}, (40.004, -73.996))

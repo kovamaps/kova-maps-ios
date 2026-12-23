@@ -595,7 +595,8 @@ struct IndoorPOI: Identifiable, Sendable {
     var isFacility: Bool {
         switch category {
         case .gate, .checkIn, .security, .baggage, .restroom, .info: true
-        case .transit, .ground, .parking, .food, .shop, .lounge, .attraction, .service, .other: false
+        case .service: ["elevator", "atm", "dog_toilet"].contains(hint ?? "")
+        case .transit, .ground, .parking, .food, .shop, .lounge, .attraction, .other: false
         }
     }
 

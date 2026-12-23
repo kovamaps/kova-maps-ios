@@ -55,6 +55,15 @@ final class MapboxIndoorSelectionTests: XCTestCase {
         for (kind, type) in [("restaurants", "bar"), ("retail", "retail"), ("travel", "airport_lounges"), ("travel", "lodging"), ("services", "salons_and_spas")] {
             XCTAssertFalse(isFacility(kind, type), type)
         }
+        XCTAssertFalse(MapboxIndoorSelection.isFacility(["class": .string("travel"), "type": .string("travel"), "name": .string("Primeclass Lounge")]))
+        // Our own plan's, by the same rule.
+        func own(_ category: IndoorPOI.Category, _ hint: String?) -> Bool {
+            IndoorPOI(id: "", name: "", category: category, level: nil, coordinate: .init(), hint: hint).isFacility
+        }
+        for hint in ["elevator", "atm", "dog_toilet"] { XCTAssertTrue(own(.service, hint), hint) }
+        XCTAssertTrue(own(.gate, nil))
+        XCTAssertFalse(own(.service, "salon"))
+        XCTAssertFalse(own(.food, nil))
     }
 
     /// A tap in the terminal keeps the zoom and puts the place in the map above its card.
@@ -88,6 +97,11 @@ final class MapboxIndoorSelectionTests: XCTestCase {
         await model.load(for: SearchResult(mapItem: item, isIndoors: true, isFacility: true))
         XCTAssertEqual(model.place?.displayName?.text, "Restroom")
         XCTAssertNil(model.place?.websiteUri)
+        let search = SearchViewModel()
+        let before = search.recentsStore.recents.map(\.id)
+        search.selectMapItem(item, isIndoors: true, isFacility: true)
+        XCTAssertEqual(search.selectedResult?.isFacility, true)
+        XCTAssertEqual(search.recentsStore.recents.map(\.id), before)
     }
 
     func testInvalidCoordinatesAndNonPointFeaturesAreRejected() {

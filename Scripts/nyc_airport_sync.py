@@ -130,11 +130,17 @@ def terminal_place(element, outlines):
     if not amenity and "shop" not in tags:
         kept["tourism"] = "information"
     kept[MARK] = home
+    members = None
+    if element["type"] == "relation":
+        whole = fv.compact({**element, "tags": {**tags, "indoor": "room"}})
+        if whole is None:  # no usable outline among its members
+            return None
+        members = whole["members"]
     # A point, whatever it was drawn as: with no floor there is no plan to draw its walls on.
     return {"type": element["type"], "id": element["id"], "tags": kept,
             **({"lat": round(point[0], 6), "lon": round(point[1], 6)} if element["type"] == "node"
                else {"geometry": fv.rounded(element["geometry"])} if element["type"] == "way"
-               else {"members": fv.compact({**element, "tags": {**tags, "indoor": "room"}})["members"]})}
+               else {"members": members})}
 
 
 def terminal_stop(element, outlines):

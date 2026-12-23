@@ -15,10 +15,12 @@ enum MapboxIndoorSelection {
     }
 
     /// Whether the place is part of the building rather than a business someone would look up:
-    /// everything but shops, eateries, lounges, hotels and services with a counter.
+    /// everything but shops, eateries, lounges, hotels and services with a counter. A lounge with no
+    /// type of its own is known by its name, as its badge is (`MapboxIndoorLayers.Kind`).
     static func isFacility(_ properties: JSONObject?) -> Bool {
         let type = properties?["type"]??.string ?? "", kind = properties?["class"]??.string ?? ""
         if ["atm", "restrooms"].contains(type) { return true }
+        if (properties?["name"]??.string ?? "").contains("Lounge") { return false }
         return !["restaurants", "retail", "services", "experiences", "uncategorized"].contains(kind)
             && !["airport_lounges", "lodging"].contains(type)
     }
