@@ -868,7 +868,7 @@ struct DirectionsCard: View {
                 )
                 .shadow(color: Color.green.opacity(0.25), radius: 8, y: 4)
         }
-        .buttonStyle(.pressableCard)
+        .buttonStyle(.pressableCard(cornerRadius: 16))
         .accessibilityIdentifier("goButton")
     }
 

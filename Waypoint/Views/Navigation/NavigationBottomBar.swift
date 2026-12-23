@@ -262,7 +262,7 @@ struct NavigationBottomBar: View {
                     .padding(.vertical, compact ? 11 : 19)
                     .background(Color(red: 0.86, green: 0.13, blue: 0.13), in: RoundedRectangle(cornerRadius: compact ? 18 : 30))
             }
-            .buttonStyle(.pressableCard)
+            .buttonStyle(.pressableCard(cornerRadius: compact ? 18 : 30))
             .accessibilityIdentifier("endRouteButton")
         }
         .onChange(of: isExpanded) { _, expanded in

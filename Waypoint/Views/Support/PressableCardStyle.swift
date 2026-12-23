@@ -11,9 +11,11 @@ struct PressableCardStyle: ButtonStyle {
     /// Large photo cards can take a deeper dip than small chips without looking rubbery.
     var scale: CGFloat = 0.97
     var dim: Double = 0.12
+    /// The card's own corners, so the dimming stays inside them.
+    var cornerRadius: CGFloat = 18
 
     func makeBody(configuration: Configuration) -> some View {
-        Pressed(configuration: configuration, scale: scale, dim: dim)
+        Pressed(configuration: configuration, scale: scale, dim: dim, cornerRadius: cornerRadius)
     }
 
     /// A view, for the environment: with Reduce Motion on, a press dims and doesn't dip.
@@ -21,6 +23,7 @@ struct PressableCardStyle: ButtonStyle {
         let configuration: Configuration
         let scale: CGFloat
         let dim: Double
+        let cornerRadius: CGFloat
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         var body: some View {
@@ -32,7 +35,7 @@ struct PressableCardStyle: ButtonStyle {
                 Color.black
                     .opacity(configuration.isPressed ? dim : 0)
                     .allowsHitTesting(false)
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
             // Snappy on the way down, softer on release — matches how UIKit's own cells feel.
             .animation(
@@ -46,6 +49,7 @@ struct PressableCardStyle: ButtonStyle {
 extension ButtonStyle where Self == PressableCardStyle {
     /// For the large photo cards.
     static var pressableCard: PressableCardStyle { PressableCardStyle() }
+    static func pressableCard(cornerRadius: CGFloat) -> PressableCardStyle { PressableCardStyle(cornerRadius: cornerRadius) }
     /// Shallower, for rows and small chips where a big dip would look excessive.
     static var pressableRow: PressableCardStyle { PressableCardStyle(scale: 0.985, dim: 0.08) }
 }

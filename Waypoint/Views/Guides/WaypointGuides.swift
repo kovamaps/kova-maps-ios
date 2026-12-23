@@ -106,7 +106,7 @@ private struct GuideCoverCard: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 30))
         }
-        .buttonStyle(.pressableCard)
+        .buttonStyle(.pressableCard(cornerRadius: 30))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(guide.title), \(guide.subtitle)")
         .accessibilityIdentifier("guideCard-\(guide.id)")

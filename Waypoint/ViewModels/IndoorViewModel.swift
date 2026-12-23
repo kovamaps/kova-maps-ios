@@ -1142,7 +1142,7 @@ final class IndoorViewModel {
             // would cancel the Apple search below before it ever finished.
             // Or another listed venue without a plan: with no outline on either, the last mall's
             // stores stayed in the next one's directory.
-            if venueID != nil || !features.isEmpty || (knownVenue != nil && listedVenue != nil && knownVenue?.name != listedVenue) { reset() }
+            if venueID != nil || !features.isEmpty || (listedVenue != nil && knownVenue?.name != listedVenue) { reset() }
             if let knownVenue {
                 listedVenue = knownVenue.name
                 // A mall has no terminal or station outline to draw a plan inside, but the

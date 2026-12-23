@@ -162,7 +162,8 @@ private struct ZoomablePhoto: View {
     @State private var startScale: CGFloat?
     @State private var startOffset: CGSize?
     @State private var fitted: CGSize = .zero
-    @GestureState private var isTouching = false
+    @GestureState private var isPinching = false
+    @State private var isLooking = false
 
     private static let limits: ClosedRange<CGFloat> = 1...4
 
@@ -179,10 +180,10 @@ private struct ZoomablePhoto: View {
                         .offset(offset)
                         .frame(width: proxy.size.width, height: proxy.size.height)
                         .contentShape(Rectangle())
-                        .highPriorityGesture(look(in: proxy.size), isEnabled: isZoomed)
+                        .gesture(LookAround(isEnabled: isZoomed) { look($0, in: proxy.size) })
                         .simultaneousGesture(
                             MagnifyGesture()
-                                .updating($isTouching) { _, touching, _ in touching = true }
+                                .updating($isPinching) { _, pinching, _ in pinching = true }
                                 .onChanged { value in
                                     if startScale == nil { startScale = scale }
                                     scale = min(max((startScale ?? 1) * value.magnification, 0.7), 5)
@@ -195,9 +196,12 @@ private struct ZoomablePhoto: View {
                             }
                             isZoomed = scale > 1
                         }
-                        // Fingers up, or taken away: back inside the limits.
-                        .onChange(of: isTouching) { _, touching in
-                            if !touching { settle(in: proxy.size) }
+                        // The pinch and the drag end apart (one finger lifts first), and each
+                        // counts from where it began until it does.
+                        .onChange(of: isPinching) { _, pinching in
+                            guard !pinching else { return }
+                            startScale = nil
+                            if !isLooking { settle(in: proxy.size) }
                         }
                         .onChange(of: isZoomed) { _, zoomed in
                             // Paged away from: the next look at this photo is the whole of it.
@@ -217,22 +221,25 @@ private struct ZoomablePhoto: View {
         }
     }
 
-    private func look(in size: CGSize) -> some Gesture {
-        DragGesture()
-            .updating($isTouching) { _, touching, _ in touching = true }
-            .onChanged { value in
-                if startOffset == nil { startOffset = offset }
-                let start = startOffset ?? .zero
-                let room = PhotoZoom.room(fitted: fitted, scale: scale, in: size)
-                offset = CGSize(
-                    width: RubberBand.height(start.width + value.translation.width, in: -room.width...room.width),
-                    height: RubberBand.height(start.height + value.translation.height, in: -room.height...room.height))
-            }
+    /// Drags the zoomed photo by `translation` from where the drag began; nil once it is over.
+    private func look(_ translation: CGPoint?, in size: CGSize) {
+        guard let translation else {
+            isLooking = false
+            startOffset = nil
+            if !isPinching { settle(in: size) }
+            return
+        }
+        isLooking = true
+        if startOffset == nil { startOffset = offset }
+        let start = startOffset ?? .zero
+        let room = PhotoZoom.room(fitted: fitted, scale: scale, in: size)
+        offset = CGSize(
+            width: RubberBand.height(start.width + translation.x, in: -room.width...room.width),
+            height: RubberBand.height(start.height + translation.y, in: -room.height...room.height))
     }
 
+    /// Fingers up, or taken away: back inside the limits.
     private func settle(in size: CGSize) {
-        startScale = nil
-        startOffset = nil
         let settled = min(max(scale, Self.limits.lowerBound), Self.limits.upperBound)
         let room = PhotoZoom.room(fitted: fitted, scale: settled, in: size)
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
@@ -241,6 +248,39 @@ private struct ZoomablePhoto: View {
                             height: min(max(offset.height, -room.height), room.height))
         }
         isZoomed = settled > 1
+    }
+}
+
+/// A one-finger drag that the pager waits for: with a SwiftUI drag, however high its priority,
+/// a sideways one over a zoomed photo turned the page.
+private struct LookAround: UIGestureRecognizerRepresentable {
+    let isEnabled: Bool
+    /// How far it has gone, or nil when it ends.
+    let moved: (CGPoint?) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> LookAroundRecognizer { LookAroundRecognizer() }
+
+    func updateUIGestureRecognizer(_ recognizer: LookAroundRecognizer, context: Context) {
+        recognizer.isEnabled = isEnabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: LookAroundRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began, .changed: moved(recognizer.translation(in: recognizer.view))
+        case .ended, .cancelled: moved(nil)
+        default: break
+        }
+    }
+}
+
+private final class LookAroundRecognizer: UIPanGestureRecognizer {
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        maximumNumberOfTouches = 1
+    }
+
+    override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool {
+        other is UIPanGestureRecognizer || super.shouldBeRequiredToFail(by: other)
     }
 }
 

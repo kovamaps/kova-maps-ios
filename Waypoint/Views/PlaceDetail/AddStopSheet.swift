@@ -90,6 +90,10 @@ struct AddStopSheet: View {
                 }
                 ForEach(completerService.suggestions, id: \.title) { suggestion in
                     Button {
+                        // Said here, not when the task gets going: a second tap before then
+                        // left the first lookup running with nothing to cancel it.
+                        guard !isResolving else { return }
+                        isResolving = true
                         resolving = Task { await resolve(suggestion) }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -132,7 +136,6 @@ struct AddStopSheet: View {
     }
 
     private func resolve(_ completion: MKLocalSearchCompletion) async {
-        isResolving = true
         defer { isResolving = false }
         let request = MKLocalSearch.Request(completion: completion)
         do {
