@@ -52,5 +52,8 @@ extension ButtonStyle where Self == PressableCardStyle {
     static var pressableCard: PressableCardStyle { PressableCardStyle() }
     static func pressableCard(cornerRadius: CGFloat) -> PressableCardStyle { PressableCardStyle(cornerRadius: cornerRadius) }
     /// Shallower, for rows and small chips where a big dip would look excessive.
-    static var pressableRow: PressableCardStyle { PressableCardStyle(scale: 0.985, dim: 0.08) }
+    static var pressableRow: PressableCardStyle { pressableRow(cornerRadius: 18) }
+    static func pressableRow(cornerRadius: CGFloat) -> PressableCardStyle {
+        PressableCardStyle(scale: 0.985, dim: 0.08, cornerRadius: cornerRadius)
+    }
 }

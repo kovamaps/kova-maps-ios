@@ -890,13 +890,19 @@ final class CarPlayController: NSObject {
         push(list: items, title: "Add Stop", emptyMessage: "Nothing to add")
     }
 
+    /// Which Add Stop search is the latest: a second category tapped while the first was still
+    /// loading had that one's empty answer open in front of its own.
+    private var stopSearch = 0
+
     private func presentStops(of category: SearchAlongRouteViewModel.Category) async {
         // The search takes seconds. By then the trip may have ended, another begun, or the driver
         // gone back to the map: its results are for the trip and the list it was asked from.
         let trip = navigation.tripGeneration
         let askedFrom = interfaceController.topTemplate
+        stopSearch += 1
+        let search = stopSearch
         let found = await alongRoute.search(category, along: navigation.remainingCoordinates)
-        guard isStillOn(trip: trip), interfaceController.topTemplate === askedFrom else { return }
+        guard search == stopSearch, isStillOn(trip: trip), interfaceController.topTemplate === askedFrom else { return }
         let items = found.prefix(12).map { result -> CPListItem in
             var detail = AlongRoute.text(for: result.position)
             if let rating = result.place.rating { detail += String(format: " · %.1f★", rating) }

@@ -4737,10 +4737,11 @@ private struct LookAroundButton: View {
 
     @State private var scene: MKLookAroundScene?
     @State private var isLoading = false
+    @State private var opening: Task<Void, Never>?
 
     var body: some View {
         Button {
-            Task { await presentIfAvailable() }
+            opening = Task { await presentIfAvailable() }
         } label: {
             Group {
                 if isLoading {
@@ -4762,6 +4763,8 @@ private struct LookAroundButton: View {
         }
         .disabled(scene == nil && !isLoading)
         .opacity(scene == nil && !isLoading ? 0.5 : 1)
+        // Gone from the screen (a drive began): a scene still loading doesn't open over it.
+        .onDisappear { opening?.cancel() }
     }
 
     private var coordinateKey: String {
@@ -4781,7 +4784,7 @@ private struct LookAroundButton: View {
             await refreshScene()
             isLoading = false
         }
-        if let scene { onOpen(scene) }
+        if let scene, !Task.isCancelled { onOpen(scene) }
     }
 }
 

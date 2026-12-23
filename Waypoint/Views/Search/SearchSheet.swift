@@ -827,7 +827,7 @@ struct SearchSheet: View {
                                 in: Capsule()
                             )
                         }
-                        .buttonStyle(.pressableRow)
+                        .buttonStyle(.pressableRow(cornerRadius: 100))
                     }
                     // Only through Kova's server (not without Supabase, not on the direct route):
                     // otherwise Ask Kova could never answer.

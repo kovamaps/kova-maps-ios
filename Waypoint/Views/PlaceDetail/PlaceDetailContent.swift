@@ -536,7 +536,7 @@ struct PlaceDetailContent: View {
             .padding(.vertical, 12)
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
         }
-        .buttonStyle(.pressableRow)
+        .buttonStyle(.pressableRow(cornerRadius: 14))
     }
 
     /// Hours / Rating / Distance columns under the action buttons.

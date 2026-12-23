@@ -117,6 +117,8 @@ final class SmoothnessAndCrashTests: XCTestCase {
         answers.waiting[0].resume(returning: Self.item("Bakery"))
         _ = await pick.value
         XCTAssertEqual(model.picks, during, "the answer isn't another pick")
+        model.showGuide(ActiveGuide(id: "g", title: "Guide", subtitle: "", symbol: "map", footer: "", places: [], photoURL: { _, _ in nil }))
+        XCTAssertNotEqual(model.picks, during)
     }
 
     /// Siri asked, a building tapped or a trip begun after a pick: whichever answers first, the

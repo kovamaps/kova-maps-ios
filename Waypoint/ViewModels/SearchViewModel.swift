@@ -70,8 +70,8 @@ final class SearchViewModel {
         outdateSuggestion()
         cancelBuildingLookup()
     }
-    /// Places picked by hand that take a lookup (a suggestion, a building), counted as they are
-    /// picked: something slower asked for before, like Siri's, mustn't land over one.
+    /// Things picked by hand that `selectedResult` doesn't show, or not until a lookup answers (a
+    /// suggestion, a building, a category, a guide), counted as they are picked: something slower asked for before, like Siri's, mustn't land over one.
     private(set) var picks = 0
     /// Lookups begun, so only the latest one's end turns the spinner off.
     private var suggestionLookups = 0
@@ -166,8 +166,8 @@ final class SearchViewModel {
         }
         categoryTask?.cancel()
         // A building's address still on its way would replace this search when it lands.
-        cancelBuildingLookup()
-        suggestionToken += 1
+        dropPendingPicks()
+        picks += 1
         activeCategory = title
         activeCategoryTypes = includedTypes
         categorySymbol = symbol
@@ -457,6 +457,8 @@ final class SearchViewModel {
 
     /// Lays a guide out on the map; `place` is the stop to start on (the first by default).
     func showGuide(_ guide: ActiveGuide, focusing place: DetailedPlace? = nil) {
+        dropPendingPicks()
+        picks += 1
         activeGuide = guide
         guideFocusID = (place ?? guide.stops.first?.place)?.id
     }
