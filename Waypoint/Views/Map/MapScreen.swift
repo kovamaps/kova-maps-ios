@@ -4806,6 +4806,8 @@ private struct LookAroundButton: View {
     var body: some View {
         Button {
             opening?.cancel()
+            // The one called off leaves the spinner to whoever called it off.
+            isLoading = false
             guard let spot = liveCoordinate() ?? coordinate else { return }
             tap = LookAroundTap(at: spot, settled: coordinate)
             opening = Task { await open(at: spot) }

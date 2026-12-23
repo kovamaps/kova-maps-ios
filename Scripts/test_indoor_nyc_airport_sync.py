@@ -63,6 +63,12 @@ class Sync(unittest.TestCase):
         shop = {"type": "relation", "id": 11, "tags": {"shop": "gift", "name": "Gifts"},
                 "members": [{"type": "way", "ref": 12, "role": "outer", "geometry": points}]}
         self.assertIn(("relation", 11), run([], [TERMINAL, shop])[0])
+        # One member of two broken: what's left isn't its outline, so the copy on hand stays.
+        held = run([], [TERMINAL, shop])[0]["relation", 11]
+        half = {**shop, "members": shop["members"] + [{"type": "way", "ref": 13, "role": "outer", "geometry": points[:2] + [None]}]}
+        self.assertNotIn(("relation", 11), run([], [TERMINAL, half])[0])
+        now, counts = run([TERMINAL, held], [TERMINAL, half])
+        self.assertEqual((now["relation", 11], counts), (held, {}))
         shop["members"][0]["geometry"] = points + [None]
         self.assertNotIn(("relation", 11), run([], [TERMINAL, shop])[0])
 

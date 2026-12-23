@@ -166,7 +166,7 @@ def terminal_stop(element, outlines):
 def compact(element, outlines):
     """What the cells carry for a snapshot element: the importer's own pick, else ours, else None."""
     tags = element.get("tags") or {}
-    if tags.get("access") == "employees" or (element["type"] == "way" and has_gap(element)):
+    if tags.get("access") == "employees" or has_gap(element):  # one broken member is half an outline
         return None
     base = fv.compact(element)
     if base:
