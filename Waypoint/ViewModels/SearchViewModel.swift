@@ -394,6 +394,7 @@ final class SearchViewModel {
                                                 coordinate: favorite.coordinate))
         result.savedSubtitle = favorite.subtitle
         result.isBikeStation = favorite.isBikeStation == true
+        result.isFacility = favorite.isFacility == true
         return result
     }
 

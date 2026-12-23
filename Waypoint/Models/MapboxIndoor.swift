@@ -347,10 +347,7 @@ final class MapboxIndoorViewModel {
                 if current.arrived {
                     pendingFocus = nil
                     placeQuery = nil
-                    if let earlier = provisional, selection[earlier.structureID] == earlier.floorID {
-                        selection[earlier.structureID] = earlier.previous
-                    }
-                    provisional = nil
+                    undoProvisional()
                 }
             }
             return nil
@@ -359,6 +356,15 @@ final class MapboxIndoorViewModel {
         // Settled 50–120 m from the row and never closer: the hold lasts its 15 s, not for good.
         if !current.arrived, Date() >= current.expires { anchor = nil; return nil }
         return structures.first { $0.id == current.structureID }
+    }
+
+    /// Gives a part back the floor it showed before a tap chose one for it, unless it was changed
+    /// by hand since.
+    private func undoProvisional() {
+        if let earlier = provisional, selection[earlier.structureID] == earlier.floorID {
+            selection[earlier.structureID] = earlier.previous
+        }
+        provisional = nil
     }
 
     /// A directory row was tapped where Mapbox draws the plan: show the row's floor in its
@@ -370,8 +376,9 @@ final class MapboxIndoorViewModel {
                match: (@Sendable (MapboxIndoorStructure) -> MapboxBuildingMatch?)? = nil) {
         defer { refreshPhase() }
         // A new tap replaces the last one entirely: its building no longer holds the floor button.
+        // Nor does a part keep the floor it was only lent.
         anchor = nil
-        provisional = nil
+        undoProvisional()
         placeFloors = wanted
         placeQueries += 1
         placeQuery = name.map { MapboxIndoorPlaceQuery(id: placeQueries, names: MapboxIndoorPlaceQuery.names(for: $0),
@@ -399,10 +406,7 @@ final class MapboxIndoorViewModel {
         // floor number is the better witness, where it has one.
         if !placeFloors.isEmpty, near.contains(where: { $0.floorID != found.floorID && $0.distance - found.distance < 15 }) { return }
         defer { refreshPhase() }
-        if let earlier = provisional, earlier.structureID != building.id, selection[earlier.structureID] == earlier.floorID {
-            selection[earlier.structureID] = earlier.previous
-        }
-        provisional = nil
+        undoProvisional()
         pendingFocus = nil
         selection[building.id] = floor.id
         anchor = Anchor(structureID: building.id, coordinate: .init(latitude: query.latitude, longitude: query.longitude),
@@ -432,11 +436,7 @@ final class MapboxIndoorViewModel {
             if let own = nearest(graded.filter { $0.1 == .exact }.map { $0.0 }) {
                 // The building our outline says it's in, however far its centre is (a long pier).
                 // A part's floor chosen meanwhile is put back.
-                if let earlier = provisional, earlier.structureID != own.id,
-                   selection[earlier.structureID] == earlier.floorID {
-                    selection[earlier.structureID] = earlier.previous
-                }
-                provisional = nil
+                undoProvisional()
                 building = own
                 settled = true
             } else if let part = nearest(graded.filter { $0.1 == .part }.map { $0.0 }.filter {

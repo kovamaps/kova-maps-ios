@@ -1328,6 +1328,14 @@ final class AirportPlanOwnershipTests: XCTestCase {
         // Back over the headhouse later: its own default, not the floor the tap gave it.
         leaving.update(floors: floors1 + floorsE, structures: [first, own], center: first.center)
         XCTAssertEqual(leaving.selectedLevel, 1)
+
+        // Another row picked before the first settles: the headhouse gets its floor back too.
+        let replaced = MapboxIndoorViewModel()
+        replaced.update(floors: floors1, structures: [first], center: row)
+        replaced.focus(at: row, floors: [2], match: match)
+        XCTAssertEqual(replaced.visibleFloorIDs, ["p1-2"])
+        replaced.focus(at: .init(latitude: 40.7800, longitude: -73.8600), floors: [1], match: { _ in nil })
+        XCTAssertEqual(replaced.visibleFloorIDs, ["p1-1"])
     }
 
     /// A whole airport is often one chain of touching outlines: a part stops at two steps and is

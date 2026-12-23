@@ -40,6 +40,18 @@ struct FavoritesStoreTests {
         #expect(!reloaded.isFavorite(place))
     }
 
+    /// Looked up by name, a saved restroom came back as some other business.
+    @Test func savedFacilityReopensAsOneAfterReload() throws {
+        let backing = InMemoryKeyValueStore()
+        var gate = makeResult(title: "C102", latitude: 40.696, longitude: -74.177)
+        gate.isFacility = true
+        FavoritesStore(store: backing).toggle(gate)
+        let favorite = try #require(FavoritesStore(store: backing).favorites.first)
+        #expect(SearchViewModel.reopened(favorite).isFacility)
+        #expect(favorite.withNewID().isFacility == true)
+        #expect(SearchViewModel.reopened(FavoritePlace(collectionPlace: gate)).isFacility)
+    }
+
     @Test func homeAndWorkAreExclusiveAndLeadTheList() {
         let backing = InMemoryKeyValueStore()
         let store = FavoritesStore(store: backing)

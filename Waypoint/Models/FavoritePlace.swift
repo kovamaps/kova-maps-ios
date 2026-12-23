@@ -24,6 +24,8 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     var address: String? = nil
     /// Reopen a saved dock locally, even after a sync or relaunch.
     var isBikeStation: Bool? = nil
+    /// A saved gate or restroom reopens as part of its building (`SearchResult.isFacility`).
+    var isFacility: Bool? = nil
 
     enum Role: String, Codable, CaseIterable, Identifiable {
         case home, work
@@ -207,7 +209,7 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     func withNewID() -> FavoritePlace {
         FavoritePlace(id: UUID(), title: title, subtitle: subtitle, latitude: latitude, longitude: longitude,
                       customTitle: customTitle, emoji: emoji, colorHex: colorHex, role: role,
-                      isAddress: isAddress, address: address, isBikeStation: isBikeStation)
+                      isAddress: isAddress, address: address, isBikeStation: isBikeStation, isFacility: isFacility)
     }
 
     /// This exact place with the same details the person gave it (name, emoji, colour). What lets
