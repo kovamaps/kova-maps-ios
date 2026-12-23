@@ -226,8 +226,8 @@ actor IndoorMapService {
     /// The one place a cell is let go, from every table at once: afterwards it is a cell never
     /// visited since launch, and loads again from the bundle or disk. A copy that couldn't be saved
     /// is asked for again, as it would be at the next launch; so is one waiting out a failure, which
-    /// takes leaving the venue first, so a pan never re-asks a busy Overpass early. A table added for cells is
-    /// cleared here too (`IndoorCellEvictionTests` finds any that isn't).
+    /// takes leaving the venue first, so a pan never re-asks a busy Overpass early. A table added
+    /// for cells is cleared here too (`IndoorCellEvictionTests` finds any that isn't).
     private func forget(_ cell: Cell) {
         lastUsed[cell] = nil
         cache[cell] = nil

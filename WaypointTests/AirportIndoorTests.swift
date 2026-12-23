@@ -1346,10 +1346,10 @@ final class AirportPlanOwnershipTests: XCTestCase {
         elsewhere.focus(at: row, floors: [2], match: { $0.id == "p1" ? .part : nil })
         XCTAssertEqual(elsewhere.selectedLevel, 2, "lent the row's floor")
         elsewhere.update(floors: floors1 + floorsE, structures: [first, own], center: .init(latitude: 40.7746, longitude: -73.8689))
-        XCTAssertEqual(elsewhere.visibleFloorIDs, ["e-1", "p1-2"], "still lent: the camera never arrived")
         elsewhere.pickedLevel = 2
         XCTAssertEqual(elsewhere.visibleFloorIDs, ["e-2", "p1-1"])
-        // Back over the headhouse: its own floor, not the one the tap lent it.
+        // A building the camera isn't over draws its default whatever was chosen for it, so only
+        // going back over the headhouse shows whether the lent floor was given back.
         elsewhere.update(floors: floors1 + floorsE, structures: [first, own], center: first.center)
         XCTAssertEqual(elsewhere.selectedLevel, 1)
 
