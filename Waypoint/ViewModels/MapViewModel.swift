@@ -104,11 +104,6 @@ final class MapViewModel {
     nonisolated static let tiltedPitch: CGFloat = 55
     nonisolated static func restingPitch(prefers3D: Bool = Preferences.prefers3DMap()) -> CGFloat { prefers3D ? tiltedPitch : 0 }
 
-    /// North up, at the resting tilt.
-    nonisolated static func isAtRest(_ camera: MapCamera, pitch: CGFloat = restingPitch()) -> Bool {
-        abs(camera.pitch - pitch) <= 1 && abs(shortWay(to: 0, from: camera.heading) - camera.heading) <= 1
-    }
-
     func centerCamera(on coordinate: CLLocationCoordinate2D) {
         lastCommandedHeading = 0
         if Preferences.prefers3DMap() {

@@ -114,16 +114,6 @@ extension LocationButtonCameraTests {
             .distance(from: here), 300)
     }
 
-    func testAtRestMeansNorthUpAtTheRestingTilt() {
-        func camera(_ heading: Double, _ pitch: Double) -> MapCamera {
-            MapCamera(centerCoordinate: here.coordinate, distance: 1_200, heading: heading, pitch: pitch)
-        }
-        XCTAssertTrue(MapViewModel.isAtRest(camera(360, 0), pitch: 0))
-        XCTAssertTrue(MapViewModel.isAtRest(camera(0, 55), pitch: 55))
-        XCTAssertFalse(MapViewModel.isAtRest(camera(353, 0), pitch: 0))
-        XCTAssertFalse(MapViewModel.isAtRest(camera(0, 55), pitch: 0))
-    }
-
     /// With no sheet in the way — during navigation — there's nothing to compensate for, and the
     /// camera should centre on the user exactly as before.
     func testNoSheetMeansNoOffset() {

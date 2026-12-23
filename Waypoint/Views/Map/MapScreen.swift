@@ -1284,16 +1284,9 @@ struct MapScreen: View {
                 viewModel.navigationUsesRoadCamera = false
                 viewModel.navigationIsWalking = false
                 trackingMode = .follow
-                restAfterTrip(duration: 0.6)
-                // The last navigation fix can land after this and re-tilt the camera; put it
-                // back once it has settled.
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(900))
-                    guard !navigationViewModel.isActive, trackingMode == .follow,
-                          let asked = viewModel.cameraPosition.camera,
-                          !MapViewModel.isAtRest(asked) else { return }
-                    restAfterTrip(duration: 0.4)
-                }
+                // Panned away just before: following again, not only in the button's look.
+                isCameraUserControlled = false
+                restAfterTrip()
             }
         }
         // Folding or unfolding iPhone Duo resizes the window mid-session, and a launch can land
@@ -3071,6 +3064,8 @@ struct MapScreen: View {
         pitch: Double = 0,
         heading: CLLocationDirection = 0
     ) {
+        // The flight brings its own tilt.
+        commandedPitchUntil = .distantPast
         // The shared presentation driver owns navigation transitions. A separate Mapbox
         // flight would compete with it and defer the GO target until the flight timer ended.
         if navigationViewModel.isActive, !isCameraUserControlled {
@@ -3151,14 +3146,14 @@ struct MapScreen: View {
     /// than a few streets. Taken from the camera on screen: a drive never lets the map rest, so
     /// `currentCamera` can still be the look over the whole route from before Go, and is written
     /// down here for the fixes that follow.
-    private func restAfterTrip(duration: Double) {
+    private func restAfterTrip() {
         guard Date() >= cameraFlightEndsAt else { return }
         let pitch = MapViewModel.restingPitch()
         lastCameraAnimation = .distantPast
         guard viewModel.currentLocation != nil else {
-            return animateCamera(duration: duration) { viewModel.resetTo2D(from: movingCamera.camera ?? currentCamera) }
+            return animateCamera(duration: 0.6) { viewModel.resetTo2D(from: movingCamera.camera ?? currentCamera) }
         }
-        animateCamera(duration: duration) {
+        animateCamera(duration: 0.6) {
             viewModel.recenterOnUser(camera: (movingCamera.camera ?? currentCamera).map { camera in
                 MapCamera(centerCoordinate: camera.centerCoordinate, distance: max(camera.distance, 1200),
                           heading: camera.heading, pitch: pitch)
@@ -4790,7 +4785,10 @@ private struct LookAroundButton: View {
         .disabled(scene == nil && !isLoading)
         .opacity(scene == nil && !isLoading ? 0.5 : 1)
         // Gone from the screen (a drive began): a scene still loading doesn't open over it.
-        .onDisappear { opening?.cancel() }
+        .onDisappear {
+            opening?.cancel()
+            isLoading = false
+        }
     }
 
     private var coordinateKey: String {
@@ -4801,16 +4799,20 @@ private struct LookAroundButton: View {
     private func refreshScene() async {
         guard let coordinate else { scene = nil; return }
         let request = MKLookAroundSceneRequest(coordinate: coordinate)
-        scene = try? await request.scene
+        let found = try? await request.scene
+        // Called off: a newer lookup owns the button now.
+        guard !Task.isCancelled else { return }
+        scene = found
     }
 
     private func presentIfAvailable() async {
         if scene == nil {
             isLoading = true
             await refreshScene()
+            guard !Task.isCancelled else { return }
             isLoading = false
         }
-        if let scene, !Task.isCancelled { onOpen(scene) }
+        if let scene { onOpen(scene) }
     }
 }
 
