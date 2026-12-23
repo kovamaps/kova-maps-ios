@@ -54,7 +54,10 @@ struct WaypointSearchScreen: View {
             viewModel.loadDiscover(fallback: currentLocation?.coordinate)
             // Raise the keyboard unless a chip opened us — then the results are the point.
             guard viewModel.activeCategory == nil else { return }
+            // Nor over a suggestion tapped meanwhile: focus would call its lookup off.
+            let picks = viewModel.picks
             try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, viewModel.picks == picks else { return }
             isFieldFocused = true
         }
         // The map's own bottom sheet is never up while this page is, so this is the only sheet.

@@ -1033,7 +1033,10 @@ struct MapScreen: View {
         // A notice belongs to the trip it happened on. Here, on the screen itself, and not on the
         // map, which is taken away while a car has it: the next trip opened with the last one's.
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { clearStopNotice() } }
-        .onChange(of: navigationViewModel.tripGeneration) { _, _ in clearStopNotice() }
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in
+            clearStopNotice()
+            isSearchingAlongRoute = false
+        }
         .onChange(of: CarScreen.shared.isConnected) { _, connected in if !connected { phoneMapWhileCar = false } }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
             searchSheetContent
@@ -1101,17 +1104,20 @@ struct MapScreen: View {
             }
         }
         .sheet(isPresented: $isSearchingAlongRoute) {
+            // Its results are along this trip: another one begun on the car's screen gets none.
+            let trip = navigationViewModel.tripGeneration
             SearchAlongRouteSheet(remainingCoordinates: navigationViewModel.remainingCoordinates,
                                   currentLocation: viewModel.currentLocation,
                                   directionsViewModel: directionsViewModel,
                                   favoritesStore: searchViewModel.favoritesStore) { coordinate in
+                guard navigationViewModel.isActive, navigationViewModel.tripGeneration == trip else { return }
                 navigationViewModel.addStop(coordinate)
             } onSearchAnywhere: {
                 // One sheet at a time: the search opens once this one is down.
                 isSearchingAlongRoute = false
                 Task {
                     try? await Task.sleep(for: .milliseconds(450))
-                    if navigationViewModel.isActive { isAddingNavStop = true }
+                    if navigationViewModel.isActive, navigationViewModel.tripGeneration == trip { isAddingNavStop = true }
                 }
             }
         }
@@ -1162,13 +1168,17 @@ struct MapScreen: View {
             flyCamera(to: newValue.coordinate, distance: 1200)
         }
         .onChange(of: searchViewModel.activeGuide?.id) { _, id in
-            if id != nil, let guide = searchViewModel.activeGuide, searchViewModel.selectedResult == nil {
+            if id != nil, let guide = searchViewModel.activeGuide, searchViewModel.selectedResult == nil,
+               !navigationViewModel.isActive {
+                // Looking at the guide now: the next fix went back to the dot.
+                trackingMode = .off
                 fitGuide(guide)
             }
         }
         .onChange(of: searchViewModel.guideFocusID) { _, id in
-            guard let id, searchViewModel.selectedResult == nil,
+            guard let id, searchViewModel.selectedResult == nil, !navigationViewModel.isActive,
                   let stop = searchViewModel.activeGuide?.stops.first(where: { $0.id == id }) else { return }
+            trackingMode = .off
             flyCamera(to: stop.coordinate, distance: 1600)
         }
         .onChange(of: mapLook) { _, look in
@@ -1928,7 +1938,7 @@ struct MapScreen: View {
             // a tap on the badge steps inside rather than opening the venue's card.
             // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
             IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
-                searchViewModel.cancelBuildingLookup()
+                searchViewModel.pickedOnMap()
                 Haptics.tap()
                 isCameraUserControlled = true
                 trackingMode = .off
@@ -4793,6 +4803,11 @@ private struct LookAroundButton: View {
         .accessibilityIdentifier("lookAroundButton")
         .task(id: coordinateKey) {
             _ = await refreshScene()
+        }
+        // Panned on: a tap still being answered was for the last street.
+        .onChange(of: coordinateKey) {
+            opening?.cancel()
+            isLoading = false
         }
         .disabled(scene == nil && !isLoading)
         .opacity(scene == nil && !isLoading ? 0.5 : 1)
