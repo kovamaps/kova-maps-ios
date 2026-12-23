@@ -83,17 +83,25 @@ final class SmoothnessAndCrashTests: XCTestCase {
         XCTAssertFalse(model.isSearching)
     }
 
-    func testTypingOnOutdatesAPick() async {
+    func testSearchingAgainOutdatesAPickButACorrectionDoesNot() async {
         let model = SearchViewModel(), answers = Answers()
         model.resolveSuggestion = { _ in try await withCheckedThrowingContinuation { answers.waiting.append($0) } }
         model.queryText = "cof"
         let pick = Task { await model.select(MKLocalSearchCompletion())?.title }
         await pending(model, answers, count: 1)
+        model.outdateSuggestion()   // the field again
         model.queryText = "pizza"
         answers.waiting[0].resume(returning: Self.item("Coffee"))
         let late = await pick.value
         XCTAssertNil(late)
         XCTAssertEqual(model.queryText, "pizza")
+
+        let corrected = Task { await model.select(MKLocalSearchCompletion())?.title }
+        await pending(model, answers, count: 2)
+        model.queryText = "Pizza"   // autocorrect, as the field lets go
+        answers.waiting[1].resume(returning: Self.item("Pizza Place"))
+        let opened = await corrected.value
+        XCTAssertEqual(opened, "Pizza Place")
     }
 
     // MARK: Route line

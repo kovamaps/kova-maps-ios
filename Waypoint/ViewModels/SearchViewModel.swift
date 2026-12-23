@@ -10,8 +10,7 @@ final class SearchViewModel {
             completerService.updateQuery(queryText)
             if queryText != oldValue {
                 updateOfflinePlaces()
-                // Typing on outdates a suggestion still being looked up, too.
-                suggestionToken += 1
+                if queryText.isEmpty { outdateSuggestion() }
             }
             // Typing a search outdates a building's address still on its way: landing, it would
             // open over the search and replace what was typed. (A card's own title, set as it
@@ -61,6 +60,10 @@ final class SearchViewModel {
     /// The same for a suggestion being resolved (`select(_:)`): on a slow network the first pick
     /// came back after the second, or after search had been closed, and opened over it.
     private var suggestionToken = 0
+    /// Back in the field for another search (or it was cleared): a suggestion still being looked
+    /// up no longer opens over it. Not on any change of the text: picking one ends the typing,
+    /// which can still correct a word or add a spoken one.
+    func outdateSuggestion() { suggestionToken += 1 }
     /// Lookups begun, so only the latest one's end turns the spinner off.
     private var suggestionLookups = 0
     /// Resolves a suggestion to its place. Swapped in tests.

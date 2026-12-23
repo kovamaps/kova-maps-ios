@@ -332,6 +332,7 @@ struct SearchSheet: View {
             }
         }
         .onChange(of: isFieldFocused) { _, focused in
+            if focused { viewModel.outdateSuggestion() }
             // Gaining focus enters search mode; losing it (e.g. from scrolling) does not leave it.
             guard focused else { return }
             isSearching = true

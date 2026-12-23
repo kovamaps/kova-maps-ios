@@ -72,6 +72,9 @@ struct WaypointSearchScreen: View {
                 }
             }
         }
+        .onChange(of: isFieldFocused) { _, focused in
+            if focused { viewModel.outdateSuggestion() }
+        }
         .onChange(of: viewModel.speechService.transcript) { _, newValue in
             guard viewModel.speechService.isRecording else { return }
             viewModel.queryText = newValue
