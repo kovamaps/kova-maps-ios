@@ -4797,8 +4797,8 @@ private struct LookAroundButton: View {
     let onOpen: (MKLookAroundScene) -> Void
 
     @State private var scene: MKLookAroundScene?
-    /// Where `scene` is: panned to another street, the last one doesn't open in its place.
-    @State private var sceneKey: String?
+    /// Where `scene` was asked for: panned to another street, the last one doesn't open in its place.
+    @State private var sceneSpot: CLLocationCoordinate2D?
     @State private var isLoading = false
     @State private var opening: Task<Void, Never>?
     @State private var tap: LookAroundTap?
@@ -4853,26 +4853,25 @@ private struct LookAroundButton: View {
 
     /// The scene where the map rests, for the button to open at once.
     private func refreshScene() async {
-        let key = coordinateKey
         guard let coordinate else { scene = nil; return }
         let found = try? await MKLookAroundSceneRequest(coordinate: coordinate).scene
         // Called off: a newer lookup owns the button now.
         guard !Task.isCancelled else { return }
         scene = found
-        sceneKey = key
+        sceneSpot = coordinate
     }
 
     private func open(at spot: CLLocationCoordinate2D) async {
         guard !Task.isCancelled else { return }
-        let key = LookAroundTap.key(spot)
-        if let scene, sceneKey == key { return onOpen(scene) }
+        if let scene, let sceneSpot, LookAroundTap.isSameSpot(sceneSpot, spot) { return onOpen(scene) }
         isLoading = true
         let found = try? await MKLookAroundSceneRequest(coordinate: spot).scene
         guard !Task.isCancelled else { return }
         isLoading = false
         // Kept for the next tap only if the map rests here: the button is on or off by it.
-        if key == coordinateKey { scene = found; sceneKey = key }
-        if let found { onOpen(found) }
+        guard let found else { return }
+        if LookAroundTap.key(spot) == coordinateKey { scene = found; sceneSpot = spot }
+        onOpen(found)
     }
 }
 
@@ -4891,6 +4890,11 @@ struct LookAroundTap {
     mutating func survives(settlingAt settled: String) -> Bool {
         defer { awaitsRest = false }
         return awaitsRest || settled == key
+    }
+
+    /// Near enough for a scene found at one to open for the other: the same stretch of street.
+    static func isSameSpot(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Bool {
+        IndoorViewModel.metres(from: a, to: b) <= 20
     }
 
     /// One street corner from the next (about 100 m).

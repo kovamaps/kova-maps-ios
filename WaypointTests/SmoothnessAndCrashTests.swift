@@ -158,7 +158,11 @@ final class SmoothnessAndCrashTests: XCTestCase {
         // In a flight the tap is for where it lands.
         var flying = LookAroundTap(at: live, settled: settled)
         XCTAssertTrue(flying.survives(settlingAt: LookAroundTap.key(live)))
-        XCTAssertNotEqual(LookAroundTap.key(live), LookAroundTap.key(settled), "the last street's scene isn't this one's")
+        // The last scene opens only for where it was found, not half a block on.
+        XCTAssertTrue(LookAroundTap.isSameSpot(settled, settled))
+        let halfBlock = CLLocationCoordinate2D(latitude: 40.7004, longitude: -74)
+        XCTAssertEqual(LookAroundTap.key(halfBlock), LookAroundTap.key(settled))
+        XCTAssertFalse(LookAroundTap.isSameSpot(settled, halfBlock))
     }
 
     func testAPhotoLetGoIsSimplyBackWithReduceMotion() {

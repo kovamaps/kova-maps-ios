@@ -260,7 +260,7 @@ actor IndoorMapService {
     /// The camera-independent picture of these cells (see `IndoorViewModel.Neighbourhood`), worked
     /// out here, off the main thread, and reused until one of the cells changes.
     func neighbourhood(in cells: [Cell]) -> IndoorViewModel.Neighbourhood {
-        touch(cells)
+        touch(cells.filter { lastUsed[$0] != nil })   // reading a cell that was never loaded holds nothing
         let key = Dictionary(cells.map { ($0, revisions[$0] ?? 0) }, uniquingKeysWith: { a, _ in a })
         if let last = lastNeighbourhood, last.cells == cells, last.key == key { return last.value }
         revisionCounter += 1
@@ -272,7 +272,7 @@ actor IndoorMapService {
     /// The same for a whole airport (`cells(around:)`), whatever the camera is over: for its
     /// directory. Kept apart from the camera's, so neither pushes the other out.
     func airportNeighbourhood(in cells: [Cell]) -> IndoorViewModel.Neighbourhood {
-        touch(cells)
+        touch(cells.filter { lastUsed[$0] != nil })   // reading a cell that was never loaded holds nothing
         let key = Dictionary(cells.map { ($0, revisions[$0] ?? 0) }, uniquingKeysWith: { a, _ in a })
         if let last = lastAirport, last.key == key { return last.value }
         revisionCounter += 1

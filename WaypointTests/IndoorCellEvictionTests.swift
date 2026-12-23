@@ -189,6 +189,39 @@ final class IndoorCellEvictionTests: XCTestCase {
         }
         XCTAssertTrue(released)
     }
+
+    /// A camera called off before its task even began (nothing awaited in between) doesn't put its
+    /// cells back after the map is gone.
+    @MainActor
+    func testACameraCalledOffBeforeItsTaskRunsKeepsNothing() async {
+        let service = service!
+        let model = IndoorViewModel(service: service)
+        let size = IndoorMapService.cellSize
+        let center = CLLocationCoordinate2D(latitude: 440.5 * size, longitude: 440.5 * size)
+        let around = [Cell(row: 440, column: 440)] + IndoorMapService.neighbours(of: Cell(row: 440, column: 440))
+        for cell in around { _ = await service.load(cell) }
+        model.cameraChanged(center: center, distance: 600)   // a load
+        model.cameraChanged(center: center, distance: 600)   // the same cell: a refresh
+        model.stop()
+        // Long enough for all three to have had their turn.
+        let reached = await IndoorCellBundleTests.poll { await service.latestOrder() == 3 }
+        XCTAssertTrue(reached)
+        for _ in 0..<20 { await Task.yield() }
+        try? await Task.sleep(for: .milliseconds(100))
+        let pinned = await service.cellTables(holding: around).contains("onScreen")
+        XCTAssertFalse(pinned)
+        await service.releaseMemory()
+        let kept = await service.cachedFeatures(in: around).map(\.id)
+        XCTAssertEqual(kept, [])
+    }
+
+    func testReadingCellsNeverLoadedHoldsNothing() async {
+        let asked = cells(450, 100..<109)
+        _ = await service.neighbourhood(in: asked)
+        _ = await service.airportNeighbourhood(in: asked)
+        let tables = await service.cellTables(holding: asked)
+        XCTAssertEqual(tables, [])
+    }
 }
 
 private extension IndoorMapService {
@@ -206,6 +239,11 @@ private extension IndoorMapService {
             if let label = child.label, cells.map({ !keys.isDisjoint(with: $0) }) ?? true { names.insert(label) }
         }
         return names
+    }
+
+    /// The number of the last camera whose cells it was told to keep.
+    func latestOrder() -> Int? {
+        Mirror(reflecting: self).children.first { $0.label == "onScreenOrder" }?.value as? Int
     }
 
     /// Whether a neighbourhood worked out earlier is still held, features and all.

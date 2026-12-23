@@ -723,10 +723,14 @@ final class IndoorViewModel {
             loadTask?.cancel()
             refreshTask?.cancel()
             isLoadingDirectory = true
+            // Numbered now, not when the task runs: one called off before it starts would otherwise
+            // number itself after the camera (or `stop()`) that called it off.
+            let inUse = cellsInUse(around: cell), order = nextOrder()
             loadTask = Task { [service] in
                 let neighbours = IndoorMapService.neighbours(of: cell)
                 // Before any of them loads, so a memory warning can't take one straight back.
-                await service.keepOnScreen(self.cellsInUse(around: cell), order: self.nextOrder())
+                await service.keepOnScreen(inUse, order: order)
+                guard !Task.isCancelled else { return }
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
                 // shows straight away, while the network or the airport's surroundings load.
                 await service.loadStoredOnly(cell)
@@ -778,9 +782,11 @@ final class IndoorViewModel {
         } else {
             let generation = loadGeneration
             refreshTask?.cancel()
+            let inUse = cellsInUse(around: cell), order = nextOrder()
             refreshTask = Task { [service] in
                 // Panned into or out of an airport, all of whose cells are kept, within one cell.
-                await service.keepOnScreen(self.cellsInUse(around: cell), order: self.nextOrder())
+                await service.keepOnScreen(inUse, order: order)
+                guard !Task.isCancelled else { return }
                 // The same cells as last time: the service hands back the neighbourhood it already
                 // worked out, and only the venue under the camera is picked again.
                 let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
