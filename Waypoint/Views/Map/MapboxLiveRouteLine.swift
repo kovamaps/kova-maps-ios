@@ -20,12 +20,16 @@ struct MapboxLiveRoute: Equatable {
     var geometryRevision: Int? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        guard lhs.routeID == rhs.routeID, lhs.spans == rhs.spans else { return false }
-        // Congestion is compared above on its own: it changes without the line changing.
-        if let a = lhs.geometryRevision, let b = rhs.geometryRevision { return a == b }
+        lhs.spans == rhs.spans && lhs.hasSameLine(as: rhs)
+    }
+
+    /// The same line, whatever its traffic: congestion changes without the line changing.
+    func hasSameLine(as other: Self) -> Bool {
+        guard routeID == other.routeID else { return false }
+        if let a = geometryRevision, let b = other.geometryRevision { return a == b }
         // The coordinates themselves: a line swapped onto the map's roads keeps its id, and may
         // keep its point count too.
-        return sameLine(lhs.coordinates, rhs.coordinates)
+        return Self.sameLine(coordinates, other.coordinates)
     }
 
     /// Point for point.
@@ -51,6 +55,7 @@ final class MapboxLiveRouteLine {
     private var map: MapboxMap?
     private var route: MapboxLiveRoute?
     private var follower: RouteLineFollower?
+    private var measure: RouteLineMeasure?
     private var lastCoordinate: CLLocationCoordinate2D?
     private var lastFraction = -1.0
 
@@ -61,7 +66,15 @@ final class MapboxLiveRouteLine {
     func install(on map: MapboxMap?) { self.map = map }
 
     func set(_ route: MapboxLiveRoute?) {
-        guard route != self.route || (route != nil && map?.layerExists(withId: Self.fillID) == false) else { return }
+        let isDrawn = map?.layerExists(withId: Self.fillID) == true
+        guard route != self.route || (route != nil && !isDrawn) else { return }
+        // Only the traffic changed: recoloured in place. Taken off and added back, the line
+        // blinked and was cut up again from its first point, every few minutes of a drive.
+        if isDrawn, let old = self.route, let route, let measure, route.hasSameLine(as: old), let map {
+            self.route = route
+            colour(route, on: measure, map: map, clears: true)
+            return
+        }
         self.route = route
         rebuild()
     }
@@ -93,6 +106,7 @@ final class MapboxLiveRouteLine {
         }
         if map.sourceExists(withId: Self.sourceID) { Self.attempt { try map.removeSource(withId: Self.sourceID) } }
         follower = nil
+        measure = nil
         lastFraction = -1
         guard let route, route.coordinates.count > 1 else { return }
 
@@ -100,6 +114,7 @@ final class MapboxLiveRouteLine {
         let measure = RouteLineMeasure(drawn)
         guard !measure.isEmpty else { return }
         follower = RouteLineFollower(measure)
+        self.measure = measure
 
         var source = GeoJSONSource(id: Self.sourceID)
         // Needed for trimming and for colouring by distance along the line.
@@ -128,23 +143,32 @@ final class MapboxLiveRouteLine {
         ]
         for layer in layers { Self.attempt { try map.addLayer(layer, layerPosition: position) } }
 
-        // Traffic: the slow stretches are the line itself in amber or red, as before.
-        let stops = Self.gradientStops(for: route, on: measure)
-        if !stops.isEmpty {
-            func gradient(_ colour: (Color) -> Color) -> [Any] {
-                var expression: [Any] = ["step", ["line-progress"], Self.css(colour(RouteLineStyle.blue))]
-                for stop in stops {
-                    expression.append(stop.fraction)
-                    expression.append(Self.css(colour(stop.color ?? RouteLineStyle.blue)))
-                }
-                return expression
-            }
-            Self.attempt { try map.setLayerProperty(for: Self.fillID, property: "line-gradient", value: gradient { $0 }) }
-            Self.attempt { try map.setLayerProperty(for: Self.casingID, property: "line-gradient",
-                                                    value: gradient { RouteLineStyle.edge(for: $0) }) }
-        }
+        colour(route, on: measure, map: map, clears: false)
 
         if let lastCoordinate, let fraction = follower?.fraction(at: lastCoordinate) { apply(fraction, on: map) }
+    }
+
+    /// Traffic: the slow stretches are the line itself in amber or red. `clears`: the line may be
+    /// wearing older traffic, so with none left it is painted its own blue.
+    private func colour(_ route: MapboxLiveRoute, on measure: RouteLineMeasure, map: MapboxMap, clears: Bool) {
+        let stops = Self.gradientStops(for: route, on: measure)
+        guard clears || !stops.isEmpty else { return }
+        for (id, tint) in [(Self.fillID, { $0 }), (Self.casingID, { RouteLineStyle.edge(for: $0) })] as [(String, (Color) -> Color)] {
+            Self.attempt { try map.setLayerProperty(for: id, property: "line-gradient", value: Self.gradient(stops, tint: tint)) }
+        }
+    }
+
+    /// The colours along the line as a Mapbox expression. A step needs at least one stop, so a
+    /// plain line steps from blue to blue.
+    static func gradient(_ stops: [(fraction: Double, color: Color?)], tint: (Color) -> Color) -> [Any] {
+        let blue = css(tint(RouteLineStyle.blue))
+        var expression: [Any] = ["step", ["line-progress"], blue]
+        for stop in stops {
+            expression.append(stop.fraction)
+            expression.append(css(tint(stop.color ?? RouteLineStyle.blue)))
+        }
+        if stops.isEmpty { expression += [0.5, blue] }
+        return expression
     }
 
     /// The route's width in points at each zoom, as wide as the road it is on and then some, as

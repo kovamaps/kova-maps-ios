@@ -65,14 +65,18 @@ struct IndoorLevel: Identifiable, Equatable {
         if let name { return name }
         if value < 0 {
             let magnitude = abs(value)
-            return magnitude == magnitude.rounded() ? "B\(Int(magnitude))" : "B" + String(format: "%g", magnitude)
+            return "B" + (Int(exactly: magnitude).map(String.init) ?? String(format: "%g", magnitude))
         }
-        if value == value.rounded() { return "\(Int(value))" }
-        return String(format: "%.1f", value)
+        return Int(exactly: value).map(String.init) ?? String(format: "%.1f", value)
     }
 }
 
 enum IndoorMapParsing {
+    /// Floors a building could have. The tag is typed by hand, and "1e20" or a phone number in it
+    /// is a number too: turned into an `Int` for a label it crashed the app, and a range up there
+    /// never ends (adding 1 to 1e20 changes nothing).
+    static let plausibleFloors: ClosedRange<Double> = -50...200
+
     /// OSM's `level` tag is a free-form string: "1", "-1", "0;1", "1-3", "0.5".
     static func levels(from raw: String?) -> [Double] {
         guard let raw else { return [] }
@@ -88,8 +92,8 @@ enum IndoorMapParsing {
                 && !(commaParts.count == 2 && commaParts[1] == "5")
             for item in isCommaList ? commaParts : [piece] {
                 let text = item.replacingOccurrences(of: ",", with: ".")
-                if let value = Double(text), value.isFinite {
-                    result.insert(value)
+                if let value = Double(text) {
+                    if plausibleFloors.contains(value) { result.insert(value) }
                 } else if let range = parseRange(text) {
                     for step in stride(from: range.lowerBound, through: range.upperBound, by: 1) { result.insert(step) }
                 }
@@ -106,7 +110,7 @@ enum IndoorMapParsing {
         guard let split = body.firstIndex(of: "-") else { return nil }
         let first = Double(text[text.startIndex..<split])
         let second = Double(text[text.index(after: split)...])
-        guard let first, let second, first.isFinite, second.isFinite else { return nil }
+        guard let first, let second, plausibleFloors.contains(first), plausibleFloors.contains(second) else { return nil }
         let lower = min(first, second), upper = max(first, second)
         guard upper - lower <= 60 else { return nil }
         return lower...upper

@@ -10,13 +10,20 @@ enum MapboxGreenLayers {
     static let minimumZoom = 12.5
 
     static func sync(on map: MapboxMap, cover: GreenCover?) {
-        do {
-            let wanted = Dictionary(uniqueKeysWithValues: (cover?.patches ?? []).map { (prefix + $0.key, $0) })
-            for layer in map.allLayerIdentifiers where layer.id.hasPrefix(prefix) && wanted[layer.id] == nil {
+        // Each tile on its own: one the style refuses (a picture still decoding, a source going
+        // away) used to end the pass there and leave the tiles after it bare.
+        func attempt(_ edit: () throws -> Void) {
+            do { try edit() } catch { Logger.mapStyle.error("Green layer failed: \(error.localizedDescription)") }
+        }
+        let wanted = Dictionary(uniqueKeysWithValues: (cover?.patches ?? []).map { (prefix + $0.key, $0) })
+        for layer in map.allLayerIdentifiers where layer.id.hasPrefix(prefix) && wanted[layer.id] == nil {
+            attempt {
                 try map.removeLayer(withId: layer.id)
                 if map.sourceExists(withId: layer.id) { try map.removeSource(withId: layer.id) }
             }
-            for (id, patch) in wanted where !map.layerExists(withId: id) {
+        }
+        for (id, patch) in wanted where !map.layerExists(withId: id) {
+            attempt {
                 if !map.sourceExists(withId: id) {
                     var source = ImageSource(id: id)
                     let northWest = TreeCoverService.coordinate(tileX: Double(patch.x), tileY: Double(patch.y))
@@ -41,8 +48,6 @@ enum MapboxGreenLayers {
                 })
                 try map.addLayer(layer)
             }
-        } catch {
-            Logger.mapStyle.error("Green layers failed: \(error.localizedDescription)")
         }
     }
 }

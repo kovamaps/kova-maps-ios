@@ -10,6 +10,7 @@ import SwiftUI
 /// is left out rather than filled in. The wording and the walk/ride order live in
 /// `TransitItinerary`, where they're tested.
 struct TransitItinerarySheet: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let route: RouteOption
     let destinationName: String
     /// False when the trip was planned for a later departure or arrival time: then the live
@@ -398,7 +399,7 @@ struct TransitItinerarySheet: View {
 
             if let stops = intermediateStops(for: step) {
                 Button {
-                    withAnimation(.snappy(duration: 0.25)) {
+                    withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) {
                         if isExpanded {
                             expandedStepIDs.remove(step.id)
                         } else {

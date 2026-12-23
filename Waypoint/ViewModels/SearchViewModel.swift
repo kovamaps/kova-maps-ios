@@ -42,6 +42,7 @@ final class SearchViewModel {
         didSet {
             // Any selection or dismiss outdates a building's address still being looked up.
             cancelBuildingLookup()
+            suggestionToken += 1
             if let selectedResult, !selectedResult.isParkedCar {
                 carHandoff.post(name: selectedResult.title, coordinate: selectedResult.coordinate)
             }
@@ -53,6 +54,15 @@ final class SearchViewModel {
     /// Bumped by every newer selection, dismiss or map teardown, so an address that lands after
     /// one is dropped instead of opening a card over it.
     private var buildingToken = 0
+    /// The same for a suggestion being resolved (`select(_:)`): on a slow network the first pick
+    /// came back after the second, or after search had been closed, and opened over it.
+    private var suggestionToken = 0
+    /// Lookups begun, so only the latest one's end turns the spinner off.
+    private var suggestionLookups = 0
+    /// Resolves a suggestion to its place. Swapped in tests.
+    var resolveSuggestion: @MainActor (MKLocalSearchCompletion) async throws -> MKMapItem? = {
+        try await MKLocalSearch(request: MKLocalSearch.Request(completion: $0)).start().mapItems.first
+    }
     private(set) var isSearching = false
     private(set) var errorMessage: String?
     
@@ -141,6 +151,7 @@ final class SearchViewModel {
         categoryTask?.cancel()
         // A building's address still on its way would replace this search when it lands.
         cancelBuildingLookup()
+        suggestionToken += 1
         activeCategory = title
         activeCategoryTypes = includedTypes
         categorySymbol = symbol
@@ -189,6 +200,7 @@ final class SearchViewModel {
 
     func clearCategory(clearingQuery: Bool = false) {
         categoryTask?.cancel()
+        suggestionToken += 1
         if clearingQuery, queryText == activeCategory {
             queryText = ""
         }
@@ -328,23 +340,33 @@ final class SearchViewModel {
         }
     }
 
-    func select(_ completion: MKLocalSearchCompletion) async {
+    /// The place it opened, or nil: not found, or outdated by a newer pick or a dismiss while it
+    /// was being looked up. Callers go on with what is returned, never with `selectedResult`,
+    /// which after a failure is still the place chosen before.
+    @discardableResult
+    func select(_ completion: MKLocalSearchCompletion) async -> SearchResult? {
         cancelBuildingLookup()
+        suggestionToken += 1
+        let token = suggestionToken
+        suggestionLookups += 1
+        let lookup = suggestionLookups
         isSearching = true
         errorMessage = nil
-        defer { isSearching = false }
+        defer { if lookup == suggestionLookups { isSearching = false } }
 
-        let request = MKLocalSearch.Request(completion: completion)
-        let search = MKLocalSearch(request: request)
         do {
-            let response = try await search.start()
-            if let item = response.mapItems.first {
-                selectResult(SearchResult(mapItem: item))
-            } else {
+            let item = try await resolveSuggestion(completion)
+            guard token == suggestionToken else { return nil }
+            guard let item else {
                 errorMessage = "No results found."
+                return nil
             }
+            let result = SearchResult(mapItem: item)
+            selectResult(result)
+            return result
         } catch {
-            errorMessage = "Couldn't find that place. Try again."
+            if token == suggestionToken { errorMessage = "Couldn't find that place. Try again." }
+            return nil
         }
     }
 

@@ -449,15 +449,13 @@ struct WaypointSearchScreen: View {
 
     private func select(_ suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
-        await viewModel.select(suggestion)
-        guard viewModel.selectedResult != nil else { return }
+        guard await viewModel.select(suggestion) != nil else { return }
         close()
     }
 
     private func route(_ suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
-        await viewModel.select(suggestion)
-        guard let result = viewModel.selectedResult else { return }
+        guard let result = await viewModel.select(suggestion) else { return }
         onRoute(result)
         close()
     }

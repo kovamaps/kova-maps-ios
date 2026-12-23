@@ -942,7 +942,7 @@ struct SearchSheet: View {
     private func select(suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
         isSearching = false
-        await viewModel.select(suggestion)
+        guard await viewModel.select(suggestion) != nil else { return }
         handleSelectionForFavorites()
     }
 
@@ -951,8 +951,7 @@ struct SearchSheet: View {
     private func selectAndRouteToDirections(suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
         isSearching = false
-        await viewModel.select(suggestion)
-        guard let result = viewModel.selectedResult else { return }
+        guard let result = await viewModel.select(suggestion) else { return }
         directionsViewModel.start(destination: result.mapItem, from: currentLocation)
     }
 

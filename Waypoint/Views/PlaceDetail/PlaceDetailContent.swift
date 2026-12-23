@@ -28,6 +28,8 @@ struct PlaceDetailContent: View {
     @State private var appleMapItem: MKMapItem?
     @State private var isShowingAppleCard = false
     @State private var isResolvingAppleCard = false
+    /// Bumped as the card moves to another place, so an answer for the last one is dropped.
+    @State private var cardGeneration = 0
     /// Which of the place's photos read as menu pages — see `MenuPhotoDetector`.
     @State private var menuPhotoNames: Set<String> = []
     /// Where the floating share button and the star/close pair sit, in `cardSurface` space.
@@ -189,18 +191,26 @@ struct PlaceDetailContent: View {
         }
         .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
-            // The street outside says nothing about a lift or a gate.
-            if result.isParkedCar || result.isFacility {
-                lookAroundScene = nil
+            // The card is reused from one place to the next: the last place's Apple record and
+            // menu pages must not answer for this one.
+            cardGeneration &+= 1
+            appleMapItem = nil
+            isResolvingAppleCard = false
+            menuPhotoNames = []
+            if let knownPlace, knownPlace.isFromGoogle, !result.isParkedCar, !result.isFacility {
+                viewModel.adopt(knownPlace)
+            } else {
                 await viewModel.load(for: result)
-                return
             }
-            let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
-            let isKnown = knownPlace?.isFromGoogle == true
-            if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
-            if !isKnown, result.nycPlace != nil { await viewModel.load(for: result) }
-            lookAroundScene = try? await request.scene
-            if !isKnown, result.nycPlace == nil { await viewModel.load(for: result) }
+        }
+        // Beside the details, not before them: every card used to wait for Apple's street view
+        // before it even asked for the place.
+        .task(id: result.id) {
+            lookAroundScene = nil
+            // The street outside says nothing about a lift or a gate.
+            guard !result.isParkedCar, !result.isFacility else { return }
+            let scene = try? await MKLookAroundSceneRequest(coordinate: result.coordinate).scene
+            if !Task.isCancelled { lookAroundScene = scene }
         }
         .fullScreenCover(item: $lightbox) { selection in
             PhotoLightbox(
@@ -494,14 +504,18 @@ struct PlaceDetailContent: View {
     /// coordinate is what turns it into Apple's actual record. If that finds nothing we present
     /// the synthetic item anyway: an address and a Directions button beats a dead button.
     private func showAppleCard() async {
+        guard !isResolvingAppleCard else { return }
         if appleMapItem == nil {
             isResolvingAppleCard = true
+            let asked = cardGeneration
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = result.title
             request.region = MKCoordinateRegion(
                 center: result.coordinate, latitudinalMeters: 300, longitudinalMeters: 300
             )
             let matches = try? await MKLocalSearch(request: request).start().mapItems
+            // Another place's card by now: its own state was reset when it opened.
+            guard asked == cardGeneration else { return }
             appleMapItem = matches?.first ?? result.mapItem
             isResolvingAppleCard = false
         }
@@ -522,7 +536,7 @@ struct PlaceDetailContent: View {
             .padding(.vertical, 12)
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressableRow)
     }
 
     /// Hours / Rating / Distance columns under the action buttons.

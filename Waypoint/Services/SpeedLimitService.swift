@@ -321,9 +321,9 @@ final class SpeedLimitService {
 
     /// ~1.1km of latitude. Small enough that a short trip doesn't drag in half a borough, big
     /// enough that a commute is a handful of keys rather than hundreds.
-    private static let tileDegrees = 0.01
+    nonisolated private static let tileDegrees = 0.01
 
-    private static func tile(for coordinate: CLLocationCoordinate2D) -> String {
+    nonisolated private static func tile(for coordinate: CLLocationCoordinate2D) -> String {
         let latitude = Int((coordinate.latitude / tileDegrees).rounded(.down))
         let longitude = Int((coordinate.longitude / tileDegrees).rounded(.down))
         return "\(latitude),\(longitude)"
@@ -685,7 +685,7 @@ final class SpeedLimitService {
                 // dash. The expired copy isn't discarded — if the network can't answer, it comes
                 // back below.
                 if let hit = await Self.segmentCache.value(forKey: source.key(forTile: tile)) {
-                    known += hit.map(\.roadSegment)
+                    known += await Self.roads(in: hit)
                     cacheHits += 1
                 } else {
                     needed[source, default: []].append(tile)
@@ -741,7 +741,7 @@ final class SpeedLimitService {
             guard let hit = await segmentCache.value(forKey: source.key(forTile: tile), allowingStale: true) else {
                 continue
             }
-            segments += hit.map(\.roadSegment)
+            segments += await Self.roads(in: hit)
         }
         return segments
     }
@@ -759,6 +759,18 @@ final class SpeedLimitService {
     /// and without recording it, that stretch re-asks Overpass on every single drive — the exact
     /// cost this cache exists to remove.
     private static func store(_ segments: [RoadSegment], forTiles tiles: [String], from source: Source, since generation: Int) async {
+        for (key, value) in await filed(segments, underTiles: tiles) {
+            await segmentCache.store(value, forKey: source.key(forTile: key), since: generation)
+        }
+    }
+
+    /// Roads out of the cache's form. Off the main thread, like `filed`: a city stretch is tens
+    /// of thousands of points, and unpacked on it they cost the map frames as a trip set off.
+    @concurrent nonisolated private static func roads(in cached: [CachedSegment]) async -> [RoadSegment] {
+        cached.map(\.roadSegment)
+    }
+
+    @concurrent nonisolated private static func filed(_ segments: [RoadSegment], underTiles tiles: [String]) async -> [String: [CachedSegment]] {
         var byTile: [String: [CachedSegment]] = [:]
         for key in tiles { byTile[key] = [] }
 
@@ -771,8 +783,7 @@ final class SpeedLimitService {
             // would trust as complete.
             for key in touched where byTile[key] != nil { byTile[key]?.append(cacheable) }
         }
-
-        for (key, value) in byTile { await segmentCache.store(value, forKey: source.key(forTile: key), since: generation) }
+        return byTile
     }
 
     /// Throws away the prefetched table without clearing the sign.
@@ -983,7 +994,7 @@ final class SpeedLimitService {
             guard coordinates.count >= 2, speeds.count == coordinates.count - 1 else { return [] }
             return speeds.enumerated().compactMap { index, entry in
                 guard entry.unknown != true, entry.none != true,
-                      let speed = entry.speed, speed > 0 else { return nil }
+                      let speed = entry.speed, postedSpeeds.contains(speed) else { return nil }
                 let kph: Int
                 switch entry.unit {
                 case "mph": kph = Int((speed * 1.60934).rounded())
@@ -1083,7 +1094,7 @@ final class SpeedLimitService {
     nonisolated private static func parseNYCCentrelines(_ data: Data) throws -> Answer {
             let collection = try JSONDecoder().decode(GeoJSONCollection.self, from: data)
             let segments = collection.features.flatMap { feature -> [RoadSegment] in
-                guard let mph = Int(feature.properties.postvz_sl ?? ""), mph > 0 else { return [] }
+                guard let mph = Int(feature.properties.postvz_sl ?? ""), postedSpeeds.contains(Double(mph)) else { return [] }
                 let kph = Int((Double(mph) * 1.60934).rounded())
                 return feature.geometry.lineStrings.compactMap { line in
                     guard line.count > 1, line.allSatisfy({ $0.count >= 2 }) else { return nil }
@@ -1144,7 +1155,7 @@ final class SpeedLimitService {
         guard let rows = try? JSONDecoder().decode([KovaRow].self, from: data) else { return nil }
         let segments = rows.compactMap { row -> RoadSegment? in
             let line = row.path.filter { $0.count >= 2 }
-            guard row.mph > 0, line.count > 1 else { return nil }
+            guard postedSpeeds.contains(Double(row.mph)), line.count > 1 else { return nil }
             return RoadSegment(
                 coordinates: line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) },
                 kph: Int((Double(row.mph) * 1.60934).rounded()),
@@ -1403,7 +1414,7 @@ final class SpeedLimitService {
             guard !Task.isCancelled else { return .failed }
             let rows = try JSONDecoder().decode([NYCSpeedLimitRow].self, from: data)
             // Lowest posted limit among overlapping segments is the safe one to show.
-            let mph = rows.compactMap { Int($0.postvz_sl ?? "") }.filter { $0 > 0 }.min()
+            let mph = rows.compactMap { Int($0.postvz_sl ?? "") }.filter { Self.postedSpeeds.contains(Double($0)) }.min()
             guard let mph else { return .noData }
             return .found(Int((Double(mph) * 1.60934).rounded()))
         } catch {
@@ -1420,13 +1431,18 @@ final class SpeedLimitService {
         let postvz_sl: String?
     }
 
+    /// A number a speed sign could carry, in either unit. Anything else is a typo in the data
+    /// (a missing separator, "25252525252525252525"): shown, it was nonsense, and big enough it
+    /// crashed the app on the way to km/h.
+    nonisolated static let postedSpeeds: ClosedRange<Double> = 1...400
+
     /// OSM stores this as a free-text tag: "50" (implicitly km/h), "25 mph", "30 knots", or
     /// country presets like "US:urban" that carry no number at all. Only the forms with a real
     /// number are used; anything else is treated as unknown rather than guessed at.
     nonisolated static func parseMaxspeed(_ raw: String) -> Int? {
         let value = raw.trimmingCharacters(in: .whitespaces).lowercased()
         let number = value.prefix { $0.isNumber }
-        guard let magnitude = Int(number), magnitude > 0 else { return nil }
+        guard let magnitude = Int(number), postedSpeeds.contains(Double(magnitude)) else { return nil }
         if value.contains("mph") {
             return Int((Double(magnitude) * 1.60934).rounded())
         }

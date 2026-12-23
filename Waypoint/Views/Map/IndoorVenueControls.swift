@@ -151,10 +151,12 @@ struct IndoorFloorButton: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.primary)
                         .frame(width: 36, height: 36)
-                        .contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .padding(-4)
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: Circle())
                 .accessibilityLabel("Close floors")
                 .accessibilityIdentifier("indoorFloorClose")
                 ScrollView {

@@ -111,6 +111,8 @@ struct MapScreen: View {
     /// How far the inline card is being pulled; read only by `InlineCardFrame`, so a drag
     /// doesn't re-run this screen's `body` every frame.
     @State private var inlineDrag = LiveLength()
+    /// A finger is on the inline card. Goes false however the pull ends, cancelled included.
+    @GestureState private var isPullingInlineCard = false
     /// Where the directions hero sits in the inline card, so a sideways pull from it switches
     /// routes (see `RouteSwipeRegion`). Unobserved: nothing here redraws when it changes.
     @State private var routeSwipeRegion = RouteSwipeRegion()
@@ -138,6 +140,17 @@ struct MapScreen: View {
     @State private var hasPrefetchedDiscover = false
     @State private var networkMonitor = NetworkMonitor.shared
     @State private var currentCamera: MapCamera?
+    /// Where the camera is this frame. A plain holder: nothing redraws as it changes, and only
+    /// commands read it (`liveCamera`).
+    @State private var movingCamera = MovingMapCamera()
+    /// The camera a button has just asked for, while the map eases to it, so a second button
+    /// starts from there and not from somewhere along the way.
+    @State private var askedCamera: MapCamera?
+    @State private var askedCameraUntil = Date.distantPast
+    /// Which Siri or Shortcut request is the latest (`handlePendingIntent`).
+    @State private var intentGeneration = 0
+    /// A Look Around scene to show full screen.
+    @State private var lookAround: LookAroundSelection?
     @State private var trackingMode: UserTrackingMode = .off
     /// Shared between the GPS-fix and compass-heading update paths so they never both animate
     /// the camera within the same window — that fight was the source of the stutter/snapping.
@@ -301,6 +314,8 @@ struct MapScreen: View {
     private func handlePendingIntent() async {
         guard let request = PendingIntent.shared.request else { return }
         PendingIntent.shared.request = nil
+        intentGeneration &+= 1
+        let generation = intentGeneration
 
         let query: String
         let startsDirections: Bool
@@ -336,7 +351,14 @@ struct MapScreen: View {
                 center: coordinate, latitudinalMeters: 20000, longitudinalMeters: 20000
             )
         }
-        guard let item = try? await MKLocalSearch(request: searchRequest).start().mapItems.first else {
+        // The lookup can take seconds. A newer request, or a place, route or trip chosen by hand
+        // meanwhile, is what the person wants now; the late answer used to replace it.
+        let chosenBefore = searchViewModel.selectedResult?.id
+        let wasIdle = !directionsViewModel.isActive && !navigationViewModel.isActive
+        let found = try? await MKLocalSearch(request: searchRequest).start().mapItems.first
+        guard generation == intentGeneration, searchViewModel.selectedResult?.id == chosenBefore,
+              !wasIdle || (!directionsViewModel.isActive && !navigationViewModel.isActive) else { return }
+        guard let item = found else {
             Logger.navigation.error("Intent query had no match: \(query)")
             return
         }
@@ -959,6 +981,11 @@ struct MapScreen: View {
             if let offer = fasterRoute, offer.stopsRevision != navigationViewModel.itineraryRevision { fasterRoute = nil }
         }
         .onChange(of: carHasTheMap || carIsShowingTheMap) { _, hasIt in
+            // No map on the phone to fill: its searches stop, rather than run on behind the drive.
+            if hasIt {
+                streetPlaces.stop()
+                indoor.stop()
+            }
             // The phone's map is built afresh when the car gives it back, and a fresh map opens
             // on its built-in starting point (lower Manhattan). Seen on 2026-11-15: a trip
             // ended in Florida and the phone came back looking at New York. Give it somewhere
@@ -1206,6 +1233,7 @@ struct MapScreen: View {
             if !active && oldValue == true {
                 isStepListExpanded = false
                 isTripListExpanded = false
+                liveTrafficCamera = nil
                 // Every way a trip ends lands here, including the End button on the car screen,
                 // so the clean-up can't depend on which button was pressed.
                 speedLimitService.reset()
@@ -1658,6 +1686,7 @@ struct MapScreen: View {
             navigationCreditsLeading: navigationViewModel.isActive && navigationCreditsAboveRecenter,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
+            onCameraMoved: { [movingCamera] in movingCamera.camera = $0 },
             onBearingChange: { bearing in
                 guard bearing != liveBearing.degrees else { return }
                 // Rotations are commanded "the short way round from where the map is", so a
@@ -1668,6 +1697,7 @@ struct MapScreen: View {
             },
             onGesture: {
                 commandedPitchUntil = .distantPast
+                askedCameraUntil = .distantPast
                 trackingMode = .off
                 isCameraUserControlled = true
                 scheduleRouteTrackingResume()
@@ -1778,7 +1808,19 @@ struct MapScreen: View {
             DuoStatusBar.set(horizontal: horizontal)
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
-        .sheet(isPresented: $isShowingVenueDirectory) {
+        .modifier(mapModals(isHost: !isCardSheetUp))
+    }
+
+    /// The card is a system sheet, on screen now (not the closed Duo's inline card).
+    private var isCardSheetUp: Bool { isSearchSheetPresented && !usesInlineCard }
+
+    /// What the map's own buttons open, presented by whichever is on top, the map or the card's
+    /// sheet. UIKit lets a screen present one thing at a time: asked from the map with a card up,
+    /// Browse and Look Around did nothing, and then opened by themselves once the card had gone.
+    private func mapModals(isHost: Bool) -> MapModals<IndoorDirectoryView> {
+        MapModals(isHost: isHost, isShowingDirectory: $isShowingVenueDirectory, lookAround: $lookAround,
+                  trafficCamera: $liveTrafficCamera, resumableTrip: $resumableTrip,
+                  isNavigating: navigationViewModel.isActive, resume: resume) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero,
                                 currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil) { poi in
@@ -2502,6 +2544,10 @@ struct MapScreen: View {
                 isWideLayout: isWideLayout,
                 isAddingStop: $isAddingDirectionsStop,
                 onStartNavigation: { route in
+                    // Go stays tappable while its card slides away. A second tap started the trip
+                    // again from directions the first had already cleared: no stops, and a walk
+                    // back to the car became a drive.
+                    guard directionsViewModel.isActive, !navigationViewModel.isActive else { return }
                     // The Ride tab has no Go button; a ride is navigated by the provider's driver.
                     guard directionsViewModel.mode.startsNavigation else { return }
                     viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
@@ -2601,11 +2647,7 @@ struct MapScreen: View {
             MapboxConnectionLabView(routes: directionsViewModel.routeOptions,
                                     selectedRouteID: directionsViewModel.selectedRoute?.id)
         }
-        .sheet(item: $liveTrafficCamera) { camera in
-            TrafficCameraSheet(camera: camera)
-                .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
-        }
+        .modifier(mapModals(isHost: isCardSheetUp))
         .sheet(item: $stepsRoute) { route in
             // Transit has no `RouteStep` list by nature, so the generic steps sheet could
             // only ever say "turn-by-turn isn't available". The itinerary is the directions
@@ -2679,8 +2721,14 @@ struct MapScreen: View {
             .onChanged { value in
                 if stopGripRegion.pullChanged(start: value.startLocation, location: value.location) { return }
                 let delta = value.translation
-                inlineDrag.value = abs(delta.height) > abs(delta.width) ? delta.height : 0
+                // Tracked, so the spring that settles the card leaves at the speed of the finger.
+                var tracking = Transaction()
+                tracking.tracksVelocity = true
+                withTransaction(tracking) {
+                    inlineDrag.value = abs(delta.height) > abs(delta.width) ? delta.height : 0
+                }
             }
+            .updating($isPullingInlineCard) { _, pulling, _ in pulling = true }
             .onEnded { value in
                 if stopGripRegion.pullEnded(start: value.startLocation, location: value.location) { return }
                 guard abs(value.translation.height) > abs(value.translation.width) else {
@@ -2747,6 +2795,12 @@ struct MapScreen: View {
         .glassEffect(.regular, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 14, y: -2)
         .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { liveSheet.value = $0 }
+        // A pull the system takes away (a call, Control Center, a second finger) never reports an
+        // end, and the card stayed where it was let go, between two heights.
+        .onChange(of: isPullingInlineCard) { _, pulling in
+            guard !pulling, inlineDrag.value != 0 else { return }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) { inlineDrag.value = 0 }
+        }
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
     }
 
@@ -3002,6 +3056,13 @@ struct MapScreen: View {
             )
             return
         }
+        let facing = liveCamera?.heading ?? 0
+        // From where the map is, not where it last rested: panned across town and still coasting,
+        // the flight took longer than the time set aside here, and was cut off short of landing.
+        let start = movingCamera.camera ?? currentCamera
+        let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
+            from: start?.centerCoordinate ?? coordinate, to: coordinate))
+        askedCameraUntil = .distantPast
         cameraFlightToken += 1
         let token = cameraFlightToken
         cameraFlight = MapCameraFlight(
@@ -3009,13 +3070,9 @@ struct MapScreen: View {
             coordinate: coordinate,
             distance: distance,
             pitch: pitch,
-            heading: heading
+            heading: heading,
+            duration: duration
         )
-        let travel = MapCameraFlightPlan.travelMetres(
-            from: currentCamera?.centerCoordinate ?? coordinate,
-            to: coordinate
-        )
-        let duration = MapCameraFlightPlan.duration(travelMetres: travel)
         cameraFlightEndsAt = Date().addingTimeInterval(duration)
 
         // Reconciled against the camera we *aimed* at, not the one `currentCamera` is holding.
@@ -3027,7 +3084,7 @@ struct MapScreen: View {
         let landing = MapCamera(
             centerCoordinate: coordinate,
             distance: distance,
-            heading: MapViewModel.shortWay(to: heading, from: liveCamera?.heading ?? 0),
+            heading: MapViewModel.shortWay(to: heading, from: facing),
             pitch: pitch
         )
         Task {
@@ -3037,6 +3094,22 @@ struct MapScreen: View {
             guard cameraFlightToken == token else { return }
             viewModel.adoptCamera(landing)
         }
+    }
+
+    /// Eases the map to the camera a button asked for: a flight in the air is let go (its landing
+    /// would otherwise undo the button), and the next command starts from this one's end.
+    private func command(_ camera: MapCamera, duration: Double = 0.4) {
+        cameraFlightToken += 1
+        cameraFlightEndsAt = .distantPast
+        askedCamera = camera
+        askedCameraUntil = Date().addingTimeInterval(duration + 0.05)
+    }
+
+    /// Straightens the map to north from wherever it is.
+    private func straightenMap() {
+        guard let camera = liveCamera else { return }
+        command(MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance, heading: 0, pitch: camera.pitch))
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) { viewModel.resetHeading(from: camera) }
     }
 
     /// Throttles the GPS-fix-driven camera moves so two fixes arriving close together don't
@@ -3164,6 +3237,9 @@ struct MapScreen: View {
     }
 
     private func handleLocationButtonTap() {
+        // Read before anything below lets go of a flight or starts following.
+        let camera = liveCamera
+        askedCameraUntil = .distantPast
         // During navigation this returns to the route camera, heading-up.
         cameraFlightToken += 1
         cameraFlightEndsAt = .distantPast
@@ -3188,7 +3264,13 @@ struct MapScreen: View {
             Haptics.select()
             trackingMode = .follow
             animateCamera(duration: 0.5) {
-                viewModel.recenterOnUser(camera: liveCamera)
+                viewModel.recenterOnUser(camera: camera)
+            }
+            // Following never lets the map rest, so what it follows at is written down here. Left
+            // as it was, the next fix went back to the zoom from before the last pinch.
+            if let camera, let target = viewModel.cameraPosition.camera {
+                currentCamera = MapCamera(centerCoordinate: target.centerCoordinate, distance: target.distance,
+                                          heading: camera.heading, pitch: target.pitch)
             }
         case .follow:
             Haptics.select()
@@ -3201,7 +3283,7 @@ struct MapScreen: View {
             if let location = viewModel.currentLocation {
                 let heading = browsingHeading(for: location)
                 animateCamera(duration: 0.5) {
-                    viewModel.orientToHeading(at: location, heading: heading, camera: liveCamera)
+                    viewModel.orientToHeading(at: location, heading: heading, camera: camera)
                 }
             }
         case .followHeading:
@@ -3210,7 +3292,7 @@ struct MapScreen: View {
             Preferences.setBrowsingHeadingUp(false)
             if let location = viewModel.currentLocation {
                 animateCamera(duration: 0.5) {
-                    viewModel.straightenToNorth(at: location, camera: liveCamera)
+                    viewModel.straightenToNorth(at: location, camera: camera)
                 }
             }
         }
@@ -3448,7 +3530,7 @@ struct MapScreen: View {
                                     Text(is3D ? "2D" : "3D")
                                         .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                                 }
-                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
+                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate) { lookAround = LookAroundSelection(scene: $0) }
                             }
                         }
                     }
@@ -3461,9 +3543,7 @@ struct MapScreen: View {
                         if isMapRotated {
                             LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading) {
                                 if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
-                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
-                                    viewModel.resetHeading(from: liveCamera)
-                                }
+                                straightenMap()
                             }
                             .transition(.scale.combined(with: .opacity))
                         }
@@ -3534,7 +3614,7 @@ struct MapScreen: View {
                                     Text(is3D ? "2D" : "3D")
                                         .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                                 }
-                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
+                                LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate) { lookAround = LookAroundSelection(scene: $0) }
                             }
                         }
                     }
@@ -3572,9 +3652,7 @@ struct MapScreen: View {
                             // stick, or the next fix's course-up camera would spin it straight
                             // back. Recentring is what undoes it.
                             if navigationViewModel.isActive { isNavigationNorthUp = true }
-                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
-                                viewModel.resetHeading(from: liveCamera)
-                            }
+                            straightenMap()
                         }
                         .transition(.scale.combined(with: .opacity))
                     }
@@ -3934,10 +4012,21 @@ struct MapScreen: View {
         return nil
     }
 
-    /// `currentCamera` with the bearing the map reported last. `currentCamera` only updates when
-    /// the map comes to rest; commands that turn or move the camera start from here so they go
-    /// the short way round from where the map is now.
+    /// Where a command that turns, tilts or moves the map starts from. `currentCamera` only
+    /// updates when the map comes to rest: tapped while a pan was still coasting, the 3D button
+    /// pulled the map back to where that pan had begun.
+    ///
+    /// In a flight, or on the way to the last command, it is where the map is going; while it
+    /// follows the dot, the zoom and tilt it rests at (a value caught halfway through an ease
+    /// would stick), with the bearing as it is now; otherwise, the camera on screen this frame.
     private var liveCamera: MapCamera? {
+        let now = Date()
+        if let flight = cameraFlight, now < cameraFlightEndsAt {
+            return MapCamera(centerCoordinate: flight.coordinate, distance: flight.distance,
+                             heading: flight.heading, pitch: flight.pitch)
+        }
+        if let askedCamera, now < askedCameraUntil { return askedCamera }
+        if trackingMode == .off, let moving = movingCamera.camera { return moving }
         guard let camera = currentCamera else { return nil }
         guard let degrees = liveBearing.degrees, degrees != camera.heading else { return camera }
         return MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
@@ -3979,6 +4068,8 @@ struct MapScreen: View {
         guard let camera = liveCamera else { return }
         Haptics.select()
         let pitch: CGFloat = camera.pitch > 1 ? 0 : MapViewModel.tiltedPitch
+        command(MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                          heading: camera.heading, pitch: pitch))
         withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
             viewModel.toggle3D(from: camera)
         }
@@ -3992,6 +4083,8 @@ struct MapScreen: View {
     private func applyPreferredTilt() {
         guard !navigationViewModel.isActive, let camera = liveCamera else { return }
         let pitch = MapViewModel.restingPitch()
+        command(MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                          heading: camera.heading, pitch: pitch))
         animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
         commandedPitch = pitch
         commandedPitchUntil = Date().addingTimeInterval(2.5)
@@ -4347,28 +4440,6 @@ struct MapScreen: View {
                     isAddingNavStop = false
                 }
             }
-            // Apple offers a trip back the same way after its app is killed mid-drive — the
-            // route is still good, and re-finding it needs signal the car may not have.
-            .alert(
-                "Resume Trip?",
-                isPresented: Binding(
-                    get: { resumableTrip != nil && !navigationViewModel.isActive },
-                    set: { if !$0 { resumableTrip = nil } }
-                ),
-                presenting: resumableTrip
-            ) { offer in
-                Button("Resume") {
-                    // Only in the account session it was offered in.
-                    if let trip = offer.tripIfCurrent() { resume(trip) }
-                    resumableTrip = nil
-                }
-                Button("Not Now", role: .cancel) {
-                    ActiveTripStore.shared.clear()
-                    resumableTrip = nil
-                }
-            } message: { offer in
-                Text("Kova Maps was navigating to \(offer.trip.destinationName) when it closed.")
-            }
             .overlay {
                 if isReportingIncident {
                     IncidentReportCard(isSharing: trafficReports.isSharing,
@@ -4386,7 +4457,7 @@ struct MapScreen: View {
                     }
                 }
             }
-            .animation(.easeOut(duration: 0.18), value: isReportingIncident)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: isReportingIncident)
         }
         // Apple Maps forces a dark nav theme at night regardless of the device's own light/dark
         // setting — glare from a bright map at 11pm is the actual reason, not aesthetics. Only
@@ -4618,10 +4689,11 @@ private struct FusedRightControls: View {
 /// current map center and presents it; the button is disabled where no scene exists.
 private struct LookAroundButton: View {
     let coordinate: CLLocationCoordinate2D?
+    /// Shown by the screen, not from here: with a card up this button's own window is covered.
+    let onOpen: (MKLookAroundScene) -> Void
 
     @State private var scene: MKLookAroundScene?
     @State private var isLoading = false
-    @State private var isPresented = false
 
     var body: some View {
         Button {
@@ -4647,11 +4719,6 @@ private struct LookAroundButton: View {
         }
         .disabled(scene == nil && !isLoading)
         .opacity(scene == nil && !isLoading ? 0.5 : 1)
-        .fullScreenCover(isPresented: $isPresented) {
-            if let scene {
-                LookAroundScenePresenter(scene: scene) { isPresented = false }
-            }
-        }
     }
 
     private var coordinateKey: String {
@@ -4671,13 +4738,69 @@ private struct LookAroundButton: View {
             await refreshScene()
             isLoading = false
         }
-        if scene != nil { isPresented = true }
+        if let scene { onOpen(scene) }
+    }
+}
+
+private struct LookAroundSelection: Identifiable {
+    let id = UUID()
+    let scene: MKLookAroundScene
+}
+
+/// What the map's buttons open, attached both to the map and to the card's sheet; only the one on
+/// top presents (`MapScreen.mapModals`).
+private struct MapModals<Directory: View>: ViewModifier {
+    let isHost: Bool
+    @Binding var isShowingDirectory: Bool
+    @Binding var lookAround: LookAroundSelection?
+    @Binding var trafficCamera: SpeedCamera?
+    @Binding var resumableTrip: ActiveTripStore.ResumeOffer?
+    let isNavigating: Bool
+    let resume: (ActiveTripStore.SavedTrip) -> Void
+    @ViewBuilder let directory: () -> Directory
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: Binding(get: { isHost && isShowingDirectory },
+                                        set: { if !$0 { isShowingDirectory = false } }), content: directory)
+            .fullScreenCover(item: hosted($lookAround)) { LookAroundScenePresenter(scene: $0.scene) }
+            .sheet(item: hosted($trafficCamera)) { camera in
+                TrafficCameraSheet(camera: camera)
+                    .presentationDetents([.medium])
+                    .presentationDragIndicator(.visible)
+            }
+            // Apple offers a trip back the same way after its app is killed mid-drive: the route
+            // is still good, and re-finding it needs signal the car may not have. Never from the
+            // trip's own overlay: it is offered only when there is no trip, and then that isn't up.
+            .alert(
+                "Resume Trip?",
+                isPresented: Binding(
+                    get: { isHost && resumableTrip != nil && !isNavigating },
+                    set: { if !$0 { resumableTrip = nil } }
+                ),
+                presenting: resumableTrip
+            ) { offer in
+                Button("Resume") {
+                    // Only in the account session it was offered in.
+                    if let trip = offer.tripIfCurrent() { resume(trip) }
+                    resumableTrip = nil
+                }
+                Button("Not Now", role: .cancel) {
+                    ActiveTripStore.shared.clear()
+                    resumableTrip = nil
+                }
+            } message: { offer in
+                Text("Kova Maps was navigating to \(offer.trip.destinationName) when it closed.")
+            }
+    }
+
+    private func hosted<Item>(_ item: Binding<Item?>) -> Binding<Item?> {
+        Binding(get: { isHost ? item.wrappedValue : nil }, set: { if $0 == nil { item.wrappedValue = nil } })
     }
 }
 
 private struct LookAroundScenePresenter: View {
     let scene: MKLookAroundScene
-    let onDismiss: () -> Void
 
     var body: some View {
         // Apple's viewer brings its own close button, which dismisses this cover. A second one
@@ -4865,13 +4988,25 @@ private struct SheetFollowingPaddingView<Content: View>: View {
     let animation: Animation?
     let padding: (CGFloat) -> CGFloat
     let content: Content
+    @State private var last = LastHeight()
+
+    /// The height drawn before this one. Not observed: it only picks the animation.
+    private final class LastHeight { var value: CGFloat = 0 }
 
     var body: some View {
         let height = sheet.value
+        let step = abs(height - last.value)
+        let _ = last.value = height
         content
             .padding(.bottom, padding(height))
-            .animation(animation, value: height)
+            .animation(Self.follows(step: step) ? animation.map { _ in .interactiveSpring(response: 0.12, dampingFraction: 0.9) } : animation,
+                       value: height)
     }
+
+    /// A few points at a time is a finger on the sheet: the buttons keep hold of its edge. They
+    /// used to start a fresh 0.3s glide at every step, and trailed a third of a second behind.
+    /// A jump is the sheet moving by itself, and gets the full animation.
+    static func follows(step: CGFloat) -> Bool { step <= 40 }
 }
 
 /// The closed iPhone Duo's inline card at its resting height less however far it is being
@@ -4883,7 +5018,7 @@ private struct InlineCardFrame<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        content.frame(height: max(78, min(tallest, resting - drag.value)), alignment: .top)
+        content.frame(height: RubberBand.height(resting - drag.value, in: 78...max(78, tallest)), alignment: .top)
     }
 }
 

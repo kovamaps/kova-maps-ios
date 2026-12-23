@@ -503,7 +503,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     }
 
     private static func levelText(_ value: Double) -> String {
-        value == value.rounded() ? String(Int(value)) : String(value)
+        Int(exactly: value).map(String.init) ?? String(value)
     }
 
     /// A floor with fewer unit outlines than this is drawn as mapped without them: its places

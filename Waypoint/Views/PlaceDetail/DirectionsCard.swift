@@ -227,13 +227,13 @@ struct DirectionsCard: View {
 
     /// A sideways swipe on the hero moves to the next or previous route, the way the old
     /// pager did, so the chips underneath aren't the only way to compare.
-    private var routeSwipe: some Gesture {
-        DragGesture(minimumDistance: RouteSwipeRegion.minimumDistance, coordinateSpace: .local)
-            .onEnded { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                stepRoute(forward: value.translation.width < 0)
-            }
+    private var routeSwipe: SidewaysSwipe {
+        SidewaysSwipe(isEnabled: swipesHero) { stepRoute(forward: $0) }
     }
+
+    /// Not below full height on the closed Duo: the inline card's own pull sees the swipe there
+    /// and passes it on (`RouteSwipeRegion`), and counted twice it skipped a route.
+    private var swipesHero: Bool { routeSwipeRegion == nil || isExpanded }
 
     /// The next route (a swipe left) or the previous one, in the order the chips show them.
     private func stepRoute(forward: Bool) {
@@ -746,7 +746,7 @@ struct DirectionsCard: View {
         }
         .padding(12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .highPriorityGesture(routeSwipe)
+        .gesture(routeSwipe)
         .accessibilityElement(children: .contain)
         .accessibilityHint(displayedRoutes.count > 1 ? "Swipe left or right for another route" : "")
     }
@@ -802,7 +802,7 @@ struct DirectionsCard: View {
         }
         .padding(14)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .highPriorityGesture(routeSwipe)
+        .gesture(routeSwipe)
     }
 
     @ViewBuilder
@@ -852,7 +852,10 @@ struct DirectionsCard: View {
     }
 
     private func primaryButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            Haptics.commit()
+            action()
+        } label: {
             Label(title, systemImage: systemImage)
                 .font(.headline)
                 .foregroundStyle(.white)
@@ -865,7 +868,7 @@ struct DirectionsCard: View {
                 )
                 .shadow(color: Color.green.opacity(0.25), radius: 8, y: 4)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressableCard)
         .accessibilityIdentifier("goButton")
     }
 
@@ -1187,8 +1190,15 @@ struct DirectionsCard: View {
                 Button(action: onRemove) {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
+                        // A thumb's worth of target without moving the glyph: the reorder grip is
+                        // a few points away, and a near miss picked the stop up instead.
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                        .padding(.horizontal, -10)
+                        .padding(.vertical, -12)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Remove stop")
             }
         }
         .padding(.horizontal, 14)
@@ -1407,6 +1417,61 @@ struct RouteStepsSheet: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Route swipe
+
+/// A sideways swipe that leaves every other drag alone. A SwiftUI `DragGesture` claims a touch
+/// whichever way it goes, so given priority over the hero it swallowed the scroll, the pull on
+/// the sheet and the row of facts, and then threw the drag away. This one never begins unless the
+/// finger sets off sideways, and not over something that itself scrolls sideways.
+private struct SidewaysSwipe: UIGestureRecognizerRepresentable {
+    let isEnabled: Bool
+    let step: (_ forward: Bool) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> SidewaysPanRecognizer { SidewaysPanRecognizer() }
+
+    func updateUIGestureRecognizer(_ recognizer: SidewaysPanRecognizer, context: Context) {
+        recognizer.isEnabled = isEnabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: SidewaysPanRecognizer, context: Context) {
+        guard recognizer.state == .ended else { return }
+        if let forward = SidewaysPanRecognizer.step(translation: recognizer.translation(in: recognizer.view).x,
+                                                    velocity: recognizer.velocity(in: recognizer.view).x) {
+            step(forward)
+        }
+    }
+}
+
+final class SidewaysPanRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delegate = self
+        maximumNumberOfTouches = 1
+    }
+
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        let velocity = velocity(in: view)
+        guard abs(velocity.x) > abs(velocity.y) else { return false }
+        guard let view, let hit = view.hitTest(location(in: view), with: nil) else { return true }
+        return !sequence(first: hit, next: { $0 === view ? nil : $0.superview }).contains {
+            guard let scroll = $0 as? UIScrollView else { return false }
+            return scroll.isScrollEnabled && scroll.contentSize.width > scroll.bounds.width + 1
+        }
+    }
+
+    /// The scroll view and the sheet wait the moment it takes to see which way the finger goes.
+    override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool {
+        other is UIPanGestureRecognizer || super.shouldBeRequiredToFail(by: other)
+    }
+
+    /// The next route (true) for a swipe left, the previous for one right, nil for neither: far
+    /// enough, or a flick that hadn't turned back.
+    nonisolated static func step(translation: CGFloat, velocity: CGFloat) -> Bool? {
+        guard abs(translation) >= 28 || (abs(velocity) > 400 && translation * velocity > 0) else { return nil }
+        return translation < 0
     }
 }
 

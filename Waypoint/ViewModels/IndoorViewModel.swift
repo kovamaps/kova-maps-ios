@@ -527,11 +527,14 @@ final class IndoorViewModel {
     /// The mapped place an Apple listing is: the nearest of its name within 60 m. The nearest, not
     /// the first: JFK's Terminal 4 has two Eatalys 20 m apart.
     nonisolated static func mappedTwin(of place: IndoorPOI, among mapped: [IndoorPOI]) -> IndoorPOI? {
+        // Where before what: this runs for every listing against every mapped place, on the main
+        // thread, and spelling out a thousand names each time held up the map over a big airport.
         mapped.lazy
-            // "Gate 1 · Terminal 7" is Apple's "Gate 1".
-            .filter { sameName($0.name.components(separatedBy: " · ").first ?? $0.name, place.name) }
+            .filter { isWithin(60, $0.coordinate, place.coordinate) }
             .map { (poi: $0, distance: metres(from: $0.coordinate, to: place.coordinate)) }
             .filter { $0.distance < 60 }
+            // "Gate 1 · Terminal 7" is Apple's "Gate 1".
+            .filter { sameName($0.poi.name.components(separatedBy: " · ").first ?? $0.poi.name, place.name) }
             .min { $0.distance < $1.distance }?.poi
     }
 
@@ -1128,8 +1131,11 @@ final class IndoorViewModel {
                                            keeping: Self.venueToKeep(current: venueID, pending: pendingOwnerReached)) else {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
-            if venueID != nil || !features.isEmpty { reset() }
+            // Or another listed venue without a plan: with no outline on either, the last mall's
+            // stores stayed in the next one's directory.
+            if venueID != nil || !features.isEmpty || (knownVenue != nil && listedVenue != nil && knownVenue?.name != listedVenue) { reset() }
             if let knownVenue {
+                listedVenue = knownVenue.name
                 // A mall has no terminal or station outline to draw a plan inside, but the
                 // stores someone has mapped with a floor are still worth having: they give
                 // their own floor, and their neighbours'.
@@ -1231,6 +1237,13 @@ final class IndoorViewModel {
 
     nonisolated static func metres(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> Double {
         CLLocation(latitude: a.latitude, longitude: a.longitude).distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+    }
+
+    /// Whether two points could be within `metres` of each other, going by latitude alone: rules
+    /// nearly everything out for the price of a subtraction. Never false for a pair that is
+    /// (a degree of latitude is at least 110 km).
+    nonisolated static func isWithin(_ metres: Double, _ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Bool {
+        abs(a.latitude - b.latitude) <= metres / 110_000
     }
 
     nonisolated static func shownKey(_ poi: IndoorPOI) -> String {
@@ -1554,7 +1567,28 @@ final class IndoorViewModel {
         }
     }
 
+    /// The listed venue without a plan whose places are loaded, by name.
+    @ObservationIgnored private var listedVenue: String?
+
+    /// The map has gone (the car took it): what was loading for it stops. The camera of the map
+    /// that comes back starts it again.
+    func stop() {
+        loadGeneration += 1
+        loadTask?.cancel()
+        loadTask = nil
+        refreshTask?.cancel()
+        isLoadingDirectory = false
+        lastCell = nil
+        // A search cut short has no answer: asked again when the venue is next on screen.
+        if let placesTask, !applePlacesLoaded {
+            placesTask.cancel()
+            self.placesTask = nil
+            applePlacesCenter = nil
+        }
+    }
+
     private func reset() {
+        listedVenue = nil
         placesTask?.cancel()
         placesTask = nil
         applePlaces = []
@@ -1732,10 +1766,9 @@ final class IndoorViewModel {
     nonisolated static func deduplicated(_ places: [IndoorPOI]) -> [IndoorPOI] {
         var kept: [IndoorPOI] = []
         for place in places {
-            let here = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
             if kept.contains(where: { other in
-                other.floors == place.floors && sameName(other.name, place.name)
-                    && CLLocation(latitude: other.coordinate.latitude, longitude: other.coordinate.longitude).distance(from: here) < duplicateReach
+                isWithin(duplicateReach, other.coordinate, place.coordinate) && other.floors == place.floors
+                    && metres(from: other.coordinate, to: place.coordinate) < duplicateReach && sameName(other.name, place.name)
             }) { continue }
             kept.append(place)
         }
@@ -1783,10 +1816,9 @@ final class IndoorViewModel {
             .filter { contains($0.coordinates, coordinate) }
             .min { area(of: $0.coordinates) < area(of: $1.coordinates) }
         if let room { return (room.levels, .room) }
-        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        let nearest = osm.filter { !$0.floors.isEmpty }.map { poi in
-            (poi, CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude).distance(from: here))
-        }.min { $0.1 < $1.1 }
+        let nearest = osm.lazy.filter { isWithin(25, $0.coordinate, coordinate) && !$0.floors.isEmpty }
+            .map { ($0, metres(from: $0.coordinate, to: coordinate)) }
+            .min { $0.1 < $1.1 }
         if let nearest, nearest.1 < 25 { return (nearest.0.floors, .neighbour) }
         return mainLevel.map { ([$0], .mainFloor) } ?? ([], .none)
     }

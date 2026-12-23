@@ -13,8 +13,19 @@ struct PressableCardStyle: ButtonStyle {
     var dim: Double = 0.12
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
+        Pressed(configuration: configuration, scale: scale, dim: dim)
+    }
+
+    /// A view, for the environment: with Reduce Motion on, a press dims and doesn't dip.
+    private struct Pressed: View {
+        let configuration: Configuration
+        let scale: CGFloat
+        let dim: Double
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             .overlay {
                 // Dimming via an overlay rather than `.opacity` so the card doesn't go
                 // translucent and let the map show through mid-press.
@@ -28,6 +39,7 @@ struct PressableCardStyle: ButtonStyle {
                 configuration.isPressed ? .snappy(duration: 0.12) : .smooth(duration: 0.28),
                 value: configuration.isPressed
             )
+        }
     }
 }
 

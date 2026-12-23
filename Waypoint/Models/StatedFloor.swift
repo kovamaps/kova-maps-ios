@@ -69,7 +69,7 @@ enum StatedFloor {
         let names = floors.map { floor -> String in
             if floor < 0 { return IndoorLevel(value: floor).label }          // "B1"
             let shown = countsFromZero ? floor + 1 : floor
-            return shown == shown.rounded() ? "\(Int(shown))" : String(format: "%g", shown)
+            return Int(exactly: shown).map(String.init) ?? String(format: "%g", shown)
         }
         return "Level " + names.joined(separator: ", ")
     }

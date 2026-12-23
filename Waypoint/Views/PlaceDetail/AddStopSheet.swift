@@ -57,6 +57,9 @@ struct AddStopSheet: View {
     @State private var completerService = SearchCompleterService()
     @State private var queryText = ""
     @State private var isResolving = false
+    /// The pick being looked up. Ended with the sheet: cancelled on a slow network, the stop
+    /// still came back afterwards and was added to a drive under way.
+    @State private var resolving: Task<Void, Never>?
     /// `.searchable(isPresented:)` needs a binding it can actually write back to — passing
     /// `.constant(true)` left SwiftUI unable to drive its own presentation state and the search
     /// field never materialised, so the sheet opened onto an empty list.
@@ -87,7 +90,7 @@ struct AddStopSheet: View {
                 }
                 ForEach(completerService.suggestions, id: \.title) { suggestion in
                     Button {
-                        Task { await resolve(suggestion) }
+                        resolving = Task { await resolve(suggestion) }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(suggestion.title).foregroundStyle(.primary)
@@ -108,7 +111,10 @@ struct AddStopSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onCancel() }
+                    Button("Cancel") {
+                        resolving?.cancel()
+                        onCancel()
+                    }
                 }
             }
             .overlay {
@@ -117,6 +123,7 @@ struct AddStopSheet: View {
                 }
             }
         }
+        .onDisappear { resolving?.cancel() }
         .onAppear {
             if let currentRegion {
                 completerService.updateRegion(currentRegion)
@@ -130,7 +137,7 @@ struct AddStopSheet: View {
         let request = MKLocalSearch.Request(completion: completion)
         do {
             let response = try await MKLocalSearch(request: request).start()
-            if let item = response.mapItems.first {
+            if !Task.isCancelled, let item = response.mapItems.first {
                 onAdd(item)
             }
         } catch {

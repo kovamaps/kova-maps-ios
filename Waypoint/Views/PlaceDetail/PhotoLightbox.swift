@@ -15,7 +15,15 @@ struct PhotoLightbox: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var index: Int
-    @State private var dragOffset: CGFloat = 0
+    /// The pull that dismisses. Springs back however it ends: handed to the pager part-way, or
+    /// taken by a call, it used to leave the photo hanging halfway down the screen.
+    @GestureState(resetTransaction: Transaction(animation: .smooth(duration: 0.3))) private var pull: CGFloat = 0
+    /// Where the photo was let go to be dismissed: it leaves from there.
+    @State private var released: CGFloat = 0
+    /// The photo on show is zoomed in, so a drag looks around it.
+    @State private var isZoomed = false
+
+    private var dragOffset: CGFloat { max(pull, released) }
 
     init(photos: [DetailedPlace.Photo], startIndex: Int, urlProvider: @escaping (DetailedPlace.Photo) -> URL?) {
         self.photos = photos
@@ -38,7 +46,7 @@ struct PhotoLightbox: View {
                 header
                 TabView(selection: $index) {
                     ForEach(Array(photos.enumerated()), id: \.element.id) { i, photo in
-                        ZoomablePhoto(url: urlProvider(photo))
+                        ZoomablePhoto(url: urlProvider(photo), isZoomed: $isZoomed)
                             .tag(i)
                     }
                 }
@@ -56,19 +64,22 @@ struct PhotoLightbox: View {
         .statusBarHidden()
         .gesture(
             DragGesture()
-                .onChanged { value in
+                .updating($pull) { value, pull, _ in
                     // Only track downward drags so this never fights the paging gesture.
-                    guard value.translation.height > 0 else { return }
-                    dragOffset = value.translation.height
+                    guard value.translation.height > 0,
+                          pull > 0 || value.translation.height > abs(value.translation.width) else { return }
+                    pull = value.translation.height
                 }
                 .onEnded { value in
-                    if value.translation.height > 120 {
-                        dismiss()
-                    } else {
-                        withAnimation(.smooth(duration: 0.3)) { dragOffset = 0 }
-                    }
-                }
+                    let down = value.translation.height
+                    guard down > abs(value.translation.width),
+                          down > 120 || (down > 30 && value.predictedEndTranslation.height > 400) else { return }
+                    released = down
+                    dismiss()
+                },
+            isEnabled: !isZoomed
         )
+        .onChange(of: index) { _, _ in isZoomed = false }
     }
 
     private var currentAuthor: DetailedPlace.Review.AuthorAttribution? {
@@ -138,12 +149,22 @@ private struct PhotoAuthorCredit: View {
     }
 }
 
-/// A single photo that supports pinch-to-zoom and double-tap-to-toggle-zoom.
+/// A single photo: pinch or double-tap to zoom, then drag to look around it.
 private struct ZoomablePhoto: View {
     let url: URL?
+    @Binding var isZoomed: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// As drawn, a little past the limits while the fingers are down.
     @State private var scale: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    /// Where the pinch or drag under way began.
+    @State private var startScale: CGFloat?
+    @State private var startOffset: CGSize?
+    @State private var fitted: CGSize = .zero
+    @GestureState private var isTouching = false
+
+    private static let limits: ClosedRange<CGFloat> = 1...4
 
     var body: some View {
         GeometryReader { proxy in
@@ -153,19 +174,34 @@ private struct ZoomablePhoto: View {
                     image
                         .resizable()
                         .scaledToFit()
-                        .scaleEffect(scale * pinch)
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { fitted = $0 }
+                        .scaleEffect(scale)
+                        .offset(offset)
                         .frame(width: proxy.size.width, height: proxy.size.height)
-                        .gesture(
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(look(in: proxy.size), isEnabled: isZoomed)
+                        .simultaneousGesture(
                             MagnifyGesture()
-                                .updating($pinch) { value, state, _ in state = value.magnification }
-                                .onEnded { value in
-                                    scale = min(max(scale * value.magnification, 1), 4)
+                                .updating($isTouching) { _, touching, _ in touching = true }
+                                .onChanged { value in
+                                    if startScale == nil { startScale = scale }
+                                    scale = min(max((startScale ?? 1) * value.magnification, 0.7), 5)
                                 }
                         )
                         .onTapGesture(count: 2) {
-                            withAnimation(.smooth(duration: 0.25)) {
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
                                 scale = scale > 1 ? 1 : 2.5
+                                offset = .zero
                             }
+                            isZoomed = scale > 1
+                        }
+                        // Fingers up, or taken away: back inside the limits.
+                        .onChange(of: isTouching) { _, touching in
+                            if !touching { settle(in: proxy.size) }
+                        }
+                        .onChange(of: isZoomed) { _, zoomed in
+                            // Paged away from: the next look at this photo is the whole of it.
+                            if !zoomed, startScale == nil, scale != 1 { scale = 1; offset = .zero }
                         }
                 case .failure:
                     Image(systemName: "photo")
@@ -179,5 +215,39 @@ private struct ZoomablePhoto: View {
                 }
             }
         }
+    }
+
+    private func look(in size: CGSize) -> some Gesture {
+        DragGesture()
+            .updating($isTouching) { _, touching, _ in touching = true }
+            .onChanged { value in
+                if startOffset == nil { startOffset = offset }
+                let start = startOffset ?? .zero
+                let room = PhotoZoom.room(fitted: fitted, scale: scale, in: size)
+                offset = CGSize(
+                    width: RubberBand.height(start.width + value.translation.width, in: -room.width...room.width),
+                    height: RubberBand.height(start.height + value.translation.height, in: -room.height...room.height))
+            }
+    }
+
+    private func settle(in size: CGSize) {
+        startScale = nil
+        startOffset = nil
+        let settled = min(max(scale, Self.limits.lowerBound), Self.limits.upperBound)
+        let room = PhotoZoom.room(fitted: fitted, scale: settled, in: size)
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
+            scale = settled
+            offset = CGSize(width: min(max(offset.width, -room.width), room.width),
+                            height: min(max(offset.height, -room.height), room.height))
+        }
+        isZoomed = settled > 1
+    }
+}
+
+enum PhotoZoom {
+    /// How far a zoomed photo can be moved each way before its edge comes inside the screen.
+    static func room(fitted: CGSize, scale: CGFloat, in size: CGSize) -> CGSize {
+        CGSize(width: max(0, (fitted.width * scale - size.width) / 2),
+               height: max(0, (fitted.height * scale - size.height) / 2))
     }
 }

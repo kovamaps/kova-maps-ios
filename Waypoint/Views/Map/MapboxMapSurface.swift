@@ -246,6 +246,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
     let onCameraChange: (MapboxCameraContext) -> Void
+    /// Every frame the camera moves, from inside the map's own update: only for a holder nothing
+    /// observes.
+    var onCameraMoved: (MapCamera) -> Void = { _ in }
     /// The map's bearing while it follows the user. `onCameraChange` only fires when the map
     /// settles, which it never does on a drive, so the compass went stale for the whole trip.
     var onBearingChange: (Double) -> Void = { _ in }
@@ -521,9 +524,16 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             DispatchQueue.main.async { onImageryUnavailable() }
         }
         .gestureHandlers(MapGestureHandlers(onBegin: { type in
+            // A tap isn't a move. It is reported after its own handler has run, and counted as one
+            // it cut short the flight that handler had just started, and on a drive let go of the
+            // car for ten seconds.
+            guard MapboxTapSelection.movesMap(type) else { return }
+            // Now, not when SwiftUI next updates: a frame of the glide in between put the camera
+            // back over the finger's first movement.
+            glideDriver.followsCamera = false
             movedSinceFit = true
             onGesture()
-            if MapboxTapSelection.movesMap(type) { onMapMoveGesture() }
+            onMapMoveGesture()
         }))
         .onStyleLoaded { _ in
             releaseStartingViewport()
@@ -543,9 +553,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             releaseStartingViewport()
             if let map = proxy.map {
                 MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
-                MapboxTreeLayers.sync(on: map, cover: trees)
+                // Already up from `onStyleLoaded`, usually: handed over again, thousands of trees
+                // and houses were parsed twice in the busiest second of a launch.
+                if !map.sourceExists(withId: MapboxTreeLayers.sourceID) { MapboxTreeLayers.sync(on: map, cover: trees) }
                 MapboxGreenLayers.sync(on: map, cover: greenery)
-                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+                if !map.sourceExists(withId: MapboxExtraBuildingLayers.sourceID) {
+                    MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+                }
                 syncWideRoads(on: map)
                 #if DEBUG
                 DebugPerfSweep.start(on: map)
@@ -610,10 +624,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                          fillInsStale: onFillInsStale)
             }
             let bearing = event.cameraState.bearing
+            let state = event.cameraState
+            let distance = MapboxCameraBridge.distance(zoom: state.zoom, latitude: state.center.latitude,
+                                                       height: geometry.size.height)
+            // Straight away: it goes into a plain holder, not view state.
+            onCameraMoved(MapCamera(centerCoordinate: state.center, distance: distance, heading: bearing, pitch: state.pitch))
+            if puckFeed.arrowNeedsTurning(cameraBearing: bearing) {
+                DispatchQueue.main.async { puckFeed.turnArrow() }
+            }
             if let onLiveCamera {
-                let state = event.cameraState
-                let distance = MapboxCameraBridge.distance(zoom: state.zoom, latitude: state.center.latitude,
-                                                           height: geometry.size.height)
                 // Next turn of the run loop, as below: never written from inside the map's update.
                 DispatchQueue.main.async { onLiveCamera(state.center, distance) }
             }
@@ -801,15 +820,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             if let map = proxy.map { MapboxIndoorPlaceSearch.find(query, on: map, answer: onIndoorPlace) }
         }
         .onChange(of: flight) { _, value in
-            guard !followsPuck, let value, let map = proxy.map else { return }
+            guard !followsPuck, let value else { return }
             // A flight leaves the framing as surely as a pan does.
             movedSinceFit = true
             let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
                                    heading: value.heading, pitch: value.pitch)
-            let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
-                from: map.cameraState.center, to: value.coordinate))
             proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
-                              duration: reduceMotion ? 0 : duration)
+                              duration: reduceMotion ? 0 : value.duration)
         }
     }
 
@@ -1131,7 +1148,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             fitted.padding = .zero
             options = fitted
         } else { return }
-        if animated { proxy.camera?.ease(to: options, duration: cameraEaseDuration, curve: .linear) }
+        // Off the mark at once and slowing into place, as a tap wants; a whole route eases both
+        // ways, being a longer move. Linear, every one of these started and stopped dead.
+        if animated, position.rect != nil { proxy.camera?.ease(to: options, duration: max(cameraEaseDuration, 0.6), curve: .easeInOut) }
+        else if animated { proxy.camera?.ease(to: options, duration: cameraEaseDuration, curve: .easeOut) }
         else { map.setCamera(to: options) }
     }
 }
@@ -1224,8 +1244,10 @@ final class MapboxPuckFeed {
             && map.layerExists(withId: Self.uprightID)
         let spread = MapboxPuckState.heldSpread(state.headingAccuracy, holding: lastSpread)
         // The held cone is checked too: it can move on while the state stays within one step.
+        // Nor is the map's own bearing part of the state, and which arrow shows depends on it.
+        let upright = isUpright(state, cameraBearing: map.cameraState.bearing)
         if layersPresent, let lastPushed, state.rendersSame(as: lastPushed),
-           state.kind == .dot || spread == lastSpread { return }
+           state.kind == .dot || spread == lastSpread, upright == lastUpright { return }
         lastPushed = state
         routeLine.trim(to: state.coordinate)
         let kind = state.kind
@@ -1252,14 +1274,6 @@ final class MapboxPuckFeed {
         // a real drive whenever the two were a few degrees apart; aligned to the screen it is
         // exactly upright. Only while the camera really is near that bearing, though: before it
         // has swung round (or while it is held still) the arrow keeps pointing the true way.
-        var upright = false
-        if state.isLockedUpright, let bearing = state.bearing {
-            var off = (map.cameraState.bearing - bearing).truncatingRemainder(dividingBy: 360)
-            if off > 180 { off -= 360 }
-            if off < -180 { off += 360 }
-            // Wider to leave than to enter, so it can't flicker at the edge.
-            upright = abs(off) <= (lastUpright == true ? 30 : 20)
-        }
         // Two arrows share the spot, one turned on the map and one fixed to the screen, and
         // only their opacity changes. Flipping one layer's alignment at runtime is a layout
         // change, and now and then it left the arrow not drawn at all.
@@ -1276,6 +1290,25 @@ final class MapboxPuckFeed {
             "bearing": state.bearing ?? 0,
             "accuracy-radius": MapboxPuckState.shownAccuracy(state.accuracyMetres),
         ]) }
+    }
+
+    /// Whether the arrow is drawn straight up the screen (see `push`).
+    private func isUpright(_ state: MapboxPuckState, cameraBearing: Double) -> Bool {
+        guard state.isLockedUpright, let bearing = state.bearing else { return false }
+        // Wider to leave than to enter, so it can't flicker at the edge.
+        return MapboxGlideDriver.angleBetween(cameraBearing, bearing) <= (lastUpright == true ? 30 : 20)
+    }
+
+    /// The map turned under a dot standing still (a finger at a red light): true when the other
+    /// arrow should show. Stuck to the screen, it went on pointing up while the road under it
+    /// swung away.
+    func arrowNeedsTurning(cameraBearing: Double) -> Bool {
+        guard let lastPushed, lastUpright != nil else { return false }
+        return isUpright(lastPushed, cameraBearing: cameraBearing) != lastUpright
+    }
+
+    func turnArrow() {
+        if let lastPushed { push(lastPushed) }
     }
 
     private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: MapboxPuckState.Kind, spread: Double) {

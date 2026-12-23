@@ -33,6 +33,8 @@ struct NavigationBottomBar: View {
     @Binding var isExpanded: Bool
 
     @State private var expandedContentHeight: CGFloat = 300
+    /// How far a finger has pulled the card. Goes back by itself however the pull ends.
+    @GestureState(resetTransaction: Transaction(animation: .smooth(duration: 0.3))) private var pulled: CGFloat = 0
     /// The list swaps to the three voice choices when Voice Controls is tapped.
     @State private var isChoosingVoice = false
 
@@ -128,15 +130,10 @@ struct NavigationBottomBar: View {
         .contentShape(Rectangle())
         // Dragging can start anywhere on the card, but tap-to-expand belongs only to the
         // summary/grabber. Tapping a voice or route action must not also collapse its parent.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 8)
-                .onEnded { value in
-                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
-                        if value.translation.height < -40 { isExpanded = true }
-                        else if value.translation.height > 40 { isExpanded = false }
-                    }
-                }
-        )
+        // Not over a list long enough to scroll: scrolling it back up closed the whole card.
+        .simultaneousGesture(pull, isEnabled: !listScrolls)
+        // The card gives under the finger, so a pull is felt before it is far enough to count.
+        .offset(y: reduceMotion ? 0 : RubberBand.give(pulled))
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { newValue in
@@ -144,6 +141,24 @@ struct NavigationBottomBar: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigationBottomBar")
+    }
+
+    private var listScrolls: Bool { isExpanded && expandedContentHeight > maxExpandedHeight }
+
+    private var pull: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($pulled) { value, pulled, _ in pulled = value.translation.height }
+            .onEnded { value in
+                guard let open = Self.opens(translation: value.translation.height,
+                                            predicted: value.predictedEndTranslation.height) else { return }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded = open }
+            }
+    }
+
+    /// Up opens (true), down closes: 40 points of it, or a flick that would have gone well past.
+    nonisolated static func opens(translation: CGFloat, predicted: CGFloat) -> Bool? {
+        guard abs(translation) > 40 || (abs(predicted) > 120 && translation * predicted > 0) else { return nil }
+        return translation < 0
     }
 
     private var summaryRow: some View {
@@ -157,6 +172,7 @@ struct NavigationBottomBar: View {
             stat(value: distanceValue, label: distanceUnit).frame(maxWidth: .infinity)
         }
         .contentShape(Rectangle())
+        .simultaneousGesture(pull, isEnabled: listScrolls)
         .onTapGesture {
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
         }
@@ -233,7 +249,10 @@ struct NavigationBottomBar: View {
             }
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
 
-            Button(action: onEndRoute) {
+            Button {
+                Haptics.commit()
+                onEndRoute()
+            } label: {
                 Text("End Route")
                     .font(compact ? .headline : .title2.weight(.bold))
                     .foregroundStyle(.white)
@@ -241,7 +260,7 @@ struct NavigationBottomBar: View {
                     .padding(.vertical, compact ? 11 : 19)
                     .background(Color(red: 0.86, green: 0.13, blue: 0.13), in: RoundedRectangle(cornerRadius: compact ? 18 : 30))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressableCard)
             .accessibilityIdentifier("endRouteButton")
         }
         .onChange(of: isExpanded) { _, expanded in

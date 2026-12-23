@@ -34,9 +34,12 @@ struct IncidentReportCard: View {
                         Image(systemName: "xmark")
                             .font(.footnote.weight(.bold))
                             .frame(width: 30, height: 30)
+                            .glassEffect(.regular.interactive(), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                            .padding(-7)
                     }
                     .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: Circle())
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("incidentReportClose")
                 }

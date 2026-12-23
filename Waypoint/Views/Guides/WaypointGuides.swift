@@ -106,7 +106,7 @@ private struct GuideCoverCard: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 30))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressableCard)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(guide.title), \(guide.subtitle)")
         .accessibilityIdentifier("guideCard-\(guide.id)")
@@ -263,6 +263,7 @@ struct GuidePin: View {
     let number: Int
     let isFocused: Bool
     let onTap: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: onTap) {
@@ -274,7 +275,7 @@ struct GuidePin: View {
                 .shadow(color: .black.opacity(0.25), radius: isFocused ? 8 : 3, y: 2)
         }
         .buttonStyle(.plain)
-        .animation(.snappy(duration: 0.25), value: isFocused)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isFocused)
         .accessibilityLabel("Stop \(number)")
     }
 }
