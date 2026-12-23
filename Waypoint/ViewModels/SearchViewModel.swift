@@ -64,6 +64,9 @@ final class SearchViewModel {
     /// up no longer opens over it. Not on any change of the text: picking one ends the typing,
     /// which can still correct a word or add a spoken one.
     func outdateSuggestion() { suggestionToken += 1 }
+    /// Places picked by hand that take a lookup (a suggestion, a building), counted as they are
+    /// picked: something slower asked for before, like Siri's, mustn't land over one.
+    private(set) var picks = 0
     /// Lookups begun, so only the latest one's end turns the spinner off.
     private var suggestionLookups = 0
     /// Resolves a suggestion to its place. Swapped in tests.
@@ -356,6 +359,7 @@ final class SearchViewModel {
         suggestionToken += 1
         let token = suggestionToken
         suggestionLookups += 1
+        picks += 1
         let lookup = suggestionLookups
         isSearching = true
         errorMessage = nil
@@ -516,6 +520,7 @@ final class SearchViewModel {
         // At tap time: the touch that closed a card can land on the building under its X.
         guard !justClosedACard, allowsBuildingSelection() else { return }
         cancelBuildingLookup()
+        picks += 1
         let token = buildingToken
         let geocoder = buildingGeocoder
         let deadline = buildingLookupDeadline

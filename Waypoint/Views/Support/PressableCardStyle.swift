@@ -28,7 +28,6 @@ struct PressableCardStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             .overlay {
                 // Dimming via an overlay rather than `.opacity` so the card doesn't go
                 // translucent and let the map show through mid-press.
@@ -37,6 +36,8 @@ struct PressableCardStyle: ButtonStyle {
                     .allowsHitTesting(false)
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             }
+            // The dimming dips with the card, or it shows as a dark rim round it.
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             // Snappy on the way down, softer on release — matches how UIKit's own cells feel.
             .animation(
                 configuration.isPressed ? .snappy(duration: 0.12) : .smooth(duration: 0.28),

@@ -203,6 +203,9 @@ private struct ZoomablePhoto: View {
                             startScale = nil
                             if !isLooking { settle(in: proxy.size) }
                         }
+                        // Turned on its side: what was the photo's edge can be off the screen.
+                        .onChange(of: proxy.size) { _, size in keepInside(size) }
+                        .onChange(of: fitted) { _, _ in keepInside(proxy.size) }
                         .onChange(of: isZoomed) { _, zoomed in
                             // Paged away from: the next look at this photo is the whole of it.
                             if !zoomed, startScale == nil, scale != 1 { scale = 1; offset = .zero }
@@ -238,14 +241,19 @@ private struct ZoomablePhoto: View {
             height: RubberBand.height(start.height + translation.y, in: -room.height...room.height))
     }
 
+    private func keepInside(_ size: CGSize) {
+        let room = PhotoZoom.room(fitted: fitted, scale: scale, in: size)
+        offset = PhotoZoom.held(offset, within: room)
+        startOffset = nil
+    }
+
     /// Fingers up, or taken away: back inside the limits.
     private func settle(in size: CGSize) {
         let settled = min(max(scale, Self.limits.lowerBound), Self.limits.upperBound)
         let room = PhotoZoom.room(fitted: fitted, scale: settled, in: size)
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) {
             scale = settled
-            offset = CGSize(width: min(max(offset.width, -room.width), room.width),
-                            height: min(max(offset.height, -room.height), room.height))
+            offset = PhotoZoom.held(offset, within: room)
         }
         isZoomed = settled > 1
     }
@@ -289,5 +297,10 @@ enum PhotoZoom {
     static func room(fitted: CGSize, scale: CGFloat, in size: CGSize) -> CGSize {
         CGSize(width: max(0, (fitted.width * scale - size.width) / 2),
                height: max(0, (fitted.height * scale - size.height) / 2))
+    }
+
+    static func held(_ offset: CGSize, within room: CGSize) -> CGSize {
+        CGSize(width: min(max(offset.width, -room.width), room.width),
+               height: min(max(offset.height, -room.height), room.height))
     }
 }

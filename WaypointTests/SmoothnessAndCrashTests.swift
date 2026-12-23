@@ -104,6 +104,32 @@ final class SmoothnessAndCrashTests: XCTestCase {
         XCTAssertEqual(opened, "Pizza Place")
     }
 
+    /// What a slow Siri answer is checked against: a pick counts from the tap, not its answer.
+    func testAPickCountsBeforeItsLookupAnswers() async {
+        let model = SearchViewModel(), answers = Answers()
+        model.resolveSuggestion = { _ in try await withCheckedThrowingContinuation { answers.waiting.append($0) } }
+        let before = model.picks
+        let pick = Task { await model.select(MKLocalSearchCompletion())?.title }
+        await pending(model, answers, count: 1)
+        XCTAssertNil(model.selectedResult)
+        XCTAssertNotEqual(model.picks, before)
+        let during = model.picks
+        answers.waiting[0].resume(returning: Self.item("Bakery"))
+        _ = await pick.value
+        XCTAssertEqual(model.picks, during, "the answer isn't another pick")
+    }
+
+    func testReorderedStopsAreAChoice() {
+        let model = DirectionsViewModel()
+        model.addStop(Self.item("A"))
+        model.addStop(Self.item("B"))
+        let before = model.choices
+        XCTAssertEqual(model.choices, before)
+        model.moveStops(fromOffsets: IndexSet(integer: 0), toOffset: 2)
+        XCTAssertNotEqual(model.choices, before)
+        XCTAssertFalse(model.hasRoute(to: CLLocationCoordinate2D(latitude: 40.7, longitude: -74)))
+    }
+
     // MARK: Route line
 
     func testNewTrafficIsTheSameLine() {
@@ -150,6 +176,7 @@ final class SmoothnessAndCrashTests: XCTestCase {
         let screen = CGSize(width: 400, height: 800)
         XCTAssertEqual(PhotoZoom.room(fitted: CGSize(width: 400, height: 300), scale: 1, in: screen), .zero)
         XCTAssertEqual(PhotoZoom.room(fitted: CGSize(width: 400, height: 300), scale: 3, in: screen), CGSize(width: 400, height: 50))
+        XCTAssertEqual(PhotoZoom.held(CGSize(width: 900, height: -90), within: CGSize(width: 400, height: 50)), CGSize(width: 400, height: -50))
     }
 
     // MARK: Indoors

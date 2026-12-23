@@ -940,7 +940,32 @@ final class DirectionsViewModel {
         }
     }
 
+    /// What has been chosen in the preview by hand, not what arrives by itself (a route worked
+    /// out, a first fix): unchanged, nobody has touched it.
+    struct Choices: Equatable {
+        /// Changes with every start, close and mode.
+        let preview: Int
+        let routePicks: Int
+        let stops: [RouteStop.ID]
+        let departure: Date?
+        let arrival: Date?
+        let avoids: [Bool]
+    }
+
+    var choices: Choices {
+        Choices(preview: ridePreviewID, routePicks: routePicks, stops: stops.map(\.id), departure: departureDate,
+                arrival: arrivalDate, avoids: [avoidTolls, avoidHighways, avoidFerries])
+    }
+    @ObservationIgnored private var routePicks = 0
+
+    /// A route to this very place is on the map.
+    func hasRoute(to coordinate: CLLocationCoordinate2D) -> Bool {
+        guard selectedRoute != nil, let end = destination?.placemark.coordinate else { return false }
+        return end.latitude == coordinate.latitude && end.longitude == coordinate.longitude
+    }
+
     func select(_ option: RouteOption) {
+        routePicks += 1
         selectedRouteID = option.id
         onRoutesChanged?(routeOptions, selectedRoute)
         rememberRoutes()

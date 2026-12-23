@@ -370,16 +370,16 @@ struct MapScreen: View {
     /// What the person has chosen by hand: a place, a route being looked at, a trip under way.
     private struct IntentContext: Equatable {
         let place: SearchResult.ID?
-        /// Changes with every start, close and mode of a route preview.
-        let preview: Int
-        let stops: Int
+        /// Also a place picked and still being looked up.
+        let picks: Int
+        let preview: DirectionsViewModel.Choices
         let trip: Int
         let isNavigating: Bool
     }
 
     private var intentContext: IntentContext {
-        IntentContext(place: searchViewModel.selectedResult?.id, preview: directionsViewModel.ridePreviewID,
-                      stops: directionsViewModel.stops.count, trip: navigationViewModel.tripGeneration,
+        IntentContext(place: searchViewModel.selectedResult?.id, picks: searchViewModel.picks,
+                      preview: directionsViewModel.choices, trip: navigationViewModel.tripGeneration,
                       isNavigating: navigationViewModel.isActive)
     }
 
@@ -1113,7 +1113,11 @@ struct MapScreen: View {
         // A route preview or a trip beginning cancels a building's address still being looked
         // up; the check before it opens covers one that lands as the route starts.
         .onChange(of: navigationViewModel.isActive || directionsViewModel.isActive) { _, routing in
-            if routing { searchViewModel.routeDidStart() }
+            guard routing else { return }
+            searchViewModel.routeDidStart()
+            // The offer was for when nothing else was going on. A drive started and ended on the
+            // car's screen, with no map here to show it, left it to come up for a trip long over.
+            resumableTrip = nil
         }
         .task {
             let navigation = navigationViewModel, directions = directionsViewModel
@@ -1135,6 +1139,9 @@ struct MapScreen: View {
             trackingMode = .off
             // A building or venue tapped on the map is already in view: the camera stays.
             guard !newValue.keepsCamera else { return }
+            // A route to it known from before is drawn and framed by now: flying to the place
+            // would leave the map on its end.
+            guard !directionsViewModel.hasRoute(to: newValue.coordinate) else { return }
             // On a floor plan the usual 1,200 m is back outside, with the plan gone.
             if newValue.isIndoors, let camera = liveCamera {
                 let height = max(screenHeight, 1), docked = isSheetDockedLeading
@@ -1835,7 +1842,7 @@ struct MapScreen: View {
     private func mapModals(isHost: Bool) -> MapModals<IndoorDirectoryView> {
         MapModals(isHost: isHost, isShowingDirectory: $isShowingVenueDirectory, lookAround: $lookAround,
                   trafficCamera: $liveTrafficCamera, resumableTrip: $resumableTrip,
-                  isNavigating: navigationViewModel.isActive, resume: resume) {
+                  isBusy: navigationViewModel.isActive || directionsViewModel.isActive, resume: resume) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero,
                                 currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil) { poi in
@@ -3002,6 +3009,7 @@ struct MapScreen: View {
             // trip then holds, so the first fix has nothing left to correct.
             let entry = viewModel.followCamera(
                 at: location, heading: heading, speed: location.speed,
+                northUp: isNavigationNorthUp,
                 distanceToManeuver: navigationViewModel.distanceToNextManeuver
             )
             flyCamera(
@@ -4788,7 +4796,8 @@ private struct MapModals<Directory: View>: ViewModifier {
     @Binding var lookAround: LookAroundSelection?
     @Binding var trafficCamera: SpeedCamera?
     @Binding var resumableTrip: ActiveTripStore.ResumeOffer?
-    let isNavigating: Bool
+    /// On a trip, or looking at a route.
+    let isBusy: Bool
     let resume: (ActiveTripStore.SavedTrip) -> Void
     @ViewBuilder let directory: () -> Directory
 
@@ -4808,7 +4817,7 @@ private struct MapModals<Directory: View>: ViewModifier {
             .alert(
                 "Resume Trip?",
                 isPresented: Binding(
-                    get: { isHost && resumableTrip != nil && !isNavigating },
+                    get: { isHost && resumableTrip != nil && !isBusy },
                     set: { if !$0 { resumableTrip = nil } }
                 ),
                 presenting: resumableTrip
