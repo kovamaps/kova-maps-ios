@@ -496,16 +496,18 @@ final class SearchViewModel {
     ///
     /// The map hands back the `MKMapItem` the marker was built from, which already carries the
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
-    func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false, isIndoors: Bool = false, isFacility: Bool = false) {
+    func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false, isIndoors: Bool = false, isFacility: Bool = false,
+                       airportSpot: AirportSpot? = nil) {
         guard !justClosedACard else { return }
         // The pin of the card already up: selected again as what it is (raising a minimised
         // card), so a building's address card doesn't turn into a billed Google lookup.
         if let current = selectedResult, current.mapItem === item {
             show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true, isFacility: current.isFacility,
+                              airportSpot: current.airportSpot,
                               isBikeStation: current.isBikeStation))
             return
         }
-        show(SearchResult(mapItem: item, keepsCamera: keepsCamera, isIndoors: isIndoors, isFacility: isFacility))
+        show(SearchResult(mapItem: item, keepsCamera: keepsCamera, isIndoors: isIndoors, isFacility: isFacility, airportSpot: airportSpot))
     }
 
     /// Nothing to call it: no card, rather than "Unknown Place" in the card, Recents and the

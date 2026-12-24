@@ -18,6 +18,8 @@ struct SearchResult: Identifiable, Equatable {
     /// its name and place, with no lookup. Searched for by name, a restroom at Newark came back
     /// with NJ Transit's website.
     var isFacility = false
+    /// Tapped inside an airport: what it is and where, for its marker and the card's second line.
+    var airportSpot: AirportSpot? = nil
     /// The subtitle a favorite or recent was saved with, for one reopened from its list: its map
     /// item is built from the saved position alone, so without this the subtitle would be empty
     /// and the star couldn't tell it is the saved place (`PlaceIdentity`).
@@ -59,5 +61,24 @@ struct SearchResult: Identifiable, Equatable {
         guard let line = mapItem.address?.fullAddress.trimmingCharacters(in: .whitespacesAndNewlines),
               !line.isEmpty else { return nil }
         return line
+    }
+}
+
+/// A place inside an airport's terminals.
+struct AirportSpot {
+    /// Its badge, and its id on the floor plan.
+    let place: IndoorPOI
+    /// "JFK Terminal 4, Level 3".
+    let whereabouts: String?
+
+    /// "Gate 42" for the plate that says "42".
+    func title(_ name: String) -> String {
+        place.category == .gate && !name.localizedCaseInsensitiveContains("gate") ? "Gate \(name)" : name
+    }
+
+    /// "Shop · JFK Terminal 4, Level 3", with the place's own kind once it's looked up. "Place" is
+    /// what a lookup says of one it has no kind for, such as a restroom (`DetailedPlace`).
+    func subtitle(kind: String?) -> String {
+        [place.category == .gate ? nil : (kind == "Place" ? nil : kind) ?? place.category.singular, whereabouts].compactMap { $0 }.joined(separator: " · ")
     }
 }

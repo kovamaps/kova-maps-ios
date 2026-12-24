@@ -1673,7 +1673,7 @@ struct MapScreen: View {
             frameRateCap: mapFrameRateCap,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
-            airportNight: drawsAirportApron && indoor.isPlanShown && mapLook.drawsDark(in: colorScheme),
+            airportRoads: drawsAirportApron && indoor.isPlanShown ? (mapLook.drawsDark(in: colorScheme) ? .night : .day) : nil,
             // Venues replace the style's places with their own directory. On the street the
             // style keeps its places and the street search only fills in around them.
             hidesStylePlaces: drawsVenuePlaces,
@@ -1742,7 +1742,13 @@ struct MapScreen: View {
                 cameraFlightEndsAt = .distantPast
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
-            onSelectIndoorPlace: { searchViewModel.selectMapItem($0, isIndoors: true, isFacility: $1) },
+            onSelectIndoorPlace: { item, properties in
+                let floor = properties?["floor_id"]??.string
+                searchViewModel.selectMapItem(
+                    item, isIndoors: true, isFacility: MapboxIndoorSelection.isFacility(properties),
+                    airportSpot: AirportSpot(place: MapboxIndoorLayers.place(for: properties),
+                                             whereabouts: floor.flatMap(airportIndoor.whereabouts(ofFloor:))))
+            },
             onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
             // Moving the map outdates a building's address still being looked up. A tap doesn't:
             // Mapbox reports it after the tap's own handler has started the lookup.
@@ -1775,6 +1781,7 @@ struct MapScreen: View {
             onViewportHeight: { indoor.viewportHeight = $0 },
             onFillInsStale: { streetPlaces.setFillInsSuspended(true) },
             startingCamera: Self.startingCamera,
+            onIndoorBackRooms: { airportIndoor.backRoomsRead($0) },
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
                 mapboxStructures = structures
@@ -1886,7 +1893,19 @@ struct MapScreen: View {
         guard let poi = indoor.place(withID: id) else { return }
         let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
         item.name = poi.name
-        searchViewModel.selectMapItem(item, isIndoors: true, isFacility: poi.isFacility)
+        // Terminals go by their number here: "JFK Terminal 4", as Mapbox's buildings are named.
+        let spot = !indoor.isAtAirport ? nil : AirportSpot(place: poi, whereabouts: [
+            poi.terminal.map { [indoor.knownVenue?.shortName, $0].compactMap { $0 }.joined(separator: " ") },
+            poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: indoor.directoryCountsFromZero ?? false, names: poi.floorNames)
+        ].compactMap { $0 }.joined(separator: ", "))
+        searchViewModel.selectMapItem(item, isIndoors: true, isFacility: poi.isFacility, airportSpot: spot)
+    }
+
+    /// The airport place with a marker on it: the open card's, else the directory's pick.
+    private var markedAirportPlace: (name: String, coordinate: CLLocationCoordinate2D)? {
+        if let result = searchViewModel.selectedResult, result.airportSpot != nil { return (result.title, result.coordinate) }
+        guard let directoryPick, indoor.isAtAirport, !navigationViewModel.isActive, !directionsViewModel.isActive else { return nil }
+        return (directoryPick.name, directoryPick.coordinate)
     }
 
     @MapboxMaps.MapContentBuilder
@@ -1896,8 +1915,9 @@ struct MapScreen: View {
         // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
-        MapboxIndoorLayers(phase: airportIndoor.phase, isDark: dark, is3D: is3D, showsApron: drawsAirportApron,
-                           showsFarGates: !navigationViewModel.isActive && !directionsViewModel.isActive)
+        MapboxIndoorLayers(phase: airportIndoor.phase, isDark: dark, is3D: is3D, showsApron: mapMode != .satellite,
+                           showsFarGates: !navigationViewModel.isActive && !directionsViewModel.isActive,
+                           backRoomIDs: airportIndoor.backRoomIDs, hiddenID: searchViewModel.selectedResult?.airportSpot?.place.id)
         // The venues' own tap targets, under the plan and its places (hit after them). Empty on
         // a trip or a route preview, as building taps are.
         VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
@@ -1914,6 +1934,8 @@ struct MapScreen: View {
                          phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
                          onSelect: { id in selectIndoorPlace(id) },
                          onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        // Over both plans, so the names round a marked place make way for its marker's.
+        AirportPlaceClearing(marked: markedAirportPlace)
         // A mall, a district, a park: no floor plan, so its places are named on the map.
         IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
                                                    : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
@@ -1926,10 +1948,16 @@ struct MapScreen: View {
             // say which one it is.
             MapViewAnnotation(coordinate: pick.coordinate) {
                 // A tap on it puts it away.
-                Button { directoryPick = nil } label: { DirectoryPickMarker(poi: pick, isAirport: indoor.isAtAirport) }.buttonStyle(.plain)
+                Button { directoryPick = nil } label: {
+                    if indoor.isAtAirport {
+                        AirportPlaceMarker(poi: pick, name: pick.name, isDark: mapLook.drawsDark(in: colorScheme))
+                    } else {
+                        DirectoryPickMarker(poi: pick)
+                    }
+                }.buttonStyle(.plain)
             }
             .allowOverlap(true)
-            .variableAnchors([ViewAnnotationAnchorConfig(anchor: .bottom)])
+            .variableAnchors([ViewAnnotationAnchorConfig(anchor: indoor.isAtAirport ? .center : .bottom)])
             .priority(100)
         }
         // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars, named the
@@ -2032,7 +2060,15 @@ struct MapScreen: View {
             // `Marker(item:)` rather than `Marker(_:coordinate:)`: the item form is what
             // MapKit can tie to a `MapSelection`, so this pin is now tappable instead of
             // being a shape drawn on the map.
-            placePin(result.mapItem, color: .indigo, symbol: "mappin")
+            if let spot = result.airportSpot {
+                MapViewAnnotation(coordinate: result.coordinate) {
+                    AirportPlaceMarker(poi: spot.place, name: result.title, isDark: mapLook.drawsDark(in: colorScheme))
+                }
+                .allowOverlap(true)
+                .priority(100)
+            } else {
+                placePin(result.mapItem, color: .indigo, symbol: "mappin")
+            }
         }
         // Browsing a category drops a pin for every hit, the way Apple fills the map
         // when you tap "Restaurants" — the list alone told you what was nearby without
@@ -3613,7 +3649,7 @@ struct MapScreen: View {
                 GlassEffectContainer(spacing: 12) {
                     VStack(spacing: 12) {
                         if showsCompass {
-                            LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading) {
+                            LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading, isDial: showsFloorButton) {
                                 if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
                                 straightenMap()
                             }
@@ -3695,7 +3731,7 @@ struct MapScreen: View {
                     : AnyLayout(VStackLayout(spacing: 8))
                 compassLayout {
                     if showsCompass {
-                        LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading) {
+                        LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading, isDial: showsFloorButton) {
                             // Straightening the map is also how you leave compass mode. Without
                             // this the map snapped straight back to your heading on the next
                             // magnetometer reading, so the compass button looked broken.
@@ -3757,7 +3793,7 @@ struct MapScreen: View {
     }
 
     /// In an airport Mapbox has the plans of. Not on a trip: the drive's camera never reaches the model,
-    /// so one started at an airport would stay navy all the way.
+    /// so one started at an airport would keep its roads' colour all the way.
     private var drawsAirportApron: Bool {
         indoor.isAtAirport && airportIndoor.isShowing && mapMode != .satellite && !navigationViewModel.isActive
     }
@@ -5181,12 +5217,13 @@ private struct InlineCardFrame<Content: View>: View {
 private struct LiveCompassRoseButton: View {
     let bearing: LiveMapBearing
     let restingHeading: Double?
+    var isDial = false
     let onReset: () -> Void
     @State private var angle: Double?
 
     var body: some View {
         let heading = MapScreen.signedHeading(bearing.degrees ?? restingHeading ?? 0)
-        CompassRoseButton(heading: angle ?? heading, onReset: onReset)
+        CompassRoseButton(heading: angle ?? heading, isDial: isDial, onReset: onReset)
             .onChange(of: heading, initial: true) { _, heading in
                 angle = CompassAngle.continuing(from: angle, to: heading)
             }
@@ -5195,13 +5232,31 @@ private struct LiveCompassRoseButton: View {
 
 private struct CompassRoseButton: View {
     let heading: Double
+    /// Apple's dial over a venue's floor button: N in a ring of ticks, north's in red.
+    var isDial = false
     let onReset: () -> Void
 
     var body: some View {
         Button(action: onReset) {
-            Image(systemName: "location.north.circle.fill")
-                .scaledFont(size: 24, weight: .medium, relativeTo: .title2)
-                .foregroundStyle(.red, .primary)
+            Group {
+                if isDial {
+                    ZStack {
+                        ForEach(0..<24) { tick in
+                            Capsule()
+                                .fill(tick == 0 ? Color.red : Color.primary.opacity(tick.isMultiple(of: 6) ? 0.8 : 0.35))
+                                .frame(width: tick == 0 ? 3 : 1, height: tick == 0 ? 7 : 4)
+                                .offset(y: tick == 0 ? -18.5 : -20)
+                                .rotationEffect(.degrees(Double(tick) * 15))
+                        }
+                        Text("N").font(.system(size: 17, weight: .semibold))
+                            .rotationEffect(.degrees(heading))
+                    }
+                } else {
+                    Image(systemName: "location.north.circle.fill")
+                        .scaledFont(size: 24, weight: .medium, relativeTo: .title2)
+                        .foregroundStyle(.red, .primary)
+                }
+            }
                 .frame(width: 48, height: 48)
                 // Drawn as a picture: glass recolours a symbol, and on a dark map the red needle came
                 // out nearly as white as its disc.

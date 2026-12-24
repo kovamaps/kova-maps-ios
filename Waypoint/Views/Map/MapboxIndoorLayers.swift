@@ -15,11 +15,14 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     /// The map is tilted: the terminal stands as a block from afar, and close in the chosen
     /// floor's rooms rise as short walls, as Apple's do.
     var is3D = false
-    /// At an airport at night the ground around the terminals is Apple's navy apron. Off the airport,
-    /// and by day, the map keeps its own ground.
+    /// An airport's ground in Apple's colours: navy at night, pale blue by day. Not over satellite.
     var showsApron = false
     /// The gates from further out, with the terminals' "Look Inside": not over a trip or a route.
     var showsFarGates = true
+    /// Rooms small enough to be back rooms, shaded dark (`MapboxIndoorBackRooms`).
+    var backRoomIDs: Set<String> = []
+    /// The place whose card is up: its marker stands in for its badge.
+    var hiddenID: String? = nil
 
     /// The rooms come in while you zoom rather than switching on, over the same zooms as our own
     /// plan's: the floor button shows by the same rule (`IndoorZoomGate.planShown`), so it never
@@ -31,24 +34,74 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
     private var onFloor: Exp { Self.onFloor(phase.current) }
 
-    private static func onFloor(_ floorIDs: [String]) -> Exp {
-        Exp(.inExpression) {
-            Exp(.get) { "floor_id" }
-            Exp(.literal) { floorIDs }
-        }
+    private static func onFloor(_ floorIDs: [String]) -> Exp { isOne(of: floorIDs, "floor_id") }
+
+    private static func isOne(of ids: [String], _ key: String) -> Exp {
+        Exp(.inExpression) { Exp(.get) { key }; Exp(.literal) { ids } }
     }
 
     static let apronLayerID = "waypoint-indoor-apron"
-    static let apronColor = UIColor(rgb: 0x314E77)
-    /// Everywhere: the layer shows only at an airport, where it comes in with the plan.
-    private static let everywhere = Polygon([[.init(latitude: -85, longitude: -180), .init(latitude: -85, longitude: 180),
-                                              .init(latitude: 85, longitude: 180), .init(latitude: 85, longitude: -180),
-                                              .init(latitude: -85, longitude: -180)]])
+    static let standsLayerID = "waypoint-indoor-stands"
+    static let runwayLayerID = "waypoint-indoor-runways"
+    /// The airport's own boundary and its runways, from Mapbox's street tiles: the ground colour stops
+    /// at the fence, and the streets outside keep the map's.
+    static let groundSourceID = "waypoint-airport-ground"
+    private static let groundTilesetURL = "mapbox://mapbox.mapbox-streets-v8"
 
     var body: some MapboxMaps.MapContent {
         VectorSource(id: MapboxIndoor.sourceID)
             .url(MapboxIndoor.tilesetURL)
+        VectorSource(id: Self.groundSourceID)
+            .url(Self.groundTilesetURL)
+        groundLayers
         layers
+    }
+
+    /// The airfield, from further out than its terminals open.
+    @MapboxMaps.MapContentBuilder
+    var groundLayers: some MapboxMaps.MapContent {
+        // Over the map's land and water, under its roads and buildings.
+        FillLayer(id: Self.apronLayerID, source: Self.groundSourceID)
+            .sourceLayer("landuse")
+            .minZoom(Self.groundFade.start)
+            .filter(Exp(.eq) { Exp(.get) { "class" }; "airport" })
+            .fillColor(palette.apron)
+            .fillOpacity(Self.groundOpacity(showsApron))
+            .fillEmissiveStrength(1)
+            .slot(.bottom)
+        // Where the planes park, over the service roads and the buildings' overhangs drawn on it: Apple
+        // leaves it empty. The terminals and their plans are laid on top.
+        FillLayer(id: Self.standsLayerID, source: Self.groundSourceID)
+            .sourceLayer("aeroway")
+            .minZoom(Self.groundFade.start)
+            .filter(Exp(.eq) { Exp(.get) { "type" }; "apron" })
+            .fillColor(palette.apron)
+            .fillOpacity(Self.groundOpacity(showsApron))
+            .fillEmissiveStrength(1)
+            .slot(.middle)
+        // The style draws runways and taxiways as roads, in the roads' colour: these lie over them, at
+        // their real width (45 and 23 m).
+        LineLayer(id: Self.runwayLayerID, source: Self.groundSourceID)
+            .sourceLayer("aeroway")
+            .minZoom(Self.groundFade.start)
+            .filter(Exp(.match) { Exp(.get) { "type" }; ["runway", "taxiway"]; true; false })
+            .lineColor(palette.runway)
+            .lineCap(.round)
+            .lineJoin(.round)
+            .lineWidth(Exp(.interpolate) {
+                Exp(.exponential) { 2 }
+                Exp(.zoom)
+                12; Exp(.match) { Exp(.get) { "type" }; "runway"; 3.1; 1.6 }
+                20; Exp(.match) { Exp(.get) { "type" }; "runway"; 794; 410 }
+            })
+            .lineOpacity(Self.groundOpacity(showsApron))
+            .lineEmissiveStrength(1)
+            .slot(.middle)
+    }
+
+    private static let groundFade: (start: Double, end: Double) = (12.5, 13.5)
+    private static func groundOpacity(_ isShown: Bool) -> Exp {
+        Exp(.interpolate) { Exp(.linear); Exp(.zoom); groundFade.start; 0; groundFade.end; isShown ? 1 : 0 }
     }
 
     /// Everything drawn from the source, apart from it so a test can mount the layers over
@@ -59,22 +112,16 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             StyleImage(id: image.id, image: image.image, contentInsets: image.contentInsets)
         }
 
-        // Over the map's land and water, under its roads and buildings.
-        GeoJSONSource(id: Self.apronLayerID).data(.geometry(.polygon(Self.everywhere)))
-        FillLayer(id: Self.apronLayerID, source: Self.apronLayerID)
-            .minZoom(IndoorPlanLayers.fadeIn.start)
-            .fillColor(Self.apronColor)
-            .fillOpacity(IndoorPlanLayers.zoomFade(showsApron && isDark ? 1 : 0))
-            .fillOpacityTransition(StyleTransition(duration: 0.35, delay: 0))
-            .fillAntialias(false)
-            .fillEmissiveStrength(1)
-            .slot(.bottom)
-
-        // The terminal itself, under every floor.
+        // The terminals. From afar, one plain shape each; inside, what shows of one where the floor
+        // chosen doesn't reach (LaGuardia's bridges), in Apple's neutral grey.
         FillLayer(id: "waypoint-indoor-structure", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_structure")
-            .fillColor(palette.structure)
-            .fillOutlineColor(palette.outline)
+            .fillColor(Exp(.interpolate) {
+                Exp(.linear)
+                Exp(.zoom)
+                IndoorPlanLayers.fadeIn.start; palette.terminal
+                IndoorPlanLayers.fadeIn.end; palette.otherFloor
+            })
             .fillEmissiveStrength(1)
             .slot(.middle)
 
@@ -86,7 +133,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         let rise = StyleTransition(duration: 0.35, delay: 0)
         FillExtrusionLayer(id: "waypoint-indoor-block", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_structure")
-            .fillExtrusionColor(palette.structure)
+            .fillExtrusionColor(palette.terminal)
             .fillExtrusionHeight(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 14; is3D ? 16 : 0; 16.6; is3D ? 1.2 : 0 })
             .fillExtrusionHeightTransition(rise)
             // Gone once inside: even a slab's height of it stood over the flat floor plan, so in 3D
@@ -131,6 +178,15 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     private func planLayers(set: MapboxIndoor.LayerSet, floorIDs: [String], shown: Bool) -> some MapboxMaps.MapContent {
         let fade = StyleTransition(duration: IndoorPlanLayers.floorFade, delay: 0)
         let opacity: Double = shown ? 1 : 0
+        // The whole floor first, in the units' colour.
+        FillLayer(id: "waypoint-indoor-floor-\(set.rawValue)", source: MapboxIndoor.sourceID)
+            .sourceLayer("indoor_floor")
+            .filter(Self.isOne(of: floorIDs, "id"))
+            .fillColor(palette.room)
+            .fillOpacity(Self.zoomFade(opacity))
+            .fillOpacityTransition(fade)
+            .fillEmissiveStrength(1)
+            .slot(.middle)
         // Concourses, their checkpoints, then the rooms along them, then baggage carousels on top.
         FillLayer(id: MapboxIndoor.floorplanLayerID(set), source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floorplan")
@@ -148,16 +204,26 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .fillOpacityTransition(fade)
             .fillEmissiveStrength(1)
             .slot(.middle)
-        // At night the gap between two units, in the concourse's own colour: Apple draws no walls.
-        // By day the thin grey wall it always was.
+        // The gap between two units, in the concourse's own colour: Apple draws no walls.
         LineLayer(id: "waypoint-indoor-walls-\(set.rawValue)", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floorplan")
             .filter(Exp(.all) {
                 Self.onFloor(floorIDs)
                 Exp(.neq) { Exp(.get) { "shape_type" }; "area" }
             })
-            .lineColor(palette.gap)
-            .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.4; 19; 1.2 })
+            .lineColor(palette.corridor)
+            .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 0.5; 17; 1.3; 18; 2.4; 20; 4 })
+            .lineOpacity(Self.zoomFade(opacity))
+            .lineOpacityTransition(fade)
+            .lineEmissiveStrength(1)
+            .slot(.middle)
+        // The floor's outer edge: the one line Apple draws.
+        LineLayer(id: "waypoint-indoor-edge-\(set.rawValue)", source: MapboxIndoor.sourceID)
+            .sourceLayer("indoor_floor")
+            .filter(Self.isOne(of: floorIDs, "id"))
+            .lineColor(palette.outline)
+            .lineJoin(.miter)
+            .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 1; 17; 2.6; 18; 4; 20; 6 })
             .lineOpacity(Self.zoomFade(opacity))
             .lineOpacityTransition(fade)
             .lineEmissiveStrength(1)
@@ -255,10 +321,10 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             return IndoorPOI(id: "", name: "", category: category, level: nil, coordinate: .init(), hint: hint)
         }
 
-        fileprivate var image: IndoorPlanLayers.PlanImage? { image(for: sample) }
+        fileprivate func image(isDark: Bool) -> IndoorPlanLayers.PlanImage? { image(for: sample, isDark: isDark) }
 
-        fileprivate func image(for poi: IndoorPOI) -> IndoorPlanLayers.PlanImage? {
-            IndoorPlanLayers.discImage(for: poi, prefix: MapboxIndoor.sourceID, isAirport: true)
+        fileprivate func image(for poi: IndoorPOI, isDark: Bool) -> IndoorPlanLayers.PlanImage? {
+            IndoorPlanLayers.discImage(for: poi, prefix: MapboxIndoor.sourceID, isAirport: true, isDark: isDark)
         }
     }
 
@@ -271,10 +337,10 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         var names: [String] = []
         let hint: String
 
-        fileprivate var image: IndoorPlanLayers.PlanImage? {
+        fileprivate func image(isDark: Bool) -> IndoorPlanLayers.PlanImage? {
             var poi = kind.sample
             poi.hint = hint
-            return kind.image(for: poi)
+            return kind.image(for: poi, isDark: isDark)
         }
     }
 
@@ -294,43 +360,71 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         Glyph(kind: .shop, types: ["jewelry", "jewelry_and_watches"], hint: "jewel"),
     ]
 
-    /// The place's `Kind`, as its raw value. The first rule that fits wins.
-    private static let kind: Exp = {
-        func has(_ key: String, _ values: [String]) -> Exp { Exp(.match) { Exp(.get) { key }; values; true; false } }
-        func named(_ text: String) -> Exp { Exp(.inExpression) { text; Exp(.toString) { Exp(.get) { "name" } } } }
-        return Exp(.switchCase) {
-            has("type", ["restrooms"]); Kind.restroom.rawValue
-            has("type", ["elevator"]); Kind.elevator.rawValue
-            has("class", ["connector"]); Kind.stairs.rawValue
-            has("class", ["restaurants"]); Kind.food.rawValue
-            has("class", ["retail"]); Kind.shop.rawValue
-            Exp(.any) { has("class", ["security"]); has("type", ["security_checkpoint"]) }; Kind.security.rawValue
-            // An airline's lounge elsewhere has no type of its own; its name says it.
-            Exp(.any) { has("type", ["airport_lounges"]); named("Lounge") }; Kind.lounge.rawValue
-            // "ticketing)" is a slip in the tiles.
-            Exp(.any) { has("class", ["ticketing", "check-in", "self_check-in"]); has("type", ["ticketing", "ticketing)"]) }; Kind.checkIn.rawValue
-            Exp(.any) {
-                has("shape_type", ["carousel"])
-                has("class", ["baggage_claim_area", "baggage_services"])
-                has("type", ["baggage_claim", "baggage_carousels"])
-                named("Baggage")
-            }; Kind.baggage.rawValue
-            Exp(.any) { has("class", ["train_station"]); has("type", ["rail_services", "transports"]) }; Kind.rail.rawValue
-            Exp(.any) { has("class", ["shuttle"]); has("type", ["shuttle_bus"]) }; Kind.bus.rawValue
-            has("class", ["transportation"]); Kind.taxi.rawValue
-            has("class", ["parking"]); Kind.parking.rawValue
-            has("type", ["lodging"]); Kind.lodging.rawValue
-            Exp(.any) {
-                has("class", ["information", "customer_services", "travel"])
-                has("type", ["customer_service_desks"])
-                named("Information")
-            }; Kind.info.rawValue
-            has("type", ["atm", "money_exchanges", "banking_and_financial", "credit_unions"]); Kind.money.rawValue
-            has("class", ["healthcare"]); Kind.medical.rawValue
-            Exp(.any) { has("class", ["animal_relief_area"]); has("type", ["pet_area"]) }; Kind.pets.rawValue
-            Kind.service.rawValue
+    /// What makes a place a kind: any one of these. A table rather than an expression, so a tapped
+    /// place's marker and card go by the same rules as its badge (`place(for:)`).
+    private enum Clue {
+        case has(String, [String])
+        case named(String)
+
+        var expression: Exp {
+            switch self {
+            case .has(let key, let values): Exp(.match) { Exp(.get) { key }; values; true; false }
+            case .named(let text): Exp(.inExpression) { text; Exp(.toString) { Exp(.get) { "name" } } }
+            }
         }
-    }()
+
+        func fits(_ value: (String) -> String) -> Bool {
+            switch self {
+            case .has(let key, let values): values.contains(value(key))
+            case .named(let text): value("name").contains(text)
+            }
+        }
+    }
+
+    /// The first that fits wins.
+    private static let clues: [(kind: Kind, any: [Clue])] = [
+        (.restroom, [.has("type", ["restrooms"])]),
+        (.elevator, [.has("type", ["elevator"])]),
+        (.stairs, [.has("class", ["connector"])]),
+        (.food, [.has("class", ["restaurants"])]),
+        (.shop, [.has("class", ["retail"])]),
+        (.security, [.has("class", ["security"]), .has("type", ["security_checkpoint"])]),
+        // An airline's lounge elsewhere has no type of its own; its name says it.
+        (.lounge, [.has("type", ["airport_lounges"]), .named("Lounge")]),
+        // "ticketing)" is a slip in the tiles.
+        (.checkIn, [.has("class", ["ticketing", "check-in", "self_check-in"]), .has("type", ["ticketing", "ticketing)"])]),
+        (.baggage, [.has("shape_type", ["carousel"]), .has("class", ["baggage_claim_area", "baggage_services"]),
+                    .has("type", ["baggage_claim", "baggage_carousels"]), .named("Baggage")]),
+        (.rail, [.has("class", ["train_station"]), .has("type", ["rail_services", "transports"])]),
+        (.bus, [.has("class", ["shuttle"]), .has("type", ["shuttle_bus"])]),
+        (.taxi, [.has("class", ["transportation"])]),
+        (.parking, [.has("class", ["parking"])]),
+        (.lodging, [.has("type", ["lodging"])]),
+        (.info, [.has("class", ["information", "customer_services", "travel"]), .has("type", ["customer_service_desks"]), .named("Information")]),
+        (.money, [.has("type", ["atm", "money_exchanges", "banking_and_financial", "credit_unions"])]),
+        (.medical, [.has("class", ["healthcare"])]),
+        (.pets, [.has("class", ["animal_relief_area"]), .has("type", ["pet_area"])]),
+    ]
+
+    /// The place's `Kind`, as its raw value.
+    private static let kind = Exp(operator: .switchCase, arguments: clues.flatMap { kind, any in
+        Exp(operator: .any, arguments: any.flatMap(\.expression.expressionArguments)).expressionArguments + kind.rawValue.expressionArguments
+    } + Kind.service.rawValue.expressionArguments)
+
+    /// A tapped place as our own plan has one, for the marker and the card that go with its badge.
+    static func place(for properties: JSONObject?) -> IndoorPOI {
+        func value(_ key: String) -> String { properties?[key]??.string ?? "" }
+        if value("shape_type") == "gate" {
+            return IndoorPOI(id: value("id"), name: value("name"), category: .gate, level: nil, coordinate: .init())
+        }
+        let kind = clues.first { $0.any.contains { $0.fits(value) } }?.kind ?? .service
+        var place = kind.sample
+        if let glyph = glyphs.first(where: { $0.kind == kind && ($0.names.isEmpty ? $0.types.contains(value("type")) : $0.names.contains(value("name"))) }) {
+            place.hint = glyph.hint
+        }
+        // Nameless, as the badges are drawn: a name picks its own glyph in the directory.
+        return IndoorPOI(id: value("id"), name: "", category: place.category, level: nil, coordinate: .init(), hint: place.hint)
+    }
 
     /// One value per kind, the last given to any kind not listed.
     private static func perKind<Value: ExpressionArgumentConvertible>(_ value: (Kind) -> Value) -> Exp {
@@ -361,10 +455,10 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .minZoom(tier.minZoom)
             .filter(filter(for: tier))
             .circleColor(Self.categoryColor)
-            .circleRadius(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 2; 18; 3.5 })
+            .circleRadius(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 1.6; 18; 2.3; 20; 3 })
             .circleOpacity(Self.fadeIn(from: tier.minZoom))
-            .circleStrokeColor(isDark ? UIColor(white: 0.1, alpha: 0.6) : UIColor.white)
-            .circleStrokeWidth(0.8)
+            .circleStrokeColor(isDark ? IndoorPOIStyle.nightRing : UIColor.white)
+            .circleStrokeWidth(1.2)
             .circleStrokeOpacity(Self.fadeIn(from: tier.minZoom))
             .circlePitchAlignment(.map)
             .circleEmissiveStrength(1)
@@ -376,8 +470,8 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .sourceLayer("indoor_label")
             .minZoom(tier.minZoom)
             .filter(filter(for: tier))
-            .iconImage(Self.badge)
-            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.7; 18; 0.9; 20; 1 })
+            .iconImage(isDark ? Self.nightBadge : Self.dayBadge)
+            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.75; 18; 0.9; 20; 1 })
             .iconOpacity(Self.fadeIn(from: tier.minZoom))
             .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             .iconAllowOverlap(false)
@@ -388,18 +482,20 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         guard tier.isNamed else { return layer }
         return layer
             .textField(Self.label)
-            .textFont(["DIN Pro Bold", "Arial Unicode MS Bold"])
-            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 16; 10.5; 19; 13 })
+            .textFont(Self.font)
+            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 16; 10.5; 18; 12; 20; 13.5 })
+            .textLineHeight(1.0)
+            .textLetterSpacing(-0.02)
             // Beside the badge on whichever side has room: always on the right, names ran off the
             // right edge of the screen and into the floor and 3D buttons.
             .textVariableAnchor([.left, .right, .top, .bottom])
             .textRadialOffset(1.05)
             .textMaxWidth(7)
             .textJustify(.auto)
-            .textColor(isDark ? Self.nightLabelColor : Self.lightLabelColor)
+            .textColor(palette.label)
             .textOpacity(Self.fadeIn(from: tier.minZoom))
             .textHaloColor(palette.halo)
-            .textHaloWidth(1.5)
+            .textHaloWidth(isDark ? 2 : 1.5)
             .textPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             // A name that doesn't fit leaves its badge.
             .textOptional(true)
@@ -418,14 +514,14 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         let layer = SymbolLayer(id: id, source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_label")
             .minZoom(isOnFloor ? planIn : Self.farGateZoom)
-            .filter(isOnFloor ? Exp(.all) { onFloor; isGate } : isGate)
-            .iconImage(Self.gateImageID)
+            .filter(isOnFloor ? Exp(.all) { onFloor; isGate; Exp(.neq) { Exp(.get) { "id" }; hiddenID ?? "" } } : isGate)
+            .iconImage(isDark ? Self.nightGateID : Self.dayGateID)
             .iconTextFit(.both)
-            .iconTextFitPadding(UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 2))
+            .iconTextFitPadding(UIEdgeInsets(top: 0, left: 1, bottom: 0, right: 1))
             .iconOpacity(Self.fadeIn(from: isOnFloor ? planIn : Self.farGateZoom))
             .textField(Exp(.get) { "name" })
-            .textFont(["DIN Pro Bold", "Arial Unicode MS Bold"])
-            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 9; 16; 10; 17; 11; 19; 13 })
+            .textFont(Self.font)
+            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 10.5; 16; 11.5; 18; 14; 20; 15 })
             .textColor(IndoorPOIStyle.gateText)
             .textOpacity(Self.fadeIn(from: isOnFloor ? planIn : Self.farGateZoom))
             .textAllowOverlap(false)
@@ -436,24 +532,33 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         return isOnFloor ? layer : layer.maxZoom(planIn)
     }
 
+    /// The nearest to Apple's own San Francisco that Mapbox serves.
+    static let font = ["Inter Bold", "Arial Unicode MS Bold"]
+
     // MARK: Badges
 
-    /// The place's own glyph, else its kind's.
-    private static let badge: Exp = {
+    /// The place's own glyph, else its kind's: by day white on its disc, at night dark.
+    private static func badge(isDark: Bool) -> Exp {
         let own = glyphs.flatMap { glyph -> [Exp.Argument] in
             let key = glyph.names.isEmpty ? "type" : "name", values = glyph.names.isEmpty ? glyph.types : glyph.names
             let isIt = Exp(.all) {
                 Exp(.eq) { kind; glyph.kind.rawValue }
                 Exp(.match) { Exp(.get) { key }; values; true; false }
             }
-            return isIt.expressionArguments + (glyph.image?.id ?? "").expressionArguments
+            return isIt.expressionArguments + (glyph.image(isDark: isDark)?.id ?? "").expressionArguments
         }
-        return Exp(operator: .switchCase, arguments: own + perKind { $0.image?.id ?? "" }.expressionArguments)
-    }()
-    private static let gateImage = IndoorPlanLayers.gateImage(floorKnown: true, prefix: MapboxIndoor.sourceID, isAirport: true)
-    private static let gateImageID = gateImage?.id ?? ""
+        return Exp(operator: .switchCase, arguments: own + perKind { $0.image(isDark: isDark)?.id ?? "" }.expressionArguments)
+    }
+    private static let dayBadge = badge(isDark: false), nightBadge = badge(isDark: true)
+    private static func gateImage(isDark: Bool) -> IndoorPlanLayers.PlanImage? {
+        IndoorPlanLayers.gateImage(floorKnown: true, prefix: MapboxIndoor.sourceID, isAirport: true, isDark: isDark)
+    }
+    private static let dayGateID = gateImage(isDark: false)?.id ?? "", nightGateID = gateImage(isDark: true)?.id ?? ""
     /// Drawn once: `body` runs on every SwiftUI pass of the map.
-    static let images = Kind.allCases.compactMap(\.image) + glyphs.compactMap(\.image) + [gateImage].compactMap { $0 }
+    static let images = [false, true].flatMap { isDark in
+        Kind.allCases.compactMap { $0.image(isDark: isDark) } + glyphs.compactMap { $0.image(isDark: isDark) }
+            + [gateImage(isDark: isDark)].compactMap { $0 }
+    }
 
     // MARK: Filters and colours
 
@@ -465,6 +570,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     private var placeFilter: Exp {
         Exp(.all) {
             onFloor
+            Exp(.neq) { Exp(.get) { "id" }; hiddenID ?? "" }
             Exp(.match) { Exp(.get) { "shape_type" }; ["poi", "occupant", "room", "carousel", "area"]; true; false }
             Exp(.match) { Exp(.get) { "class" }; ["corridor", "vacant", "inaccessible", "pre_security", "post_security", "navigation"]; false; true }
             Exp(.match) { Exp(.get) { "type" }; "inaccessible"; false; true }
@@ -486,40 +592,25 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     /// The badge's own colour, for its dot.
     private static let categoryColor = perKind { UIColor(IndoorPOIStyle.color(for: $0.sample.category, isAirport: true)) }
 
-    /// By day food, shops and checkpoints are named in their badge's colour, the rest in the map's ink.
-    /// At night every name is white, as Apple's are.
-    private static let nightLabelColor = Exp(.toColor) { "#FFFFFF" }
-    private static let lightLabelColor = perKind { kind -> UIColor in
-        switch kind {
-        case .food: UIColor(red: 0.78, green: 0.33, blue: 0.08, alpha: 1)
-        case .shop: UIColor(red: 0.58, green: 0.42, blue: 0.0, alpha: 1)
-        case .security: UIColor(red: 0.75, green: 0.15, blue: 0.20, alpha: 1)
-        default: UIColor(white: 0.25, alpha: 1)
-        }
-    }
-
     private var palette: Palette { isDark ? .dark : .light }
 
-    /// Apple's venue colours. Night is sampled from Apple Maps' own JFK, LaGuardia and Newark
-    /// (December 2026): flat slate units set into lighter concourses, told apart by the gap between
-    /// them rather than by drawn walls.
+    /// Apple's venue colours, sampled from Apple Maps' own JFK, LaGuardia and Newark, dark and light
+    /// (December 2026): flat units set into lighter concourses, told apart by the gap between them.
     struct Palette {
-        let structure, outline, corridor, room, restroom, inaccessible, vacant, security, gap, halo: UIColor
+        /// `terminal` is a building from afar, `otherFloor` the parts the floor shown doesn't reach.
+        let apron, runway, terminal, otherFloor, outline, corridor, room, restroom, backRoom, security, label, halo: UIColor
 
         static let dark = Palette(
-            structure: UIColor(rgb: 0x5E6C88), outline: UIColor(rgb: 0x8F9EBA), corridor: UIColor(rgb: 0x8A97B2),
-            room: UIColor(rgb: 0x5E6C88), restroom: UIColor(rgb: 0x855FAF), inaccessible: UIColor(rgb: 0x4B5465),
-            vacant: UIColor(rgb: 0x57595D), security: UIColor(rgb: 0xA77B94), gap: UIColor(rgb: 0x8A97B2),
-            halo: UIColor(rgb: 0x1F2533))
+            apron: UIColor(rgb: 0x314E77), runway: UIColor(rgb: 0x2B4872), terminal: UIColor(rgb: 0x556A92),
+            otherFloor: UIColor(rgb: 0x545556), outline: UIColor(rgb: 0x8F9EBA), corridor: UIColor(rgb: 0x8A97B2),
+            room: UIColor(rgb: 0x5E6C88), restroom: UIColor(rgb: 0x766C95), backRoom: UIColor(rgb: 0x4B5465),
+            security: UIColor(rgb: 0xA77B94), label: UIColor(rgb: 0xE4EAF0), halo: UIColor(rgb: 0x2A2A2E))
 
         static let light = Palette(
-            structure: UIColor(red: 0.93, green: 0.93, blue: 0.95, alpha: 1), outline: UIColor(white: 0.70, alpha: 1),
-            corridor: UIColor(white: 0.995, alpha: 1), room: UIColor(red: 0.89, green: 0.89, blue: 0.92, alpha: 1),
-            restroom: UIColor(red: 0.88, green: 0.82, blue: 0.94, alpha: 1),
-            inaccessible: UIColor(red: 0.83, green: 0.83, blue: 0.86, alpha: 1),
-            vacant: UIColor(red: 0.83, green: 0.83, blue: 0.86, alpha: 1),
-            security: UIColor(red: 0.95, green: 0.89, blue: 0.90, alpha: 1), gap: UIColor(white: 0.70, alpha: 1),
-            halo: UIColor.white)
+            apron: UIColor(rgb: 0xEBF3F9), runway: UIColor(rgb: 0xDFE9F1), terminal: UIColor(rgb: 0xAED1F1),
+            otherFloor: UIColor(rgb: 0xF6F2ED), outline: UIColor(rgb: 0xAAAAAA), corridor: UIColor(rgb: 0xFEFEFE),
+            room: UIColor(rgb: 0xEBEBEB), restroom: UIColor(rgb: 0xE5DDEB), backRoom: UIColor(rgb: 0xE6DED0),
+            security: UIColor(rgb: 0xF5D8D9), label: UIColor(rgb: 0x5C5C60), halo: UIColor.white)
     }
 
     /// A room's fill, by what it is. The class alone doesn't say: restrooms are "venue_services",
@@ -530,8 +621,8 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             has("type", ["restrooms"]); palette.restroom
             // The way out past a checkpoint is a walkway.
             Exp(.all) { has("class", ["security"]); Exp(.not) { Self.isExit } }; palette.security
-            has("class", ["inaccessible", "parking"]); palette.inaccessible
-            has("class", ["vacant"]); palette.vacant
+            // "Inaccessible" is a back room, and also all that's left of a floor in one piece.
+            Exp(.all) { has("class", ["inaccessible"]); Self.isOne(of: backRoomIDs.sorted(), "id") }; palette.backRoom
             has("class", ["corridor", "post_security", "pre_security", "navigation", "baggage_claim_area", "security"]); palette.corridor
             palette.room
         }
@@ -555,5 +646,34 @@ extension SymbolLayer {
         var layer = self
         layer.visibility = .constant(isShown ? .visible : .none)
         return layer
+    }
+}
+
+/// Keeps the map's own names off the one under a marked airport place. The marker (`AirportPlaceMarker`)
+/// is a view, which the map's labels know nothing of: this lays the same name there unseen, placed first.
+struct AirportPlaceClearing: MapboxMaps.MapContent {
+    let marked: (name: String, coordinate: CLLocationCoordinate2D)?
+
+    static let layerID = "waypoint-indoor-marked-name"
+
+    var body: some MapboxMaps.MapContent {
+        GeoJSONSource(id: Self.layerID).data(.featureCollection(FeatureCollection(features: marked.map { marked in
+            var feature = Feature(geometry: .point(Point(marked.coordinate)))
+            feature.properties = ["name": .string(marked.name)]
+            return [feature]
+        } ?? [])))
+        SymbolLayer(id: Self.layerID, source: Self.layerID)
+            .textField(Exp(.get) { "name" })
+            .textFont(MapboxIndoorLayers.font)
+            .textSize(13)
+            .textMaxWidth(9)
+            .textAnchor(.top)
+            .textOffset(x: 0, y: 0.6)
+            .textPadding(4)
+            // Clear, not at no opacity: that would leave it out of the placement.
+            .textColor(.clear)
+            .textAllowOverlap(true)
+            .textIgnorePlacement(false)
+            .slot(.top)
     }
 }

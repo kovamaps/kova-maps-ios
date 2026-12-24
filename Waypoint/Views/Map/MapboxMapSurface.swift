@@ -182,9 +182,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
-    /// An airport's floor plans at night: the roads round the terminals go Apple's neutral grey, on the
-    /// navy apron (`MapboxIndoorLayers.showsApron`).
-    var airportNight = false
+    /// Inside an airport the roads round the terminals are Apple's plain asphalt, near black at night
+    /// and grey by day, on the airport's ground (`MapboxIndoorLayers.showsApron`).
+    var airportRoads: AirportRoads? = nil
     /// A venue is drawing its own named places; the style's place labels would double them up.
     var hidesStylePlaces = false
     /// The style's own station labels off: at an airport ours name every stop (AirTrain, rail, bus)
@@ -261,7 +261,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
     /// A place on Mapbox's floor plan, and whether it's part of the building (`MapboxIndoorSelection.isFacility`).
-    var onSelectIndoorPlace: (MKMapItem, Bool) -> Void = { _, _ in }
+    var onSelectIndoorPlace: (MKMapItem, JSONObject?) -> Void = { _, _ in }
     /// A building was tapped, at a point inside it. Its address is looked up by whoever owns
     /// selection (`SearchViewModel.selectBuilding`), so a newer tap or a dismiss outdates it.
     var onSelectBuilding: (CLLocationCoordinate2D) -> Void = { _ in }
@@ -301,6 +301,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// An exact camera to open on in place of `position` (a debug zoom, `DebugCamera`), applied
     /// once as the map loads, where it knows its own size.
     var startingCamera: CameraOptions? = nil
+    /// The small back rooms in the tiles on screen (`MapboxIndoorBackRooms`), read each time the map settles.
+    var onIndoorBackRooms: (@MainActor (Set<String>) -> Void)? = nil
     /// Floors and buildings of the airport floor plans on screen, read each time the map settles.
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     /// A read of the indoor metadata failed: what Mapbox draws here is unknown until the next.
@@ -356,7 +358,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
-        onSelectIndoorPlace(item, MapboxIndoorSelection.isFacility(feature.originalFeature.properties))
+        onSelectIndoorPlace(item, feature.originalFeature.properties)
         return true
     }
 
@@ -393,9 +395,6 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                                thermalState: ProcessInfo.processInfo.thermalState)
     }
 
-    private static var airportRoads: StyleColor { StyleColor(UIColor(rgb: 0x545556)) }
-    private static var airportRoadLabels: StyleColor { StyleColor(UIColor(rgb: 0xD5DCEA)) }
-
     /// The map's style for the mode, out of `body` so its long expression is type-checked on its own.
     private var chosenStyle: MapboxMaps.MapStyle {
         if mode == .satellite { return .standardSatellite(lightPreset: lightPreset) }
@@ -425,17 +424,20 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         // Transit takes the faded theme (Apple's muted transit base) and keeps
         // whatever light you picked — it no longer snaps to day.
+        let airportRoad = airportRoads.map { StyleColor(UIColor(rgb: $0 == .night ? 0x2E3441 : 0x9CA2A4)) }
         return .standard(theme: mode == .transit ? .faded : .default,
                          lightPreset: lightPreset,
                          showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
                          showTransitLabels: mode != .transit && !hidesStyleTransitLabels,
+                         // Jetways are paths to the style, and a tangle round every gate.
+                         showPedestrianRoads: airportRoads == nil,
                          show3dObjects: mode != .transit && !flattenBuildings,
-                         colorMotorways: airportNight ? Self.airportRoads : nil,
-                         colorRoadLabels: airportNight ? Self.airportRoadLabels : nil,
-                         colorRoads: airportNight ? Self.airportRoads : nil,
-                         colorTrunks: airportNight ? Self.airportRoads : nil,
+                         colorMotorways: airportRoad,
+                         colorRoadLabels: airportRoads == .night ? StyleColor(UIColor(rgb: 0xDBE2E8)) : nil,
+                         colorRoads: airportRoad,
+                         colorTrunks: airportRoad,
                          densityPointOfInterestLabels: mode == .explore ? Self.explorePlaceDensity : nil,
-                         roadsBrightness: airportNight ? 1 : nil,
+                         roadsBrightness: airportRoads == .night ? 1 : nil,
                          // Windows and doors on the buildings and the drawn
                          // landmark icons, where Mapbox has them: the difference
                          // between blank blocks and a street you recognise.
@@ -613,6 +615,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     // After the floors: a label is only of use once its floor is known.
                     MapboxIndoorPlaceSearch.find(indoorPlace, on: map, answer: onIndoorPlace)
                 }, failed: onIndoorReadFailed)
+                MapboxIndoorBackRooms.read(from: map, report: onIndoorBackRooms)
             }
             Self.probeAtIdle(indoorProbe, on: map, size: geometry.size, answer: onIndoorProbe)
             baseMapQuery.readAtIdle(from: map, size: geometry.size, style: placeLabelsKey, report: onBaseMapPlaces)
@@ -2796,3 +2799,6 @@ struct PendingRouteFit: Equatable {
         requestedAt = nil
     }
 }
+
+/// How the roads look round an airport's open floor plans (`MapboxMapSurface.airportRoads`).
+enum AirportRoads { case day, night }

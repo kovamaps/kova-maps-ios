@@ -3,6 +3,7 @@ import MapKit
 import SwiftUI
 
 struct PlaceDetailContent: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     let result: SearchResult
     let currentLocation: CLLocation?
@@ -58,10 +59,12 @@ struct PlaceDetailContent: View {
     private var collapsedPeek: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.place?.displayName?.text ?? result.title)
+                let name = viewModel.place?.displayName?.text ?? result.title
+                Text(result.airportSpot?.title(name) ?? name)
                     .font(.headline)
                     .lineLimit(1)
-                if let type = viewModel.place?.primaryTypeDisplayName?.text ?? (result.subtitle.isEmpty ? nil : result.subtitle) {
+                let kind = viewModel.place?.primaryTypeDisplayName?.text
+                if let type = result.airportSpot?.subtitle(kind: kind) ?? kind ?? (result.subtitle.isEmpty ? nil : result.subtitle) {
                     Text(type).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
@@ -85,18 +88,23 @@ struct PlaceDetailContent: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 0) {
                     if let place = viewModel.place {
-                        heroHeader(place)
-                            .bleedsThroughHorizontalSafeArea()
-                        titleBlock(place)
-                            .padding(.horizontal)
-                            .padding(.top, 14)
-                        primaryActionRow(place)
-                            .padding(.horizontal)
-                            .bleedsThroughHorizontalSafeArea()
-                            .padding(.top, 16)
+                        if let spot = result.airportSpot {
+                            airportHeader(place, spot: spot)
+                        } else {
+                            heroHeader(place)
+                                .bleedsThroughHorizontalSafeArea()
+                            titleBlock(place)
+                                .padding(.horizontal)
+                                .padding(.top, 14)
+                            primaryActionRow(place)
+                                .padding(.horizontal)
+                                .bleedsThroughHorizontalSafeArea()
+                                .padding(.top, 16)
+                        }
                         // A parked car is a pin, not a place to keep in a list.
                         if !result.isParkedCar {
                             CollectionsButton(result: result)
+                                .tint(linkColor)
                                 .padding(.horizontal)
                         }
                         // Photos straight under the actions, the way Google Maps leads with
@@ -109,10 +117,12 @@ struct PlaceDetailContent: View {
 
                         menuSection(place)
 
-                        statStrip(place)
-                            .padding(.horizontal)
-                            .bleedsThroughHorizontalSafeArea()
-                            .padding(.top, 18)
+                        if result.airportSpot == nil {
+                            statStrip(place)
+                                .padding(.horizontal)
+                                .bleedsThroughHorizontalSafeArea()
+                                .padding(.top, 18)
+                        }
 
                         lookAroundSection()
 
@@ -208,7 +218,7 @@ struct PlaceDetailContent: View {
         .task(id: result.id) {
             lookAroundScene = nil
             // The street outside says nothing about a lift or a gate.
-            guard !result.isParkedCar, !result.isFacility else { return }
+            guard !result.isParkedCar, !result.isFacility, result.airportSpot == nil else { return }
             let scene = try? await MKLookAroundSceneRequest(coordinate: result.coordinate).scene
             if !Task.isCancelled { lookAroundScene = scene }
         }
@@ -394,6 +404,66 @@ struct PlaceDetailContent: View {
         } else {
             Color.clear.frame(height: 56)
         }
+    }
+
+    /// A place inside an airport, laid out as Apple's card for one: its name between the share and close
+    /// buttons, what and where it is, a row of small buttons, then its hours, rating and distance.
+    private func airportHeader(_ place: DetailedPlace, spot: AirportSpot) -> some View {
+        VStack(spacing: 0) {
+            Text(spot.title(place.displayName?.text ?? result.title))
+                .scaledFont(size: 24, weight: .bold, relativeTo: .title2)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                // Clear of the buttons over the card's corners, the wider pair on the right.
+                .padding(.horizontal, 88)
+                .padding(.top, 12)
+                .frame(minHeight: 46)
+            Text(spot.subtitle(kind: place.primaryTypeDisplayName?.text))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .accessibilityIdentifier("airportPlaceSubtitle")
+            HStack(spacing: 12) {
+                Button(action: openDirections) {
+                    Label(stopAction == nil ? "Directions" : "Add Stop", systemImage: stopAction == nil ? "car.fill" : "plus")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18)
+                        .frame(height: 44)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("getDirectionsButton")
+                if let phone = place.internationalPhoneNumber, let url = RemoteConfig.webURL(phone, purpose: .phone) {
+                    roundAction("phone.fill", label: "Call") { UIApplication.shared.open(url) }
+                }
+                if let website = place.websiteUri.flatMap({ RemoteConfig.webURL($0, purpose: .place) }) {
+                    roundAction("safari.fill", label: "Website") { UIApplication.shared.open(website) }
+                }
+            }
+            .padding(.top, 14)
+            statStrip(place).padding(.top, 18)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal)
+    }
+
+    /// The app's teal, lighter for a card over an airport's navy ground at night, where it can't be read.
+    private var linkColor: Color {
+        result.airportSpot != nil && colorScheme == .dark ? .accentColor.mix(with: .white, by: 0.5) : .accentColor
+    }
+
+    private func roundAction(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+                .foregroundStyle(linkColor)
+                .frame(width: 44, height: 44)
+                .background(.thinMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     /// Name, category · price, and neighborhood.
@@ -917,7 +987,7 @@ struct PlaceDetailContent: View {
                     Button(action: action) {
                         Text(value)
                             .multilineTextAlignment(.trailing)
-                            .foregroundStyle(isLink ? Color.accentColor : Color.primary)
+                            .foregroundStyle(isLink ? linkColor : Color.primary)
                     }
                     .buttonStyle(.plain)
                 } else {

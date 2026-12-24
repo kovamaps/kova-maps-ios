@@ -631,6 +631,21 @@ struct IndoorPOI: Identifiable, Sendable {
             case .other: "Other"
             }
         }
+
+        /// One such place, on its card. Nil where a name says it better.
+        var singular: String? {
+            switch self {
+            case .food: "Restaurant"
+            case .shop: "Shop"
+            case .lounge: "Airport Lounge"
+            case .attraction: "Attraction"
+            case .gate: "Gate"
+            case .parking: "Parking"
+            case .transit: "Transit"
+            case .service: "Service"
+            case .checkIn, .security, .baggage, .restroom, .ground, .info, .other: nil
+            }
+        }
     }
 
     let id: String

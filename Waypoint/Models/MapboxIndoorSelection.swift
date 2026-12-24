@@ -45,6 +45,58 @@ enum MapboxIndoorSelection {
     }
 }
 
+/// The rooms Apple shades dark: a building's small back rooms. Mapbox tags those "inaccessible", and
+/// tags the rest of a floor the same, as one shape of up to 71,000 m² (Newark's Terminal C), which
+/// Apple leaves in the units' colour. Only size tells them apart, and a style expression can't measure.
+enum MapboxIndoorBackRooms {
+    /// The largest dark room in Apple's LaGuardia is some 600 m².
+    static let largest = 900.0
+
+    /// The back rooms in the loaded tiles, by id. A shape cut by a tile's edge comes in pieces, which
+    /// are added up.
+    static func ids(in shapes: [(id: String, geometry: Geometry)]) -> Set<String> {
+        var areas: [String: Double] = [:]
+        for shape in shapes { areas[shape.id, default: 0] += area(of: shape.geometry) }
+        return Set(areas.filter { $0.value > 0 && $0.value <= largest }.keys)
+    }
+
+    static func area(of geometry: Geometry) -> Double {
+        switch geometry {
+        case .polygon(let polygon): area(of: polygon.coordinates)
+        case .multiPolygon(let polygons): polygons.coordinates.reduce(0) { $0 + area(of: $1) }
+        default: 0
+        }
+    }
+
+    /// Flat square metres, holes taken out: exact enough for a building.
+    private static func area(of rings: [[CLLocationCoordinate2D]]) -> Double {
+        guard let origin = rings.first?.first else { return 0 }
+        let north = 111_320.0, east = north * cos(origin.latitude * .pi / 180)
+        let areas = rings.map { ring -> Double in
+            let points = ring.map { (x: ($0.longitude - origin.longitude) * east, y: ($0.latitude - origin.latitude) * north) }
+            var twice = 0.0
+            for (a, b) in zip(points, points.dropFirst() + points.prefix(1)) { twice += a.x * b.y - b.x * a.y }
+            return abs(twice) / 2
+        }
+        return max(0, (areas.first ?? 0) - areas.dropFirst().reduce(0, +))
+    }
+
+    @MainActor
+    static func read(from map: MapboxMap, report: (@MainActor (Set<String>) -> Void)?) {
+        guard let report, map.cameraState.zoom >= IndoorPlanLayers.fadeIn.start else { return }
+        let options = SourceQueryOptions(sourceLayerIds: ["indoor_floorplan"], filter: ["==", ["get", "class"], "inaccessible"])
+        map.querySourceFeatures(for: MapboxIndoor.sourceID, options: options) { result in
+            let shapes = ((try? result.get()) ?? []).compactMap { found -> (id: String, geometry: Geometry)? in
+                let feature = found.queriedFeature.feature
+                guard let id = feature.properties?["id"]??.string, let geometry = feature.geometry else { return nil }
+                return (id, geometry)
+            }
+            let rooms = ids(in: shapes)
+            DispatchQueue.main.async { MainActor.assumeIsolated { report(rooms) } }
+        }
+    }
+}
+
 /// Finds a directory row among Mapbox's indoor labels (`MapboxIndoorPlaceQuery`).
 enum MapboxIndoorPlaceSearch {
     /// Plain JSON, not an `Exp`: a source query hands its filter straight to the renderer, which

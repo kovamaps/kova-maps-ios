@@ -291,6 +291,18 @@ final class MapboxIndoorViewModel {
         return text?.isEmpty == false ? text : nil
     }
 
+    /// The back rooms of the floors in reach (`MapboxIndoorBackRooms`). Kept while the map moves on.
+    private(set) var backRoomIDs: Set<String> = []
+    func backRoomsRead(_ ids: Set<String>) { if ids != backRoomIDs { backRoomIDs = ids } }
+
+    /// Where a floor is, as Apple's card says it: "JFK Terminal 4, Level 3".
+    func whereabouts(ofFloor id: String) -> String? {
+        guard let floor = floors.first(where: { $0.id == id }),
+              let building = structures.first(where: { floor.structureIDs.contains($0.id) }), !building.name.isEmpty else { return nil }
+        let level = MapboxIndoor.levels(of: MapboxIndoor.floors(of: building, in: floors)).first { $0.floor.id == id }?.level
+        return level.map { "\(building.name), \(IndoorFloorBanner.title(for: $0))" } ?? building.name
+    }
+
     /// The floor button's choices for the building on screen.
     var levels: [IndoorLevel] { MapboxIndoor.levels(of: structureFloors).map(\.level) }
 

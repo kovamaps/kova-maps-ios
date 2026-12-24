@@ -12,14 +12,41 @@ enum IndoorPOIStyle {
     static func color(for category: IndoorPOI.Category, isAirport: Bool) -> Color {
         guard isAirport else { return color(for: category) }
         switch category {
-        case .food, .lounge: return Color(UIColor(rgb: 0xE06F17))
-        case .shop: return Color(UIColor(rgb: 0xDDA51C))
-        case .restroom: return Color(UIColor(rgb: 0x9A6BD0))
-        case .security: return Color(UIColor(rgb: 0x8E2F4C))
+        case .food, .lounge: return Color(UIColor(rgb: 0xE2874D))
+        case .shop: return Color(UIColor(rgb: 0xD7A33C))
+        case .restroom: return Color(UIColor(rgb: 0x9269BE))
+        case .security: return Color(UIColor(rgb: 0xD96E77))
         case .gate: return Color(UIColor(rgb: 0xCFA416))
         case .info, .service, .other: return Color(UIColor(rgb: 0x80858F))
         default: return color(for: category)
         }
+    }
+
+    /// Round a badge, a dot and the selected place's marker at night.
+    static let nightRing = UIColor(rgb: 0x343C4E)
+
+    static func gatePlate(isDark: Bool) -> UIColor { UIColor(rgb: isDark ? 0xCFA416 : 0xFFC70D) }
+
+    /// An airport badge's disc, top to bottom, sampled from Apple's.
+    static func shades(for category: IndoorPOI.Category, isDark: Bool) -> (top: UIColor, bottom: UIColor) {
+        let shades: (UInt32, UInt32)
+        switch category {
+        case .food, .lounge: shades = isDark ? (0xEA975A, 0xD66D35) : (0xFF9E40, 0xFC7A1C)
+        case .shop: shades = isDark ? (0xE6CC75, 0xBE8E38) : (0xFBCF17, 0xF2A00E)
+        case .restroom: shades = isDark ? (0xAB7EDA, 0x7753A0) : (0xBB7DF0, 0x8E4FCB)
+        case .security: shades = isDark ? (0xEE898E, 0xC45362) : (0xF65A8E, 0xE1274E)
+        case .gate: shades = isDark ? (0xCFA416, 0xCFA416) : (0xFFC70D, 0xFFC70D)
+        case .info, .service, .other: shades = isDark ? (0xBAC4CF, 0x7E8894) : (0x9DA3AF, 0x7D818E)
+        default:
+            let base = UIColor(color(for: category))
+            return (base.mixed(with: .white, 0.18), base.mixed(with: .black, isDark ? 0.15 : 0.05))
+        }
+        return (UIColor(rgb: shades.0), UIColor(rgb: shades.1))
+    }
+
+    /// White by day. At night a near-black of the disc's own hue, as Apple's are.
+    static func glyphColor(for category: IndoorPOI.Category, isDark: Bool) -> UIColor {
+        isDark ? shades(for: category, isDark: true).bottom.mixed(with: .black, 0.75) : .white
     }
 
     static func color(for category: IndoorPOI.Category) -> Color {
@@ -67,7 +94,7 @@ enum IndoorPOIStyle {
             if has("beauty", "cosmetics", "perfume", "sephora", "mac ") { return "sparkles" }
             if has("chocolate", "candy", "confectionery", "sweets") { return "gift.fill" }
             if has("jewel", "watch") { return "diamond.fill" }
-            return "bag.fill"
+            return "handbag.fill"
         case .attraction:
             if has("movie", "cinema", "movietheater", "theater", "theatre", "amc") { return "film.fill" }
             if has("museum", "aquarium", "zoo", "planetarium") { return "building.columns.fill" }
@@ -117,7 +144,6 @@ enum IndoorPOIStyle {
 /// a pin, above everything else, so a gate with no floor mapped is still found at a glance.
 struct DirectoryPickMarker: View {
     let poi: IndoorPOI
-    var isAirport = false
 
     var body: some View {
         VStack(spacing: 3) {
@@ -132,12 +158,82 @@ struct DirectoryPickMarker: View {
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(IndoorPOIStyle.color(for: poi.category, isAirport: isAirport), in: Circle())
+                .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                 .overlay(Circle().stroke(.white, lineWidth: 2))
                 .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Selected: \(poi.name)")
+    }
+}
+
+/// The place picked inside an airport, as Apple marks it: its badge grown into a balloon over a dot on
+/// the spot, its name below. The dot is the view's centre, which is where the map holds it.
+struct AirportPlaceMarker: View {
+    let poi: IndoorPOI
+    let name: String
+    let isDark: Bool
+
+    private static let disc = 60.0, ring = 5.0, stem = 9.0, dot = 11.0
+    private static var above: Double { disc + 2 * ring + stem + 2 }
+
+    var body: some View {
+        let (top, bottom) = IndoorPOIStyle.shades(for: poi.category, isDark: isDark)
+        let ring = isDark ? Color(IndoorPOIStyle.nightRing) : .white
+        VStack(spacing: 0) {
+            Group {
+                if poi.category == .gate {
+                    Text(name).font(.system(size: 20, weight: .bold)).minimumScaleFactor(0.5).lineLimit(1).padding(6)
+                } else {
+                    Image(systemName: IndoorPOIStyle.symbol(for: poi)).font(.system(size: 26, weight: .semibold))
+                }
+            }
+            .foregroundStyle(Color(poi.category == .gate ? IndoorPOIStyle.gateText : IndoorPOIStyle.glyphColor(for: poi.category, isDark: isDark)))
+            .frame(width: Self.disc, height: Self.disc)
+            .background(LinearGradient(colors: [Color(top), Color(bottom)], startPoint: .top, endPoint: .bottom), in: Circle())
+            .padding(Self.ring)
+            .background(ring, in: Circle())
+            .overlay(alignment: .bottom) {
+                Stem().fill(ring).frame(width: 22, height: Self.stem + 3).offset(y: Self.stem)
+            }
+            .frame(height: Self.above, alignment: .top)
+            .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+            Circle()
+                .fill(Color(bottom))
+                .overlay(Circle().stroke(ring, lineWidth: 2))
+                .frame(width: Self.dot, height: Self.dot)
+            Text(name)
+                .font(.system(size: 13, weight: .bold))
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(isDark ? Color.white : Color.black)
+                .haloed(isDark ? .black : .white)
+                .frame(width: 120, height: Self.above, alignment: .top)
+                .padding(.top, 3)
+                .padding(.bottom, -3)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Selected: \(name)")
+        .accessibilityIdentifier("airportPlaceMarker")
+    }
+
+    private struct Stem: Shape {
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+                path.addQuadCurve(to: CGPoint(x: rect.midX, y: rect.maxY), control: CGPoint(x: rect.midX - 3, y: rect.minY + 3))
+                path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY), control: CGPoint(x: rect.midX + 3, y: rect.minY + 3))
+                path.closeSubpath()
+            }
+        }
+    }
+}
+
+private extension View {
+    /// The hard edge the map's own names have.
+    func haloed(_ colour: Color) -> some View {
+        let sides: [(Double, Double)] = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)]
+        return sides.reduce(AnyView(self)) { AnyView($0.shadow(color: colour, radius: 0.3, x: $1.0, y: $1.1)) }
     }
 }
 
@@ -198,9 +294,10 @@ struct IndoorFloorButton: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.4)
                                 .padding(.horizontal, 4)
-                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .foregroundStyle(Color.primary)
                                 .frame(width: 44, height: 44)
-                                .background(isSelected ? Color.accentColor : Color.clear, in: Circle())
+                                // Apple's mark: a paler disc in the glass, not a coloured one.
+                                .background(isSelected ? Color.primary.opacity(0.18) : Color.clear, in: Circle())
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
