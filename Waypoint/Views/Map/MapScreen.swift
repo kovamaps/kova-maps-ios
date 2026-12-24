@@ -183,6 +183,8 @@ struct MapScreen: View {
     /// speed-trap reports; the alert is what's worth saying right now.
     @State private var markerCache = CameraMarkerCache()
     @State private var speedCameras = SpeedCameraService.shared
+    /// The enforcement cameras marked on the map: along the route, or around it while browsing.
+    @State private var cameraPins = CameraPinsModel()
     @State private var cameraAlerts = CameraAlertCenter.shared
     /// Whether speed-camera and speed-trap warnings are legal where the phone is.
     @State private var cameraWarningRegion = CameraWarningRegion.shared
@@ -1672,6 +1674,7 @@ struct MapScreen: View {
             puckIsNavigating: navigationViewModel.isActive && hasFix,
             frameRateCap: mapFrameRateCap,
             liveRoute: liveRoute,
+            cameraPins: { cameraPinsContent },
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
             airportRoads: drawsAirportApron && indoor.isPlanShown ? (mapLook.drawsDark(in: colorScheme) ? .night : .day) : nil,
             // Venues replace the style's places with their own directory. On the street the
@@ -2099,7 +2102,9 @@ struct MapScreen: View {
         }
         // Reported incidents — this driver's and, when signed in, everyone else's from
         // the last couple of hours.
-        // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
+        // Tolls and traffic cameras near the drive, as small sign-like tiles (`CameraMarker`), and
+        // the camera being warned about. The other enforcement cameras are the map's own symbols
+        // (`MapboxCameraPins`).
         // Only while driving a route, so the map at rest stays as clean as it was.
         // Each kind only while its switch in Settings is on.
         if navigationViewModel.isActive, tripMode == .automobile {
@@ -2365,6 +2370,7 @@ struct MapScreen: View {
             || context.camera.distance > IndoorZoomGate.exitDistance {
             directoryPick = nil
         }
+        updateCameraPins(center: context.region.center, distance: context.camera.distance)
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         let indoorModel = indoor
         venueTargets.cameraChanged(region: context.region, venues: VenueDirectory.shared.venues,
@@ -4078,6 +4084,51 @@ struct MapScreen: View {
         ObservedChange<CLLocationDirection?>(value: { viewModel.currentHeading }) { _, newHeading in
             followCompass(newHeading)
         }
+        // Another route, a trip begun or ended, the drive's cameras arriving, or warnings being
+        // turned off or not allowed here: mark the cameras again.
+        ObservedChange<CameraPinsTrigger>(value: { cameraPinsTrigger }, initial: true) { _, _ in
+            updateCameraPins(center: mapCenter, distance: currentCamera?.distance)
+        }
+    }
+
+    private struct CameraPinsTrigger: Equatable {
+        let isAllowed: Bool
+        let scope: CameraPinsModel.Scope?
+        let held: Int
+        let mode: MapMode
+    }
+
+    private var cameraPinsTrigger: CameraPinsTrigger {
+        CameraPinsTrigger(isAllowed: marksCameras, scope: cameraRouteScope, held: speedCameras.revision, mode: mapMode)
+    }
+
+    /// The Speed Cameras switch, in a country where marking them is legal (`CameraWarningLaw`).
+    private var marksCameras: Bool { observedSpeedCameraAlerts && cameraWarningRegion.allowsEnforcementWarnings }
+
+    /// The route whose cameras are marked: the trip's, else the one previewed. Nil while
+    /// browsing, `.off` on a trip or a preview that isn't a drive.
+    private var cameraRouteScope: CameraPinsModel.Scope? {
+        if navigationViewModel.isActive {
+            guard tripMode == .automobile, let route = navigationViewModel.route else { return .off }
+            return .route(id: route.id, revision: navigationViewModel.geometryRevision)
+        }
+        guard directionsViewModel.isActive else { return nil }
+        guard directionsViewModel.mode == .automobile, let route = directionsViewModel.selectedRoute else { return .off }
+        return .route(id: route.id, revision: nil)
+    }
+
+    private func updateCameraPins(center: CLLocationCoordinate2D?, distance: CLLocationDistance?) {
+        guard marksCameras else { return cameraPins.show(.off, held: speedCameras) }
+        let scope = cameraRouteScope ?? CameraPinsModel.browseScope(center: center, distance: distance, mode: mapMode, current: cameraPins.scope)
+        cameraPins.show(scope, line: (navigationViewModel.isActive ? navigationViewModel.route : directionsViewModel.selectedRoute)?.coordinates ?? [],
+                        held: speedCameras)
+    }
+
+    private var cameraPinsContent: CameraPinsContent {
+        var content = CameraPinsContent(pins: cameraPins.pins, revision: cameraPins.revision, usesMiles: Preferences.usesMiles())
+        if case .route = cameraPins.scope { content.isRoute = true }
+        if navigationViewModel.isActive { content.hidden = cameraAlerts.shown?.cameraID }
+        return content
     }
 
     private func followCompass(_ newHeading: CLLocationDirection?) {
@@ -5629,7 +5680,7 @@ final class CameraMarkerCache {
         previous = key
         cached = cameras.compactMap { camera in
             let enabled = switch CameraAlertGroup(camera.type) {
-            case .enforcement: key.enforcement
+            case .enforcement: key.enforcement && key.ahead?.cameraID == camera.id
             case .tolls: key.tolls
             case .trafficCameras: key.traffic
             }

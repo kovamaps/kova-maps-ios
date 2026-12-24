@@ -23,7 +23,11 @@ import OSLog
 /// 4. **NYC DOT's traffic cameras** (webcams.nyctmc.org, public and keyless), with a live still
 ///    for each. Drawn on the map, never alerted on — see `CameraType.alertsDriver`.
 ///
-/// Where OSM has nothing, the map simply shows nothing. There's no fallback dataset of guesses.
+/// 5. **The cameras bundled with the app** (`SpeedCameraBundle`): the same OpenStreetMap cameras
+///    for the whole world as of the build, shown at once and kept until a live answer replaces
+///    them, plus New York City's own speed and red-light sites, which no live source has.
+///
+/// Where none of them has anything, the map simply shows nothing. There are no guesses.
 @Observable
 @MainActor
 final class SpeedCameraService {
@@ -49,7 +53,9 @@ final class SpeedCameraService {
     /// than only the latest so panning back and forth doesn't blink markers in and out.
     /// Each area's OpenStreetMap and agency cameras kept apart, merged across every held area
     /// when published, so a camera in two overlapping areas is one marker.
-    private var areas: [(key: String, cameras: [SpeedCamera], official: [SpeedCamera])] = []
+    private var areas: [(key: String, cameras: [SpeedCamera], official: [SpeedCamera], city: [SpeedCamera])] = []
+    /// The areas `cameras` answers for; elsewhere the bundle does (`CameraPinsModel`).
+    var heldAreaKeys: [String] { areas.map(\.key) }
     private var reports: [SpeedCamera] = []
     private var inFlightKey: String?
     /// The current load's own token: an older, cancelled load of the same area finishing late
@@ -61,18 +67,20 @@ final class SpeedCameraService {
     /// good one, and a two-month-old one beats a blank map in a dead zone.
     /// v2: tolls joined the query; caches from before them would hide every toll for a week.
     /// v3: merged tolls keep their lanes' points (route checks and cross-area merging use them).
+    /// v4: combined kinds (`maxspeed;traffic_signals`) and `red_light_camera` are cameras too.
     private static let cache = DiskCache<[StoredCamera]>(
         // OpenStreetMap's cameras only; the agency lists have their own cache below, so one
         // source failing never writes the other's absence down for a week.
-        name: "speed-cameras-v3",
+        name: "speed-cameras-v4",
         ttl: 7 * 24 * 3600,
         retention: 60 * 24 * 3600
     )
 
     /// The agency lists (our own table), per area. Fresh for an hour, so a source switched off
     /// in Tower leaves the map within the hour; a month-old copy still beats none offline.
+    /// v2: remembers that a row names the traffic it watches.
     private static let officialCache = DiskCache<[StoredCamera]>(
-        name: "official-cameras-v1",
+        name: "official-cameras-v2",
         ttl: 3600,
         retention: 30 * 24 * 3600
     )
@@ -120,12 +128,16 @@ final class SpeedCameraService {
     nonisolated static let reportLifetime: TimeInterval = 2 * 3600
     private static let reportsKey = "drive.reportedSpeedTraps"
 
+    private let bundle: @Sendable () -> SpeedCameraBundle
+
     init(
         session: URLSession = .shared,
+        bundle: @escaping @Sendable () -> SpeedCameraBundle = { .shared },
         reportStore: KeyValueStore = UserDefaults.standard,
         now: @escaping () -> Date = Date.init
     ) {
         self.session = session
+        self.bundle = bundle
         self.reportStore = reportStore
         self.now = now
         if !AccountStore.purgeIsPending(in: reportStore) {
@@ -203,12 +215,22 @@ final class SpeedCameraService {
             if inFlightToken == token { inFlightKey = nil; inFlightToken = nil }
         }
 
+        // What ships with the app goes up first, so there are cameras while the servers think
+        // (up to 20 s) and when none answers. Marked partial: if this load is cut short by the
+        // car leaving the area, coming back asks again.
+        let bundled = await Self.bundled(bundle, key: key)
+        guard !Task.isCancelled, inFlightToken == token else { return }
+        if !areas.contains(where: { $0.key == key }), !(bundled.world.isEmpty && bundled.city.isEmpty) {
+            remember(bundled.world, city: bundled.city, for: key)
+            partialAreas[key] = now()
+        }
+
         // Each source on its own: fresh from disk, else asked, else last month's copy.
         async let officialAnswer = loadOfficial(key: key)
         let mappedAnswer = await loadMapped(key: key)
         let agency = await officialAnswer
         guard !Task.isCancelled, inFlightToken == token else { return }
-        guard mappedAnswer.cameras != nil || agency.cameras != nil else {
+        guard mappedAnswer.cameras != nil || agency.cameras != nil || !bundled.world.isEmpty || !bundled.city.isEmpty else {
             status = .failed
             return
         }
@@ -217,7 +239,7 @@ final class SpeedCameraService {
         } else {
             partialAreas[key] = now()
         }
-        remember(mappedAnswer.cameras ?? [], official: agency.cameras ?? [], for: key)
+        remember(mappedAnswer.cameras ?? bundled.world, official: agency.cameras ?? [], city: bundled.city, for: key)
         status = .loaded
     }
 
@@ -252,21 +274,34 @@ final class SpeedCameraService {
         return SourceAnswer(cameras: await Self.officialCache.cached(forKey: key)?.value.map(\.camera), isComplete: false)
     }
 
-    private func remember(_ cameras: [SpeedCamera], official: [SpeedCamera] = [], for key: String) {
+    /// The bundle's cameras for an area, read off the main thread.
+    private nonisolated static func bundled(_ bundle: @escaping @Sendable () -> SpeedCameraBundle,
+                                            key: String) async -> (world: [SpeedCamera], city: [SpeedCamera]) {
+        guard let box = box(ofTile: key) else { return ([], []) }
+        return await Task.detached(priority: .userInitiated) {
+            let bundle = bundle()
+            return (bundle.cameras(in: box), bundle.citySites(in: box))
+        }.value
+    }
+
+    /// The 3×3 block of tiles an area key fetches.
+    nonisolated static func box(ofTile key: String) -> CameraBox? {
+        let parts = key.split(separator: ",").compactMap { Int($0) }
+        guard parts.count == 2 else { return nil }
+        return CameraBox(south: Double(parts[0] - 1) * tileDegrees, west: Double(parts[1] - 1) * tileDegrees,
+                         north: Double(parts[0] + 2) * tileDegrees, east: Double(parts[1] + 2) * tileDegrees)
+    }
+
+    private func remember(_ cameras: [SpeedCamera], official: [SpeedCamera] = [], city: [SpeedCamera] = [], for key: String) {
         areas.removeAll { $0.key == key }
-        areas.insert((key, cameras, official), at: 0)
+        areas.insert((key, cameras, official, city), at: 0)
         if areas.count > Self.maxRememberedAreas { areas.removeLast(areas.count - Self.maxRememberedAreas) }
         publish()
     }
 
     private func fetchFromOpenStreetMap(aroundTile key: String) async -> [SpeedCamera]? {
-        let parts = key.split(separator: ",").compactMap { Int($0) }
-        guard parts.count == 2 else { return nil }
-        let south = Double(parts[0] - 1) * Self.tileDegrees
-        let west = Double(parts[1] - 1) * Self.tileDegrees
-        let north = Double(parts[0] + 2) * Self.tileDegrees
-        let east = Double(parts[1] + 2) * Self.tileDegrees
-        let box = "\(south),\(west),\(north),\(east)"
+        guard let tile = Self.box(ofTile: key) else { return nil }
+        let box = "\(tile.south),\(tile.west),\(tile.north),\(tile.east)"
 
         // Relations first, so their device nodes can be pulled in by reference: a camera that's
         // only mapped as a relation member carries no `highway=speed_camera` tag of its own.
@@ -276,7 +311,7 @@ final class SpeedCameraService {
         [out:json][timeout:25];
         rel["type"="enforcement"](\(box))->.r;
         (node["highway"="speed_camera"](\(box));node["highway"="toll_gantry"](\(box));\
-        node["barrier"="toll_booth"](\(box));way["barrier"="toll_booth"](\(box));node(r.r:"device");.r;);
+        node["barrier"="toll_booth"](\(box));way["barrier"="toll_booth"](\(box));node(r.r:"device");node(r.r:"force");.r;);
         out body center;
         """
         let body = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")".data(using: .utf8)
@@ -354,15 +389,18 @@ final class SpeedCameraService {
             case "speed": type = .fixedRadar
             case "red_light": type = .redLight
             case "average_speed": type = .averageSpeed
+            case "red_light_speed": type = .redLightSpeed
             default: return nil
             }
             let heading = row.bearing.map { RadarGeometry.normalizedBearing($0 + 180) }
-            return SpeedCamera(id: stableID(officialID: row.id),
+            var camera = SpeedCamera(id: stableID(officialID: row.id),
                                coordinate: CLLocationCoordinate2D(latitude: row.lat, longitude: row.lon),
                                headingDegrees: heading ?? 0, beamAngle: heading == nil ? 360 : type.defaultBeamAngle,
                                rangeMeters: type.defaultRangeMeters, type: type,
                                maxSpeedKph: row.mph.flatMap { SpeedLimitService.postedSpeeds.contains(Double($0)) ? Int((Double($0) * 1.609344).rounded()) : nil },
                                name: row.name)
+            camera.watchesNamedTraffic = heading != nil
+            return camera
         }
     }
 
@@ -373,10 +411,11 @@ final class SpeedCameraService {
     /// 60° apart are both kept (opposite sides of a junction). Where the agency gives no
     /// direction but OSM does, OSM's camera is kept and the agency's dropped, so a directional
     /// alert never becomes an all-round one.
-    nonisolated static func addingOfficial(_ official: [SpeedCamera], to mapped: [SpeedCamera]) -> [SpeedCamera] {
+    nonisolated static func addingOfficial(_ official: [SpeedCamera], to mapped: [SpeedCamera],
+                                           within reach: (SpeedCamera.CameraType) -> Double = { _ in 40 }) -> [SpeedCamera] {
         guard !official.isEmpty else { return mapped }
         func same(_ a: SpeedCamera, _ b: SpeedCamera) -> Bool {
-            guard a.type == b.type, RadarGeometry.distance(from: a.coordinate, to: b.coordinate) < 40 else { return false }
+            guard a.type.matches(b.type), RadarGeometry.distance(from: a.coordinate, to: b.coordinate) < reach(a.type) else { return false }
             if a.isOmnidirectional || b.isOmnidirectional { return true }
             return abs(RadarGeometry.angularDifference(from: a.headingDegrees, to: b.headingDegrees)) <= 60
         }
@@ -396,6 +435,10 @@ final class SpeedCameraService {
         }
         return keptMapped + official.filter { !droppedOfficial.contains($0.id) }
     }
+
+    /// How far a city site may be from the camera OpenStreetMap has for it: the city names the
+    /// nearest corner, and a speed camera stands somewhere along the block.
+    nonisolated static func cityReach(_ type: SpeedCamera.CameraType) -> Double { type == .redLight ? 60 : 120 }
 
     /// A fixed UUID for a table row, so the same camera keeps its marker and alert state.
     nonisolated static func stableID(officialID: String) -> UUID {
@@ -516,9 +559,16 @@ final class SpeedCameraService {
         // both say something — they're the more specific statement.
         var enforcementByDevice: [Int64: (type: SpeedCamera.CameraType, maxspeed: String?)] = [:]
         for relation in elements where relation.type == "relation" {
-            guard let type = cameraType(forEnforcement: relation.tags?["enforcement"]) else { continue }
-            for member in relation.members ?? [] where member.type == "node" && member.role == "device" {
-                enforcementByDevice[member.ref] = (type, relation.tags?["maxspeed"])
+            // One that doesn't say what it enforces says nothing about its devices.
+            guard let value = relation.tags?["enforcement"], let type = cameraType(forEnforcement: value) else { continue }
+            let points = (relation.members ?? []).filter { $0.type == "node" }
+            var devices = points.filter { $0.role == "device" }
+            // A red light mapped without its camera: the light it guards is where it is.
+            if devices.isEmpty, type == .redLight || type == .redLightSpeed { devices = points.filter { $0.role == "force" } }
+            for member in devices {
+                let known = enforcementByDevice[member.ref]
+                enforcementByDevice[member.ref] = (known.map { combinedType($0.type, type) } ?? type,
+                                                   known?.maxspeed ?? relation.tags?["maxspeed"])
             }
         }
 
@@ -658,14 +708,26 @@ final class SpeedCameraService {
     /// Speed-related enforcement and tolls become cameras. `check` (police checkpoints),
     /// `mindistance` and friends are real OSM values, but a driver-facing camera alert isn't
     /// the place for them.
+    ///
+    /// Several can be listed ("maxspeed;traffic_signals"). `Scripts/speed_cameras.py` follows the
+    /// same rules for the bundled cameras.
     nonisolated static func cameraType(forEnforcement value: String?) -> SpeedCamera.CameraType? {
-        switch value {
-        case nil, "maxspeed": .fixedRadar
-        case "traffic_signals": .redLight
-        case "average_speed": .averageSpeed
-        case "toll": .tollGantry
-        default: nil
-        }
+        guard let value else { return .fixedRadar }
+        let words = Set(value.split(whereSeparator: { ";,/".contains($0) }).map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
+        let speed = !words.isDisjoint(with: ["maxspeed", "speed", "speed_camera"])
+        let light = !words.isDisjoint(with: ["traffic_signals", "red_light", "red_light_camera", "traffic_lights"])
+        if speed, light { return .redLightSpeed }
+        if words.contains("average_speed") { return .averageSpeed }
+        if light { return .redLight }
+        if speed { return .fixedRadar }
+        return words.contains("toll") ? .tollGantry : nil
+    }
+
+    /// The kind of a camera two relations describe: one for speed and one for the light is both.
+    nonisolated static func combinedType(_ a: SpeedCamera.CameraType, _ b: SpeedCamera.CameraType) -> SpeedCamera.CameraType {
+        if a == b || a.isToll || b.isToll { return a.isToll ? b : a }
+        let both: Set<SpeedCamera.CameraType> = [a, b]
+        return both.isDisjoint(with: [.redLight, .redLightSpeed]) ? .averageSpeed : .redLightSpeed
     }
 
     private nonisolated static let cardinalBearings: [String: Double] = [
@@ -743,7 +805,7 @@ final class SpeedCameraService {
 
     private func publish() {
         publishedTollsAndTraffic = RemoteFlags.allows(.tollTrafficCameras)
-        cameras = Self.combined(reports: reports, areas: areas.map(\.cameras), official: areas.map(\.official),
+        cameras = Self.combined(reports: reports, areas: areas.map(\.cameras), official: areas.map(\.official), city: areas.map(\.city),
                                 traffic: trafficCameras, trafficAreas: trafficAreas,
                                 tollsAndTraffic: publishedTollsAndTraffic)
     }
@@ -761,7 +823,7 @@ final class SpeedCameraService {
     /// warning is said once. Traffic cameras only around the areas asked about, not all of New
     /// York's at once. With Tower's switch off, no tolls and no traffic cameras.
     nonisolated static func combined(reports: [SpeedCamera], areas: [[SpeedCamera]], official: [[SpeedCamera]] = [],
-                                     traffic: [SpeedCamera],
+                                     city: [[SpeedCamera]] = [], traffic: [SpeedCamera],
                                      trafficAreas: [String], tollsAndTraffic: Bool) -> [SpeedCamera] {
         // Areas overlap: the same camera can be held twice. A toll held twice may carry different
         // lanes in each (each area saw its own share of the gantry): its points are pooled, not
@@ -781,8 +843,11 @@ final class SpeedCameraService {
         } : []
         var seenOfficial = Set<UUID>()
         let agency = official.flatMap { $0 }.filter { seenOfficial.insert($0.id).inserted }
+        var seenCity = Set<UUID>()
+        let sites = city.flatMap { $0 }.filter { seenCity.insert($0.id).inserted }
+        let fixed = addingOfficial(agency, to: addingOfficial(sites, to: mergingTollLanes(mapped), within: cityReach))
         var shown = Set<UUID>()
-        return (reports + addingOfficial(agency, to: mergingTollLanes(mapped)) + nearby).filter { shown.insert($0.id).inserted }
+        return (reports + fixed + nearby).filter { shown.insert($0.id).inserted }
     }
 
     /// Whether `coordinate` is in the 3×3 block of tiles an area key fetched.
@@ -814,6 +879,7 @@ private struct StoredCamera: Codable {
     let liveImageURL: URL?
     /// A merged toll's other points as [latitude, longitude]; absent in caches from before.
     let members: [[Double]]?
+    let watchesNamedTraffic: Bool?
 
     init(_ camera: SpeedCamera) {
         id = camera.id
@@ -827,6 +893,7 @@ private struct StoredCamera: Codable {
         reportedAt = camera.reportedAt
         name = camera.name
         liveImageURL = camera.liveImageURL
+        watchesNamedTraffic = camera.watchesNamedTraffic ? true : nil
         members = camera.members.isEmpty ? nil : camera.members.map { [$0.latitude, $0.longitude] }
     }
 
@@ -843,6 +910,7 @@ private struct StoredCamera: Codable {
             name: name,
             liveImageURL: liveImageURL
         )
+        camera.watchesNamedTraffic = watchesNamedTraffic ?? false
         camera.members = (members ?? []).compactMap { $0.count == 2 ? CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) : nil }
         return camera
     }

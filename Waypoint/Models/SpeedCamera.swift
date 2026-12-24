@@ -15,6 +15,8 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         /// public maps these, because they move.
         case speedTrap
         case redLight
+        /// One camera for both: it tickets running the light and speeding through it.
+        case redLightSpeed
         /// Section control: one camera at each end, timing you between them.
         case averageSpeed
         case fixedRadar
@@ -33,6 +35,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             switch self {
             case .speedTrap: "Speed Trap"
             case .redLight: "Red-Light Camera"
+            case .redLightSpeed: "Red-Light and Speed Camera"
             case .averageSpeed: "Average Speed"
             case .fixedRadar: "Speed Camera"
             case .tollGantry: "Toll Camera"
@@ -47,6 +50,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             switch self {
             case .speedTrap: "Speed trap"
             case .redLight: "Red-light camera"
+            case .redLightSpeed: "Red-light and speed camera"
             case .averageSpeed: "Average speed zone"
             case .fixedRadar: "Speed camera"
             case .tollGantry: "Toll"
@@ -58,7 +62,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         var symbol: String {
             switch self {
             case .speedTrap: "light.beacon.max.fill"
-            case .redLight: "camera.fill"
+            case .redLight, .redLightSpeed: "camera.fill"
             case .averageSpeed: "timer"
             case .fixedRadar: "dot.radiowaves.forward"
             case .tollGantry: "dollarsign"
@@ -72,7 +76,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         var tint: Color {
             switch self {
             case .speedTrap: .pink
-            case .redLight: .green
+            case .redLight, .redLightSpeed: .green
             case .averageSpeed: .purple
             case .fixedRadar: .cyan
             case .tollGantry, .tollBooth: .indigo
@@ -84,7 +88,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         var defaultBeamAngle: Double {
             switch self {
             case .speedTrap: 50
-            case .redLight: 60
+            case .redLight, .redLightSpeed: 60
             case .averageSpeed: 40
             case .fixedRadar: 40
             // A gantry spans every lane and a plaza the whole road: no useful direction.
@@ -96,7 +100,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         var defaultRangeMeters: Double {
             switch self {
             case .speedTrap: 100
-            case .redLight: 60
+            case .redLight, .redLightSpeed: 60
             case .averageSpeed: 90
             case .fixedRadar: 100
             case .tollGantry: 60
@@ -112,6 +116,14 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         /// Toll points bill the plate whatever the speed, so there is no limit to hold and no
         /// "over the limit" to say.
         var isToll: Bool { self == .tollGantry || self == .tollBooth }
+
+        /// Whether two sources can mean the same device: the same kind, or a camera for both
+        /// the light and speed against either one.
+        func matches(_ other: Self) -> Bool {
+            if self == other { return true }
+            let both: Set<Self> = [self, other]
+            return both == [.redLightSpeed, .redLight] || both == [.redLightSpeed, .fixedRadar]
+        }
     }
 
     let id: UUID
@@ -135,6 +147,9 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
     /// gantry or plaza). The representative can be the far carriageway's node; the route is
     /// judged against all of them.
     var members: [CLLocationCoordinate2D] = []
+    /// The source names the traffic it watches ("NB", a travel bearing), so other traffic is
+    /// never warned. OpenStreetMap's `direction` is mapped both ways and doesn't count.
+    var watchesNamedTraffic = false
 
     var isOmnidirectional: Bool { beamAngle >= 360 }
 
@@ -146,6 +161,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         var moved = SpeedCamera(id: id, coordinate: point, headingDegrees: headingDegrees, beamAngle: beamAngle,
                                 rangeMeters: rangeMeters, type: type, maxSpeedKph: maxSpeedKph, reportedAt: reportedAt,
                                 name: name, liveImageURL: liveImageURL)
+        moved.watchesNamedTraffic = watchesNamedTraffic
         moved.members = points.filter { $0.latitude != point.latitude || $0.longitude != point.longitude }
         return moved
     }

@@ -34,7 +34,7 @@ struct DiskCacheBudget {
         case "roadwork-wzdx": return .init(entries: 64, bytes: 32 * mib)
         case "transit-squares": return .init(entries: 512, bytes: 16 * mib)
         case "transit-routes", "bicycle-routes": return .init(entries: 256, bytes: 8 * mib)
-        case "traffic-signals-v2", "speed-cameras-v3", "official-cameras-v1", "nyc-traffic-cameras":
+        case "traffic-signals-v2", "speed-cameras-v4", "official-cameras-v2", "nyc-traffic-cameras":
             return .init(entries: 3_000, bytes: 8 * mib)
         case "lane-guidance-mapbox-v6": return .init(entries: 4_096, bytes: 12 * mib)
         case "details-ids-v1", "details-misses-v1", "menu-photo-verdicts", "street-places-empty-until",

@@ -179,6 +179,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var frameRateCap: Float?
     /// The driving route of the trip in progress, cut at the dot every frame.
     var liveRoute: MapboxLiveRoute?
+    /// The camera pins, read in a view of their own as the dot is: they change with the route and
+    /// the area, and nothing else here should be rebuilt for them.
+    var cameraPins: () -> CameraPinsContent = { CameraPinsContent() }
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
@@ -563,6 +566,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 syncWideRoads(on: map)
             }
             puckFeed.routeLine.styleReloaded()
+            puckFeed.cameraPins.styleReloaded()
             baseMapQuery.reset()
         }
         .onMapLoaded { _ in
@@ -589,6 +593,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             puckFeed.install(on: proxy)
             puckFeed.push(puck)
             puckFeed.routeLine.set(liveRoute)
+            puckFeed.cameraPins.set(cameraPins())
             restartGlide(proxy: proxy, geometry: geometry)
             guard !appliedInitialCamera else { return }
             appliedInitialCamera = true
@@ -754,6 +759,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             ObservedChange(value: puckSource) { _, value in
                 if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
             }
+            ObservedChange(value: cameraPins) { _, value in puckFeed.cameraPins.set(value) }
         }
         .onChange(of: glide) { _, value in
             if value {
@@ -1237,16 +1243,19 @@ final class MapboxPuckFeed {
 
     /// The trip's route line, trimmed to wherever the dot is drawn.
     let routeLine = MapboxLiveRouteLine()
+    let cameraPins = MapboxCameraPins()
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
         routeLine.install(on: proxy.map)
+        cameraPins.install(on: proxy.map)
     }
 
     /// For a map held directly, as the car's is.
     func install(on map: MapboxMap) {
         self.map = map
         routeLine.install(on: map)
+        cameraPins.install(on: map)
     }
 
     func push(_ state: MapboxPuckState?) {

@@ -50,7 +50,6 @@ final class MapboxLiveRouteLine {
     private static let behindID = "waypoint-live-route-behind"
     private static let casingID = "waypoint-live-route-casing"
     private static let fillID = "waypoint-live-route-fill"
-    private static let puckLayerID = "waypoint-puck"
 
     private var map: MapboxMap?
     private var route: MapboxLiveRoute?
@@ -134,8 +133,8 @@ final class MapboxLiveRouteLine {
             layer.slot = .top
             return layer
         }
-        // Under the dot, so its arrow is never painted over.
-        let position: LayerPosition? = map.layerExists(withId: Self.puckLayerID) ? .below(Self.puckLayerID) : nil
+        // Under the dot and the camera pins, so neither is ever painted over.
+        let position: LayerPosition? = MapboxCameraPins.layerAbove(route: map).map { .below($0) }
         let layers = [
             layer(Self.behindID, color: UIColor(RouteLineStyle.blue), extra: -3, opacity: 0.3),
             layer(Self.casingID, color: UIColor(RouteLineStyle.blueEdge), extra: 7),

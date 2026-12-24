@@ -1,0 +1,273 @@
+import CoreLocation
+import XCTest
+@testable import Waypoint
+
+/// The cameras that ship with the app: reading them, and what they add to a live answer.
+final class SpeedCameraBundleTests: XCTestCase {
+    /// One record as `Scripts/speed_cameras.py` packs it.
+    private func file(_ rows: [(id: Int64, lat: Double, lon: Double, heading: UInt16, kind: UInt8, kph: UInt8)], magic: String = "KCM1") -> Data {
+        func bytes<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        var data = Data(magic.utf8) + bytes(UInt32(20_811)) + bytes(UInt32(rows.count))
+        for row in rows {
+            data += bytes(row.id) + bytes(Int32((row.lat * 1e7).rounded())) + bytes(Int32((row.lon * 1e7).rounded()))
+            data += bytes(row.heading) + bytes(row.kind) + bytes(row.kph)
+        }
+        return data
+    }
+
+    func testReadsRecordsInABox() {
+        let bundle = SpeedCameraBundle(world: file([
+            (1, -33.8, 151.2, .max, 1, 60), (2, 40.7, -73.9, 900, 2, 0), (3, 40.7, -73.9, 2_700, 0x12, 0),
+            (4, 40.71, -73.0, .max, 3, 40), (5, 40.72, -73.91, .max, 4, 48), (6, 52, 0, .max, 9, 0),
+        ]), city: nil)
+        XCTAssertEqual(bundle.count, 6)
+        XCTAssertEqual(bundle.date, Date(timeIntervalSince1970: 20_811 * 86_400))
+        let found = bundle.cameras(in: CameraBox(south: 40.69, west: -74, north: 40.73, east: -73.8))
+        XCTAssertEqual(found.map(\.type), [.redLight, .redLight, .redLightSpeed])
+        XCTAssertEqual(found.map(\.headingDegrees), [90, 270, 0])
+        XCTAssertEqual(found.map(\.isOmnidirectional), [false, false, true])
+        XCTAssertEqual(found.map(\.maxSpeedKph), [nil, nil, 48])
+        // The ids a live OpenStreetMap answer gives the same cameras.
+        XCTAssertEqual(found[0].id, SpeedCamera.stableID(osmNodeID: 2))
+        XCTAssertEqual(bundle.cameras(in: CameraBox(south: -34, west: 151, north: -33, east: 152)).map(\.maxSpeedKph), [60])
+        XCTAssertTrue(bundle.cameras(in: CameraBox(south: 51, west: -1, north: 53, east: 1)).isEmpty, "a kind from a newer format")
+    }
+
+    func testADamagedFileIsNoCameras() {
+        let whole = file([(1, 40.7, -73.9, .max, 1, 0)])
+        for data in [nil, Data(), whole.dropLast(3), whole + Data([0]), file([(1, 40.7, -73.9, .max, 1, 0)], magic: "NOPE"), Data("KCM1".utf8)] {
+            let bundle = SpeedCameraBundle(world: data, city: Data("not json".utf8))
+            XCTAssertEqual(bundle.count, 0)
+            XCTAssertTrue(bundle.cameras(in: CameraBox(south: -90, west: -180, north: 90, east: 180)).isEmpty)
+            XCTAssertTrue(bundle.citySites.isEmpty)
+        }
+        // A slice, whose indices don't start at zero, reads the same.
+        XCTAssertEqual(SpeedCameraBundle(world: (Data([9, 9]) + whole).dropFirst(2), city: nil).count, 1)
+    }
+
+    /// The files in the app, looked at where cameras are known to be, and known not to be.
+    func testShippedCoverage() {
+        let bundle = SpeedCameraBundle.shared
+        XCTAssertGreaterThan(bundle.count, 60_000)
+        XCTAssertGreaterThan(bundle.citySites.count, 2_500)
+        let places: [(String, CameraBox, Int)] = [
+            ("New York", CameraBox(south: 40.49, west: -74.26, north: 40.92, east: -73.70), 50),
+            ("London", CameraBox(south: 51.28, west: -0.51, north: 51.69, east: 0.33), 300),
+            ("Sydney", CameraBox(south: -34.2, west: 150.6, north: -33.5, east: 151.4), 200),
+            ("São Paulo", CameraBox(south: -23.8, west: -46.9, north: -23.3, east: -46.3), 1_000),
+            ("Toronto", CameraBox(south: 43.55, west: -79.7, north: 43.9, east: -79.1), 30),
+        ]
+        for (name, box, least) in places { XCTAssertGreaterThan(bundle.cameras(in: box).count, least, name) }
+        // Where warning of them is illegal there is nothing to show at all.
+        for (name, lat, lon) in [("Paris", 48.857, 2.352), ("Berlin", 52.52, 13.405), ("Zurich", 47.377, 8.541)] {
+            XCTAssertTrue(bundle.cameras(in: CameraBox(around: CLLocationCoordinate2D(latitude: lat, longitude: lon), metres: 10_000)).isEmpty, name)
+        }
+        XCTAssertTrue(bundle.citySites.allSatisfy { $0.type == .fixedRadar || $0.type == .redLight })
+        XCTAssertGreaterThan(bundle.citySites.filter(\.watchesNamedTraffic).count, 2_500)
+    }
+
+    func testReadingAnAreaIsQuick() {
+        let bundle = SpeedCameraBundle.shared
+        let box = CameraBox(south: 40.6, west: -74.05, north: 40.66, east: -73.99)
+        let start = ContinuousClock.now
+        for _ in 0..<100 { _ = bundle.cameras(in: box) }
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(1))
+    }
+
+    // MARK: Kinds OpenStreetMap combines
+
+    func testCombinedKinds() {
+        let expected: [(String, SpeedCamera.CameraType?)] = [
+            ("maxspeed;traffic_signals", .redLightSpeed), ("traffic_signals; maxspeed", .redLightSpeed),
+            ("red_light_camera", .redLight), ("speed", .fixedRadar), ("maxspeed;road_marking", .fixedRadar),
+            ("toll;road_marking", .tollGantry), ("maxweight", nil),
+        ]
+        for (value, type) in expected { XCTAssertEqual(SpeedCameraService.cameraType(forEnforcement: value), type, value) }
+    }
+
+    func testRelationsOnOneDeviceAndLightsWithoutOne() throws {
+        let cameras = try SpeedCameraService.parseOverpass(Data("""
+        {"elements":[
+          {"type":"node","id":1,"lat":40.7,"lon":-73.9},{"type":"node","id":2,"lat":40.71,"lon":-73.9},
+          {"type":"node","id":3,"lat":40.72,"lon":-73.9},{"type":"node","id":4,"lat":40.73,"lon":-73.9},
+          {"type":"relation","id":10,"members":[{"type":"node","ref":1,"role":"device"}],"tags":{"enforcement":"traffic_signals"}},
+          {"type":"relation","id":11,"members":[{"type":"node","ref":1,"role":"device"}],"tags":{"enforcement":"maxspeed","maxspeed":"50"}},
+          {"type":"relation","id":12,"members":[{"type":"node","ref":2,"role":"force"}],"tags":{"enforcement":"traffic_signals"}},
+          {"type":"relation","id":13,"members":[{"type":"node","ref":3,"role":"force"}],"tags":{"enforcement":"maxspeed"}},
+          {"type":"relation","id":14,"members":[{"type":"node","ref":4,"role":"device"}],"tags":{"type":"enforcement"}}
+        ]}
+        """.utf8))
+        XCTAssertEqual(cameras.map(\.type), [.redLightSpeed, .redLight])
+        XCTAssertEqual(cameras.first?.maxSpeedKph, 50)
+    }
+}
+
+/// The service with no server answering, and with one.
+@MainActor
+final class SpeedCameraFallbackTests: XCTestCase {
+    private final class Refusing: URLProtocol {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+        override func stopLoading() {}
+    }
+
+    private let site = """
+    [{"id":"nyc:speed:test","kind":"speed","lat":-48.8767,"lon":-123.3933,"bearing":10,"mph":25,"name":"NB Test Ave @ 1st St"}]
+    """
+
+    /// In the middle of the Pacific, so no cache from another run can hold this area.
+    func testOfflineDriveHasTheBundledCameras() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [Refusing.self]
+        let bundle = SpeedCameraBundle(world: nil, city: Data(site.utf8))
+        let service = SpeedCameraService(session: URLSession(configuration: configuration), bundle: { bundle }, reportStore: MemoryStore())
+        service.refresh(around: CLLocationCoordinate2D(latitude: -48.87, longitude: -123.39))
+        for _ in 0..<200 where service.status != .loaded { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(service.status, .loaded)
+        XCTAssertEqual(service.cameras.map(\.name), ["NB Test Ave @ 1st St"])
+        XCTAssertEqual(service.cameras.first?.watchesNamedTraffic, true)
+    }
+
+    func testCitySiteReplacesTheCameraMappedAlongItsBlock() {
+        let corner = CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9)
+        func camera(_ metres: Double, type: SpeedCamera.CameraType, named: Bool) -> SpeedCamera {
+            var camera = SpeedCamera(id: UUID(), coordinate: RadarGeometry.destination(from: corner, bearingDegrees: 0, distanceMeters: metres),
+                                     headingDegrees: 180, beamAngle: named ? 40 : 360, rangeMeters: 100, type: type)
+            camera.watchesNamedTraffic = named
+            return camera
+        }
+        let site = camera(0, type: .fixedRadar, named: true)
+        let mapped = camera(90, type: .fixedRadar, named: false), light = camera(90, type: .redLight, named: false)
+        let far = camera(200, type: .fixedRadar, named: false)
+        let shown = SpeedCameraService.combined(reports: [], areas: [[mapped, light, far]], city: [[site], [site]], traffic: [],
+                                                trafficAreas: [], tollsAndTraffic: true)
+        XCTAssertEqual(Set(shown.map(\.id)), [site.id, light.id, far.id])
+    }
+
+    private final class MemoryStore: KeyValueStore, @unchecked Sendable {
+        private var values: [String: Any] = [:]
+        func data(forKey key: String) -> Data? { values[key] as? Data }
+        func set(_ value: Any?, forKey key: String) { values[key] = value }
+        func removeObject(forKey key: String) { values[key] = nil }
+    }
+}
+
+final class RouteAwareCameraTests: XCTestCase {
+    private let pole = CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9)
+
+    private func camera(heading: Double? = nil, named: Bool = false) -> SpeedCamera {
+        var camera = SpeedCamera(id: UUID(), coordinate: pole, headingDegrees: heading ?? 0, beamAngle: heading == nil ? 360 : 40,
+                                 rangeMeters: 100, type: .fixedRadar, maxSpeedKph: 40)
+        camera.watchesNamedTraffic = named
+        return camera
+    }
+
+    private func fix(bearing: Double, metres: Double, course: Double, speed: Double = 15) -> CLLocation {
+        CLLocation(coordinate: RadarGeometry.destination(from: pole, bearingDegrees: bearing, distanceMeters: metres), altitude: 0,
+                   horizontalAccuracy: 5, verticalAccuracy: 5, course: course, speed: speed, timestamp: Date())
+    }
+
+    func testTheRouteDecidesWhatIsAhead() throws {
+        // Round a bend: the car points away from the camera its route reaches in 250 m.
+        let car = fix(bearing: 180, metres: 200, course: 90)
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: car, cameras: [camera()]))
+        let alert = try XCTUnwrap(SpeedCameraAlertEvaluator.evaluate(location: car, cameras: [camera()], onRoute: { _ in .init(metres: 250, course: 0) }))
+        XCTAssertEqual(alert.level, .approaching)
+        XCTAssertEqual(alert.distanceMeters, 150)
+        XCTAssertEqual(SpeedCameraAlertEvaluator.evaluate(location: car, cameras: [camera()], onRoute: { _ in .init(metres: 60, course: 0) })?.level, .inZone)
+        // Straight ahead of the car, but on a street the route doesn't take.
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: fix(bearing: 180, metres: 200, course: 0), cameras: [camera()], onRoute: { _ in nil }))
+    }
+
+    /// "NB Ocean Pkwy": the southbound side and the cross street hear nothing.
+    func testNamedTrafficOnly() {
+        let northbound = camera(heading: 180, named: true)
+        func warns(course: Double, _ camera: SpeedCamera) -> Bool {
+            SpeedCameraAlertEvaluator.evaluate(location: fix(bearing: course + 180, metres: 200, course: course), cameras: [camera]) != nil
+        }
+        XCTAssertTrue(warns(course: 0, northbound))
+        XCTAssertFalse(warns(course: 180, northbound))
+        XCTAssertFalse(warns(course: 90, northbound))
+        // OpenStreetMap's direction is mapped both ways, so a lone camera there still warns.
+        XCTAssertNotNil(SpeedCameraAlertEvaluator.evaluate(location: fix(bearing: 180, metres: 50, course: 180), cameras: [camera(heading: 180)]))
+        let onRoute: (SpeedCamera) -> SpeedCameraAlertEvaluator.RoutePass? = { _ in .init(metres: 200, course: 180) }
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: fix(bearing: 0, metres: 200, course: 180), cameras: [northbound], onRoute: onRoute))
+    }
+}
+
+final class CameraPinsTests: XCTestCase {
+    private let corner = CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9)
+
+    private func at(_ metres: Double, _ bearing: Double) -> CLLocationCoordinate2D {
+        RadarGeometry.destination(from: corner, bearingDegrees: bearing, distanceMeters: metres)
+    }
+
+    private func camera(_ coordinate: CLLocationCoordinate2D, _ type: SpeedCamera.CameraType = .fixedRadar, facing: Double? = nil,
+                        kph: Int? = nil) -> SpeedCamera {
+        var camera = SpeedCamera(id: UUID(), coordinate: coordinate, headingDegrees: facing ?? 0, beamAngle: facing == nil ? 360 : 40,
+                                 rangeMeters: 100, type: type, maxSpeedKph: kph)
+        camera.watchesNamedTraffic = facing != nil
+        return camera
+    }
+
+    private let empty = SpeedCameraBundle(world: nil, city: nil)
+
+    func testRoutePinsAreTheOnesPassed() {
+        // North to the corner, then east.
+        let line = [at(1_000, 180), corner, at(1_000, 90)]
+        let on = camera(at(20, 90)), side = camera(at(300, 0)), parallel = camera(at(80, 0))
+        let northbound = camera(at(400, 180), facing: 180), southbound = camera(at(600, 180), facing: 0)
+        let turning = camera(corner, .redLight, facing: 180)      // northbound, at the corner the route turns at
+        let pins = CameraPinsModel.pins(.route(id: UUID(), revision: nil), line: line,
+                                        held: [on, side, parallel, northbound, southbound, turning], heldAreas: [], bundle: empty)
+        let ids = pins.reduce(into: Set<UUID>()) { $0.formUnion($1.ids) }
+        XCTAssertEqual(ids, [on.id, northbound.id, turning.id])
+        XCTAssertTrue(CameraPinsModel.pins(.off, line: line, held: [on], heldAreas: [], bundle: empty).isEmpty)
+        XCTAssertTrue(CameraPinsModel.pins(.route(id: UUID(), revision: nil), line: [corner], held: [on], heldAreas: [], bundle: empty).isEmpty)
+    }
+
+    func testOneCornerIsOnePin() throws {
+        let speed = camera(corner, .fixedRadar, kph: 40), light = camera(at(10, 45), .redLight)
+        let again = camera(at(15, 200), .fixedRadar), average = camera(at(5, 0), .averageSpeed), next = camera(at(60, 0), .fixedRadar)
+        let pins = CameraPinsModel.merged([speed, light, again, average, next])
+        XCTAssertEqual(pins.count, 3)
+        let shared = try XCTUnwrap(pins.first { $0.ids.count == 3 })
+        XCTAssertEqual(shared.type, .redLightSpeed)
+        XCTAssertEqual(shared.maxSpeedKph, 40)
+        XCTAssertEqual(CameraPinsModel.merged([next, average, again, light, speed]), pins, "whatever order they came in")
+    }
+
+    /// Where the drive has a live answer, the bundle's copy (perhaps of a camera since removed) is not drawn.
+    func testLiveAreasReplaceTheBundle() {
+        let site = Data(#"[{"id":"a","kind":"speed","lat":40.7,"lon":-73.9}]"#.utf8)
+        let bundle = SpeedCameraBundle(world: nil, city: site)
+        let box = CameraPinsModel.Scope.around(CameraBox(around: corner, metres: 1_000))
+        XCTAssertEqual(CameraPinsModel.pins(box, line: [], held: [], heldAreas: [], bundle: bundle).count, 1)
+        XCTAssertEqual(CameraPinsModel.pins(box, line: [], held: [], heldAreas: [SpeedCameraService.tileKey(for: corner)], bundle: bundle).count, 0)
+    }
+
+    func testBrowsingOnlyMarksUpClose() {
+        typealias Model = CameraPinsModel
+        XCTAssertEqual(Model.browseScope(center: corner, distance: 5_000, mode: .explore, current: .off), .off)
+        XCTAssertEqual(Model.browseScope(center: corner, distance: 500, mode: .transit, current: .off), .off)
+        XCTAssertEqual(Model.browseScope(center: nil, distance: 500, mode: .driving, current: .off), .off)
+        let scope = Model.browseScope(center: corner, distance: 2_000, mode: .driving, current: .off)
+        XCTAssertNotEqual(scope, .off)
+        // A short pan stays inside the box already marked; a long one asks again.
+        XCTAssertEqual(Model.browseScope(center: at(500, 90), distance: 2_000, mode: .driving, current: scope), scope)
+        XCTAssertNotEqual(Model.browseScope(center: at(5_000, 90), distance: 2_000, mode: .driving, current: scope), scope)
+    }
+
+    @MainActor
+    func testLooks() throws {
+        var content = CameraPinsContent(pins: CameraPinsModel.merged([camera(corner, kph: 40), camera(at(100, 0), .redLight, kph: 40)]), revision: 1)
+        XCTAssertEqual(content.pins.map(content.look).map(\.limit).compactMap { $0 }, [25])
+        content.usesMiles = false
+        XCTAssertEqual(content.pins.map(content.look).map(\.limit).compactMap { $0 }, [40])
+        XCTAssertEqual(content.features.count, 2)
+        content.hidden = content.pins[0].ids.first
+        XCTAssertEqual(content.features.count, 1)
+        for pin in content.pins { XCTAssertNotNil(MapboxCameraPins.image(content.look(pin))) }
+    }
+}

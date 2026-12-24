@@ -1,0 +1,155 @@
+"""The bundled camera data: which OSM tags count, the file format the app reads, the countries
+left out, and placing New York City's ticket sites."""
+import datetime
+import json
+import os
+import struct
+import unittest
+
+import speed_cameras as sc
+
+RESOURCES = sc.RESOURCES
+
+
+def node(id_, lat=40.7, lon=-73.9, **tags):
+    return {"type": "node", "id": id_, "lat": lat, "lon": lon, "tags": {k.replace("__", ":"): v for k, v in tags.items()}}
+
+
+def relation(enforcement, *members, **tags):
+    return {"type": "relation", "tags": {"enforcement": enforcement, **tags},
+            "members": [{"type": "node", "ref": ref, "role": role} for role, ref in members]}
+
+
+class Kinds(unittest.TestCase):
+    def test_values(self):
+        for value, kind in {None: sc.SPEED, "maxspeed": sc.SPEED, "speed": sc.SPEED,
+                            "traffic_signals": sc.RED_LIGHT, "red_light_camera": sc.RED_LIGHT,
+                            "average_speed": sc.AVERAGE, "maxspeed;traffic_signals": sc.RED_LIGHT_AND_SPEED,
+                            "traffic_signals; maxspeed": sc.RED_LIGHT_AND_SPEED,
+                            "maxspeed;road_marking": sc.SPEED, "check": None, "toll": None, "maxweight": None}.items():
+            self.assertEqual(sc.kind_for(value), kind, value)
+
+    def test_two_relations_on_one_camera(self):
+        self.assertEqual(sc.combine(sc.SPEED, sc.RED_LIGHT), sc.RED_LIGHT_AND_SPEED)
+        self.assertEqual(sc.combine(sc.AVERAGE, sc.SPEED), sc.AVERAGE)
+        self.assertEqual(sc.combine(None, sc.RED_LIGHT), sc.RED_LIGHT)
+        self.assertEqual(sc.combine(sc.RED_LIGHT_AND_SPEED, sc.AVERAGE), sc.RED_LIGHT_AND_SPEED)
+
+    def test_cameras(self):
+        nodes = {n["id"]: n for n in [
+            node(1, highway="speed_camera", maxspeed="25 mph", direction="90;SW"),
+            node(2, highway="traffic_signals"),                       # a relation's device
+            node(3, highway="speed_camera", enforcement="check"),
+            node(4, highway="traffic_signals"),                       # only a relation's `force`
+            node(5, highway="traffic_signals")]}                      # nobody's
+        got = sc.osm_cameras(nodes, [relation("traffic_signals", ("device", 2)), relation("maxspeed", ("device", 2), maxspeed="50"),
+                                     relation("traffic_signals", ("force", 4)), relation("maxspeed", ("force", 5))])
+        self.assertEqual([(c[0], c[1], c[4], c[5], c[6]) for c in got],
+                         [(1, 0, 90.0, sc.SPEED, 40), (1, 1, 225.0, sc.SPEED, 40),
+                          (2, 0, None, sc.RED_LIGHT_AND_SPEED, 50), (4, 0, None, sc.RED_LIGHT, None)])
+
+    def test_limits(self):
+        self.assertEqual([sc.limit_kph(v) for v in ("50", "30 mph", "RU:urban", "none", None, "50;70", "0")],
+                         [50, 48, None, None, None, None, None])
+
+
+class Bundle(unittest.TestCase):
+    def test_format(self):
+        data = sc.pack([(7, 1, 40.7, -73.9, 359.96, sc.RED_LIGHT, None), (9, 0, -33.8, 151.2, None, sc.SPEED, 60)],
+                       datetime.date(2026, 12, 24))
+        self.assertEqual(sc.HEADER.unpack_from(data), (b"KCM1", 20811, 2))
+        self.assertEqual(sc.RECORD.unpack_from(data, 12), (9, -338000000, 1512000000, 0xFFFF, 1, 60))
+        self.assertEqual(sc.RECORD.unpack_from(data, 32), (7, 407000000, -739000000, 0, 0x12, 0))
+
+    def test_committed_bundle(self):
+        with open(os.path.join(RESOURCES, "SpeedCameras.bin"), "rb") as f:
+            data = f.read()
+        magic, _, count = sc.HEADER.unpack_from(data)
+        self.assertEqual((magic, len(data)), (b"KCM1", sc.HEADER.size + count * sc.RECORD.size))
+        self.assertGreater(count, 60_000)
+        rows = list(sc.RECORD.iter_unpack(data[sc.HEADER.size:]))
+        self.assertEqual([r[1] for r in rows], sorted(r[1] for r in rows))
+        self.assertTrue(all(abs(r[1]) <= 9e8 and abs(r[2]) <= 18e8 and r[4] & 15 in sc.KIND_NAMES for r in rows))
+        # None in the middle of a country where warnings are illegal.
+        for name, (s, w, n, e) in {"Paris": (48.6, 2.0, 49.1, 2.7), "Berlin": (52.3, 13.1, 52.7, 13.7),
+                                   "Vienna": (48.1, 16.2, 48.3, 16.5), "Ankara": (39.7, 32.5, 40.1, 33.1)}.items():
+            self.assertFalse([r for r in rows if s <= r[1] / 1e7 <= n and w <= r[2] / 1e7 <= e], name)
+
+    def test_banned_countries_come_from_the_app(self):
+        self.assertEqual(sc.banned_codes(), {"FR", "GP", "MQ", "GF", "RE", "YT", "DE", "CH", "AT", "BE",
+                                             "LU", "SK", "TR", "CY", "BA"})
+        square = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+        hole = [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]]
+        shape = {"features": [{"properties": {"ISO_A2_EH": "FR"}, "geometry": {"type": "Polygon", "coordinates": [square, hole]}},
+                              {"properties": {"ISO_A2_EH": "ES"}, "geometry": {"type": "Polygon", "coordinates": [square]}}]}
+        found, shapes = sc.banned_shapes(shape, {"FR"})
+        self.assertEqual(found, {"FR"})
+        self.assertEqual([sc.country_of(*p, shapes) for p in ((2, 2), (5, 5), (2, 11))], ["FR", None, None])
+
+
+def segment(name, points, way="TW", mph="25", borough="3"):
+    return {"the_geom": {"type": "MultiLineString", "coordinates": [points]}, "full_street_name": name,
+            "stname_label": name, "boroughcode": borough, "trafdir": way, "posted_speed": mph}
+
+
+class NewYork(unittest.TestCase):
+    def test_sites(self):
+        self.assertEqual(sc.site("WB ASTOR AVE @ WILSON AVENUE"), (270, "ASTOR AVE", "WILSON AVE"))
+        self.assertEqual(sc.site("LINDEN BLVD (E/B) @ E 129TH ST"), (90, "LINDEN BLVD", "E 129 ST"))
+        self.assertEqual(sc.site("BEACH CHANNEL DR (W/B) @ B 140TH ST"), (270, "BEACH CHANNEL DR", "BEACH 140 ST"))
+        self.assertIsNone(sc.site("EB THOMSN AVE. SKILLMN AV- 32 PL"))
+        self.assertEqual(sc.street("E  43 ST"), sc.street("E 43rd Street"))
+        self.assertEqual(sc.nice("E 43 ST"), "E 43rd St")
+        self.assertEqual(sc.nice("112 AVE"), "112th Ave")
+
+    def test_column_cut(self):
+        self.assertEqual(sc.readings("WB ASTOR AVE @ WILSO", "N AVE")[0], "WB ASTOR AVE @ WILSON AVE")
+        self.assertEqual(sc.readings("NB CONEY ISLAND AVE", "@ 1 CT"), ["NB CONEY ISLAND AVE @ 1 CT"])
+        self.assertEqual(sc.readings("SB 4TH AVE @ 72ND ST", None), ["SB 4TH AVE @ 72ND ST"])
+
+    def streets(self):
+        corner = [-73.9, 40.7]
+        # An avenue leaning 29° like Manhattan's, a two-way cross street, and one far away.
+        north = [corner[0] + 0.00128, corner[1] + 0.00175]
+        south = [corner[0] - 0.00128, corner[1] - 0.00175]
+        return sc.Streets([segment("1 AVE", [south, corner], "FT"), segment("1 AVE", [corner, north], "FT"),
+                           segment("E  43 ST", [[corner[0] - 0.002, corner[1] + 0.001], corner]),
+                           segment("OTHER ST", [[-73.95, 40.75], [-73.96, 40.75]])])
+
+    def test_placing(self):
+        streets = self.streets()
+        point, heading, mph, names = streets.place("3", 0, "1 AVE", "E 43 ST")
+        self.assertEqual((point, names, mph), ((-73.9, 40.7), ("1 AVE", "E 43 ST"), "25"))
+        self.assertAlmostEqual(heading, 29, delta=2)
+        # The avenue is one way north, so a southbound site there has no known direction.
+        self.assertIsNone(streets.place("3", 180, "1 AVE", "E 43 ST")[1])
+        self.assertIsNone(streets.place("3", 0, "1 AVE", "OTHER ST"))
+        self.assertIsNone(streets.place("3", 0, "1 AVE", "E 44 ST"))      # not the next number over
+        self.assertIsNone(streets.place("1", 0, "1 AVE", "E 43 ST"))      # not in another borough
+
+    def test_only_active_sites(self):
+        def row(first, second, n):
+            return {"street_name": first, "intersecting_street": second, "violation_county": "BK", "n": str(n)}
+        months = [("2026-07-01", [row("NB 1ST AVE @ E 43RD", "ST", 90), row("NB 1 AVE @ E 43 ST", None, 40)]),
+                  ("2026-11-01", [row("NB 1ST AVE @ E 43RD", "ST", 5), row("SB 1ST AVE @ E 43RD", "ST", 3),
+                                  row("NB OTHER ST @ 1ST AV", "E", 50)])]
+        rows, dropped, missed = sc.nyc_cameras({"speed": months}, self.streets())
+        self.assertEqual([(r["name"], r["mph"], r["kind"]) for r in rows], [("NB 1st Ave @ E 43rd St", 25, "speed")])
+        self.assertEqual(dict(dropped), {("speed", "under 20 tickets"): 1, ("speed", "no recent ticket"): 1,
+                                         ("speed", "not placed"): 1})
+        self.assertEqual(missed[0][0], 50)
+
+    def test_committed_sites(self):
+        with open(os.path.join(RESOURCES, "NYCEnforcementCameras.json")) as f:
+            rows = json.load(f)
+        self.assertGreater(len(rows), 2_500)
+        self.assertEqual(len({r["id"] for r in rows}), len(rows))
+        for r in rows:
+            self.assertTrue(40.49 <= r["lat"] <= 40.92 and -74.26 <= r["lon"] <= -73.70, r)
+            self.assertIn(r["kind"], ("speed", "red_light"))
+            # Places only: nothing about a ticket or a car.
+            self.assertEqual(set(r), {"id", "kind", "lat", "lon", "bearing", "mph", "name"})
+
+
+if __name__ == "__main__":
+    unittest.main()
