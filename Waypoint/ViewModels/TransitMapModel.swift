@@ -68,7 +68,7 @@ final class TransitMapModel {
     @ObservationIgnored private var shownBuses: Buses = .none
     @ObservationIgnored private var cityBuses: TransitMapContent.Features?
     @ObservationIgnored private var cityStops: [BusStopPlace] = []
-    @ObservationIgnored private var lastCamera: (center: CLLocationCoordinate2D, distance: Double)?
+    @ObservationIgnored private var lastCamera: (center: CLLocationCoordinate2D, distance: Double, readsAloud: Bool)?
     @ObservationIgnored private var wantsCityBuses = false
     @ObservationIgnored private let busAtlas: TransitAtlas
     @ObservationIgnored private var busRoutes: [String: [Feature]] = [:]
@@ -103,13 +103,16 @@ final class TransitMapModel {
     }
 
     /// Call when the camera settles, or when the tables bring something new.
-    func update(center: CLLocationCoordinate2D, distance: Double, directory: TransitDirectory) {
+    /// `readsAloud` is whether VoiceOver is on.
+    func update(center: CLLocationCoordinate2D, distance: Double, directory: TransitDirectory, readsAloud: Bool) {
         guard content.isOn else { return }
-        lastCamera = (center, distance)
+        lastCamera = (center, distance, readsAloud)
         updateRail(center: center, distance: distance, directory: directory)
         updateBuses(center: center, distance: distance, directory: directory)
         updateBusRoutes(center: center, distance: distance)
-        let near = distance <= TransitNetwork.busStopMaxCameraDistance ? Self.nearest(busStops(directory), to: center, distance: distance) : []
+        // Sorting every stop in the city is only worth it when somebody will hear them.
+        let near = readsAloud && distance <= TransitNetwork.busStopMaxCameraDistance
+            ? Self.nearest(busStops(directory), to: center, distance: distance) : []
         if near != nearbyBusStops { nearbyBusStops = near }
     }
 
@@ -255,7 +258,7 @@ final class TransitMapModel {
                 cityStops = places
                 // The map may have moved on, or been switched, while they were read.
                 guard content.isOn, wantsCityBuses, let lastCamera else { return }
-                update(center: lastCamera.center, distance: lastCamera.distance, directory: directory)
+                update(center: lastCamera.center, distance: lastCamera.distance, directory: directory, readsAloud: lastCamera.readsAloud)
             }
         } else if directory.busStops.isEmpty {
             show(.none, [])
@@ -283,9 +286,10 @@ final class TransitMapModel {
     }
 
     nonisolated static func features(_ city: BusCity) -> [Feature] {
-        city.lines.map { street in
-            var feature = Feature(geometry: .lineString(LineString(PolylineDecoder.decode(street.path))))
-            feature.properties = ["label": .string(city.label(street))]
+        let labels = city.sets.indices.map { JSONValue.string(city.label(set: $0)) }
+        return city.lines.map { street in
+            var feature = Feature(geometry: .lineString(LineString(street.path)))
+            feature.properties = ["label": labels[street.set]]
             return feature
         }
     }

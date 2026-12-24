@@ -56,6 +56,49 @@ class Lines(unittest.TestCase):
         self.assertEqual(self.colours([line(refs=["B"])], [route(ref="A", colour="#111111"), route(ref="B", colour="#222222")]), ["222222"])
 
 
+class SharedTrack(unittest.TestCase):
+    RED, BLUE = "AA0000", "0000AA"
+
+    def share(self, lines, features):
+        data = {"lines": lines, "stations": [], "entrances": []}
+        return tr.share(CITY, data, features)["lines"]
+
+    def blue(self, south, north, lon=-74.0):
+        return {**line(self.BLUE, refs=["B"]), "p": path(lon, south, north)}
+
+    def test_the_company_that_stopped_short_runs_on_beside_the_other(self):
+        # Red all the way; blue has a route over the whole of it, and the atlas has only its first part.
+        lines = [line(self.RED, refs=["R"]), self.blue(40.02, 40.05)]
+        found = self.share(lines, [route(ref="B", colour="#" + self.BLUE)])
+        ends = [p[0] for l in found if l["c"] == self.BLUE for p in tr.decode(l["p"])]
+        self.assertGreater(max(ends), 40.11)
+        middles = [l for l in found if min(p[0] for p in tr.decode(l["p"])) < 40.09 < max(p[0] for p in tr.decode(l["p"]))]
+        self.assertEqual(sorted((l["c"], l["s"]) for l in middles), [(self.BLUE, -0.5), (self.RED, 0.5)])
+        self.assertEqual({tuple(l["r"]) for l in middles}, {("B",), ("R",)})
+        # A second time there is nothing left to add.
+        count = lambda ls: sorted((l["c"], l["s"], l["p"]) for l in ls)
+        self.assertEqual(count(self.share(found, [route(ref="B", colour="#" + self.BLUE)])), count(found))
+
+    def test_what_is_no_second_company(self):
+        lines = [line(self.RED, refs=["R"]), self.blue(40.02, 40.05)]
+        for name, features in (("the same line in a new colour", [route(ref="R", colour="#" + self.BLUE)]),
+                               ("a colour the city doesn't draw", [route(ref="B", colour="#00AA00")]),
+                               ("track of its own", [route(ref="B", lon=-73.95, colour="#" + self.BLUE)]),
+                               ("no more than a station's length", [route(ref="B", north=40.053, colour="#" + self.BLUE)])):
+            self.assertEqual(self.share(lines, features), lines, name)
+
+    def test_a_house_colour_beside_the_companys_own_line(self):
+        lines = [line(self.RED), {**self.blue(40.02, 40.05), "r": []}]
+        def routes(operator):
+            return [route(colour="#" + self.RED, ref="R", operator="JR"), route(colour="#" + self.BLUE, operator=operator)]
+        self.assertEqual(self.share(lines, routes("JR")), lines)
+        self.assertGreater(len(self.share(lines, routes("Kintetsu"))), 2)
+
+    def test_new_york_is_its_operators_own(self):
+        data = {"lines": [line(self.RED), self.blue(40.02, 40.05)]}
+        self.assertIs(tr.share({**CITY, "id": "newyork"}, data, [route(ref="B", colour="#" + self.BLUE)]), data)
+
+
 class Stations(unittest.TestCase):
     def badges(self, badge, network):
         station = {"n": "S", "a": 40.05, "o": -74.0, "m": "rail", "b": [badge], "w": [network]}

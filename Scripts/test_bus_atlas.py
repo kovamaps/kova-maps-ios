@@ -1,4 +1,8 @@
 """What `bus_atlas.py` makes of bus routes, on made-up ones. python3 -m unittest test_bus_atlas"""
+import base64
+import json
+import lzma
+import struct
 import unittest
 
 import bus_atlas as ba
@@ -34,6 +38,36 @@ class Streets(unittest.TestCase):
     def test_a_shape_without_points(self):
         self.assertEqual(streets({"properties": {"ref": "M1"}, "geometry": {"type": "GeometryCollection", "geometries": []}},
                                  {"properties": {"ref": "M2"}, "geometry": None}), [])
+
+
+# What `readsWhatTheScriptPacks` in TransitAtlasTests.swift reads back.
+IN_THE_APP = "CwAAAAIAAAAIAAAAAgAAAAIAAAAEAAAAAgAAAAUAAABbIk0xIiwiTTIiXQMCiLn0Ab/UwwP//wAA6AfoB9jYAgABAQA="
+
+
+class Packing(unittest.TestCase):
+    def test_the_bytes_the_app_is_tested_with(self):
+        routes, found = ba.streets_of([route("M1", A, B, C), route("M2", A, B)], PLACE)
+        lines = sorted((who, [(x / 1e5, y / 1e5) for x, y in points]) for who, points in found)
+        self.assertEqual(base64.b64encode(ba.squeeze({"routes": routes, "lines": lines})).decode(), IN_THE_APP)
+
+    def test_a_long_number_takes_more_bytes(self):
+        out = bytearray()
+        for value in (0, 127, 128, 300):
+            ba.varint(out, value)
+        self.assertEqual(list(out), [0, 127, 128, 1, 172, 2])
+        self.assertEqual([ba.signed(v) for v in (0, -1, 1, -2)], [0, 1, 2, 3])
+
+    def test_the_committed_file(self):
+        with open(ba.OUTPUT, "rb") as f:
+            data = f.read()
+        self.assertEqual(data[:4], b"KTB2")
+        size = struct.unpack_from("<I", data, 4)[0]
+        cities = json.loads(data[8:8 + size])
+        self.assertGreater(len(cities), 140)
+        self.assertEqual(8 + size + sum(c["size"] for c in cities), len(data))
+        self.assertLess(len(data), 9_000_000)
+        blob = data[8 + size:][cities[0]["at"]:][:cities[0]["size"]]
+        self.assertGreater(len(lzma.decompress(blob)), 32)
 
 
 class Local(unittest.TestCase):

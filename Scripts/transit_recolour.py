@@ -33,6 +33,7 @@ TAGS = ("route", "ref", "ref:en", "network", "network:en", "operator", "operator
 LONG = "long_distance|high_speed|night|international|regional|tourism|car"
 NEAR_STATION = 150.0
 GONE = "gone"
+LEAST_SHARED = 600          # metres of track before a second company on it is worth drawing
 
 
 def load(path):
@@ -141,6 +142,109 @@ def recolour(city, data, features):
     return {**data, "lines": lines, "stations": [station(s, routes, beside, place) for s in data["stations"]]}
 
 
+def chains_of(lines):
+    """[(places in `lines`)] of pieces cut from one track: each starts where the one before it stopped."""
+    out, end = [], None
+    for i, line in enumerate(lines):
+        path = decode(line["p"])
+        if end == (line["c"], line["m"], path[0]):
+            out[-1].append(i)
+        else:
+            out.append([i])
+        end = line["c"], line["m"], path[-1]
+    return out
+
+
+def companies_of(features):
+    """Who runs the routes in each colour, under every name they go by."""
+    out = collections.defaultdict(set)
+    for f in features:
+        t = {k: v for k, v in f["properties"].items() if isinstance(v, str)}
+        mode = ta.MODES.get(t.get("route"))
+        colour = mode and (ta.colour_of(t.get("colour") or t.get("color")) or ta.known_colour(mode, t))
+        if colour:
+            out[colour] |= {name.strip() for key in ("operator", "operator:en") for name in (t.get(key) or "").split(";")} - {""}
+    return out
+
+
+def share(city, data, features):
+    """Adds the companies missing where two share a track. Recolouring gives a line one colour, so
+    there the other's stops short. A colour is added only beside a line in another, where OpenStreetMap
+    has a route in it, and only if the city draws it already: a colour changed since the atlas was
+    built is no second company, and neither is a company's house colour beside its own numbered or
+    coloured lines (JR West's blue along its Kyoto Line). Everything beside what is added moves over to make room."""
+    if city["id"] == "newyork":
+        return data                  # from the operators' own feeds, and its trunk lines are one on purpose
+    place = ta.Place(city["box"])
+    routes = [r for r in routes_of(features, place) if r[0] != "ferry" and r[1] not in (None, GONE)]
+    old, drawn, known = [], collections.defaultdict(ta.Grid), collections.defaultdict(ta.Grid)
+    for places in chains_of(data["lines"]):
+        path, about = [], []
+        for i in places:
+            line = data["lines"][i]
+            piece = ta.dense([place.xy(*p) for p in decode(line["p"])])[1 if path else 0:]
+            path += piece
+            about += [(tuple(line["r"]), line["n"])] * len(piece)
+        line = data["lines"][places[0]]
+        kind = ta.family(line["m"])
+        old.append((places, kind, line["c"], line["m"], path, about))
+        if len(path) > 1:
+            drawn[kind].add(path, ta.angles(path), (line["c"], tuple(sorted({r for refs, _ in about for r in refs}))))
+    runs_in = companies_of(features)
+    has = {(kind, colour) for _, kind, colour, _, _, _ in old}
+    missing = collections.defaultdict(list)
+    for mode, colour, ref, _, chains in routes:
+        kind = ta.family(mode)
+        if (kind, colour) in has and (kind != "tram" or ref):
+            clipped = [c for chain in chains for c in place.clip(chain)]
+            missing[kind, colour, mode].append((ref, clipped))
+            for c in clipped:
+                known[kind].add(c, ta.angles(c), (colour, ref))
+    new = []
+    for (kind, colour, mode), own in sorted(missing.items()):
+        grid = ta.Grid()
+        for cell, points in drawn[kind].cells.items():
+            if mine := [q for q in points if q[3][0] == colour]:
+                grid.cells[cell] = mine
+        for line in sorted((c for _, chains in own for c in chains), key=len, reverse=True):
+            for piece in ta.unseen(line, grid):
+                about, others = [], []
+                for p, a in zip(piece, ta.angles(piece)):
+                    refs = tuple(sorted({r for c, r in known[kind].beside(p, a) if c == colour and r}))
+                    near = [o for o in drawn[kind].beside(p, a) if o[0] != colour]
+                    # The same number in another colour is the same line, recoloured by a mapper.
+                    others.append(bool(near) and not any(set(refs) & set(o[1]) or (not refs and runs_in[colour] & runs_in[o[0]]) for o in near))
+                    names = " · ".join([r for r in refs if not ta.is_badge(r)][:3])
+                    about.append((tuple(r for r in refs if ta.is_badge(r)), names))
+                for i, j, is_shared in ta.runs(ta.settle(others)):
+                    part = piece[i:min(len(piece), j + 1)]
+                    if is_shared and ta.length(part) >= LEAST_SHARED:
+                        new.append((None, kind, colour, mode, part, about[i:i + len(part)]))
+    if not new:
+        return data
+    room = collections.defaultdict(ta.Grid)
+    for _, kind, _, _, path, _ in new:
+        room[kind].add(path, ta.angles(path), 0)
+    row_of = collections.defaultdict(ta.Grid)
+    for _, kind, colour, _, path, _ in old + new:
+        if len(path) > 1:
+            row_of[kind].add(path, ta.angles(path), colour)
+    lines = []
+    for places, kind, colour, mode, path, about in old + new:
+        turns = ta.angles(path) if len(path) > 1 else []
+        if places and not any(room[kind].beside(p, a) for p, a in zip(path, turns)):
+            lines += [data["lines"][i] for i in places]
+            continue
+        sides = [ta.side_of(colour, a, row_of[kind].beside(p, a)) for p, a in zip(path, turns)]
+        for i, j, (side, on) in ta.runs(ta.ease(ta.settle(list(zip(sides, about))))):
+            piece = path[i:min(len(path), j + 1)]
+            if len(piece) > 1:
+                refs, name = on or ((), "")
+                lines.append({"c": colour, "m": mode, "s": side, "r": list(refs), "n": name,
+                              "p": ta.encode([place.lon_lat(q) for q in ta.simplify(piece, 4)])})
+    return {**data, "lines": lines}
+
+
 def kind_colour(drawn, kind, colour):
     """The grid of one colour of a family, made from the family's when first asked for."""
     name = (kind, colour)
@@ -227,7 +331,8 @@ def fetch(folder, cities):
 def job(args):
     path, city, data = args
     with gzip.open(path, "rt", encoding="utf-8") as f:
-        return city, recolour(city, data, json.load(f)["features"])
+        features = json.load(f)["features"]
+    return city, share(city, recolour(city, data, features), features)
 
 
 def main(folder, only, fetches):

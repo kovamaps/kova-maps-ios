@@ -18,15 +18,16 @@ import collections
 import concurrent.futures
 import gzip
 import json
-import math
+import lzma
 import os
 import re
+import struct
 import sys
 import time
 import urllib.parse
 import urllib.request
 
-from transit_atlas import HERE, Place, encode, pack, simplify
+from transit_atlas import HERE, Place, simplify
 
 OUTPUT = os.path.join(os.path.dirname(HERE), "Waypoint", "Resources", "BusAtlas.bin")
 POSTPASS = "https://postpass.geofabrik.de/api/interpreter"
@@ -115,13 +116,104 @@ def build(folder, city, taken=()):
         path = simplify([place.xy(y / 1e5, x / 1e5) for x, y in points], 6)
         if len(path) == 2 and path[0] == path[1]:
             continue
-        lines.append([list(who), encode([place.lon_lat(p) for p in path])])
-    lines.sort(key=lambda l: (len(l[0]), l[1]))              # busiest last, on top
+        lines.append([list(who), [place.lon_lat(p) for p in path]])
     # Only the routes left in the box, in their order.
     kept = sorted({i for who, _ in lines for i in who})
     number = {old: new for new, old in enumerate(kept)}
     return {"routes": [routes[i] for i in kept], "lines": [[[number[i] for i in who], path] for who, path in lines]}, \
         answer["postpass_properties"]["timestamp"]
+
+
+# MARK: The file. `BusCity` reads it.
+
+GRID = 5e4                # steps to a degree: 2 m, so a point moves a metre at most; streets are drawn to within 6
+FAR = 255                 # a step too long for a byte
+FILTERS = [{"id": lzma.FILTER_LZMA2, "preset": 9 | lzma.PRESET_EXTREME, "pb": 0}]
+RECENT, BASES = 200, 16   # route sets remembered, and how many of them a new one is compared with
+
+
+def varint(out, value):
+    while value > 127:
+        out.append(value & 127 | 128)
+        value >>= 7
+    out.append(value)
+
+
+def signed(value):
+    return value * 2 if value >= 0 else -value * 2 - 1
+
+
+def squeeze(data):
+    """One city as bytes. Streets are put end to end, so most start where the last one stopped and need
+    no position, and mostly share its routes. Each kind of number is kept apart, which packs better."""
+    streets, at = [], collections.defaultdict(list)
+    for who, points in data["lines"]:
+        path = []
+        for lon, lat in points:
+            point = (round(lat * GRID), round(lon * GRID))
+            if not path or point != path[-1]:
+                path.append(point)
+        if len(path) > 1:
+            for end in {path[0], path[-1]}:
+                at[end].append(len(streets))
+            streets.append((frozenset(who), path))
+    counts, starts, lats, lons, far, sets, changes = streams = [bytearray() for _ in range(7)]
+    recent, left = [], set(range(len(streets)))
+
+    def put(index, pen, joins):
+        left.remove(index)
+        who, path = streets[index]
+        if joins and path[0] != pen:
+            path = path[::-1]
+        varint(counts, (len(path) - 1) * 2 + (not joins))
+        if not joins:
+            varint(starts, signed(path[0][0] - pen[0]))
+            varint(starts, signed(path[0][1] - pen[1]))
+        for a, b in zip(path, path[1:]):
+            for out, step in ((lats, signed(b[0] - a[0])), (lons, signed(b[1] - a[1]))):
+                out.append(min(step, FAR))
+                if step >= FAR:
+                    varint(far, step)
+        if who in recent:
+            sets.append(recent.index(who))
+            recent.remove(who)
+        else:
+            base = min(range(min(len(recent), BASES)), key=lambda i: len(who ^ recent[i]), default=BASES)
+            if base == BASES or len(who ^ recent[base]) >= len(who):
+                base, change = BASES, who
+            else:
+                change = who ^ recent[base]
+            sets.append(RECENT + base)
+            varint(changes, len(change))
+            before = 0
+            for route in sorted(change):
+                varint(changes, route - before)
+                before = route
+        recent.insert(0, who)
+        del recent[RECENT:]
+        return path[-1]
+
+    pen = (0, 0)
+    for first_of in sorted(range(len(streets)), key=lambda i: (streets[i][1][0][0] // 200, streets[i][1][0][1])):
+        if first_of not in left:
+            continue
+        pen = put(first_of, pen, False)
+        while ahead := [i for i in at[pen] if i in left]:
+            pen = put(min(ahead, key=lambda i: len(streets[i][0] ^ recent[0])), pen, True)
+    streams.insert(0, json.dumps(data["routes"], ensure_ascii=False, separators=(",", ":")).encode())
+    return struct.pack("<8I", *map(len, streams)) + b"".join(streams)
+
+
+def pack(built):
+    """ "KTB2", the index's length, the index, then each city as xz."""
+    blobs, index, at = [], [], 0
+    for city, data in built:
+        blob = lzma.compress(squeeze(data), check=lzma.CHECK_CRC32, filters=FILTERS)
+        index.append({"id": city["id"], "name": city["name"], "box": city["box"], "at": at, "size": len(blob)})
+        blobs.append(blob)
+        at += len(blob)
+    head = json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode()
+    return b"KTB2" + struct.pack("<I", len(head)) + head + b"".join(blobs)
 
 
 def query(box):

@@ -106,20 +106,38 @@ struct TransitAtlasTests {
             let entry = try #require(buses.entries.first { $0.id == id })
             let city = try #require(buses.busCity(entry))
             #expect(city.routes.count > 100 && city.lines.count > 1_000, "\(id)")
-            #expect(city.lines.allSatisfy { !$0.on.isEmpty && $0.on.allSatisfy(city.routes.indices.contains) }, "\(id)")
+            #expect(city.lines.allSatisfy { !city.on($0).isEmpty && $0.path.count > 1 }, "\(id)")
         }
         let entry = try #require(buses.entries.first { $0.id == "newyork" })
         let newYork = try #require(buses.busCity(entry))
         // The M15 down Second Avenue at 14th Street, midway along a straight line of many blocks.
         let corner = CLLocationCoordinate2D(latitude: 40.7317, longitude: -73.9853)
         let hasM15 = newYork.lines.contains { street in
-            let path = PolylineDecoder.decode(street.path)
-            return street.on.contains { newYork.routes[$0] == "M15" } && zip(path, path.dropFirst()).contains { a, b in
+            newYork.on(street).contains { newYork.routes[$0] == "M15" } && zip(street.path, street.path.dropFirst()).contains { a, b in
                 // No longer by way of the corner than straight on.
                 RadarGeometry.distance(from: a, to: corner) + RadarGeometry.distance(from: corner, to: b) - RadarGeometry.distance(from: a, to: b) < 10
             }
         }
         #expect(hasM15)
+    }
+
+    /// The two streets `test_bus_atlas.py` packs, byte for byte: the script and the app agree on the format.
+    @Test func readsWhatTheScriptPacks() throws {
+        let packed = try #require(Data(base64Encoded: "CwAAAAIAAAAIAAAAAgAAAAIAAAAEAAAAAgAAAAUAAABbIk0xIiwiTTIiXQMCiLn0Ab/UwwP//wAA6AfoB9jYAgABAQA="))
+        let city = try #require(BusCity(packed))
+        #expect(city.routes == ["M1", "M2"])
+        #expect(city.lines.map(city.label) == ["M1", "M1 · M2"])
+        let ends = city.lines.map { [$0.path[0], $0.path[$0.path.count - 1]].map { [$0.latitude, $0.longitude] }.sorted { $0[0] < $1[0] } }
+        for (found, meant) in zip(ends.joined(), [[40.06, -74.0], [40.07, -74.0], [40.05, -74.0], [40.06, -74.0]]) {
+            #expect(abs(found[0] - meant[0]) < 0.00002 && abs(found[1] - meant[1]) < 0.00002)
+        }
+        // Cut short or scrambled it is nothing, never a crash.
+        for size in 0..<packed.count { #expect(BusCity(packed.prefix(size)) == nil) }
+        for at in packed.indices {
+            var damaged = packed
+            damaged[at] ^= 0xFF
+            _ = BusCity(damaged)
+        }
     }
 
     @Test func aStreetsPlateIsInOrderAndShort() {
@@ -184,14 +202,14 @@ struct TransitMapModelTests {
     @Test func busRoutesComeUpCloseAndGoAgain() async throws {
         let model = TransitMapModel(), directory = TransitDirectory()
         model.setOn(true, isDark: false)
-        model.update(center: midtown, distance: TransitNetwork.busRouteMaxCameraDistance + 1_000, directory: directory)
+        model.update(center: midtown, distance: TransitNetwork.busRouteMaxCameraDistance + 1_000, directory: directory, readsAloud: false)
         #expect(model.content.busRoutes.isEmpty)
-        model.update(center: midtown, distance: 5_000, directory: directory)
+        model.update(center: midtown, distance: 5_000, directory: directory, readsAloud: false)
         try await wait(model) { !$0.busRoutes.isEmpty }
         let revision = model.content.busRouteRevision
-        model.update(center: CLLocationCoordinate2D(latitude: 40.74, longitude: -73.99), distance: 4_000, directory: directory)
+        model.update(center: CLLocationCoordinate2D(latitude: 40.74, longitude: -73.99), distance: 4_000, directory: directory, readsAloud: false)
         #expect(model.content.busRouteRevision == revision)
-        model.update(center: midtown, distance: 60_000, directory: directory)
+        model.update(center: midtown, distance: 60_000, directory: directory, readsAloud: false)
         #expect(model.content.busRoutes.isEmpty)
     }
 
@@ -199,13 +217,18 @@ struct TransitMapModelTests {
     @Test func voiceOverReadsTheNearestBusStops() async throws {
         let model = TransitMapModel(), directory = TransitDirectory()
         model.setOn(true, isDark: false)
-        model.update(center: midtown, distance: 1_000, directory: directory)
+        model.update(center: midtown, distance: 1_000, directory: directory, readsAloud: true)
         for _ in 0..<200 where model.nearbyBusStops.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
         #expect((1...20).contains(model.nearbyBusStops.count))
         let nearest = try #require(model.nearbyBusStops.first)
         #expect(RadarGeometry.distance(from: midtown, to: nearest.coordinate) < 300)
         #expect(!nearest.routes.isEmpty && nearest.spoken.contains(nearest.routes[0]))
-        model.update(center: midtown, distance: 20_000, directory: directory)
+        // Nobody listening, nothing worked out; there again as soon as VoiceOver is.
+        model.update(center: midtown, distance: 1_000, directory: directory, readsAloud: false)
+        #expect(model.nearbyBusStops.isEmpty)
+        model.update(center: midtown, distance: 1_000, directory: directory, readsAloud: true)
+        #expect(model.nearbyBusStops.first == nearest)
+        model.update(center: midtown, distance: 20_000, directory: directory, readsAloud: true)
         #expect(model.nearbyBusStops.isEmpty)
     }
 
@@ -220,32 +243,32 @@ struct TransitMapModelTests {
 
     @Test func drawsNothingUntilTurnedOn() {
         let model = TransitMapModel()
-        model.update(center: midtown, distance: 5_000, directory: TransitDirectory())
+        model.update(center: midtown, distance: 5_000, directory: TransitDirectory(), readsAloud: false)
         #expect(model.content.railRevision == 0)
     }
 
     @Test func aCityLoadsOnceAndStaysWhilePanning() async throws {
         let model = TransitMapModel(), directory = TransitDirectory()
         model.setOn(true, isDark: false)
-        model.update(center: midtown, distance: 5_000, directory: directory)
+        model.update(center: midtown, distance: 5_000, directory: directory, readsAloud: false)
         try await wait(model) { !$0.rail.lines.isEmpty }
         let revision = model.content.railRevision
         #expect(!model.stations.isEmpty)
-        model.update(center: CLLocationCoordinate2D(latitude: 40.70, longitude: -73.95), distance: 4_000, directory: directory)
+        model.update(center: CLLocationCoordinate2D(latitude: 40.70, longitude: -73.95), distance: 4_000, directory: directory, readsAloud: false)
         #expect(model.content.railRevision == revision)
         // Out at sea, then too far out.
-        model.update(center: CLLocationCoordinate2D(latitude: 30, longitude: -40), distance: 4_000, directory: directory)
+        model.update(center: CLLocationCoordinate2D(latitude: 30, longitude: -40), distance: 4_000, directory: directory, readsAloud: false)
         #expect(model.content.rail.lines.isEmpty)
     }
 
     @Test func newYorksBusStopsComeWithTheirRoutesAndOnlyUpClose() async throws {
         let model = TransitMapModel(), directory = TransitDirectory()
         model.setOn(true, isDark: false)
-        model.update(center: midtown, distance: 9_000, directory: directory)
+        model.update(center: midtown, distance: 9_000, directory: directory, readsAloud: false)
         #expect(model.content.buses.isEmpty)
-        model.update(center: midtown, distance: 900, directory: directory)
+        model.update(center: midtown, distance: 900, directory: directory, readsAloud: false)
         try await wait(model) { $0.buses.count > 5_000 }
-        model.update(center: midtown, distance: 9_000, directory: directory)
+        model.update(center: midtown, distance: 9_000, directory: directory, readsAloud: false)
         #expect(model.content.buses.isEmpty)
     }
 

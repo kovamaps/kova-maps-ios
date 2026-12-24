@@ -36,7 +36,7 @@ cd Scripts && python3 -m unittest test_transit_atlas
 - **Boxes.** A line stops at its city's box. Where two boxes overlap, the city listed first has the ground.
 - **What is in it (December 24, 2026):** 156 cities, 34,657 stations, 36,307 entrances, 2.3 MB. Track with a colour of its own: metro 97%, light rail 98%, trams 81%, trains 88%, ferries 27% (77% and 16% before #148). Most ferry operators publish no line colour, and theirs stay plain: Waxholmsbolaget, CGN and the Zürichsee boats, and the sea ferries of Hong Kong, Marseille, Athens and Copenhagen. Metros mostly without one: Medellín, Seville, about half of Ho Chi Minh City.
 - To add a city, add its box to `transit_cities.json` and run both scripts.
-- **Colours between builds.** `Scripts/transit_recolour.py DIR --fetch` lays the plain lines over OpenStreetMap's routes, read from Postpass (a small download beside Overpass's), and recolours them by the same rules. Checked against full rebuilds of London, San Francisco and Washington: trains came within a point of London and San Francisco, but five points high in Washington (86% against 81%), and where two companies newly known share track only one is drawn until the next build. The shares above are the recoloured file's.
+- **Colours between builds.** `Scripts/transit_recolour.py DIR --fetch` lays the plain lines over OpenStreetMap's routes, read from Postpass (a small download beside Overpass's), and recolours them by the same rules. Checked against full rebuilds of London, San Francisco and Washington: trains came within a point of London and San Francisco, but five points high in Washington (86% against 81%), and two companies newly known on one track were drawn as one until #150: where OpenStreetMap has another company's route beside a line, its colour is now added and the corridor laid out side by side again (116 km, most of it in Sapporo, London, Rome and Naples). A company's house colour beside its own coloured lines is not. The shares above are the recoloured file's.
 
 ## Bus routes (Scripts/bus_atlas.py)
 
@@ -45,7 +45,9 @@ python3 Scripts/bus_atlas.py DIR --fetch       # resumes; writes Waypoint/Resour
 cd Scripts && python3 -m unittest test_bus_atlas test_transit_recolour
 ```
 
-OpenStreetMap's bus and trolleybus relations in the atlas's 156 cities, read from Postpass: 14 MB, each city unpacked only while the map is over it and closer than 15 km. Coaches, school, night-only and rail-replacement services are left out. A route OpenStreetMap doesn't have isn't drawn.
+OpenStreetMap's bus and trolleybus relations in the atlas's 156 cities, read from Postpass: 7.3 MB (14.3 MB before #150), each city unpacked only while the map is over it and closer than 15 km. Coaches, school, night-only and rail-replacement services are left out. A route OpenStreetMap doesn't have isn't drawn.
+
+The file is `KTB2`: an index, then each city as xz. A city's streets are put end to end, so most need no starting point and share the last one's routes, and points are steps on a 2 m grid (no point moves more than 1.6 m). On a Mac, unpacking New York went from 82 to 46 ms and London from 73 to 39 ms. `bus_atlas.py` writes it and `BusCity` reads it; one test fixture is shared by both suites.
 
 © OpenStreetMap contributors, ODbL 1.0; the atlas is offered under the same licence. Nothing in it comes from Apple, Google or Mapbox.
 

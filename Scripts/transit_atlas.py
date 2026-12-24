@@ -566,6 +566,16 @@ def family(mode):
     return mode if mode in ("tram", "ferry") else "rail"
 
 
+def side_of(colour, angle, near):
+    """Where a colour stands in the row of those beside a point, in line widths to its right."""
+    row = sorted(set(near) | {colour})
+    place_in_row = row.index(colour) - (len(row) - 1) / 2
+    # Sides are counted along the row's first line, so all of a corridor agree on them.
+    lead = near.get(row[0], (0, angle))[1] if row[0] != colour else angle
+    side = place_in_row if math.cos(lead - angle) >= 0 else -place_in_row
+    return round(side * min(1, 6 / len(row)), 2) + 0.0
+
+
 def lines_of(routes, place):
     natural = lambda s: [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.findall(r"\d+|\D+", s)]
     services = collections.defaultdict(list)
@@ -591,14 +601,8 @@ def lines_of(routes, place):
             refs = sorted({ref for (c, ref) in beside[kind].beside(p, a) if c == colour and ref}, key=natural)
             side = 0.0
             if kind != "ferry":
-                near = drawn[kind].beside(p, a)
-                row = sorted(set(near) | {colour})
-                place_in_row = row.index(colour) - (len(row) - 1) / 2
-                # Sides are counted along the row's first line, so all of a corridor agree on them.
-                lead = near.get(row[0], (0, a))[1] if row[0] != colour else a
-                side = place_in_row if math.cos(lead - a) >= 0 else -place_in_row
-                side *= min(1, 6 / len(row))
-            keys.append((round(side, 2) + 0.0, tuple(refs)))
+                side = side_of(colour, a, drawn[kind].beside(p, a))
+            keys.append((side, tuple(refs)))
         for i, j, (side, refs) in runs(ease(settle(keys))):
             piece = line[i:min(len(line), j + 1)]
             if len(piece) > 1:

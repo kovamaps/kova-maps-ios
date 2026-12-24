@@ -2424,13 +2424,14 @@ struct MapScreen: View {
         transitMap.setOn(drawsSystemwideTransit, isDark: mapLook.drawsDark(in: colorScheme))
         guard let center, let distance else { return }
         transit.cameraChanged(center: center, distance: distance, enabled: drawsSystemwideTransit)
-        transitMap.update(center: center, distance: distance, directory: transit)
+        transitMap.update(center: center, distance: distance, directory: transit, readsAloud: isVoiceOverOn)
     }
 
-    /// What the Transit map depends on besides the camera: the mode, the light, and the tables'
-    /// answers arriving.
+    /// What the Transit map depends on besides the camera: the mode, the light, VoiceOver, and the
+    /// tables' answers arriving.
     private struct TransitTrigger: Equatable {
         let isOn: Bool
+        let readsAloud: Bool
         let isDark: Bool
         let railCount: Int
         let firstRail: String?
@@ -2439,7 +2440,7 @@ struct MapScreen: View {
     }
 
     private var transitTrigger: TransitTrigger {
-        TransitTrigger(isOn: drawsSystemwideTransit, isDark: mapLook.drawsDark(in: colorScheme),
+        TransitTrigger(isOn: drawsSystemwideTransit, readsAloud: isVoiceOverOn, isDark: mapLook.drawsDark(in: colorScheme),
                        railCount: transit.lines.count + transit.stations.count, firstRail: transit.stations.first?.id,
                        busCount: transit.busStops.count, firstBus: transit.busStops.first?.id)
     }
