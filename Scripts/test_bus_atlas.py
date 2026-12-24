@@ -66,8 +66,17 @@ class Packing(unittest.TestCase):
         self.assertGreater(len(cities), 140)
         self.assertEqual(8 + size + sum(c["size"] for c in cities), len(data))
         self.assertLess(len(data), 9_000_000)
-        blob = data[8 + size:][cities[0]["at"]:][:cities[0]["size"]]
-        self.assertGreater(len(lzma.decompress(blob)), 32)
+        for city in cities:
+            start = 8 + size + city["at"]
+            with self.subTest(city=city["id"]):
+                blob = data[start:start + city["size"]]
+                self.assertGreater(len(lzma.decompress(blob, memlimit=1024 * 1024)), 32)
+
+    def test_new_cities_unpack_with_a_small_dictionary(self):
+        packed = ba.pack([({"id": "example", "name": "Example", "box": [40, -74, 41, -73]},
+                           {"routes": ["M1"], "lines": [([0], [A, B])]})])
+        start = 8 + struct.unpack_from("<I", packed, 4)[0]
+        self.assertGreater(len(lzma.decompress(packed[start:], memlimit=1024 * 1024)), 32)
 
 
 class Local(unittest.TestCase):

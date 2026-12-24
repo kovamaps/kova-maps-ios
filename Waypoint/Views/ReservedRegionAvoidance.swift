@@ -90,6 +90,14 @@ private struct BleedsThroughHorizontalSafeArea: ViewModifier {
 private struct ClearsReservedRegions: ViewModifier {
     var isEnabled = true
     @State private var trailingInset: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// Before iOS 27.1 there are no reserved regions to ask about, and off screen nobody sees the
+    /// answer: either way nothing wakes up to look.
+    private var looks: Bool {
+        guard #available(iOS 27.1, *) else { return false }
+        return scenePhase != .background
+    }
 
     func body(content: Content) -> some View {
         content
@@ -102,11 +110,13 @@ private struct ClearsReservedRegions: ViewModifier {
                         // Started afresh when the width changes (a fold or rotation), so a new
                         // layout is read at the fast rate straight away. Not on the height: a
                         // card growing as it loads restarted the loop and its debounce each time.
-                        .task(id: [isEnabled ? 1 : 0, proxy.size.width]) {
+                        .task(id: [isEnabled ? 1 : 0, looks ? 1 : 0, proxy.size.width]) {
                             guard isEnabled else {
                                 trailingInset = 0
                                 return
                             }
+                            // Back on screen this starts again, at the fast rate.
+                            guard looks else { return }
                             var smallerReadings = 0
                             var emptyReadings = 0
                             await Task.yield()

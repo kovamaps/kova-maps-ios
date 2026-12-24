@@ -1,5 +1,6 @@
 import MapboxMaps
 import MapKit
+import os
 
 /// Converts an indoor label into the same place-card input as a standard Mapbox POI.
 enum MapboxIndoorSelection {
@@ -81,20 +82,34 @@ enum MapboxIndoorBackRooms {
         return max(0, (areas.first ?? 0) - areas.dropFirst().reduce(0, +))
     }
 
+    private static let reads = ReadTurns()
+
     @MainActor
     static func read(from map: MapboxMap, report: (@MainActor (Set<String>) -> Void)?) {
+        let turn = reads.next()
         guard let report, map.cameraState.zoom >= IndoorPlanLayers.fadeIn.start else { return }
         let options = SourceQueryOptions(sourceLayerIds: ["indoor_floorplan"], filter: ["==", ["get", "class"], "inaccessible"])
         map.querySourceFeatures(for: MapboxIndoor.sourceID, options: options) { result in
+            // The map has settled somewhere else since: that read answers for it.
+            guard reads.isLatest(turn) else { return }
             let shapes = ((try? result.get()) ?? []).compactMap { found -> (id: String, geometry: Geometry)? in
                 let feature = found.queriedFeature.feature
                 guard let id = feature.properties?["id"]??.string, let geometry = feature.geometry else { return nil }
                 return (id, geometry)
             }
             let rooms = ids(in: shapes)
-            DispatchQueue.main.async { MainActor.assumeIsolated { report(rooms) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { if reads.isLatest(turn) { report(rooms) } } }
         }
     }
+}
+
+/// Whose answer counts when one read of the map overtakes another: the last to start. Asked from
+/// the map's own threads, so a read nobody waits for stops before its next step.
+final class ReadTurns: Sendable {
+    private let last = OSAllocatedUnfairLock(initialState: 0)
+
+    func next() -> Int { last.withLock { $0 += 1; return $0 } }
+    func isLatest(_ turn: Int) -> Bool { last.withLock { $0 == turn } }
 }
 
 extension MapboxIndoorSharedFeature {

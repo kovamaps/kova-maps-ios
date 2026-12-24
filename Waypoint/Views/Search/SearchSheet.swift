@@ -187,6 +187,7 @@ struct SearchSheet: View {
                 ) {
                     viewModel.clearSelection()
                 }
+                .benchAppears("place")
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else {
                 // The sheet's own background is the outer container (same as Apple Maps), so the

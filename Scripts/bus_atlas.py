@@ -128,7 +128,9 @@ def build(folder, city, taken=()):
 
 GRID = 5e4                # steps to a degree: 2 m, so a point moves a metre at most; streets are drawn to within 6
 FAR = 255                 # a step too long for a byte
-FILTERS = [{"id": lzma.FILTER_LZMA2, "preset": 9 | lzma.PRESET_EXTREME, "pb": 0}]
+# A city is unpacked on its own. Even the largest fits in 256 KiB, so don't ask
+# the phone for preset 9's 64 MiB dictionary every time the map changes cities.
+FILTERS = [{"id": lzma.FILTER_LZMA2, "preset": 9 | lzma.PRESET_EXTREME, "pb": 0, "dict_size": 256 * 1024}]
 RECENT, BASES = 200, 16   # route sets remembered, and how many of them a new one is compared with
 
 

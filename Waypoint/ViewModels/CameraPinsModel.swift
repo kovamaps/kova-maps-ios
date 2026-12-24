@@ -79,9 +79,11 @@ final class CameraPinsModel {
         let line = line(), held = service.cameras.filter { CameraAlertGroup($0.type) == .enforcement }, keys = service.heldAreaKeys
         let bundle = bundle
         work = Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) {
-                Self.pins(scope, line: line, held: held, heldAreas: keys, bundle: bundle())
-            }.value
+            let search = Task.detached(priority: .userInitiated) {
+                // Panned on before it got its turn: nobody is waiting for these.
+                Task.isCancelled ? [] : Self.pins(scope, line: line, held: held, heldAreas: keys, bundle: bundle())
+            }
+            let found = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
             guard !Task.isCancelled else { return }
             self?.pins = found
         }

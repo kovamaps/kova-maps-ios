@@ -32,6 +32,10 @@ final class GuidesViewModel {
         self.service = service
     }
     private var lastLoadedCenter: CLLocationCoordinate2D?
+    /// The load on its way. A second ask for the same place waits for it, and one it overtook
+    /// changes nothing when it lands: a slow city's guides used to replace the one being looked at.
+    @ObservationIgnored private var pending: (id: Int, center: CLLocationCoordinate2D)?
+    @ObservationIgnored private var loads = 0
 
     /// Themes chosen to match the kinds of collection Apple surfaces, but each one maps to a
     /// concrete set of Google place types so nothing here is editorial judgement.
@@ -50,11 +54,16 @@ final class GuidesViewModel {
 
     func loadIfNeeded(around coordinate: CLLocationCoordinate2D) async {
         if let last = lastLoadedCenter, last.distance(to: coordinate) < 1000, !guides.isEmpty {
+            // Back before the other place's guides came: these still stand.
+            pending = nil
+            isLoading = false
             return
         }
-        lastLoadedCenter = coordinate
+        if let pending, pending.center.distance(to: coordinate) < 1000 { return }
+        loads += 1
+        let load = loads
+        pending = (load, coordinate)
         isLoading = true
-        defer { isLoading = false }
 
         // Each theme is one billed nearby search, so they run concurrently and lean on the
         // service's existing 10-minute cache rather than refetching per scroll.
@@ -77,6 +86,10 @@ final class GuidesViewModel {
             return results
         }
 
+        guard pending?.id == load else { return }
+        pending = nil
+        isLoading = false
+        lastLoadedCenter = coordinate
         guides = Self.themes.enumerated().compactMap { index, theme in
             let ranked = (loaded[index] ?? [])
                 // Google's popularity order, as returned: the shelf call no longer carries

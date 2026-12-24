@@ -571,6 +571,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             onGesture()
             onMapMoveGesture()
         }))
+        .onStyleImageMissing { missing in
+            MapboxIndoorLayers.addMissingImage(missing.imageId, to: proxy.map)
+        }
         .onStyleLoaded { _ in
             releaseStartingViewport()
             // A style reload (mode or light change) drops every layer added by hand,
@@ -600,6 +603,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 syncWideRoads(on: map)
                 #if DEBUG
                 DebugPerfSweep.start(on: map)
+                DebugBench.mapLoaded(map)
                 #endif
             }
             // Hold more decoded tiles in memory than the default screen-sized budget, so
@@ -652,6 +656,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // zoom" and a value caught halfway through an ease would stick.
         // Whether the labels a follow-mode read would see have finished drawing.
         .onRenderFrameFinished { event in
+            #if DEBUG
+            DebugBench.mapFrame()
+            #endif
             baseMapQuery.frameFinished(full: event.renderMode == .full, placementChanged: event.placementChanged)
         }
         .onCameraChanged { event in
@@ -1005,8 +1012,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     private static func readIndoor(from map: MapboxMap, zoom: Double,
                                    report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void,
                                    failed: (() -> Void)? = nil, retries: Int = 1) {
-        IndoorReadGeneration.current += 1
-        let generation = IndoorReadGeneration.current
+        let turn = indoorReads.next()
         // The camera when the read started: if it has moved by the time both answers are in, the
         // floors and buildings may come from different tile sets, and the next idle reads again.
         let started = map.cameraState
@@ -1021,7 +1027,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 MainActor.assumeIsolated {
                     // Like an answer: only about where the camera still is, and the latest read.
                     let now = map.cameraState
-                    guard generation == IndoorReadGeneration.current,
+                    guard indoorReads.isLatest(turn),
                           abs(now.center.latitude - started.center.latitude) < 1e-6,
                           abs(now.center.longitude - started.center.longitude) < 1e-6,
                           abs(now.zoom - started.zoom) < 1e-3 else { return }
@@ -1030,7 +1036,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     guard retries > 0 else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                         MainActor.assumeIsolated {
-                            guard generation == IndoorReadGeneration.current else { return }
+                            guard indoorReads.isLatest(turn) else { return }
                             readIndoor(from: map, zoom: map.cameraState.zoom, report: report, failed: failed, retries: retries - 1)
                         }
                     }
@@ -1073,8 +1079,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
         query("indoor_floor_metadata") { floorRows in
+            guard indoorReads.isLatest(turn) else { return }
             guard let floorRows else { fail(); return }
             query("indoor_structure_metadata") { structureRows in
+                guard indoorReads.isLatest(turn) else { return }
                 guard let structureRows else { fail(); return }
                 var seenFloors = Set<String>(), seenStructures = Set<String>()
                 let floors = floorRows.compactMap(MapboxIndoor.floor(from:)).filter { seenFloors.insert($0.id).inserted }
@@ -1082,7 +1090,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // Only a floor two buildings share needs their walls, to tell which one a place is in.
                 let sharedIDs = floors.filter { Set($0.structureIDs).count > 1 }.map(\.id)
                 outlines(needed: !sharedIDs.isEmpty) { walls in
+                    guard indoorReads.isLatest(turn) else { return }
                     shared(sharedIDs) { features in
+                        guard indoorReads.isLatest(turn) else { return }
                         guard let features else { fail(); return }
                         let walled = structures.map { structure in
                             var structure = structure
@@ -1093,7 +1103,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         DispatchQueue.main.async {
                             MainActor.assumeIsolated {
                                 let now = map.cameraState
-                                guard generation == IndoorReadGeneration.current,
+                                guard indoorReads.isLatest(turn),
                                       abs(now.center.latitude - started.center.latitude) < 1e-6,
                                       abs(now.center.longitude - started.center.longitude) < 1e-6,
                                       abs(now.zoom - started.zoom) < 1e-3 else { return }
@@ -2588,10 +2598,7 @@ final class MapboxCameraReports {
 /// started is dropped, so metadata for where the camera was can't be reported as where it is now.
 /// One counter for the app: there is a single map surface (MapScreen's); a second one would need
 /// its own.
-@MainActor
-private enum IndoorReadGeneration {
-    static var current = 0
-}
+private let indoorReads = ReadTurns()
 
 /// The same for the probes of our venue (`MapboxIndoorProbe`).
 @MainActor

@@ -138,6 +138,34 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertNil(model.browseTitle)
     }
 
+    func testAPlansLayersWaitForAVenueThenStay() {
+        let mounted = IndoorPlanLayers.Mounted()
+        let nothing = IndoorPlanLayers.Content.empty(prefix: "p", isDark: false)
+        XCTAssertFalse(mounted.holds(nothing), "a launch away from any venue")
+        let mall = IndoorPlanLayers.content(features: [], pois: [place("cafe", .food, level: 1)], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertTrue(mounted.holds(mall))
+        XCTAssertTrue(mounted.holds(nothing), "zoomed out again: emptied, not taken off")
+        XCTAssertFalse(mounted.holds(.empty(prefix: "q", isDark: false)), "another set still waits")
+    }
+
+    /// Each settle of a map zoomed out past any plan used to clear the plan again, and every view
+    /// reading it redrew.
+    func testAMapWithNoPlanLeavesNothingToRedraw() {
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let harbour = CLLocationCoordinate2D(latitude: 40.70, longitude: -74.03)
+        model.cameraChanged(center: harbour, distance: 9_000)
+        let revision = model.planRevision
+        nonisolated(unsafe) var redraws = 0
+        withObservationTracking {
+            _ = (model.features, model.pois, model.levels, model.selectedLevel, model.venueName, model.planRevision)
+        } onChange: { redraws += 1 }
+        for step in 1...20 {
+            model.cameraChanged(center: .init(latitude: 40.70 + Double(step) * 0.01, longitude: -74.03), distance: 9_000)
+        }
+        XCTAssertEqual(model.planRevision, revision)
+        XCTAssertEqual(redraws, 0)
+    }
+
     func testPlacesAndRoomsWithNoFloorStayOffThePlan() {
         let content = IndoorPlanLayers.content(
             features: [square(1, kind: .footprint, levels: []), square(2, kind: .room, levels: []),

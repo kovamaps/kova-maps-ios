@@ -276,6 +276,56 @@ struct TransitMapModelTests {
         #expect(model.content.railRevision == 0)
     }
 
+    /// Flicked across the world: only the city the map ends on is unpacked and shown.
+    @Test func citiesFlickedPastAreDropped() async throws {
+        let model = TransitMapModel(), directory = TransitDirectory()
+        model.setOn(true, isDark: false)
+        let london = CLLocationCoordinate2D(latitude: 51.5074, longitude: -0.1278), paris = CLLocationCoordinate2D(latitude: 48.8566, longitude: 2.3522)
+        for city in [london, paris, midtown] {
+            model.update(center: city, distance: 5_000, directory: directory, readsAloud: false)
+        }
+        #expect(model.loading.count <= 4, "one city's rails and buses, and any it overlaps: \(model.loading.keys)")
+        try await wait(model) { !$0.rail.lines.isEmpty && !$0.busRoutes.isEmpty }
+        while let load = model.loading.values.first { await load.value }
+        #expect(model.stations.allSatisfy { ServiceRegion.isWithinNYC($0.coordinate) || abs($0.latitude - 40.75) < 2 })
+        #expect(model.content.railRevision == 1, "New York is the first thing drawn")
+    }
+
+    /// Transit off: what was drawn is let go, and a city still unpacking doesn't come back.
+    @Test func turningOffLetsEverythingGo() async throws {
+        let model = TransitMapModel(), directory = TransitDirectory()
+        model.setOn(true, isDark: false)
+        model.update(center: midtown, distance: 900, directory: directory, readsAloud: true)
+        let started = Array(model.loading.values)
+        #expect(!started.isEmpty)
+        model.setOn(false, isDark: false)
+        #expect(model.loading.isEmpty)
+        for load in started { await load.value }
+        #expect(model.content.rail.lines.isEmpty && model.content.busRoutes.isEmpty && model.content.buses.isEmpty)
+
+        model.setOn(true, isDark: false)
+        model.update(center: midtown, distance: 900, directory: directory, readsAloud: true)
+        try await wait(model) { !$0.rail.lines.isEmpty && !$0.busRoutes.isEmpty && !$0.buses.isEmpty }
+        #expect(!model.stations.isEmpty)
+        #expect(!model.nearbyBusStops.isEmpty)
+        model.setOn(false, isDark: false)
+        #expect(model.content.rail.lines.isEmpty && model.content.busRoutes.isEmpty && model.content.buses.isEmpty)
+        #expect(model.stations.isEmpty && model.nearbyBusStops.isEmpty)
+    }
+
+    /// The files are looked up when Transit is first turned on, not with the map screen.
+    @Test func theAtlasesAreNotOpenedUntilTransitIsOn() {
+        var opened: [String] = []
+        func open(_ name: String, _ atlas: TransitAtlas) -> TransitAtlas { opened.append(name); return atlas }
+        let model = TransitMapModel(atlas: open("rail", .shared), busAtlas: open("bus", .buses))
+        model.setOn(false, isDark: true)
+        model.update(center: midtown, distance: 5_000, directory: TransitDirectory(), readsAloud: false)
+        #expect(opened.isEmpty)
+        model.setOn(true, isDark: true)
+        model.update(center: midtown, distance: 5_000, directory: TransitDirectory(), readsAloud: false)
+        #expect(opened.sorted() == ["bus", "rail"])
+    }
+
     @Test func aCityLoadsOnceAndStaysWhilePanning() async throws {
         let model = TransitMapModel(), directory = TransitDirectory()
         model.setOn(true, isDark: false)

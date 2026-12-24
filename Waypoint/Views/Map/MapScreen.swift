@@ -241,11 +241,13 @@ struct MapScreen: View {
     @State private var mapboxStructures: [MapboxIndoorStructure] = []
     /// The zoomed-out "Look Inside" labels (`IndoorLookInsideLayer`), rebuilt only when the
     /// venues or Mapbox's terminals change, so the map's source isn't re-sent every pass.
-    @State private var lookInsideSpots: [IndoorLookInsideLayer.Spot] = []
+    @State private var lookInsideLabels: [Feature] = []
     /// The floor list is open: Apple's floor banner shows along the bottom.
     @State private var isFloorListOpen = false
     /// A "Look Inside" tap asks for the floor list; the floor button opens it once it shows.
     @State private var floorListOpenRequested = false
+    @State private var mountedPlans = IndoorPlanLayers.Mounted()
+    @State private var floorListRequestTimeout: Task<Void, Never>?
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
     @State private var venueFloorFollower = DeviceFloorFollower()
@@ -479,6 +481,7 @@ struct MapScreen: View {
                         isWideLayout: isWideLayout,
                         duoSearchTopInset: hasStatusRail ? topSafeArea : 0
                     )
+                    .benchAppears("search")
                     // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
                     // page becomes a panel down the leading edge and the map stays live beside it.
                     .frame(maxWidth: isWideLayout ? wideSearchPanelWidth : .infinity)
@@ -579,6 +582,16 @@ struct MapScreen: View {
             } else if let next = IndoorFloorButton.neighbour(of: airportIndoor.pickedLevel, in: airportIndoor.levels, step: step) {
                 airportIndoor.pickedLevel = next
             }
+        }
+        .task {
+            DebugBench.mark("mapScreen")
+            guard DebugBench.scenario != nil else { return }
+            DebugBench.shared.actions = .init(
+                search: { isShowingSearchScreen = $0 }, layers: { homeSheet = $0 ? .mapModes : nil },
+                directory: { isShowingVenueDirectory = $0 },
+                place: { if let item = $0 { searchViewModel.selectMapItem(item, keepsCamera: true) } else { searchViewModel.clearSelection() } },
+                floor: { NotificationCenter.default.post(name: DebugPerfSweep.stepFloor, object: $0) },
+                state: { "search \(isShowingSearchScreen), sheet \(homeSheet != nil), directory \(isShowingVenueDirectory), card \(searchViewModel.selectedResult?.title ?? "none"), floors \(indoor.levels.count)" })
         }
         #endif
         // Signing out (or into another account) ends the trip in progress: its destination is
@@ -1101,6 +1114,7 @@ struct MapScreen: View {
                 ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             case .mapModes:
                 MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
+                    .benchAppears("layers")
                     .presentationDetents([.height(300)])
                     .presentationDragIndicator(.hidden)
                     .presentationBackground(.regularMaterial)
@@ -1831,7 +1845,8 @@ struct MapScreen: View {
         .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
         .task { await VenueDirectory.shared.refreshIfNeeded() }
         .task(id: LookInsideInputs(venues: VenueDirectory.shared.venues, structures: mapboxStructures)) {
-            lookInsideSpots = IndoorLookInsideLayer.spots(venues: VenueDirectory.shared.venues, structures: mapboxStructures)
+            lookInsideLabels = IndoorLookInsideLayer.features(
+                IndoorLookInsideLayer.spots(venues: VenueDirectory.shared.venues, structures: mapboxStructures))
         }
         // The plan on screen (or none): its venue's target takes its outline and, up close,
         // hands taps to it.
@@ -1859,7 +1874,13 @@ struct MapScreen: View {
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
         }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { DuoStatusBar.reassert() }
+            if phase == .background { transitMap.trimForBackground() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            transitMap.trimForBackground()
+        }
         .modifier(mapModals(isHost: !isCardSheetUp))
     }
 
@@ -1869,7 +1890,7 @@ struct MapScreen: View {
     /// What the map's own buttons open, presented by whichever is on top, the map or the card's
     /// sheet. UIKit lets a screen present one thing at a time: asked from the map with a card up,
     /// Browse and Look Around did nothing, and then opened by themselves once the card had gone.
-    private func mapModals(isHost: Bool) -> MapModals<IndoorDirectoryView> {
+    private func mapModals(isHost: Bool) -> MapModals<some View> {
         MapModals(isHost: isHost, isShowingDirectory: $isShowingVenueDirectory, lookAround: $lookAround,
                   trafficCamera: $liveTrafficCamera, resumableTrip: $resumableTrip,
                   isBusy: navigationViewModel.isActive || directionsViewModel.isActive, resume: resume) {
@@ -1878,6 +1899,7 @@ struct MapScreen: View {
                                 currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil) { poi in
                 focusDirectoryPlace(poi)
             }
+            .benchAppears("directory")
         }
     }
 
@@ -1911,6 +1933,16 @@ struct MapScreen: View {
     }
 
     @MapboxMaps.MapContentBuilder
+    private func planLayers(_ content: IndoorPlanLayers.Content, phase: IndoorPlanLayers.Phase = .init(current: 0),
+                            hiddenID: String? = nil, is3D: Bool = false) -> some MapboxMaps.MapContent {
+        if mountedPlans.holds(content) {
+            IndoorPlanLayers(content: content, phase: phase, hiddenID: hiddenID, is3D: is3D,
+                             onSelect: { id in selectIndoorPlace(id) },
+                             onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        }
+    }
+
+    @MapboxMaps.MapContentBuilder
     private func mapOverlays(streetLayer: StreetPlaceLayers.Content?) -> some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
@@ -1926,26 +1958,21 @@ struct MapScreen: View {
         // a trip or a route preview, as building taps are.
         VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
                                        ? .empty : venueTargets.content)
-        // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
-        // not drawn): adding and removing layers re-lays every label, and the venue now comes and
+        // Our floor plan, a mall's places and an airport's ground places stay mounted once a venue
+        // has filled them (empty when not drawn): adding and removing layers re-lays every label, and the venue now comes and
         // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
         // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
         // marker, not a second time by its own tag.
         // Not on a trip: the drive's camera never reaches the model, so a plan left up would stay.
-        IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
-                                      ? indoor.planContent(isDark: dark)
-                                      : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
-                         onSelect: { id in selectIndoorPlace(id) },
-                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        planLayers(indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
+                       ? indoor.planContent(isDark: dark)
+                       : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
+                   phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D)
         // Over both plans, so the names round a marked place make way for its marker's.
         AirportPlaceClearing(marked: markedAirportPlace)
         // A mall, a district, a park: no floor plan, so its places are named on the map.
-        IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
-                                                   : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0),
-                         onSelect: { id in selectIndoorPlace(id) },
-                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        planLayers(drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
+                                    : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark))
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
             // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
@@ -1966,16 +1993,13 @@ struct MapScreen: View {
         }
         // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars, named the
         // way Apple Maps names them around an airport.
-        IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
-                                                     : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0),
-                         onSelect: { id in selectIndoorPlace(id) },
-                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        planLayers(drawsAirportGround ? indoor.groundContent(isDark: dark)
+                                      : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark))
         if !navigationViewModel.isActive, !directionsViewModel.isActive {
             // Added after the plan layers so it draws, and is hit, above a venue's outline:
             // a tap on the badge steps inside rather than opening the venue's card.
             // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
-            IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
+            IndoorLookInsideLayer(features: lookInsideLabels, isDark: dark) { coordinate in
                 searchViewModel.pickedOnMap()
                 Haptics.tap()
                 isCameraUserControlled = true
@@ -1986,9 +2010,11 @@ struct MapScreen: View {
                 floorListOpenRequested = true
                 flyCamera(to: coordinate, distance: 350)
                 // Not left standing for a venue visited later.
-                Task {
+                floorListRequestTimeout?.cancel()
+                floorListRequestTimeout = Task {
                     try? await Task.sleep(for: .seconds(10))
-                    floorListOpenRequested = false
+                    // A later tap's request has its own ten seconds.
+                    if !Task.isCancelled { floorListOpenRequested = false }
                 }
             }
         }
@@ -3769,7 +3795,7 @@ struct MapScreen: View {
     private var floorButton: some View {
         if showsFloorButton {
             IndoorFloorButton(levels: indoor.drawsOwnFloorPlan ? indoor.levels : airportIndoor.levels,
-                              selected: indoor.drawsOwnFloorPlan ? $indoor.selectedLevel : $airportIndoor.pickedLevel,
+                              selected: indoor.drawsOwnFloorPlan ? $indoor.pickedLevel : $airportIndoor.pickedLevel,
                               onExpandedChange: { isFloorListOpen = $0 }, openRequested: $floorListOpenRequested)
                 .transition(.scale.combined(with: .opacity))
         }
@@ -3818,7 +3844,7 @@ struct MapScreen: View {
         }
     }
 
-    /// What the "Look Inside" labels are built from (`lookInsideSpots`).
+    /// What the "Look Inside" labels are built from (`lookInsideLabels`).
     private struct LookInsideInputs: Equatable {
         let venues: [KnownVenue]
         let structures: [MapboxIndoorStructure]

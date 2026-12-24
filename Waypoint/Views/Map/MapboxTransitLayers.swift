@@ -97,7 +97,8 @@ final class MapboxTransitLayers {
     private static let kindLayers = ["kova-transit-rails", "kova-transit-world-ferries", "kova-transit-world-stations"]
 
     private func draw() {
-        guard let map else { return }
+        // Not on, and nothing of ours to take off: a style load in any other mode has no work here.
+        guard let map, content.isOn || map.sourceExists(withId: Self.lineSource) || map.sourceExists(withId: Self.streetSource) else { return }
         let specs = Self.layers(isDark: content.isDark, cities: content.isOn ? TransitAtlas.shared.entries.map(\.box) : [])
         for id in specs.compactMap({ $0["id"] as? String }) where map.layerExists(withId: id) {
             Self.attempt { try map.removeLayer(withId: id) }

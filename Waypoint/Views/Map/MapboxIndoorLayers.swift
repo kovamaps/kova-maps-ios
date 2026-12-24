@@ -1,4 +1,5 @@
 import MapboxMaps
+import OSLog
 import SwiftUI
 
 /// Airport floor plans from Mapbox's indoor tileset, styled like Apple Maps' venues: a slate (or
@@ -198,10 +199,6 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     /// geometry of its own.
     @MapboxMaps.MapContentBuilder
     var layers: some MapboxMaps.MapContent {
-        ForEvery(Self.images, id: \.id) { image in
-            StyleImage(id: image.id, image: image.image, contentInsets: image.contentInsets)
-        }
-
         // The terminals. From afar, one plain shape each; inside, what shows of one where the floor
         // chosen doesn't reach (LaGuardia's bridges), in Apple's neutral grey.
         FillLayer(id: "waypoint-indoor-structure", source: MapboxIndoor.sourceID)
@@ -413,10 +410,8 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             return IndoorPOI(id: "", name: "", category: category, level: nil, coordinate: .init(), hint: hint)
         }
 
-        fileprivate func image(isDark: Bool) -> IndoorPlanLayers.PlanImage? { image(for: sample, isDark: isDark) }
-
-        fileprivate func image(for poi: IndoorPOI, isDark: Bool) -> IndoorPlanLayers.PlanImage? {
-            IndoorPlanLayers.discImage(for: poi, prefix: MapboxIndoor.sourceID, isDark: isDark)
+        fileprivate func imageID(isDark: Bool) -> String {
+            IndoorPlanLayers.discID(for: sample, prefix: MapboxIndoor.sourceID, isDark: isDark)
         }
     }
 
@@ -429,10 +424,15 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         var names: [String] = []
         let hint: String
 
-        fileprivate func image(isDark: Bool) -> IndoorPlanLayers.PlanImage? {
+        /// A place of the kind with this glyph.
+        fileprivate var sample: IndoorPOI {
             var poi = kind.sample
             poi.hint = hint
-            return kind.image(for: poi, isDark: isDark)
+            return poi
+        }
+
+        fileprivate func imageID(isDark: Bool) -> String {
+            IndoorPlanLayers.discID(for: sample, prefix: MapboxIndoor.sourceID, isDark: isDark)
         }
     }
 
@@ -637,19 +637,46 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
                 Exp(.eq) { kind; glyph.kind.rawValue }
                 Exp(.match) { Exp(.get) { key }; values; true; false }
             }
-            return isIt.expressionArguments + (glyph.image(isDark: isDark)?.id ?? "").expressionArguments
+            return isIt.expressionArguments + glyph.imageID(isDark: isDark).expressionArguments
         }
-        return Exp(operator: .switchCase, arguments: own + perKind { $0.image(isDark: isDark)?.id ?? "" }.expressionArguments)
+        return Exp(operator: .switchCase, arguments: own + perKind { $0.imageID(isDark: isDark) }.expressionArguments)
     }
     private static let dayBadge = badge(isDark: false), nightBadge = badge(isDark: true)
-    private static func gateImage(isDark: Bool) -> IndoorPlanLayers.PlanImage? {
-        IndoorPlanLayers.gateImage(floorKnown: true, prefix: MapboxIndoor.sourceID, isDark: isDark)
+    private static func gateID(isDark: Bool) -> String {
+        IndoorPlanLayers.gateID(floorKnown: true, prefix: MapboxIndoor.sourceID, isDark: isDark)
     }
-    private static let dayGateID = gateImage(isDark: false)?.id ?? "", nightGateID = gateImage(isDark: true)?.id ?? ""
-    /// Drawn once: `body` runs on every SwiftUI pass of the map.
-    static let images = [false, true].flatMap { isDark in
-        Kind.allCases.compactMap { $0.image(isDark: isDark) } + glyphs.compactMap { $0.image(isDark: isDark) }
-            + [gateImage(isDark: isDark)].compactMap { $0 }
+    private static let dayGateID = gateID(isDark: false), nightGateID = gateID(isDark: true)
+
+    /// The place each badge stands for, by its image id (nil: the gate plate), and whether it's the
+    /// night one.
+    private static let badges: [String: (place: IndoorPOI?, isDark: Bool)] = {
+        var all: [String: (place: IndoorPOI?, isDark: Bool)] = [:]
+        for isDark in [false, true] {
+            for kind in Kind.allCases { all[kind.imageID(isDark: isDark)] = (kind.sample, isDark) }
+            for glyph in glyphs { all[glyph.imageID(isDark: isDark)] = (glyph.sample, isDark) }
+            all[gateID(isDark: isDark)] = (nil, isDark)
+        }
+        return all
+    }()
+    static var imageIDs: [String] { Array(badges.keys) }
+
+    /// Draws the badge the map has come to need. There are 66, and a map with no airport on it needs
+    /// none: drawn with the layers, they held up every launch. Nil for an image that isn't ours.
+    static func image(named id: String) -> IndoorPlanLayers.PlanImage? {
+        guard let badge = badges[id] else { return nil }
+        guard let place = badge.place else {
+            return IndoorPlanLayers.gateImage(floorKnown: true, prefix: MapboxIndoor.sourceID, isDark: badge.isDark)
+        }
+        return IndoorPlanLayers.discImage(for: place, prefix: MapboxIndoor.sourceID, isDark: badge.isDark)
+    }
+
+    /// Answers the map's `onStyleImageMissing`. Each style load forgets its images and asks again.
+    @MainActor
+    static func addMissingImage(_ id: String, to map: MapboxMap?) {
+        guard let map, let image = image(named: id) else { return }
+        do { try map.addImage(image.image, id: id, contentInsets: image.contentInsets) } catch {
+            Logger.mapStyle.error("Airport badge \(id) not added: \(error.localizedDescription)")
+        }
     }
 
     // MARK: Filters and colours

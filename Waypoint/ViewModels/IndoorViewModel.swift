@@ -27,6 +27,16 @@ final class IndoorViewModel {
             else { planPhase.show(selectedLevel) }
         }
     }
+    /// The floor button's binding: a floor picked by hand also ends a directory row's wait for its
+    /// own, whose cell could land seconds later and switch it back. (The device's floor follower sets
+    /// `selectedLevel` and leaves it.)
+    var pickedLevel: Double? {
+        get { selectedLevel }
+        set {
+            selectedLevel = newValue
+            pendingFocus = nil
+        }
+    }
     /// Which of the plan's two layer sets shows the selected floor (`IndoorPlanLayers.Phase`).
     private(set) var planPhase = IndoorPlanLayers.Phase()
     /// Every place in the venue: Apple's (no floor) merged with OpenStreetMap's (with floors).
@@ -116,7 +126,9 @@ final class IndoorViewModel {
     /// The whole airport, from what's on hand (bundle, disk, memory; never the network): the
     /// camera's own cells reach about 600 m, and JFK's Terminal 5 is 1 km from Terminal 8. For the
     /// directory and for flying to its rows only; the plan stays the camera's (`neighbourhood`).
-    private var airport: Neighbourhood?
+    private var airport: Neighbourhood? {
+        didSet { directoryRevision &+= 1 }
+    }
     @ObservationIgnored private var airportName: String?
 
     private func refreshAirport(generation: Int) async {
@@ -497,12 +509,19 @@ final class IndoorViewModel {
         return nearbyGates
     }
     /// Every named gate in the loaded map cells, whichever terminal outline it falls in.
-    private(set) var nearbyGates: [IndoorPOI] = []
+    private(set) var nearbyGates: [IndoorPOI] = [] {
+        didSet { directoryRevision &+= 1 }
+    }
+    /// Bumped with each part of the directory that `planRevision` and `groundRevision` don't cover.
+    private var directoryRevision = 0
+    @ObservationIgnored private var directoryCache: (key: [Int], rows: [IndoorPOI])?
 
     /// The named places of every terminal in the loaded cells, those with no mapped floor included
     /// (`Neighbourhood.places`): an airport's directory covers the airport, not only the terminal
     /// the camera is over.
-    private(set) var nearbyPlaces: [IndoorPOI] = []
+    private(set) var nearbyPlaces: [IndoorPOI] = [] {
+        didSet { directoryRevision &+= 1 }
+    }
     /// The terminal showing, as the directory's rows name theirs.
     private(set) var currentTerminal: String?
 
@@ -529,10 +548,17 @@ final class IndoorViewModel {
     /// The directory: the terminal's places, plus how to get in and out at an airport.
     var directoryPOIs: [IndoorPOI] {
         guard isAtAirport else { return pois }
-        guard let airport else {
-            return Self.directoryRows(pois: pois, gates: nearbyGates, ground: groundPlaces, places: nearbyPlaces)
+        // Matching every gate and place of an airport by name takes a while, and the map screen asks
+        // on each pass while the directory or a place's card is up.
+        let key = [planRevision, groundRevision, directoryRevision]
+        if let directoryCache, directoryCache.key == key { return directoryCache.rows }
+        let rows = if let airport {
+            Self.directoryRows(pois: pois, gates: airport.gates.map(\.gate), ground: airport.ground, places: airport.places)
+        } else {
+            Self.directoryRows(pois: pois, gates: nearbyGates, ground: groundPlaces, places: nearbyPlaces)
         }
-        return Self.directoryRows(pois: pois, gates: airport.gates.map(\.gate), ground: airport.ground, places: airport.places)
+        directoryCache = (key, rows)
+        return rows
     }
 
     /// An airport's directory: one row per physical gate, from every gate in the loaded cells
@@ -820,7 +846,8 @@ final class IndoorViewModel {
                 // The same cells as last time: the service hands back the neighbourhood it already
                 // worked out, and only the venue under the camera is picked again.
                 let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
-                guard generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
+                // A later settle in this cell has its own reading of where the camera is.
+                guard !Task.isCancelled, generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
                 self.apply(hood, around: currentCenter, distance: self.cameraDistance)
                 // Panned into the airport within one cell: no load follows to bring the rest of it.
                 if self.airport == nil { await self.refreshAirport(generation: generation) }
@@ -1711,7 +1738,19 @@ final class IndoorViewModel {
         }
     }
 
+    /// Nothing of a venue is held, so there is nothing to `reset`.
+    private var isEmpty: Bool {
+        listedVenue == nil && placesTask == nil && applePlaces.isEmpty && applePlacesCenter == nil && venueID == nil
+            && mapboxRendersInVenue == nil && features.isEmpty && looseFeatures.isEmpty && levels.isEmpty && selectedLevel == nil
+            && mainLevel == nil && pois.isEmpty && venueName == nil && venueCenter == nil && currentTerminal == nil && statedFloorOffset == nil
+            && venueBoundary.isEmpty && venueProbePoints.isEmpty
+    }
+
     private func reset() {
+        // Every settle of a map further out than a plan comes here: clearing what is already clear
+        // told each view reading it to redraw.
+        guard !isEmpty else { return }
+        directoryCache = nil
         listedVenue = nil
         placesTask?.cancel()
         placesTask = nil

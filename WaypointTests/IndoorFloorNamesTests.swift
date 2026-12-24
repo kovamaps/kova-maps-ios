@@ -241,4 +241,41 @@ final class OffsetFloorSignTests: XCTestCase {
         XCTAssertEqual(model.currentLevel?.label, "5")
         model.cameraChanged(center: middle, distance: 5_000)
     }
+
+    /// A directory row waits for its place's floor to load, for up to 15 seconds. A floor picked by
+    /// hand meanwhile is the newer wish: the row's no longer replaces it when the map gets there.
+    func testAFloorPickedByHandOutranksAWaitingDirectoryRow() async throws {
+        let middle = CLLocationCoordinate2D(latitude: 10.0045, longitude: 10.0045)
+        let ring = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)]
+            .map { #"{"lat":\#(middle.latitude + $0.0 * 0.001),"lon":\#(middle.longitude + $0.1 * 0.001)}"# }.joined(separator: ",")
+        var elements = [#"{"type":"way","id":1,"tags":{"shop":"mall","building":"yes","name":"Harbour Mall"},"geometry":[\#(ring)]}"#]
+        for level in 0...4 {
+            for copy in 0..<2 {
+                elements.append(#"{"type":"node","id":\#(100 + level * 10 + copy),"lat":\#(middle.latitude),"lon":\#(middle.longitude + Double(level * 2 + copy) * 0.00005),"tags":{"shop":"gift","name":"Shop \#(level)\#(copy)","level":"\#(level)"}}"#)
+            }
+        }
+        let body = #"{"elements":[\#(elements.joined(separator: ","))]}"#
+        for picksByHand in [false, true] {
+            StubURLProtocol.reset()
+            StubURLProtocol.respond = { _ in body }
+            let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+            model.cameraChanged(center: middle, distance: 300)
+            var deadline = Date().addingTimeInterval(8)
+            while model.levels.count < 5, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(model.levels.count, 5)
+            let others = model.levels.map(\.value).filter { $0 != model.selectedLevel }
+            let (rows, byHand) = (others[0], others[1])
+            // Past the 150 m in which a place counts as the mall's: the camera landing on it is what brings its floor.
+            let kiosk = IndoorPOI(id: "kiosk", name: "Kiosk", category: .shop, level: rows,
+                                  coordinate: .init(latitude: middle.latitude + 0.0026, longitude: middle.longitude))
+            model.focus(on: kiosk)
+            XCTAssertNotEqual(model.selectedLevel, rows, "waits for the map to get there")
+            if picksByHand { model.pickedLevel = byHand }
+            model.cameraChanged(center: kiosk.coordinate, distance: 300)
+            deadline = Date().addingTimeInterval(picksByHand ? 1 : 8)
+            while model.selectedLevel != rows, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            XCTAssertEqual(model.selectedLevel, picksByHand ? byHand : rows)
+            model.cameraChanged(center: middle, distance: 5_000)
+        }
+    }
 }

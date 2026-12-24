@@ -17,6 +17,7 @@ struct WaypointApp: App {
 
     init() {
         #if DEBUG
+        DebugBench.begin()
         // UI tests: forget what the previous test left (see `DebugFreshState`).
         DebugFreshState.applyIfRequested()
         #endif

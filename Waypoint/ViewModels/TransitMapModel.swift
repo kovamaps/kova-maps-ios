@@ -1,8 +1,7 @@
-import Combine
 import CoreLocation
 import Foundation
 import MapboxMaps
-import UIKit
+import Observation
 
 /// What the Transit map draws, compared by revision so an unchanged set costs nothing.
 struct TransitMapContent: Equatable {
@@ -34,6 +33,15 @@ struct TransitMapContent: Equatable {
     }
 }
 
+/// A single lane for the atlas. A pan can cancel a city while it waits its turn.
+/// No suspension between the check and the end of the unpack, even across mode changes.
+private actor TransitAtlasReader {
+    func read<T: Sendable>(_ unpack: @Sendable () -> T?) -> T? {
+        guard !Task.isCancelled else { return nil }
+        return autoreleasepool(invoking: unpack)
+    }
+}
+
 /// Keeps the Transit map's content for wherever it is looking: the cities that ship with the app
 /// (`TransitAtlas`), New York's bus stops, and the lines and stops of our own tables
 /// (`TransitDirectory`) where the app has no city.
@@ -58,11 +66,16 @@ final class TransitMapModel {
         var spoken: String { ([String(localized: "\(name) bus stop")] + routes).joined(separator: ", ") }
     }
 
-    @ObservationIgnored private let atlas: TransitAtlas
+    @ObservationIgnored private let reader = TransitAtlasReader()
+    @ObservationIgnored private let railSource: () -> TransitAtlas
+    @ObservationIgnored private let busSource: () -> TransitAtlas
+    @ObservationIgnored private lazy var atlas = railSource()
+    @ObservationIgnored private lazy var busAtlas = busSource()
     @ObservationIgnored private var loaded: [String: Loaded] = [:]
     /// Cities asked for lately, newest last.
     @ObservationIgnored private var recent: [String] = []
-    @ObservationIgnored private var loading: Set<String> = []
+    enum Load: Hashable { case rail(String), routes(String), stops }
+    @ObservationIgnored private(set) var loading: [Load: Task<Void, Never>] = [:]
     @ObservationIgnored private var wanted: [String] = []
     @ObservationIgnored private var shown: Rail = .none
     @ObservationIgnored private var shownBuses: Buses = .none
@@ -70,7 +83,6 @@ final class TransitMapModel {
     @ObservationIgnored private var cityStops: [BusStopPlace] = []
     @ObservationIgnored private var lastCamera: (center: CLLocationCoordinate2D, distance: Double, readsAloud: Bool)?
     @ObservationIgnored private var wantsCityBuses = false
-    @ObservationIgnored private let busAtlas: TransitAtlas
     @ObservationIgnored private var busRoutes: [String: [Feature]] = [:]
     @ObservationIgnored private var wantedBusRoutes: [String] = []
     @ObservationIgnored private var shownBusRoutes: [String] = []
@@ -86,20 +98,28 @@ final class TransitMapModel {
     static let maxCities = 4
     static let keptCities = 6
 
-    @ObservationIgnored private var memoryWarning: AnyCancellable?
-
-    init(atlas: TransitAtlas = .shared, busAtlas: TransitAtlas = .buses) {
-        self.atlas = atlas
-        self.busAtlas = busAtlas
-        memoryWarning = NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.trim() } }
+    init(atlas: @autoclosure @escaping () -> TransitAtlas = .shared,
+         busAtlas: @autoclosure @escaping () -> TransitAtlas = .buses) {
+        railSource = atlas
+        busSource = busAtlas
     }
 
     func setOn(_ isOn: Bool, isDark: Bool) {
         guard content.isOn != isOn || content.isDark != isDark else { return }
         content.isOn = isOn
         content.isDark = isDark
+        guard !isOn else { return }
+        for task in loading.values { task.cancel() }
+        loading.removeAll()
+        lastCamera = nil
+        wanted = []
+        wantedBusRoutes = []
+        wantsCityBuses = false
+        nearbyBusStops = []
+        show(.none, TransitMapContent.Features(), [])
+        show(.none, [])
+        showBusRoutes()
+        trimForBackground()
     }
 
     /// Call when the camera settles, or when the tables bring something new.
@@ -110,6 +130,17 @@ final class TransitMapModel {
         updateRail(center: center, distance: distance, directory: directory)
         updateBuses(center: center, distance: distance, directory: directory)
         updateBusRoutes(center: center, distance: distance)
+        for (job, task) in loading {
+            let needed = switch job {
+            case .rail(let id): wanted.contains(id)
+            case .routes(let id): wantedBusRoutes.contains(id)
+            case .stops: wantsCityBuses
+            }
+            if !needed {
+                task.cancel()
+                loading[job] = nil
+            }
+        }
         // Sorting every stop in the city is only worth it when somebody will hear them.
         let near = readsAloud && distance <= TransitNetwork.busStopMaxCameraDistance
             ? Self.nearest(busStops(directory), to: center, distance: distance) : []
@@ -117,10 +148,10 @@ final class TransitMapModel {
     }
 
     /// Memory pressure: only what is on the map stays.
-    func trim() {
+    func trimForBackground() {
         loaded = loaded.filter { wanted.contains($0.key) }
         recent = recent.filter { loaded[$0] != nil }
-        if shownBuses != .newYork { cityBuses = nil }
+        if shownBuses != .newYork { cityBuses = nil; cityStops = [] }
         busRoutes = busRoutes.filter { wantedBusRoutes.contains($0.key) }
     }
 
@@ -133,15 +164,15 @@ final class TransitMapModel {
         let entries = busAtlas.entries(in: CameraBox(around: center, metres: max(1_000, distance * 0.6)), around: center).prefix(2)
         wantedBusRoutes = entries.map(\.id)
         busRoutes = busRoutes.filter { wantedBusRoutes.contains($0.key) }
-        for entry in entries where busRoutes[entry.id] == nil && !loading.contains("routes " + entry.id) {
-            loading.insert("routes " + entry.id)
-            let atlas = busAtlas
-            Task {
-                let streets = await Task.detached(priority: .userInitiated) {
-                    TransitMapContent.Features(lines: atlas.busCity(entry).map(Self.features) ?? [])
-                }.value
-                loading.remove("routes " + entry.id)
-                guard content.isOn, wantedBusRoutes.contains(entry.id) else { return }
+        for entry in entries where busRoutes[entry.id] == nil && loading[.routes(entry.id)] == nil {
+            let job = Load.routes(entry.id)
+            loading[job] = Task(priority: .userInitiated) { [weak self, reader, busAtlas] in
+                let streets = await reader.read {
+                    TransitMapContent.Features(lines: busAtlas.busCity(entry).map(Self.features) ?? [])
+                }
+                // A cancelled task may already have a replacement under the same key.
+                guard !Task.isCancelled, let self, let streets else { return }
+                loading[job] = nil
                 busRoutes[entry.id] = streets.lines
                 showBusRoutes()
             }
@@ -186,24 +217,23 @@ final class TransitMapModel {
         }
         let entries = atlas.entries(in: CameraBox(around: center, metres: max(1_000, distance * 0.6)), around: center).prefix(Self.maxCities)
         wanted = entries.map(\.id)
-        for entry in entries where loaded[entry.id] == nil && !loading.contains(entry.id) {
-            loading.insert(entry.id)
-            let atlas = atlas
-            Task {
-                let city = await Task.detached(priority: .userInitiated) { () -> Loaded? in
+        for entry in entries where loaded[entry.id] == nil && loading[.rail(entry.id)] == nil {
+            let job = Load.rail(entry.id)
+            loading[job] = Task(priority: .userInitiated) { [weak self, reader, atlas] in
+                let city = await reader.read {
                     atlas.city(entry).map { Loaded(features: Self.features($0), stations: $0.stations) }
-                }.value
-                loading.remove(entry.id)
+                }
+                guard !Task.isCancelled, let self else { return }
+                loading[job] = nil
                 guard let city else { return }
                 loaded[entry.id] = city
-                recent.append(entry.id)       // even if the map has moved on, so it is let go in its turn
-                if content.isOn { showWanted(directory: directory, center: center) }
+                showWanted(directory: directory)
             }
         }
-        showWanted(directory: directory, center: center)
+        showWanted(directory: directory)
     }
 
-    private func showWanted(directory: TransitDirectory, center: CLLocationCoordinate2D) {
+    private func showWanted(directory: TransitDirectory) {
         let ready = wanted.filter { loaded[$0] != nil }
         for id in ready { recent.removeAll { $0 == id }; recent.append(id) }
         while recent.count > Self.keptCities { loaded[recent.removeFirst()] = nil }
@@ -245,15 +275,15 @@ final class TransitMapModel {
         guard distance <= TransitNetwork.busStopMaxCameraDistance * 1.6 else { return show(.none, []) }
         if wantsCityBuses {
             if let cityBuses { return show(.newYork, cityBuses.stations) }
-            guard !loading.contains("buses") else { return }
-            loading.insert("buses")
-            Task {
-                let (stops, places) = await Task.detached(priority: .userInitiated) {
+            guard loading[.stops] == nil else { return }
+            loading[.stops] = Task(priority: .userInitiated) { [weak self, reader] in
+                let result = await reader.read {
                     let all = MTASubwayData.busStops
                     return (TransitMapContent.Features(stations: all.map { Self.busFeature(name: $0.name, at: $0.coordinate, routes: $0.routes) }),
                             all.map { BusStopPlace(id: $0.id, name: $0.name, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, routes: $0.routes) })
-                }.value
-                loading.remove("buses")
+                }
+                guard !Task.isCancelled, let self, let (stops, places) = result else { return }
+                loading[.stops] = nil
                 cityBuses = stops
                 cityStops = places
                 // The map may have moved on, or been switched, while they were read.
@@ -263,7 +293,9 @@ final class TransitMapModel {
         } else if directory.busStops.isEmpty {
             show(.none, [])
         } else {
-            show(.table(directory.busStops.map(\.id)), directory.busStops.map { Self.busFeature(name: $0.name, at: $0.coordinate, routes: $0.routes) })
+            let key = Buses.table(directory.busStops.map(\.id))
+            guard shownBuses != key else { return }
+            show(key, directory.busStops.map { Self.busFeature(name: $0.name, at: $0.coordinate, routes: $0.routes) })
         }
     }
 

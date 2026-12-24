@@ -34,9 +34,24 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let isDark: Bool
         static func == (a: Content, b: Content) -> Bool { a.key == b.key && a.prefix == b.prefix && a.isDark == b.isDark }
 
-        /// Nothing to draw: the layers stay mounted, empty.
+        var isEmpty: Bool { shapes.isEmpty && places.isEmpty && venue.isEmpty }
+
+        /// Nothing to draw: layers already on the map stay mounted, empty (`Mounted`).
         static func empty(prefix: String, isDark: Bool) -> Content {
             Content(key: "empty", prefix: prefix, shapes: [], places: [], images: [], isDark: isDark)
+        }
+    }
+
+    /// The sets of layers this map has needed. A set goes on the map with the first venue that fills
+    /// it and stays, so coming and going adds and removes nothing; until then its 20-odd layers
+    /// would only slow the launch and every update of the map.
+    @MainActor
+    final class Mounted {
+        private var prefixes: Set<String> = []
+
+        func holds(_ content: Content) -> Bool {
+            if !content.isEmpty { prefixes.insert(content.prefix) }
+            return prefixes.contains(content.prefix)
         }
     }
 
@@ -794,11 +809,26 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         return image
     }
 
+    /// A place badge's image id, without drawing it.
+    static func discID(for poi: IndoorPOI, prefix: String, isDark: Bool = false) -> String {
+        "\(prefix)-\(discKey(for: poi, isDark: isDark))"
+    }
+    private static func discKey(for poi: IndoorPOI, isDark: Bool) -> String {
+        "disc-\(poi.category.rawValue)-\(IndoorPOIStyle.symbol(for: poi))" + (isDark ? "-night" : "")
+    }
+    /// A gate plate's image id, without drawing it.
+    static func gateID(floorKnown: Bool, prefix: String, isDark: Bool = false) -> String {
+        "\(prefix)-\(gateKey(floorKnown: floorKnown, isDark: isDark))"
+    }
+    private static func gateKey(floorKnown: Bool, isDark: Bool) -> String {
+        (floorKnown ? "gate" : "gate-unfloored") + (isDark ? "-night" : "")
+    }
+
     /// Apple's place badge: a disc that shades from light to deep under a white glyph, with no ring
     /// by day; at night its ring and its glyph are dark.
     static func discImage(for poi: IndoorPOI, prefix: String, isDark: Bool = false) -> PlanImage? {
         let symbol = IndoorPOIStyle.symbol(for: poi)
-        let key = "disc-\(poi.category.rawValue)-\(symbol)" + (isDark ? "-night" : "")
+        let key = discKey(for: poi, isDark: isDark)
         let image = cached(key) {
             let size: CGFloat = 24
             let configuration = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
@@ -833,7 +863,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// gate's floor is known, a dark plate with a yellow edge when it shows on every floor.
     /// The plate is Apple's: nearly square, plain at night and edged in white by day.
     static func gateImage(floorKnown: Bool, prefix: String, isDark: Bool = false) -> PlanImage? {
-        let key = (floorKnown ? "gate" : "gate-unfloored") + (isDark ? "-night" : "")
+        let key = gateKey(floorKnown: floorKnown, isDark: isDark)
         let image = cached(key) {
             let size = CGSize(width: 18, height: 18), radius: CGFloat = 3
             let format = UIGraphicsImageRendererFormat()

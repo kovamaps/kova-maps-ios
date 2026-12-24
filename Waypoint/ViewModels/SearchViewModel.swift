@@ -111,7 +111,6 @@ final class SearchViewModel {
     let recentsStore = RecentSearchesStore()
     let favoritesStore = FavoritesStore()
     let speechService = SpeechRecognitionService()
-    let nearbyService = NearbyPlacesService()
     let discover = DiscoverViewModel()
     let guides = GuidesViewModel()
     let cityGuides = CityGuidesViewModel()
@@ -292,16 +291,13 @@ final class SearchViewModel {
         }
         lastRegionCenter = newCenter
 
-        // Settle for a beat before asking for nearby points of interest. A pan fires this
-        // continuously, and every intermediate region was starting its own `MKLocalSearch` only to
-        // be thrown away by the next one. Nothing billed is saved here — that lookup is Apple's,
-        // not Google's — but it stops a drag across the city from queueing dozens of searches.
+        // What is typed is looked up again for the new area, once the map has settled for a beat.
         regionUpdateTask?.cancel()
+        guard !queryText.isEmpty, selectedResult == nil else { return }
         regionUpdateTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
             if !queryText.isEmpty, selectedResult == nil { updateOfflinePlaces() }
-            await nearbyService.refresh(around: region)
         }
     }
     

@@ -68,7 +68,13 @@ final class VoiceGuidanceService {
 
     @ObservationIgnored private var queue = PromptQueue()
     @ObservationIgnored nonisolated(unsafe) private var gateObserver: NSObjectProtocol?
-    private let synthesizer = AVSpeechSynthesizer()
+    /// Made for the first prompt spoken, so a launch or a muted trip never starts the speech system.
+    /// Everything that stops it first checks a prompt was queued.
+    @ObservationIgnored private lazy var synthesizer = {
+        let made = AVSpeechSynthesizer()
+        made.delegate = speechDelegate
+        return made
+    }()
     @ObservationIgnored private let speechDelegate = SpeechDelegate()
     /// Every audio-session call goes through this one queue: `setActive` can block (so it stays
     /// off the main thread), and a serial queue keeps "activate for the next prompt" strictly
@@ -94,7 +100,6 @@ final class VoiceGuidanceService {
                 self.speakNext()
             }
         }
-        synthesizer.delegate = speechDelegate
         // Made mid-trip (CarPlay reconnecting, the phone's map opened for the first time): it
         // takes over the trip's mute as it stands (`CarScreen.isVoiceMuted`, kept in step by
         // both screens), not the setting, and that trip counts as already read.

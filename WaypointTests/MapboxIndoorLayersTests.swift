@@ -71,14 +71,49 @@ final class MapboxIndoorLayersTests: XCTestCase {
                 + ["a", "b"].flatMap { ["waypoint-indoor-floor-\($0)", "waypoint-indoor-edge-\($0)"] }
                 + [MapboxIndoorLayers.apronLayerID, MapboxIndoorLayers.standsLayerID, MapboxIndoorLayers.runwayLayerID]
             for id in ids { XCTAssertTrue(map.layerExists(withId: id), id) }
-            for image in MapboxIndoorLayers.images { XCTAssertTrue(map.imageExists(withId: image.id), image.id) }
-            XCTAssertEqual(Set(MapboxIndoorLayers.images.map(\.id)).count, 2 * (MapboxIndoorLayers.Kind.allCases.count + MapboxIndoorLayers.glyphs.count + 1),
-                           "a badge of its own for every kind and glyph, and the gate plate, by day and by night")
             XCTAssertTrue(map.layerExists(withId: MapboxIndoorLayers.farGateLayerID))
             XCTAssertEqual(try map.layer(withId: MapboxIndoorLayers.farGateLayerID, type: SymbolLayer.self).visibility,
                            .constant(is3D ? .none : .visible), "none over a trip or a route")
             XCTAssertFalse(MapboxIndoorLayers.tapLayerIDs.contains(MapboxIndoorLayers.farGateLayerID), "a tap from afar steps inside")
         }
+    }
+
+    /// None of the 66 badges is drawn until a place on the map needs it: drawn with the layers, they
+    /// held up every launch.
+    func testBadgesAreDrawnOnlyWhenTheMapNeedsThem() async throws {
+        XCTAssertEqual(Set(MapboxIndoorLayers.imageIDs).count, 2 * (MapboxIndoorLayers.Kind.allCases.count + MapboxIndoorLayers.glyphs.count + 1),
+                       "a badge of its own for every kind and glyph, and the gate plate, by day and by night")
+        for id in MapboxIndoorLayers.imageIDs { XCTAssertEqual(MapboxIndoorLayers.image(named: id)?.id, id, "the image drawn is the one asked for") }
+        XCTAssertNil(MapboxIndoorLayers.image(named: "kova-transit-badge"), "another layer's image is left to it")
+        let gate = try XCTUnwrap(MapboxIndoorLayers.image(named: "\(MapboxIndoor.sourceID)-gate-night"))
+        XCTAssertEqual(gate.contentInsets, UIEdgeInsets(top: 3, left: 4, bottom: 3, right: 4))
+
+        var phase = MapboxIndoorPhase()
+        phase.show(["f1"], among: [])
+        let empty = try await mounted(MapboxIndoorLayers(phase: phase, isDark: true))
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(MapboxIndoorLayers.imageIDs.filter { empty.imageExists(withId: $0) }, [], "an empty map asks for none")
+
+        var bar = Feature(geometry: .point(Point(.init(latitude: 40.643, longitude: -73.781))))
+        bar.properties = ["id": "bar", "name": "Tigin", "floor_id": "f1", "shape_type": "occupant", "class": "restaurants", "type": "bar"]
+        var stand = Feature(geometry: .point(Point(.init(latitude: 40.6434, longitude: -73.7816))))
+        stand.properties = ["id": "b22", "name": "B22", "floor_id": "f1", "shape_type": "gate"]
+        for isDark in [false, true] {
+            let map = try await mounted(MapboxIndoorLayers(phase: phase, isDark: isDark), features: [bar, stand])
+            func drawn() -> Set<String> { Set(MapboxIndoorLayers.imageIDs.filter { map.imageExists(withId: $0) }) }
+            let deadline = Date().addingTimeInterval(10)
+            while drawn().count < 2, Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertEqual(drawn().count, 2, "\(drawn())")
+            XCTAssertTrue(drawn().contains("\(MapboxIndoor.sourceID)-gate" + (isDark ? "-night" : "")))
+            XCTAssertTrue(drawn().allSatisfy { $0.hasSuffix("-night") == isDark })
+        }
+    }
+
+    func testOnlyTheLastReadToStartCounts() {
+        let reads = ReadTurns()
+        let first = reads.next(), second = reads.next()
+        XCTAssertFalse(reads.isLatest(first), "a slow answer for where the map was")
+        XCTAssertTrue(reads.isLatest(second))
     }
 
     /// The renderer's own pixels: each kind of room in Apple's night colour, a checkpoint over the
@@ -446,7 +481,7 @@ final class MapboxIndoorLayersTests: XCTestCase {
 
     private func mounted(_ layers: MapboxIndoorLayers, features: [Feature] = [], ground: [Feature] = [],
                          marked: (name: String, coordinate: CLLocationCoordinate2D)? = nil) async throws -> MapboxMap {
-        let view = MapboxMaps.Map(initialViewport: .camera(center: .init(latitude: 40.643, longitude: -73.781), zoom: 17.8)) {
+        let view = MapReader { proxy in MapboxMaps.Map(initialViewport: .camera(center: .init(latitude: 40.643, longitude: -73.781), zoom: 17.8)) {
             GeoJSONSource(id: MapboxIndoor.sourceID).data(.featureCollection(FeatureCollection(features: features)))
             GeoJSONSource(id: MapboxIndoorLayers.groundSourceID).data(.featureCollection(FeatureCollection(features: ground)))
             layers.groundLayers
@@ -454,6 +489,8 @@ final class MapboxIndoorLayersTests: XCTestCase {
             AirportPlaceClearing(marked: marked)
         }
         .mapStyle(MapStyle(json: #"{"version":8,"sources":{},"layers":[{"id":"bottom","type":"slot"},{"id":"middle","type":"slot"},{"id":"top","type":"slot"}]}"#))
+        // As the app's own map does (`MapboxMapSurface`).
+        .onStyleImageMissing { MapboxIndoorLayers.addMissingImage($0.imageId, to: proxy.map) } }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: view)

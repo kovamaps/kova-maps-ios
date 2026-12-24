@@ -26,7 +26,9 @@ struct IndoorLookInsideLayer: MapboxMaps.MapContent {
     /// inside a terminal already open, it only covered the places in it.
     static let labelFade: (start: Double, end: Double) = (15.9, 16.4)
 
-    let spots: [Spot]
+    /// `features(_:)`, made when the venues change: `body` runs on every SwiftUI pass of the map, and
+    /// there are over 200 venues.
+    let features: [Feature]
     let isDark: Bool
     var onSelect: @MainActor @Sendable (CLLocationCoordinate2D) -> Void = { _ in }
 
@@ -36,7 +38,7 @@ struct IndoorLookInsideLayer: MapboxMaps.MapContent {
             StyleImage(id: Self.imageID(kind), image: Self.badges[kind] ?? UIImage())
         }
         GeoJSONSource(id: Self.layerID)
-            .data(.featureCollection(FeatureCollection(features: spots.map(Self.feature))))
+            .data(.featureCollection(FeatureCollection(features: features)))
         SymbolLayer(id: Self.layerID, source: Self.layerID)
             .minZoom(Self.zoomRange.start)
             .maxZoom(Self.labelFade.end)
@@ -75,6 +77,8 @@ struct IndoorLookInsideLayer: MapboxMaps.MapContent {
     private static var fade: Exp {
         Exp(.interpolate) { Exp(.linear); Exp(.zoom); zoomRange.start; 0; zoomRange.start + 0.3; 1; labelFade.start; 1; labelFade.end; 0 }
     }
+
+    static func features(_ spots: [Spot]) -> [Feature] { spots.map(feature) }
 
     private static func feature(_ spot: Spot) -> Feature {
         var feature = Feature(geometry: .point(Point(spot.coordinate)))
