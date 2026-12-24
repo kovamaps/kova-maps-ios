@@ -46,28 +46,56 @@ struct SpeedCameraBundle: Sendable {
         world: Bundle.main.url(forResource: "SpeedCameras", withExtension: "bin").flatMap { try? Data(contentsOf: $0, options: .alwaysMapped) },
         cities: ["NYCEnforcementCameras", "CityEnforcementCameras"].compactMap { name in
             Bundle.main.url(forResource: name, withExtension: "json").flatMap { try? Data(contentsOf: $0) }
-        })
+        },
+        countries: Bundle.main.url(forResource: "CountryEnforcementCameras", withExtension: "bin").flatMap { try? Data(contentsOf: $0, options: .alwaysMapped) })
 
     /// The day the OpenStreetMap data is from.
+    var date: Date { world.date }
+    var count: Int { world.count }
+    /// The cameras cities and states publish themselves: New York's from its ticket records, the
+    /// rest from their lists (`city_cameras` in the script names them).
+    let citySites: [SpeedCamera]
+    /// The national lists, South Korea's and Taiwan's: too long to hold as cameras.
+    var countryCount: Int { countries.count }
+    private let world: SpeedCameraRecords
+    private let countries: SpeedCameraRecords
+
+    init(world: Data?, cities: [Data] = [], countries: Data? = nil) {
+        citySites = cities.flatMap { SpeedCameraService.parseOfficial($0) ?? [] }
+        self.world = SpeedCameraRecords(world)
+        self.countries = SpeedCameraRecords(countries)
+    }
+
+    /// OpenStreetMap's cameras in a box.
+    func cameras(in box: CameraBox) -> [SpeedCamera] { world.cameras(in: box) }
+
+    /// What the authorities in a box list themselves. Theirs name the traffic a camera watches.
+    func citySites(in box: CameraBox) -> [SpeedCamera] {
+        citySites.filter { box.contains($0.coordinate) } + countries.cameras(in: box).map { camera in
+            var camera = camera
+            camera.watchesNamedTraffic = !camera.isOmnidirectional
+            return camera
+        }
+    }
+}
+
+/// A file of cameras, 20 bytes each, read where it lies.
+private struct SpeedCameraRecords: Sendable {
     let date: Date
     let count: Int
-    /// The cameras cities publish themselves: New York's from its ticket records; Chicago's,
-    /// Washington's, Toronto's, Edmonton's, Calgary's and Canberra's from their lists.
-    let citySites: [SpeedCamera]
     private let records: Data
 
     private static let headerSize = 12
     private static let recordSize = 20
 
     /// A file that isn't whole or isn't this format counts as none.
-    init(world: Data?, cities: [Data] = []) {
-        citySites = cities.flatMap { SpeedCameraService.parseOfficial($0) ?? [] }
-        guard let world, world.count >= Self.headerSize, world.prefix(4) == Data("KCM1".utf8) else {
+    init(_ data: Data?) {
+        guard let data, data.count >= Self.headerSize, data.prefix(4) == Data("KCM1".utf8) else {
             records = Data(); count = 0; date = .distantPast
             return
         }
-        let days = Self.integer(world, at: 4, as: UInt32.self), rows = Int(Self.integer(world, at: 8, as: UInt32.self))
-        let body = world.dropFirst(Self.headerSize)
+        let days = Self.integer(data, at: 4, as: UInt32.self), rows = Int(Self.integer(data, at: 8, as: UInt32.self))
+        let body = data.dropFirst(Self.headerSize)
         guard body.count == rows * Self.recordSize else {
             records = Data(); count = 0; date = .distantPast
             return
@@ -79,7 +107,7 @@ struct SpeedCameraBundle: Sendable {
         data.withUnsafeBytes { T(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: T.self)) }
     }
 
-    /// OpenStreetMap's cameras in a box. The records run south to north, so only the box's band of
+    /// The records run south to north, so only the box's band of
     /// latitude is looked at.
     func cameras(in box: CameraBox) -> [SpeedCamera] {
         guard count > 0 else { return [] }
@@ -109,8 +137,6 @@ struct SpeedCameraBundle: Sendable {
             return found
         }
     }
-
-    func citySites(in box: CameraBox) -> [SpeedCamera] { citySites.filter { box.contains($0.coordinate) } }
 
     private static func camera(id: Int64, latitude: Int32, longitude: Int32, heading: UInt16, kind: UInt8, limit: UInt8) -> SpeedCamera? {
         let type: SpeedCamera.CameraType

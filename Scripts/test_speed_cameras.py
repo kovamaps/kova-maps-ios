@@ -148,6 +148,21 @@ class NewYork(unittest.TestCase):
         self.assertEqual(sorted((r[2:] for r in read_loosely), reverse=True), [("NB 1 AVE @ E 43", "1 AVE x E 43 ST"), ("NB 1 @ E 43 ST", "1 AVE x E 43 ST")])
         self.assertEqual([m[2] for m in missed], ["NB 1 AVE @ NOWHERE"])
 
+    def test_the_other_map_and_the_borough_next_door(self):
+        city = sc.Streets([segment("1 AVE", [[-73.95, 40.7], [-73.9, 40.7]])])
+        lines = {"type": "LineString", "coordinates": [[-73.9, 40.69], [-73.9, 40.7], [-73.9, 40.71]]}
+        other = sc.Streets(sc.osm_streets([{"name": "Main Street", "shape": json.dumps(lines)},
+                                           {"name": "1st Avenue", "shape": json.dumps({"type": "LineString", "coordinates": [[-73.95, 40.7], [-73.9, 40.7]]})}]), inside=True)
+        self.assertIsNone(sc.read_loosely_in([city], "3", "1 AVE @ MAIN ST", False))
+        # Main Street runs on through the corner there. Queens has no such corner of its own; Brooklyn next door has.
+        for borough in ("3", "4", None):
+            hit, _ = sc.read_loosely_in([city, other], borough, "NB MAIN ST @ 1 AVE", False)
+            self.assertLess(sc.metres(hit[0], (-73.9, 40.7)), 5)
+
+    def test_directions_between_the_four(self):
+        self.assertEqual(sc.site("NEB MAIN ST @ 1 AVE")[0], 45)
+        self.assertEqual(sc.site("WB MAIN ST @ 1 AVE")[0], 270)
+
     def test_two_places_that_fit_are_neither(self):
         corner = lambda x: [x, 40.7]
         streets = sc.Streets([segment("1 AVE", [[-73.95, 40.7], corner(-73.9)]), segment("MAIN ST", [corner(-73.9), [-73.9, 40.71]]),
@@ -171,9 +186,14 @@ class NewYork(unittest.TestCase):
             self.assertEqual(set(r), {"id", "kind", "lat", "lon", "bearing", "mph", "name"})
 
 
+# An empty list, in the shape each source gives one.
+FLAT = ("chicago", "edmonton", "calgary", "act", "korea")
+NOTHING = lambda name: "" if not name.endswith(".json") else [] if name.startswith(FLAT) else {"features": []}
+
+
 class OtherCities(unittest.TestCase):
     def rows(self, **files):
-        return sc.city_cameras(lambda name: files.get(name.split(".")[0], {"features": []} if name in ("dc.json", "toronto_red.json") else []))
+        return sc.city_cameras(lambda name: files.get(name.split(".")[0], NOTHING(name)))
 
     def test_a_camera_for_each_way_it_watches(self):
         rows = self.rows(chicago_red=[{"latitude": "41.9", "longitude": "-87.7", "intersection": "A  and B", "first_approach": "SB", "second_approach": "EB"}])
@@ -192,19 +212,80 @@ class OtherCities(unittest.TestCase):
         self.assertEqual(self.rows(edmonton=[{"latitude": None, "longitude": None}, {"latitude": "0", "longitude": "0"}],
                                    act=[{"camera_type": "MOBILE SPEED CAMERA", "latitude": "-35.3", "longitude": "149.1"}]), [])
 
+    def test_a_corner_watched_two_ways_and_a_block(self):
+        def at(place):
+            return {"geometry": {"coordinates": [-76.6, 39.3]}, "properties": {"Location": place}}
+        rows = self.rows(baltimore_red={"features": [at("Pulaski Hwy EB and Monument St WB")]})
+        self.assertEqual(sorted((r["bearing"], r["kind"]) for r in rows), [(90, "red_light"), (270, "red_light")])
+
+    def test_quebec_only_its_fixed_ones(self):
+        def radar(kind, text, ended=None):
+            return {"geometry": {"coordinates": [-73.6, 45.5]}, "properties": {"typeAppareil": kind, "description": text, "dateFinService": ended}}
+        rows = self.rows(quebec={"features": [radar("Radar photo fixe", "A-15 en direction sud, Montréal"), radar("Radar photo mobile", "A-20"),
+                                              radar("Radar photo fixe", "A-40 en direction sud-est", "2020-01-01")]})
+        self.assertEqual([(r["kind"], r["bearing"], r["name"]) for r in rows], [("speed", 180, "A-15")])
+        rows = self.rows(quebec={"features": [radar("Appareil de surveillance au feu rouge", "Rue A en direction sud-est")]})
+        self.assertEqual([r["bearing"] for r in rows], [None])
+
+    def test_new_south_wales_lists_both_ends(self):
+        rows = self.rows(nsw='1,Sydney,"Hume Highway, between Rookwood Road and Stacey Street (school zone)",x,-33.9,151.0,-33.91,151.01\n')
+        self.assertEqual([(r["lat"], r["name"]) for r in rows], [(-33.9, "Hume Highway"), (-33.91, "Hume Highway")])
+
     def test_committed_cities(self):
         with open(os.path.join(RESOURCES, "CityEnforcementCameras.json"), encoding="utf-8") as f:
             rows = json.load(f)
         self.assertEqual(len({r["id"] for r in rows}), len(rows))
         boxes = {"chi": (41.6, -87.95, 42.05, -87.5), "dc": (38.79, -77.12, 39.0, -76.9), "yyz": (43.55, -79.65, 43.86, -79.1),
-                 "yeg": (53.38, -113.75, 53.72, -113.25), "yyc": (50.84, -114.32, 51.22, -113.85), "act": (-35.6, 148.9, -35.1, 149.25)}
+                 "yeg": (53.38, -113.75, 53.72, -113.25), "yyc": (50.84, -114.32, 51.22, -113.85), "act": (-35.6, 148.9, -35.1, 149.25),
+                 "yow": (44.9, -76.4, 45.6, -75.2), "york": (43.75, -79.85, 44.4, -79.1), "qc": (45.0, -79.8, 49.5, -64.0), "bal": (39.19, -76.72, 39.38, -76.52),
+                 "arl": (38.82, -77.18, 38.94, -77.03), "tac": (47.15, -122.6, 47.33, -122.3), "nsw": (-37.6, 140.9, -28.1, 153.7), "hk": (22.15, 113.8, 22.57, 114.45)}
         for r in rows:
             s, w, n, e = boxes[r["id"].split(":")[0]]
             self.assertTrue(s <= r["lat"] <= n and w <= r["lon"] <= e, r)
             self.assertIn(r["kind"], ("speed", "red_light", "red_light_speed", "average_speed"))
         self.assertEqual({r["id"].split(":")[0] for r in rows}, set(boxes))
         # Speed cameras are illegal in Ontario and, at intersections, in Alberta.
-        self.assertEqual({r["kind"] for r in rows if r["id"][:3] in ("yyz", "yeg", "yyc")}, {"red_light"})
+        self.assertEqual({r["kind"] for r in rows if r["id"].split(":")[0] in ("yyz", "yow", "york", "yeg", "yyc")}, {"red_light"})
+
+
+class NationalLists(unittest.TestCase):
+    def cameras(self, korea=(), taiwan=""):
+        return sc.country_cameras(lambda name: list(korea) if name == "korea.json" else taiwan)
+
+    def test_which_way_taiwan_watches(self):
+        for text, heading in (("北向南", 180), ("往南", 180), ("南向", 180), ("南下車道", 180), ("東北向西南", 225), ("由西向東", 90),
+                              ("雙向", None), ("南北向", None), ("", None)):
+            self.assertEqual(sc.taiwan_heading(text), heading, text)
+
+    def test_taiwans_kinds(self):
+        rows = self.cameras(taiwan="\ufeffAddress,Longitude,Latitude,direct,limit\nA,121.5,25.0,北向南,50\nB 闖紅燈,121.6,25.1,雙向,60\nC 區間,121.7,25.2,,70\nD,0,0,,70\n")
+        self.assertEqual([(r[4], r[5], r[6]) for r in rows], [(0, sc.SPEED, 50), (None, sc.RED_LIGHT_AND_SPEED, 60), (None, sc.AVERAGE, 70)])
+
+    def test_koreas_codes(self):
+        def camera(code, lat, stretch="", limit="60"):
+            return {"LATITUDE": lat, "LONGITUDE": "127.0", "REGLT_SE": code, "LMTT_VE": limit, "REGLT_SCTN_LC_SE": stretch}
+        rows = self.cameras([camera("01", "37.1"), camera("02", "37.2", limit="0"), camera("1+2", "37.3"), camera("01", "37.4", "1"),
+                             camera("03", "37.5"), camera("04", "37.6"), camera("01", "3.7"), camera("01", "37.1")])
+        self.assertEqual([(r[5], r[6]) for r in rows], [(sc.SPEED, 60), (sc.RED_LIGHT, None), (sc.RED_LIGHT_AND_SPEED, 60), (sc.AVERAGE, 60)])
+
+    def test_a_place_that_cant_be(self):
+        town = [("County Town", None, (121.0 + i / 100, 24.0)) for i in range(5)]
+        road = [(None, ("1", 10.0 * i), (120.0, 23.0 + i / 12)) for i in range(5)]
+        self.assertEqual(sc.misplaced(town + road), set())
+        self.assertEqual(sc.misplaced(town + [("County Town", None, (121.0, 25.0))] + road + [(None, ("1", 25.0), (121.5, 25.0))]), {5, 11})
+        # Two alone say nothing about each other.
+        self.assertEqual(sc.misplaced([("A B", None, (121.0, 24.0)), ("A B", None, (121.0, 25.0))]), set())
+
+    def test_the_committed_file(self):
+        with open(os.path.join(RESOURCES, "CountryEnforcementCameras.bin"), "rb") as f:
+            data = f.read()
+        magic, _, count = struct.unpack_from("<4sII", data)
+        self.assertEqual((magic, len(data)), (b"KCM1", 12 + 20 * count))
+        self.assertGreater(count, 30_000)
+        for i in range(0, count, 97):
+            id_, lat, lon = struct.unpack_from("<qii", data, 12 + 20 * i)
+            self.assertTrue(id_ >> 62 & 1)            # never one of OpenStreetMap's
+            self.assertTrue(any(s <= lat / 1e7 <= n and w <= lon / 1e7 <= e for s, w, n, e in (sc.KOREA, sc.TAIWAN)))
 
 
 if __name__ == "__main__":

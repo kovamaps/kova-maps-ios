@@ -66,11 +66,34 @@ final class SpeedCameraBundleTests: XCTestCase {
         XCTAssertTrue(bundle.citySites.allSatisfy { [.fixedRadar, .redLight, .redLightSpeed, .averageSpeed].contains($0.type) })
         // The lists other cities publish of their own, beside New York's.
         for (name, lat, lon, least) in [("Chicago", 41.85, -87.68, 400), ("Washington", 38.905, -77.02, 200), ("Toronto", 43.72, -79.39, 200),
-                                        ("Edmonton", 53.54, -113.5, 50), ("Calgary", 51.05, -114.07, 40), ("Canberra", -35.3, 149.12, 20)] {
+                                        ("Edmonton", 53.54, -113.5, 50), ("Calgary", 51.05, -114.07, 40), ("Canberra", -35.3, 149.12, 20),
+                                        ("Ottawa", 45.38, -75.7, 60), ("Newmarket", 44.05, -79.46, 30), ("Baltimore", 39.3, -76.61, 150), ("Arlington", 38.88, -77.1, 40),
+                                        ("Tacoma", 47.25, -122.46, 15), ("Sydney", -33.87, 151.1, 30), ("Montréal", 45.5, -73.6, 5), ("Hong Kong", 22.32, 114.17, 150)] {
             let box = CameraBox(around: CLLocationCoordinate2D(latitude: lat, longitude: lon), metres: 30_000)
             XCTAssertGreaterThan(bundle.citySites.filter { box.contains($0.coordinate) }.count, least, name)
         }
         XCTAssertGreaterThan(bundle.citySites.filter(\.watchesNamedTraffic).count, 2_500)
+        // The national lists.
+        XCTAssertGreaterThan(bundle.countryCount, 30_000)
+        for (name, lat, lon, least) in [("Seoul", 37.55, 126.99, 1_000), ("Busan", 35.18, 129.07, 500), ("Taipei", 25.04, 121.54, 80)] {
+            let box = CameraBox(around: CLLocationCoordinate2D(latitude: lat, longitude: lon), metres: 20_000)
+            XCTAssertGreaterThan(bundle.citySites(in: box).count, least, name)
+        }
+    }
+
+    /// A national list stands beside the cities' own, and where it says which way a camera looks only that traffic is warned.
+    func testANationalListIsTheAuthoritysOwn() {
+        let ours: Int64 = 1 << 62
+        let bundle = SpeedCameraBundle(world: file([(1, 25.0, 121.5, 900, 1, 50)]), cities: [],
+                                       countries: file([(ours | 1, 25.0, 121.5, 1_800, 1, 50), (ours | 2, 25.01, 121.5, .max, 4, 60)]))
+        let box = CameraBox(around: CLLocationCoordinate2D(latitude: 25, longitude: 121.5), metres: 5_000)
+        XCTAssertEqual(bundle.count, 1)
+        XCTAssertEqual(bundle.countryCount, 2)
+        let sites = bundle.citySites(in: box)
+        XCTAssertEqual(sites.map(\.watchesNamedTraffic), [true, false])
+        XCTAssertEqual(sites.map(\.type), [.fixedRadar, .redLightSpeed])
+        XCTAssertEqual(bundle.cameras(in: box).map(\.watchesNamedTraffic), [false])
+        XCTAssertEqual(SpeedCameraBundle(world: nil, countries: Data("KCM1".utf8)).countryCount, 0)
     }
 
     func testACityListsLimitInItsOwnUnit() {

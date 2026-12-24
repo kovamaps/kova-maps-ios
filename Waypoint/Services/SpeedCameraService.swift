@@ -25,7 +25,7 @@ import OSLog
 ///
 /// 5. **The cameras bundled with the app** (`SpeedCameraBundle`): the same OpenStreetMap cameras
 ///    for the whole world as of the build, shown at once and kept until a live answer replaces
-///    them, plus New York City's own speed and red-light sites, which no live source has.
+///    them, plus the sites cities, states and two countries list themselves, which no live source has.
 ///
 /// Where none of them has anything, the map simply shows nothing. There are no guesses.
 @Observable
@@ -417,7 +417,8 @@ final class SpeedCameraService {
                                            within reach: (SpeedCamera.CameraType) -> Double = { _ in 40 }) -> [SpeedCamera] {
         guard !official.isEmpty else { return mapped }
         func same(_ a: SpeedCamera, _ b: SpeedCamera) -> Bool {
-            guard a.type.matches(b.type), RadarGeometry.distance(from: a.coordinate, to: b.coordinate) < reach(a.type) else { return false }
+            // Every camera of one list is held against every one of the other: far apart is told cheaply.
+            guard abs(a.coordinate.latitude - b.coordinate.latitude) < 0.002, a.type.matches(b.type), RadarGeometry.distance(from: a.coordinate, to: b.coordinate) < reach(a.type) else { return false }
             if a.isOmnidirectional || b.isOmnidirectional { return true }
             return abs(RadarGeometry.angularDifference(from: a.headingDegrees, to: b.headingDegrees)) <= 60
         }

@@ -14,25 +14,35 @@ Writes:
   in the shape of the `cameras_in_box` feed. The city publishes no list of them, but every ticket
   they issue names the site ("WB ATLANTIC AVE @ CLASSON AVE") in NYC Open Data's Parking
   Violations. Only counts per site are downloaded, never a ticket, plate or person. Each site is
-  placed where the two streets meet in the city's own Centerline.
-- Waypoint/Resources/CityEnforcementCameras.json: the cameras other cities list themselves (Chicago,
-  Washington DC, Toronto, Edmonton, Calgary, Canberra), in the same shape.
+  placed where the two streets meet in the city's own Centerline, or in OpenStreetMap where the
+  Centerline lacks one of them.
+- Waypoint/Resources/CityEnforcementCameras.json: the cameras other cities and states list themselves
+  (`city_cameras`), in the same shape.
+- Waypoint/Resources/CountryEnforcementCameras.bin: the national lists of South Korea and Taiwan, too
+  long for that shape, in the first file's.
 
 Standard library only. No Apple, Google, Waze or other proprietary data.
 """
 import argparse
 import collections
 import concurrent.futures
+import csv
 import datetime
 import difflib
+import hashlib
+import html
+import io
 import json
 import math
 import os
 import re
+import statistics
+import string
 import struct
 import sys
 import urllib.parse
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESOURCES = os.path.join(ROOT, "Waypoint", "Resources")
@@ -202,7 +212,7 @@ def pack(cameras, day):
 # MARK: New York City
 
 BOROUGHS = {"MN": "1", "NY": "1", "BX": "2", "BK": "3", "K": "3", "QN": "4", "Q": "4", "ST": "5", "R": "5"}
-BOUND = {"NB": 0, "EB": 90, "SB": 180, "WB": 270}
+BOUND = {"NB": 0, "EB": 90, "SB": 180, "WB": 270, "NEB": 45, "SEB": 135, "SWB": 225, "NWB": 315}
 WORDS = {"AVENUE": "AVE", "AV": "AVE", "STREET": "ST", "ROAD": "RD", "BOULEVARD": "BLVD", "BL": "BLVD",
          "PARKWAY": "PKWY", "PKY": "PKWY", "PKW": "PKWY", "EXPRESSWAY": "EXPY", "EXPWY": "EXPY",
          "EXP": "EXPY", "EXPRESSWY": "EXPY", "TURNPIKE": "TPKE", "TNPK": "TPKE", "PLACE": "PL",
@@ -211,7 +221,9 @@ WORDS = {"AVENUE": "AVE", "AV": "AVE", "STREET": "ST", "ROAD": "RD", "BOULEVARD"
          "EAST": "E", "WEST": "W", "SAINT": "ST", "FT": "FORT", "MT": "MOUNT", "BRDWAY": "BROADWAY",
          "BWAY": "BROADWAY", "GR": "GRAND", "BCH": "BEACH", "HEIGHTS": "HTS", "CIRCLE": "CIR",
          "EXTENSION": "EXT", "BRIDGE": "BRG", "CRESCENT": "CRES", "FIRST": "1", "SECOND": "2",
-         "THIRD": "3", "FOURTH": "4", "FIFTH": "5", "SIXTH": "6", "SEVENTH": "7", "EIGHTH": "8"}
+         "THIRD": "3", "FOURTH": "4", "FIFTH": "5", "SIXTH": "6", "SEVENTH": "7", "EIGHTH": "8",
+         "FREEWAY": "FWY", "SOUTHWEST": "SW", "BV": "BLVD", "WHITEPLAINS": "WHITE PLAINS", "LITTLENECK": "LITTLE NECK",
+         "VILLAGEE": "VILLAGE E", "WOODHVN": "WOODHAVEN", "RHNLNDR": "RHINELANDER", "WILLIAMSBRDG": "WILLIAMSBRIDGE"}
 
 
 def street(name):
@@ -220,6 +232,7 @@ def street(name):
     name = re.sub(r"\s*/\s*", " / ", re.sub(r"[^A-Z0-9 /]", " ", name))
     name = re.sub(r"\b([NSEW])(?=\d+(?:ST|ND|RD|TH)\b)", r"\1 ", name)                     # "E143RD ST"
     name = re.sub(r"\b(\d+(?:ST|ND|RD|TH)?)(?=(?:ST|AVE?|PL|RD|DR)\b)", r"\1 ", name)      # "147THST", "28AV"
+    name = re.sub(r"\b([A-Z]{4,})BLVD\b", r"\1 BLVD", name).replace("COLLEGE PT", "COLLEGE POINT")      # "VICTORYBLVD"
     words = re.sub(r"\b(\d+)(?:ST|ND|RD|TH)\b", r"\1", re.sub(r"\b(\d+)\s*(?:ST|ND|RD|TH)\b(?=\s*\S)", r"\1", name)).split()
     words = [WORDS.get(w, w) for w in words]
     if len(words) > 1 and words[0] == "B" and words[1].isdigit():
@@ -241,7 +254,7 @@ def site(text):
     """(travel bearing or None, street, cross street) of "WB ASTOR AVE @ WILSON AVE", or None."""
     text = re.sub(r"\s+", " ", text.upper()).strip()
     bound = None
-    m = re.match(r"([NSEW]B)\b\s*", text)
+    m = re.match(r"([NS]?[EW]B|[NS]B)\b\s*", text)
     if m:
         bound, text = m.group(1), text[m.end():]
     else:
@@ -256,7 +269,7 @@ def site(text):
 
 
 # One street, two names no spelling rule joins, by borough.
-ALSO = {("1", "6 AVE"): "AVE OF THE AMERICAS", ("1", "MALCOLM X BLVD"): "LENOX AVE", ("1", "FDR DR"): "FRANKLIN D ROOSEVELT DR",
+ALSO = {("1", "6 AVE"): "AVE OF THE AMERICAS", ("1", "MALCOLM X BLVD"): "LENOX AVE", ("1", "FDR DR"): "FRANKLIN D ROOSEVELT DR", ("4", "126 ST"): "SEAVER WAY",
         ("4", "N CONDUIT BLVD"): "N CONDUIT AVE", ("3", "N CONDUIT BLVD"): "N CONDUIT AVE", ("4", "BAY 32 ST"): "BEACH 32 ST",
         ("2", "BRONX AND PELHAM PKWY"): "PELHAM PKWY", ("4", "L I E N SVC RD"): "HORACE HARDING EXPY"}
 TYPES = {"AVE", "ST", "RD", "BLVD", "PKWY", "EXPY", "TPKE", "PL", "DR", "LN", "CT", "TER", "PLZ", "SQ", "HWY", "CONC", "CIR", "LOOP", "CRES", "WAY", "FWY"}
@@ -268,7 +281,7 @@ def block(text):
     """(travel bearing or None, street, one end, the other) of "NB 33 ST. 30 AV - 28AV", a stretch
     between two streets, or None."""
     text = re.sub(r"\s+", " ", text.upper()).strip()
-    m = None if "@" in text else re.fullmatch(r"(?:([NSEW]B)\s+)?(.+?)(?:\.\s*|\s-\s|(?<=AVE)\s|(?<=PKWY)\s|(?<=PWY)\s)(.+?)\s*-\s*(.+)", text)
+    m = None if "@" in text else re.fullmatch(r"(?:([NS]?[EW]B|[NS]B)\s+)?(.+?)(?:\.\s*|\s-\s|(?<=AVE)\s|(?<=PKWY)\s|(?<=PWY)\s)(.+?)\s*-\s*(.+)", text)
     return m and (BOUND.get(m.group(1)), street(m.group(2)), street(m.group(3)), street(m.group(4)))
 
 
@@ -288,9 +301,11 @@ def turn(a, b):
 
 
 class Streets:
-    """The city's Centerline, by borough and street name."""
+    """The city's Centerline, by borough and street name. Its lines end at every corner;
+    OpenStreetMap's run on, so there a corner can be `inside` a line."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, inside=False):
+        self.inside = inside
         self.lines = collections.defaultdict(lambda: collections.defaultdict(list))
         for row in rows:
             geometry = row.get("the_geom")
@@ -299,7 +314,7 @@ class Streets:
             for line in geometry["coordinates"]:
                 line = [tuple(p[:2]) for p in line]
                 names = {street(row.get("full_street_name") or ""), street(row.get("stname_label") or "")}
-                for name in names - {""}:
+                for name in sorted(names - {""}):          # in one order, so a build repeats itself
                     self.lines[row["boroughcode"]][name].append((line, row.get("trafdir"), row.get("posted_speed")))
 
     def names(self, borough, name):
@@ -345,12 +360,13 @@ class Streets:
         carriageway only counts the way it runs."""
         best = None
         for line, way, mph in self.lines[borough][on]:
-            for at, along in ((0, line), (-1, line[::-1])):
-                if metres(line[at], point) > 3 or len(line) < 2:
+            here = [i for i in (range(len(line)) if self.inside else (0, len(line) - 1)) if metres(line[i], point) <= 3]
+            for along, onward in ((side, way_on) for i in here for side, way_on in ((line[i:], True), (line[i::-1], False))):
+                if len(along) < 2:
                     continue
                 away = next((q for q in along[1:] if metres(along[0], q) >= 15), along[-1])
                 out = bearing(along[0], away)                       # leaving the corner
-                for heading, digitised in ((out, at == 0), ((out + 180) % 360, at != 0)):
+                for heading, digitised in ((out, onward), ((out + 180) % 360, not onward)):
                     if (way == "FT" and not digitised) or (way == "TF" and digitised) or way == "NV":
                         continue
                     off = turn(heading, bound)
@@ -361,6 +377,7 @@ class Streets:
     def place(self, borough, bound, on, cross):
         """((lon, lat), travel bearing or None, mph or None, the two streets as the city spells
         them), or None when the city has no such corner, or several far apart."""
+        undirected = None
         for a in self.names(borough, on):
             for b in self.names(borough, cross):
                 if a == b:
@@ -377,47 +394,61 @@ class Streets:
                         point, (heading, mph) = min(going, key=lambda g: turn(g[1][0], bound))
                         return point, heading, mph, (a, b)
                 if spread(points) > 150:
-                    return None
-                middle = tuple(sum(c) / len(points) for c in zip(*points))
-                return min(points, key=lambda p: metres(p, middle)), None, None, (a, b)
-        return None
+                    return undirected
+                if not undirected:
+                    middle = tuple(sum(c) / len(points) for c in zip(*points))
+                    undirected = min(points, key=lambda p: metres(p, middle)), None, None, (a, b)
+                    # "EB ASTORIA BLVD" is Astoria Boulevard South, not the North that runs the other way.
+                    if bound is None:
+                        return undirected
+        return undirected
 
 
-def like(name, known, borough, cut=False):
+def like(name, known, borough, cut=False, any_type=False):
     """The city's streets a ticket's name can stand for when none is spelled that way: without the
-    type ("W 97TH"), by another name, a service road by its road's, or cut off at the line's end."""
+    type ("W 97TH"), by another name, a service road by its road's, cut off at the line's end, or
+    with the wrong type ("DUNKIRK AVE" for Dunkirk Street)."""
     out = []
     for part in [name] + (name.split(" / ") if " / " in name else []):
         part = ALSO.get((borough, part), part)
-        for form in dict.fromkeys((part, SERVICE_ROAD.sub("", part), re.sub(r"(?<=PKWY)([NSEW])$", r" \1", part))):
+        for form in dict.fromkeys((part, SERVICE_ROAD.sub("", part), re.sub(r"(?<=PKWY)([NSEW])$", r" \1", part),
+                                   re.sub(r"\s+(?:[NSEW]B|EXIT \d+)$", "", part))):
             out += [form] if form in known else []
             out += [k for k in known if k.split()[:-1] == form.split() and k.split()[-1] in TYPES]
-            if cut and len(form) >= 4:
+            if any_type and form.split()[-1] in TYPES:
+                out += [k for k in known if k.split()[:-1] == form.split()[:-1] and k.split()[-1] in TYPES]
+            if cut and len(form) >= (2 if any_type else 4):
                 out += [k for k in known if k.startswith(form)]
     return list(dict.fromkeys(out))
 
 
 SHORT_OF = 100            # metres: a ramp's end, a wide junction. Further, and a pin on one isn't at the other
+APART = 150               # metres between the corners two streets share, before "the corner" says too little
+STRETCH = 175, 250        # the same two, once nothing else fits: the pin is then within a block of the camera
 
 
-def loosely(streets, borough, bound, on, cross, cut):
+def loosely(streets, borough, bound, on, cross, cut, last=False):
     """A site read by likeness, and only where a single corner of the borough fits: every reading
-    whose streets meet has to meet at the same place."""
+    whose streets meet has to meet at the same place. The `last` try allows more."""
     known = streets.lines[borough]
-    choices = lambda name, is_cut: like(name, known, borough, is_cut) or [n for n in streets.names(borough, name)]
+    short, apart = STRETCH if last else (SHORT_OF, APART)
+    choices = lambda name, is_cut: like(name, known, borough, is_cut, last) or [n for n in streets.names(borough, name)]
     pairs = [(a, b) for a in choices(on, False) for b in choices(cross, cut) if a != b]
-    for meet in (streets.crossings, lambda *names: streets.nearest(*names, SHORT_OF)):
+    for meet in (streets.crossings, lambda *names: streets.nearest(*names, short)):
         found = [(a, b, points) for a, b in pairs if (points := meet(borough, a, b))]
         if found:
             break
-    if not found or spread([p for _, _, points in found for p in points]) > 150:
+    everywhere = [p for _, _, points in found for p in points]
+    if not found or spread(everywhere) > apart:
         return None
-    a, b, points = found[0]
     if bound is not None:
-        for p in points:
-            if way := streets.approach(borough, a, p, bound):
-                return p, way[0], way[1], (a, b)
-    return points[0], None, None, (a, b)
+        for a, b, points in found:
+            for p in points:
+                if way := streets.approach(borough, a, p, bound):
+                    return p, way[0], way[1], (a, b)
+    a, b, points = found[0]
+    middle = tuple(sum(c) / len(points) for c in zip(*points))
+    return min(points, key=lambda p: metres(p, middle)), None, None, (a, b)
 
 
 BLOCK_METRES = 900        # longer, and "between" says too little to put a pin on
@@ -434,6 +465,24 @@ def midblock(streets, borough, bound, on, start, end, cut):
     # The next corner, if the street has no point between: then the one it starts at.
     way = bound is not None and streets.approach(borough, name, point, bound)
     return point, way[0] if way else None, way[1] if way else a[2], (name, a[3][1])
+
+
+NYC_BOXES = {"1": (40.68, -74.03, 40.88, -73.90), "2": (40.78, -73.94, 40.92, -73.75), "3": (40.56, -74.05, 40.74, -73.85),
+             "4": (40.53, -73.97, 40.81, -73.69), "5": (40.49, -74.26, 40.65, -74.05)}
+
+
+def osm_streets(rows):
+    """OpenStreetMap's named streets as Centerline's rows, for every borough whose box they touch."""
+    for row in rows:
+        shape = json.loads(row["shape"])
+        lines = shape["coordinates"] if shape["type"] == "MultiLineString" else [shape["coordinates"]]
+        limit = re.match(r"(\d+) mph", row.get("maxspeed") or "")
+        names = [n for key in ("name", "alt_name") for part in (row.get(key) or "").split(";") for n in re.split(r"/| - ", part) if n.strip()]
+        for borough, (s, w, n, e) in NYC_BOXES.items():
+            if any(s <= y <= n and w <= x <= e for line in lines for x, y in line):
+                for name in names:
+                    yield {"the_geom": {"coordinates": lines}, "full_street_name": name, "boroughcode": borough,
+                           "trafdir": {"yes": "FT", "-1": "TF"}.get(row.get("oneway"), "TW"), "posted_speed": limit and limit.group(1)}
 
 
 def number_differs(a, b):
@@ -457,8 +506,28 @@ NYC_MINIMUM_TICKETS = 20      # below it: a typo of another site, or a camera on
 NYC_ACTIVE_DAYS = 62          # a site with no ticket in the last two months of data is gone
 
 
-def nyc_cameras(tickets, streets):
+def read_loosely_in(maps, borough, reading, cut):
+    """The one corner a site's text can mean, trying the likeliest first: its own borough in the city's
+    map, then in OpenStreetMap, which has the lanes and the Nassau side the city leaves out, then the
+    boroughs next door (a county line runs down the middle of a street), then with more allowed."""
+    parsed, stretch = site(reading), block(reading)
+    # The county is missing on a few: then the one borough that has the corner.
+    for last in (False, True):
+        for where in ([borough], [b for b in "12345" if b != borough]) if borough else ["12345"]:
+            for streets in maps:
+                hits = [h for b in where if (h := loosely(streets, b, *parsed, cut, last) if parsed
+                                             else stretch and midblock(streets, b, *stretch, cut))]
+                # Near a borough's edge OpenStreetMap's streets count for both: one place, found twice.
+                if hits and all(metres(h[0], hits[0][0]) < 5 for h in hits):
+                    return hits[0], parsed or stretch
+                if hits:
+                    return None
+    return None
+
+
+def nyc_cameras(tickets, streets, osm=None):
     """The feed's rows for {kind: [(month, rows)]} of ticket counts per site, and what was left out."""
+    maps = [m for m in (streets, osm) if m]
     out, dropped = {}, collections.Counter()
     missed, read_loosely = [], []
     for kind, months in tickets.items():
@@ -488,13 +557,8 @@ def nyc_cameras(tickets, streets):
             if not placed:
                 cut = len((first or "") + (second or "")) >= CUT_AT
                 for reading in readings(first, second):
-                    # The county is missing on a few: then the one borough that has the corner.
-                    where = [borough] if borough else "12345"
-                    parsed, stretch = site(reading), block(reading)
-                    hits = [h for b in where if (h := loosely(streets, b, *parsed, cut) if parsed
-                                                 else stretch and midblock(streets, b, *stretch, cut))]
-                    if len(hits) == 1:
-                        placed, parsed = hits[0], parsed or stretch
+                    if found := read_loosely_in(maps, borough, reading, cut):
+                        placed, parsed = found
                         read_loosely.append((count, kind, reading, " x ".join(placed[3])))
                         break
             if not placed:
@@ -517,6 +581,9 @@ def nyc_cameras(tickets, streets):
 
 # MARK: Other cities' own lists
 
+COMPASS = {name: i * 45 for i, name in enumerate(["NORTH", "NORTHEAST", "EAST", "SOUTHEAST", "SOUTH", "SOUTHWEST", "WEST", "NORTHWEST"])}
+
+
 def city_cameras(load):
     """The feed's rows from what each city publishes. Positions are the cities' own, so nothing is
     looked up. Vans that move about (most of Canberra's list) are not cameras at a place."""
@@ -529,7 +596,7 @@ def city_cameras(load):
             return
         if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
             return
-        bearing = {"N": 0, "E": 90, "S": 180, "W": 270}.get((way or " ").strip()[:1].upper())
+        bearing = way if isinstance(way, int) else {"N": 0, "E": 90, "S": 180, "W": 270}.get((way or " ").strip()[:1].upper())
         id_ = f"{city}:{kind}:{round(lat, 5)},{round(lon, 5)}:{'x' if bearing is None else bearing}"
         out[id_] = {"id": id_, "kind": kind, "lat": round(lat, 6), "lon": round(lon, 6), "bearing": bearing,
                     "mph": mph, "kph": kph, "name": re.sub(r"\s+", " ", name or "").strip() or None}
@@ -565,7 +632,157 @@ def city_cameras(load):
     for r in load("act.json"):
         if kind := kinds.get(r.get("camera_type")):
             add("act", kind, r.get("latitude"), r.get("longitude"), (r.get("location_description") or "").split(", ")[0])
+    for f in load("ottawa_red.json")["features"]:
+        p = f["properties"]
+        add("yow", "red_light", p.get("LATITUDE"), p.get("LONGITUDE"), (p.get("location_desc") or "").replace(" and ", " & "), p.get("CAMERA_FACING"))
+    for f in load("york_red.json")["features"]:
+        if f["properties"].get("LIFECYCLESTATUS") == "Active":
+            lon, lat = f["geometry"]["coordinates"]
+            add("york", "red_light", lat, lon, (f["properties"].get("LOCATIONDESC") or "").replace(" and ", " & "))
+    # A mobile radar's place is a stretch of road it visits, so only the fixed ones.
+    kinds = {"Radar photo fixe": "speed", "Radar photo fixe et surveillance au feu rouge": "red_light_speed", "Appareil de surveillance au feu rouge": "red_light"}
+    for f in load("quebec.json")["features"]:
+        p = f["properties"]
+        if (kind := kinds.get(p.get("typeAppareil"))) and not p.get("dateFinService"):
+            text = p.get("description") or ""
+            way = re.search(r"en direction (nord|sud|est|ouest)\b(?!-)", text)
+            lon, lat = f["geometry"]["coordinates"][:2]
+            add("qc", kind, lat, lon, re.split(r",| en direction ", text)[0], way and {"nord": "N", "sud": "S", "est": "E", "ouest": "W"}[way.group(1)])
+    for name, kind in (("baltimore_speed.json", "speed"), ("baltimore_red.json", "red_light")):
+        for f in load(name)["features"]:
+            lon, lat = f["geometry"]["coordinates"]
+            text = f["properties"].get("Location") or ""
+            ways = re.findall(r"\b([NSEW])B\b", text)
+            for way in ways or [None]:
+                add("bal", kind, lat, lon, re.sub(r"\s+(?:[NSEW]B|and|Blk)\b", "", text), way)
+    for name, kind in (("arlington_speed.json", "speed"), ("arlington_red.json", "red_light")):
+        for f in load(name)["features"]:
+            p = f["properties"]
+            if p.get("Retired") or p.get("Active") == "No":
+                continue
+            lon, lat = f["geometry"]["coordinates"]
+            cross, limit = p.get("IntersectingStreet"), str(p.get("NonSchoolSpeedLimit") or "")
+            add("arl", kind, lat, lon, string.capwords((p.get("Street") or "") + (f" & {cross}" if cross else "")), p.get("Direction"),
+                mph=int(limit) if limit.isdigit() else None)
+    for f in load("tacoma.json")["features"]:
+        p = f["properties"]
+        lon, lat = f["geometry"]["coordinates"]
+        limit = re.match(r"(\d+) MPH", p.get("speed_limit") or "")
+        add("tac", "red_light" if p.get("cameratype") == "Red Light" else "speed", lat, lon, re.sub(r"^\d+ Block of ", "", p.get("address") or ""),
+            p.get("direction_of_travel"), mph=int(limit.group(1)) if limit else None)
+    for r in csv.reader(io.StringIO(load("nsw.csv"))):
+        # "Hume Highway, between Rookwood Road and Stacey Street (school zone)", and one or two places.
+        if len(r) >= 6 and re.match(r"-\d", r[4]):
+            for lat, lon in (r[4:6], r[6:8]):
+                way = re.search(r"\((North|South|East|West)bound\)", r[2])
+                add("nsw", "speed", lat, lon, re.split(r", (?:between|at|near)| \((?:North|South|East|West)bound", r[2])[0], way and way.group(1))
+    for place in re.findall(r"<Placemark.*?</Placemark>", load("hong_kong_red.kmz"), re.S):
+        cells = dict(re.findall(r"<th>(\w+)</th>\s*<td>(.*?)</td>", place, re.S))
+        at = re.search(r"<coordinates>\s*([\d.]+),([\d.]+)", place)
+        text = html.unescape(cells.get("SITE_DESC_ENG", ""))
+        if at and text:
+            way = re.search(r"\(((?:NORTH|SOUTH)?(?:EAST|WEST)?) ?BOUND\b", text)
+            name = re.sub(r"\s*\(.*?\)|^JUNCTION OF ", "", text)
+            name = re.sub(r"\s+(?:AT )?JUNCTION WITH\s+", " & ", name, count=1)
+            add("hk", "red_light", at.group(2), at.group(1), string.capwords(name), way and COMPASS.get(way.group(1)))
     return sorted(out.values(), key=lambda r: r["id"])
+
+
+# MARK: National lists
+
+KOREA, TAIWAN = (33.0, 124.5, 38.7, 131.0), (21.8, 118.1, 26.4, 122.1)
+CHINESE = {name: i * 45 for i, name in enumerate(["北", "東北", "東", "東南", "南", "西南", "西", "西北"])}
+
+
+def taiwan_heading(text):
+    """Which way the traffic it watches goes, from "北向南", "往南", "南向" or "南下車道"; None for both ways."""
+    text = text.strip()
+    if "雙" in text or re.match("(南北|東西|北南|西東)向", text):
+        return None
+    way = "([東西]?[南北]|[東西][南北]?)"
+    m = re.match(f"(?:由|從)?{way}(?:向|往|朝){way}", text)
+    if m:
+        return CHINESE.get(m.group(2), CHINESE.get(m.group(2)[::-1]))
+    m = re.fullmatch(f"往?{way}(?:向|向車道|下|上|下車道|上車道|下方向|上方向|側)?", text)
+    return m and CHINESE.get(m.group(1), CHINESE.get(m.group(1)[::-1]))
+
+
+def misplaced(rows):
+    """Which of [(place name, (road, kilometre post) or None, (lon, lat))] can't be where they say: far from
+    the others of their district, or from the posts nearest theirs on the same road. Lists typed in by
+    hand have a freeway's camera in the middle of a city, and it would warn there."""
+    wrong, districts, roads = set(), collections.defaultdict(list), collections.defaultdict(list)
+    for i, (name, post, at) in enumerate(rows):
+        if name:
+            districts[name].append(i)
+        if post:
+            roads[post[0]].append((post[1], i))
+    for own in districts.values():
+        middle = tuple(statistics.median(rows[i][2][axis] for i in own) for axis in (0, 1))
+        away = {i: metres(rows[i][2], middle) for i in own}
+        if len(own) >= 3:
+            wrong |= {i for i in own if away[i] > max(25_000, 4 * statistics.median(away.values()))}
+    for own in roads.values():
+        for post, i in own:
+            near = sorted((abs(other - post), j) for other, j in own if j != i)[:4]
+            # No two places on a road are further apart than the road between them.
+            off = sum(metres(rows[i][2], rows[j][2]) > apart * 1300 + 4000 for apart, j in near)
+            if len(near) >= 3 and off > len(near) / 2:
+                wrong.add(i)
+    return wrong
+
+
+def country_cameras(load):
+    """(id, index, lat, lon, heading, kind, kph) as `osm_cameras`, from the national police lists. The
+    heading is the camera's, back at the traffic, as OpenStreetMap's are."""
+    out = {}
+
+    def add(country, box, lat, lon, kind, kph, travel=None):
+        try:
+            lat, lon = float(lat), float(lon)
+        except (TypeError, ValueError):
+            return
+        if not (box[0] <= lat <= box[2] and box[1] <= lon <= box[3]):
+            return
+        heading = None if travel is None else (travel + 180) % 360
+        # Two lanes' cameras on one gantry are one place.
+        key = f"{country}:{kind}:{lat:.5f},{lon:.5f}:{heading}"
+        id_ = 1 << 62 | int.from_bytes(hashlib.sha256(key.encode()).digest()[:7], "big")       # no node of OpenStreetMap's
+        out[id_] = (id_, 0, lat, lon, heading, kind, kph if kph and 20 <= kph <= 130 else None)
+
+    def placed(rows, name, post, lat, lon):
+        kept = []
+        for r in rows:
+            try:
+                kept.append((r, (name(r), post(r), (float(r[lon]), float(r[lat])))))
+            except (KeyError, TypeError, ValueError):
+                pass
+        wrong = misplaced([k for _, k in kept])
+        if wrong:
+            print(f"    {len(wrong)} of {len(kept)} not where they say:", *sorted(str(kept[i][1]) for i in wrong)[:12], sep="\n      ")
+        return [r for i, (r, _) in enumerate(kept) if i not in wrong]
+
+    district = lambda *keys: lambda r: " ".join(r.get(k) or "" for k in keys) if r.get(keys[-1]) else None
+    for r in placed(load("korea.json"), district("CTPRVN_NM", "SIGNGU_NM"), lambda r: None, "LATITUDE", "LONGITUDE"):
+        # 1 speed, 2 a light; 3 and 4 are bus lanes and parking. A stretch timed end to end has a start and an end.
+        codes = {c.lstrip("0") for c in str(r.get("REGLT_SE") or "").split("+")}
+        limit = str(r.get("LMTT_VE") or "")
+        kind = RED_LIGHT_AND_SPEED if {"1", "2"} <= codes else RED_LIGHT if "2" in codes else SPEED if "1" in codes else None
+        if str(r.get("REGLT_SCTN_LC_SE") or "").strip() in ("1", "2") and "2" not in codes and codes & {"1", "99"}:
+            kind = AVERAGE
+        if kind:
+            add("kr", KOREA, r.get("LATITUDE"), r.get("LONGITUDE"), kind, int(limit) if limit.isdigit() else None)
+
+    def freeway(r):
+        m = re.search(r"(國道.+?號)\D*([\d.]+)\s*公里", r.get("Address") or "")
+        return m and (m.group(1), float(m.group(2)))
+
+    for r in placed(csv.DictReader(io.StringIO(load("taiwan.csv").lstrip("\ufeff"))), district("CityName", "RegionName"), freeway, "Latitude", "Longitude"):
+        text = (r.get("Address") or "") + (r.get("direct") or "")
+        kind = AVERAGE if "區間" in text else RED_LIGHT_AND_SPEED if "闖紅燈" in text else SPEED
+        limit = str(r.get("limit") or "")
+        add("tw", TAIWAN, r.get("Latitude"), r.get("Longitude"), kind, int(limit) if limit.isdigit() else None, taiwan_heading(r.get("direct") or ""))
+    return list(out.values())
 
 
 # MARK: Downloads
@@ -581,8 +798,14 @@ QUERIES = {
 }
 NATURAL_EARTH = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/"
                  "ne_10m_admin_0_countries.geojson")
+POSTPASS = "https://postpass.geofabrik.de/api/interpreter"
+NYC_STREETS = ("SELECT osm_id AS id, tags->>'name' AS name, tags->>'alt_name' AS alt_name, tags->>'oneway' AS oneway, "
+               "tags->>'maxspeed' AS maxspeed, ST_AsGeoJSON(ST_SnapToGrid(geom, 0.000001)) AS shape FROM postpass_line "
+               "WHERE osm_type='W' AND geom && ST_MakeEnvelope(-74.26, 40.49, -73.69, 40.92, 4326) AND tags ? 'name' "
+               "AND tags ? 'highway' AND tags->>'highway' NOT IN ('footway', 'path', 'steps', 'cycleway')")
 SODA = "https://data.cityofnewyork.us/resource/"
 VIOLATIONS = "pvqr-7yc4"            # Parking Violations Issued, fiscal year 2027 (from 1 July 2026)
+EVERY = "/query?where=1%3D1&outFields=*&outSR=4326&f=geojson"
 CITY_LISTS = {
     "chicago_speed.json": "https://data.cityofchicago.org/resource/4i42-qv3h.json?$limit=5000",
     "chicago_red.json": "https://data.cityofchicago.org/resource/thvf-6diy.json?$limit=5000",
@@ -592,7 +815,19 @@ CITY_LISTS = {
     "toronto_red.json": "https://ckan0.cf.opendata.inter.prod-toronto.ca/dataset/9fcff3e1-3737-43cf-b410-05acd615e27b/resource/"
                         "7e4ac806-4e7a-49d3-81e1-7a14375c9025/download/red-light-cameras-data-4326.geojson",
     "act.json": "https://www.data.act.gov.au/resource/426s-vdu4.json?$limit=5000",
+    "ottawa_red.json": "https://services.arcgis.com/G6F8XLCl5KtAlZ2G/arcgis/rest/services/Red_Light_Camera_Locations/FeatureServer/0" + EVERY,
+    "york_red.json": "https://ww8.yorkmaps.ca/arcgis/rest/services/OpenData/Traffic/MapServer/1" + EVERY,
+    "quebec.json": "https://ws.mapserver.transports.gouv.qc.ca/swtq?service=wfs&version=2.0.0&request=getfeature&typename=ms:radars_photos&srsname=EPSG:4326&outputformat=geojson",
+    "baltimore_speed.json": "https://services3.arcgis.com/ZTvQ9NuONePFYofE/ArcGIS/rest/services/ATVES_Speed_Cameras_Fixed/FeatureServer/3" + EVERY,
+    "baltimore_red.json": "https://services3.arcgis.com/ZTvQ9NuONePFYofE/ArcGIS/rest/services/Baltimore_ATVES_Red_Light_Camera/FeatureServer/0" + EVERY,
+    "arlington_speed.json": "https://arlgis.arlingtonva.us/arcgis/rest/services/Open_Data/od_DES_Signal_PhotoSpeed_Cameras_pnt/FeatureServer/0" + EVERY,
+    "arlington_red.json": "https://arlgis.arlingtonva.us/arcgis/rest/services/Open_Data/od_DES_Signal_PhotoRED_Cameras_pnt/FeatureServer/0" + EVERY,
+    "tacoma.json": "https://services3.arcgis.com/SCwJH1pD8WSn5T5y/arcgis/rest/services/AutomatedEnforcementLocations_Tacoma/FeatureServer/0" + EVERY,
+    "nsw.csv": "https://opendata.transport.nsw.gov.au/data/dataset/fb34bd89-443a-448c-a4a5-7c8caab70c44/resource/bcf2f6f4-ecfb-40e1-a807-0d5eb5f51507/download/fixed-speed-cameras_1.csv",
+    "hong_kong_red.kmz": "https://www.td.gov.hk/datagovhk_td/junctions-with-rlc/resources/junctions_with_rlc.kmz",
+    "taiwan.csv": "https://opdadm.moi.gov.tw/api/v1/no-auth/resource/api/dataset/EA5E6FCD-B82D-43B7-A5CF-E9893253187E/resource/46B9A079-22C7-42D9-B8EC-90FFC5E3F6D3/download",
 }
+KOREAN_LIST = "https://www.data.go.kr/download/"      # the public "download" button of dataset 15028200, in pages
 NYC_CODES = {"speed": "36", "red_light": "7"}
 NYC_MONTHS = ["2026-07-01", "2026-08-01", "2026-09-01", "2026-10-01", "2026-11-01"]
 
@@ -606,6 +841,28 @@ def ask(url, data=None, timeout=150):
     request = urllib.request.Request(url, data=data, headers={"User-Agent": "osm-camera-bundle/1.0"})
     with urllib.request.urlopen(request, timeout=timeout) as reply:
         return reply.read()
+
+
+def korean_list(page=2000):
+    headers = {"User-Agent": "osm-camera-bundle/1.0", "Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
+
+    def read(path, query):
+        url = f"{KOREAN_LIST}{path}?{urllib.parse.urlencode(query, doseq=True)}"
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=170) as reply:
+                    return json.loads(reply.read())
+            except (OSError, ValueError):
+                if attempt == 3:
+                    raise
+    head = read("columList.json", {"pk": "15028200", "ext": "CSV"})
+    table, total = head["tableVO"], head["totalCount"]
+    ask_page = lambda i: read("standard.json", {"publicDataPk": "15028200", "colNmList": table["colNmList"], "totalCount": total,
+                                                "svcTableNm": table["svcTableNm"], "perPage": page, "page": i})
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        rows = [r for part in pool.map(ask_page, range(1, -(-total // page) + 1)) for r in part]
+    keep = ("CTPRVN_NM", "SIGNGU_NM", "LATITUDE", "LONGITUDE", "REGLT_SE", "LMTT_VE", "REGLT_SCTN_LC_SE", "ITLPC", "REFERENCE_DATE")
+    return json.dumps([{k: r.get(k) for k in keep} for r in rows], ensure_ascii=False).encode()
 
 
 def download(inputs, cities_only=False):
@@ -630,7 +887,9 @@ def download(inputs, cities_only=False):
 
     jobs = {} if cities_only else {name: (lambda name=name: overpass(name)) for name in QUERIES}
     jobs.update({name: (lambda url=url: ask(url)) for name, url in CITY_LISTS.items()})
+    jobs["korea.json"] = korean_list
     jobs["ne.json"] = lambda: ask(NATURAL_EARTH)
+    jobs["nyc_osm.json"] = lambda: ask(POSTPASS, urllib.parse.urlencode({"options[geojson]": "false", "data": NYC_STREETS}).encode())
     for b in "12345":
         jobs[f"cl_{b}.json"] = lambda b=b: soda("inkn-q76z", {
             "$select": "the_geom,full_street_name,stname_label,boroughcode,trafdir,posted_speed",
@@ -675,16 +934,20 @@ def write_rows(path, rows):
 
 def build(inputs, out=RESOURCES, cities_only=False):
     def load(name):
-        with open(os.path.join(inputs, name)) as f:
-            return json.load(f)
+        if name.endswith(".kmz"):
+            with zipfile.ZipFile(os.path.join(inputs, name)) as z:
+                return z.read(next(n for n in z.namelist() if n.endswith(".kml"))).decode("utf-8")
+        with open(os.path.join(inputs, name), encoding="utf-8") as f:
+            return json.load(f) if name.endswith(".json") else f.read()
     codes = banned_codes()
     _, shapes = banned_shapes(load("ne.json"), codes)
     if not cities_only:
         build_world(load, shapes, out)
 
     streets = Streets(row for b in "12345" for row in load(f"cl_{b}.json"))
+    osm = Streets(osm_streets(load("nyc_osm.json")["result"]), inside=True)
     tickets = {kind: [(m, load(f"nyc_{code}_{m}.json")) for m in NYC_MONTHS] for kind, code in NYC_CODES.items()}
-    nyc, dropped, missed, read_loosely = nyc_cameras(tickets, streets)
+    nyc, dropped, missed, read_loosely = nyc_cameras(tickets, streets, osm)
     write_rows(os.path.join(out, "NYCEnforcementCameras.json"), nyc)
     print(f"NYC sites: {len(nyc)}", dict(collections.Counter(r["kind"] for r in nyc)),
           "with a direction:", sum(r["bearing"] is not None for r in nyc),
@@ -699,6 +962,13 @@ def build(inputs, out=RESOURCES, cities_only=False):
     if any(country_of(r["lat"], r["lon"], shapes) for r in cities):
         raise SystemExit("a city list in a country where warnings are illegal")
     write_rows(os.path.join(out, "CityEnforcementCameras.json"), cities)
+    national = country_cameras(load)
+    day = datetime.date.fromtimestamp(min(os.path.getmtime(os.path.join(inputs, n)) for n in ("korea.json", "taiwan.csv")))
+    with open(os.path.join(out, "CountryEnforcementCameras.bin"), "wb") as f:
+        f.write(pack(national, day))
+    print(f"National lists: {len(national)}", {name: dict(collections.Counter(KIND_NAMES[c[5]] for c in national if (c[3] < 123) == west))
+                                               for name, west in (("Taiwan", True), ("South Korea", False))},
+          "with a direction:", sum(c[4] is not None for c in national))
     print(f"Other cities' own lists: {len(cities)}", dict(collections.Counter(r["id"].split(":")[0] for r in cities)))
 
 
