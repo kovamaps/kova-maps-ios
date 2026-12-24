@@ -128,4 +128,14 @@ final class IndoorFloorNamesTests: XCTestCase {
         let apollo = try XCTUnwrap(hood.places.first { $0.name == "Apollo" })
         XCTAssertEqual(StatedFloor.label(for: apollo.floors, countsFromZero: false, names: apollo.floorNames), "Level 3A")
     }
+
+    /// Tokyo's cells carry English names beside the Japanese ones; a phone reading Latin letters shows those.
+    func testAnotherScriptsNameIsReadInEnglish() throws {
+        typealias Element = OverpassIndoorResponse.Element
+        for language in ["en-US", "es-419", "de", nil] { XCTAssertTrue(Element.readsLatinScript(language), language ?? "none") }
+        for language in ["ja-JP", "ko", "zh-Hant-TW", "ar", "el", "ru"] { XCTAssertFalse(Element.readsLatinScript(language), language) }
+        let json = #"{"type":"node","id":1,"lat":35.68,"lon":139.76,"tags":{"shop":"bakery","level":"0","name":"東京","name:en":"Tokyo"}}"#
+        let element = try JSONDecoder().decode(Element.self, from: Data(json.utf8))
+        XCTAssertEqual(element.tags?["name"], Element.readsLatinScript(Locale.preferredLanguages.first) ? "Tokyo" : "東京")
+    }
 }

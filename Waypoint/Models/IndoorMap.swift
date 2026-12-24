@@ -466,11 +466,21 @@ struct OverpassIndoorResponse: Decodable {
             // Live Overpass answers (and cells built before the fix) get the same corrections
             // the build script applies to the cells it writes.
             if tags?["level"] != nil, let fixed = Self.levelFixes["\(type)/\(id)"] { tags?["level"] = fixed }
+            if let english = tags?["name:en"], !english.isEmpty, Self.readsLatinScript { tags?["name"] = english }
             self.tags = tags
             geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
             lat = try c.decodeIfPresent(Double.self, forKey: .lat)
             lon = try c.decodeIfPresent(Double.self, forKey: .lon)
             members = try c.decodeIfPresent([Member].self, forKey: .members)
+        }
+
+        /// Tokyo Station's signs are in Japanese, and so are its names in OpenStreetMap. A phone in a
+        /// language written in Latin letters shows the English ones, where there are any. The cells
+        /// carry `name:en` only beside a name in another script.
+        private static let readsLatinScript = readsLatinScript(Locale.preferredLanguages.first)
+
+        static func readsLatinScript(_ language: String?) -> Bool {
+            Locale.Language(identifier: Locale.Language(identifier: language ?? "en").maximalIdentifier).script == .latin
         }
 
         /// Floors OpenStreetMap states wrongly: "type/id" → the right `level`. Keep in step with

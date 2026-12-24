@@ -730,7 +730,28 @@ as Mapbox's, as before. Their cells are bundled in `Waypoint/Resources/IndoorVen
 with `Scripts/fetch_indoor_venues.py --osm-api`, which reads OpenStreetMap's own API and
 reshapes it to the Overpass format when the Overpass servers are down.
 
+### World venues (added 2026-12-24, #150)
+
+35 more airports, 47 more stations and 42 more malls, from OpenStreetMap, plus Sydney's domestic
+terminals. They were picked by counting named places on floors, Japan's stations first; one with
+fewer than 15 and no gates, or with no building outline, was left out (Sapporo, Leeds, Stuttgart,
+Shinagawa, Hamburg-Altona). As with every venue outside New York and Orlando, the plans load from
+the CDN once `supabase/imports/publish_indoor.py` has published the cells.
+
+- **`--postpass`** reads [Postpass](https://github.com/woodpeck/postpass-ops), Geofabrik's public
+  database of OpenStreetMap, instead of Overpass. Checked on four venues fetched from both the same
+  day: the same elements and tags. A venue takes seconds, where Overpass was refusing or timing out.
+- **`name:en`** (cell format, additive): kept beside a `name` that isn't written in Latin letters.
+  The app shows it when the phone's language is written in Latin letters
+  (`OverpassIndoorResponse.Element`), as Apple Maps does. Android and web can do the same; one that
+  ignores it shows the local name, as before.
+
 ## 8. Known gaps
+
+- Shops in Japan's stations are mapped mostly as points, and the halls between them hardly at all,
+  so Tokyo and Osaka are labels on a plain floor. Shinjuku and Shibuya draw only the buildings that
+  have an outline.
+- "Browse" names the nearest listed venue, so at Birmingham New Street it says Bullring.
 
 - A directory row shows no floor when none can be worked out (it used to say "Floor not
   mapped"). Floors come from, in order: an OpenStreetMap twin, the address's own words
