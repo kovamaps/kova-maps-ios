@@ -466,7 +466,9 @@ struct OverpassIndoorResponse: Decodable {
             // Live Overpass answers (and cells built before the fix) get the same corrections
             // the build script applies to the cells it writes.
             if tags?["level"] != nil, let fixed = Self.levelFixes["\(type)/\(id)"] { tags?["level"] = fixed }
-            if let english = tags?["name:en"], !english.isEmpty, Self.readsLatinScript { tags?["name"] = english }
+            if let english = tags?["name:en"], !english.isEmpty, Self.readsLatinScript, Self.isInAnotherScript(tags?["name"]) {
+                tags?["name"] = english
+            }
             self.tags = tags
             geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
             lat = try c.decodeIfPresent(Double.self, forKey: .lat)
@@ -475,9 +477,13 @@ struct OverpassIndoorResponse: Decodable {
         }
 
         /// Tokyo Station's signs are in Japanese, and so are its names in OpenStreetMap. A phone in a
-        /// language written in Latin letters shows the English ones, where there are any. The cells
-        /// carry `name:en` only beside a name in another script.
+        /// language written in Latin letters shows the English ones, where there are any. "Köln Hbf"
+        /// stays as it is: a live answer has `name:en` for that too, where the cells leave it out.
         private static let readsLatinScript = readsLatinScript(Locale.preferredLanguages.first)
+
+        static func isInAnotherScript(_ name: String?) -> Bool {
+            name?.range(of: #"[\p{L}&&[^\p{Latin}]]"#, options: .regularExpression) != nil
+        }
 
         static func readsLatinScript(_ language: String?) -> Bool {
             Locale.Language(identifier: Locale.Language(identifier: language ?? "en").maximalIdentifier).script == .latin

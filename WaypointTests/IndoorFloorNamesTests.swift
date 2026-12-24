@@ -134,6 +134,8 @@ final class IndoorFloorNamesTests: XCTestCase {
         typealias Element = OverpassIndoorResponse.Element
         for language in ["en-US", "es-419", "de", nil] { XCTAssertTrue(Element.readsLatinScript(language), language ?? "none") }
         for language in ["ja-JP", "ko", "zh-Hant-TW", "ar", "el", "ru"] { XCTAssertFalse(Element.readsLatinScript(language), language) }
+        for name in ["東京駅", "ГУМ", "GINZA 三越"] { XCTAssertTrue(Element.isInAnotherScript(name), name) }
+        for name in ["Köln Hbf", "Złote Tarasy", "Gate 12", "", nil] { XCTAssertFalse(Element.isInAnotherScript(name), name ?? "none") }
         let json = #"{"type":"node","id":1,"lat":35.68,"lon":139.76,"tags":{"shop":"bakery","level":"0","name":"東京","name:en":"Tokyo"}}"#
         let element = try JSONDecoder().decode(Element.self, from: Data(json.utf8))
         XCTAssertEqual(element.tags?["name"], Element.readsLatinScript(Locale.preferredLanguages.first) ? "Tokyo" : "東京")
