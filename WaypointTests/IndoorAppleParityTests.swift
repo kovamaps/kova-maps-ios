@@ -26,6 +26,6 @@ final class IndoorAppleParityTests: XCTestCase {
                             coordinate: CLLocationCoordinate2D(latitude: 40.75, longitude: -73.97))
         let content = IndoorPlanLayers.content(features: [], pois: [poi], isAirport: false, isDark: false,
                                                key: "k", prefix: "p", everyFloor: true)
-        XCTAssertEqual(content.places.first?.properties?["dot"] ?? nil, .string("#F57A33"))
+        XCTAssertEqual(content.places.first?.properties?["dot"] ?? nil, .string("#E2874D"))
     }
 }
