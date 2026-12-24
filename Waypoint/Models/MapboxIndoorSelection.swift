@@ -97,6 +97,25 @@ enum MapboxIndoorBackRooms {
     }
 }
 
+extension MapboxIndoorSharedFeature {
+    /// From the tiles, which cut a room into a piece for each it reaches.
+    static func merged(_ features: [Feature]) -> [MapboxIndoorSharedFeature] {
+        var all: [String: MapboxIndoorSharedFeature] = [:]
+        for feature in features {
+            guard let id = feature.properties?["id"]??.string, let floorID = feature.properties?["floor_id"]??.string else { continue }
+            // A ring ends on the corner it starts from: counted once.
+            let points: [CLLocationCoordinate2D] = switch feature.geometry {
+            case .point(let point): [point.coordinates]
+            case .polygon(let polygon): Array(polygon.coordinates.first?.dropLast() ?? [])
+            case .multiPolygon(let polygons): polygons.coordinates.flatMap { $0.first?.dropLast() ?? [] }
+            default: []
+            }
+            all[id, default: MapboxIndoorSharedFeature(id: id, floorID: floorID, points: [])].points += points
+        }
+        return Array(all.values)
+    }
+}
+
 /// Finds a directory row among Mapbox's indoor labels (`MapboxIndoorPlaceQuery`).
 enum MapboxIndoorPlaceSearch {
     /// Plain JSON, not an `Exp`: a source query hands its filter straight to the renderer, which

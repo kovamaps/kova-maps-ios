@@ -687,6 +687,48 @@ final class OfficialCameraMergeTests: XCTestCase {
         XCTAssertEqual(block.last?.headingDegrees, 180)
     }
 
+    /// The mapped camera for both gives way to the city's record, which itself gives way to a mapped one
+    /// that says its direction: what the first knows goes to the last.
+    func testAKindSurvivesAChainOfThreeRecords() throws {
+        for (known, lost) in [(SpeedCamera.CameraType.fixedRadar, SpeedCamera.CameraType.redLight), (.redLight, .fixedRadar)] {
+            let both = device(.redLightSpeed, heading: nil, kph: 40), single = device(known, heading: 180)
+            let record = device(known, heading: nil)
+            for mapped in [[both, single], [single, both]] {
+                let got = held(mapped, city: [record])
+                XCTAssertEqual(got.map(\.id), [single.id])
+                let camera = try XCTUnwrap(got.first)
+                XCTAssertEqual(camera.type, .redLightSpeed, "kept \(lost)")
+                XCTAssertEqual(camera.maxSpeedKph, 40)
+                XCTAssertEqual(camera.headingDegrees, 180)
+                XCTAssertFalse(camera.isOmnidirectional)
+            }
+            // Two approaches at the end of it: the other kind stays by itself, claimed by neither.
+            let opposite = device(known, north: 5, heading: 0)
+            for mapped in [[both, single, opposite], [opposite, single, both], [single, both, opposite]] {
+                let got = held(mapped, city: [record])
+                XCTAssertEqual(got.filter { $0.type == known }.count, 2)
+                XCTAssertEqual(got.filter { $0.type == lost }.map(\.id), [both.id])
+                XCTAssertEqual(got.count, 3)
+            }
+            // A second record, with a direction, covers the first.
+            let sure = device(known, north: 8, heading: 175)
+            for mapped in [[both, single], [single, both]] {
+                for city in [[record, sure], [sure, record]] {
+                    let got = held(mapped, city: city)
+                    XCTAssertEqual(got.map(\.id), [sure.id])
+                    XCTAssertEqual(got.map(\.type), [.redLightSpeed])
+                }
+            }
+        }
+        // The end of the chain is down the block: the light stays at its own corner.
+        let both = device(.redLightSpeed, heading: nil, kph: 40), far = device(.fixedRadar, north: 100, heading: 180)
+        for mapped in [[both, far], [far, both]] {
+            let got = held(mapped, city: [device(.fixedRadar, north: 50, heading: nil)])
+            XCTAssertEqual(Set(got.map(\.id)), [both.id, far.id])
+            XCTAssertEqual(got.first { $0.id == both.id }?.type, .redLight)
+        }
+    }
+
     func testStableIDIsStable() {
         XCTAssertEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:1"))
         XCTAssertNotEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:2"))

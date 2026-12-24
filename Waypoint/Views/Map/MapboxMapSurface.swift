@@ -1055,6 +1055,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 done(walls)
             }
         }
+        /// The rooms and labels on the floors two buildings share.
+        func shared(_ floorIDs: [String], _ done: @escaping ([MapboxIndoorSharedFeature]?) -> Void) {
+            guard !floorIDs.isEmpty else { done([]); return }
+            map.querySourceFeatures(for: MapboxIndoor.sourceID,
+                                    options: SourceQueryOptions(sourceLayerIds: ["indoor_floorplan", "indoor_label"],
+                                                                filter: ["in", ["get", "floor_id"], ["literal", floorIDs]])) { result in
+                done((try? result.get()).map { MapboxIndoorSharedFeature.merged($0.map(\.queriedFeature.feature)) })
+            }
+        }
         func query(_ layer: String, _ done: @escaping ([[String: Any]]?) -> Void) {
             map.querySourceFeatures(for: MapboxIndoor.sourceID,
                                     options: SourceQueryOptions(sourceLayerIds: [layer], filter: ["has", "id"])) { result in
@@ -1070,21 +1079,26 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 var seenFloors = Set<String>(), seenStructures = Set<String>()
                 let floors = floorRows.compactMap(MapboxIndoor.floor(from:)).filter { seenFloors.insert($0.id).inserted }
                 let structures = structureRows.compactMap(MapboxIndoor.structure(from:)).filter { seenStructures.insert($0.id).inserted }
-                // Only a floor two buildings share needs their walls to tell which one a place is in.
-                outlines(needed: floors.contains { $0.structureIDs.count > 1 }) { walls in
-                    let buildings = structures.map { structure in
-                        var structure = structure
-                        structure.outline = walls[structure.id] ?? []
-                        return structure
-                    }
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated {
-                            let now = map.cameraState
-                            guard generation == IndoorReadGeneration.current,
-                                  abs(now.center.latitude - started.center.latitude) < 1e-6,
-                                  abs(now.center.longitude - started.center.longitude) < 1e-6,
-                                  abs(now.zoom - started.zoom) < 1e-3 else { return }
-                            report(floors, buildings)
+                // Only a floor two buildings share needs their walls, to tell which one a place is in.
+                let sharedIDs = floors.filter { Set($0.structureIDs).count > 1 }.map(\.id)
+                outlines(needed: !sharedIDs.isEmpty) { walls in
+                    shared(sharedIDs) { features in
+                        guard let features else { fail(); return }
+                        let walled = structures.map { structure in
+                            var structure = structure
+                            structure.outline = walls[structure.id] ?? []
+                            return structure
+                        }
+                        let buildings = MapboxIndoor.sharing(features, among: walled, floors: floors)
+                        DispatchQueue.main.async {
+                            MainActor.assumeIsolated {
+                                let now = map.cameraState
+                                guard generation == IndoorReadGeneration.current,
+                                      abs(now.center.latitude - started.center.latitude) < 1e-6,
+                                      abs(now.center.longitude - started.center.longitude) < 1e-6,
+                                      abs(now.zoom - started.zoom) < 1e-3 else { return }
+                                report(floors, buildings)
+                            }
                         }
                     }
                 }

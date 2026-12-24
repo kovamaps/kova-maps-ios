@@ -34,6 +34,8 @@ struct MapboxIndoorStructure: Equatable, Identifiable, Sendable {
     /// Its walls, a list of rings (the outer one, then holes) for each piece the tiles cut it into.
     /// Read only where a floor is shared by two buildings (`MapboxMapSurface.readIndoor`).
     var outline: [[[CLLocationCoordinate2D]]] = []
+    /// The rooms and labels in it on the floors it shares (`MapboxIndoor.sharing`).
+    var sharedFeatureIDs: Set<String> = []
 
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 
@@ -43,6 +45,34 @@ struct MapboxIndoorStructure: Equatable, Identifiable, Sendable {
             rings.filter { IndoorViewModel.contains($0, point) }.count % 2 == 1
         }
     }
+
+    /// Metres from a point to its nearest wall, or nil when they weren't read.
+    func distanceToWalls(from point: CLLocationCoordinate2D) -> Double? {
+        let north = 111_320.0, east = north * cos(point.latitude * .pi / 180)
+        return outline.joined().flatMap { ring in
+            let points = ring.map { (x: ($0.longitude - point.longitude) * east, y: ($0.latitude - point.latitude) * north) }
+            return zip(points, points.dropFirst()).map { a, b in
+                let dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy
+                let along = length > 0 ? min(1, max(0, -(a.x * dx + a.y * dy) / length)) : 0
+                return hypot(a.x + along * dx, a.y + along * dy)
+            }
+        }.min()
+    }
+}
+
+/// A room or label on a floor two buildings share: the tiles say its floor, not its building.
+struct MapboxIndoorSharedFeature: Sendable {
+    let id: String
+    let floorID: String
+    /// The label's point, or the corners of the room, all the pieces the tiles cut it into.
+    var points: [CLLocationCoordinate2D]
+}
+
+/// What is drawn of a floor kept for only some of the buildings that share it.
+struct MapboxIndoorFloorPart: Equatable, Sendable {
+    let structureIDs: [String]
+    /// Its rooms and labels there. Of the floor's own shape, the tiles say the building.
+    let featureIDs: [String]
 }
 
 /// Points inside our selected venue, asked of the map: does Mapbox draw a floor there? A
@@ -111,31 +141,90 @@ enum MapboxIndoor {
     static let tilesetURL = "mapbox://mapbox.indoor-v3"
 
     /// Floors to draw: every building's default floor, except where the chosen floor (and the
-    /// floors it connects to) take a building's place. A default shared with a building the choice
-    /// doesn't cover stays when nothing else draws that one: choosing Terminal A's floor 3 must not
-    /// blank Terminal B.
+    /// floors it connects to) take a building's place.
     static func visibleFloorIDs(floors: [MapboxIndoorFloor], selected: String?) -> [String] {
-        let defaults = floors.filter(\.isDefault)
-        guard let selected, let chosen = floors.first(where: { $0.id == selected }) else {
-            return defaults.map(\.id).sorted()
-        }
+        drawnBuildings(floors: floors, selected: selected).keys.sorted()
+    }
+
+    /// The floors to draw, each with the buildings it's drawn for: all of its own, but for a default
+    /// shared with a building already showing another floor. That one is drawn only for the rest:
+    /// choosing Terminal A's floor 3 must not blank Terminal B, nor leave A's floor 1 under it.
+    static func drawnBuildings(floors: [MapboxIndoorFloor], selected: String?) -> [String: Set<String>] {
         let byID = Dictionary(floors.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let shown = [chosen] + chosen.connectedFloorIDs.compactMap { byID[$0] }
+        let chosen = selected.flatMap { byID[$0] }
+        let shown = chosen.map { [$0] + $0.connectedFloorIDs.compactMap { byID[$0] } } ?? []
         let covered = Set(shown.flatMap(\.structureIDs))
         let replaced = Set(shown.flatMap(\.conflictedFloorIDs))
-        var drawn = shown + defaults.filter { floor in
-            !replaced.contains(floor.id) && Set(floor.structureIDs).isDisjoint(with: covered)
+        var drawn = Dictionary(shown.map { ($0.id, Set($0.structureIDs)) }, uniquingKeysWith: { a, _ in a })
+        let defaults = floors.filter { floor in
+            floor.isDefault && drawn[floor.id] == nil
+                && (!replaced.contains(floor.id) || !covered.isDisjoint(with: floor.structureIDs))
         }
-        var served = Set(drawn.flatMap(\.structureIDs))
-        // The one reaching least into the buildings already drawn first.
-        let shared = defaults.filter { !Set($0.structureIDs).isDisjoint(with: covered) }
-            .map { (floor: $0, overlap: covered.intersection($0.structureIDs).count) }
-            .sorted { ($0.overlap, $0.floor.id) < ($1.overlap, $1.floor.id) }
-        for (floor, _) in shared where !served.isSuperset(of: floor.structureIDs) {
-            drawn.append(floor)
+        var served = covered
+        for floor in defaults where Set(floor.structureIDs).count < 2 && covered.isDisjoint(with: floor.structureIDs) {
+            drawn[floor.id] = Set(floor.structureIDs)
             served.formUnion(floor.structureIDs)
         }
-        return Set(drawn.map(\.id)).sorted()
+        // Then the shared ones, the one reaching least into the buildings already drawn first.
+        let shared = defaults.filter { Set($0.structureIDs).count > 1 }
+            .map { (floor: $0, overlap: served.intersection($0.structureIDs).count) }
+            .sorted { ($0.overlap, $0.floor.id) < ($1.overlap, $1.floor.id) }
+        for (floor, _) in shared where !served.isSuperset(of: floor.structureIDs) {
+            drawn[floor.id] = Set(floor.structureIDs).subtracting(served)
+            served.formUnion(floor.structureIDs)
+        }
+        return drawn
+    }
+
+    /// The floors drawn for only some of their buildings, with what is in those.
+    static func parts(of drawn: [String: Set<String>], floors: [MapboxIndoorFloor], structures: [MapboxIndoorStructure]) -> [String: MapboxIndoorFloorPart] {
+        var parts: [String: MapboxIndoorFloorPart] = [:]
+        for floor in floors {
+            guard let buildings = drawn[floor.id], buildings != Set(floor.structureIDs) else { continue }
+            let features = structures.filter { buildings.contains($0.id) }.reduce(into: Set<String>()) { $0.formUnion($1.sharedFeatureIDs) }
+            parts[floor.id] = MapboxIndoorFloorPart(structureIDs: buildings.sorted(), featureIDs: features.sorted())
+        }
+        return parts
+    }
+
+    /// The buildings, each with the rooms and labels in it on the floors it shares.
+    static func sharing(_ features: [MapboxIndoorSharedFeature], among structures: [MapboxIndoorStructure],
+                        floors: [MapboxIndoorFloor]) -> [MapboxIndoorStructure] {
+        let holders = Dictionary(floors.map { ($0.id, Set($0.structureIDs)) }, uniquingKeysWith: { a, _ in a })
+        var inside: [String: Set<String>] = [:]
+        for feature in features {
+            guard let ids = holders[feature.floorID], ids.count > 1 else { continue }
+            let buildings = structures.filter { ids.contains($0.id) }
+            guard let owner = building(of: feature.points, among: buildings, isComplete: buildings.count == ids.count) else { continue }
+            inside[owner.id, default: []].insert(feature.id)
+        }
+        return structures.map { structure in
+            var structure = structure
+            structure.sharedFeatureIDs = inside[structure.id] ?? []
+            return structure
+        }
+    }
+
+    /// The building most of the points are in. A gate's plate can stand outside, by its jet bridge: then
+    /// the one whose walls are nearest, or whose middle is where the walls weren't read, once all are loaded.
+    private static func building(of points: [CLLocationCoordinate2D], among buildings: [MapboxIndoorStructure], isComplete: Bool) -> MapboxIndoorStructure? {
+        guard !points.isEmpty else { return nil }
+        let count = Double(points.count)
+        let middle = CLLocationCoordinate2D(latitude: points.reduce(0) { $0 + $1.latitude } / count,
+                                            longitude: points.reduce(0) { $0 + $1.longitude } / count)
+        // A room against the next building has corners on both sides of the wall: its middle settles a tie.
+        let votes = buildings.map { building in points.filter(building.holds).count * 2 + (building.holds(middle) ? 1 : 0) }
+        let most = votes.max() ?? 0
+        let first = zip(buildings, votes).filter { $0.1 == most }.map(\.0)
+        if most > 0, first.count == 1 { return first[0] }
+        guard most > 0 || isComplete else { return nil }
+        let walls = most > 0 ? [] : first.compactMap { building in building.distanceToWalls(from: middle).map { (building, $0) } }
+        if !walls.isEmpty, walls.count == first.count { return walls.min { $0.1 < $1.1 }?.0 }
+        let here = CLLocation(latitude: middle.latitude, longitude: middle.longitude)
+        func metres(_ building: MapboxIndoorStructure) -> Double {
+            CLLocation(latitude: building.center.latitude, longitude: building.center.longitude).distance(from: here)
+        }
+        return first.min { metres($0) < metres($1) }
     }
 
     /// The floors with each terminal opening on its gates, as Apple Maps opens it, rather than on
@@ -252,22 +341,35 @@ enum MapboxIndoor {
 struct MapboxIndoorPhase: Equatable {
     private(set) var current: [String] = []
     private(set) var previous: [String] = []
+    /// Of `current` and `previous`, the floors drawn for only some of the buildings that share them.
+    private(set) var parts: [String: MapboxIndoorFloorPart] = [:]
+    private(set) var previousParts: [String: MapboxIndoorFloorPart] = [:]
     /// Flips on a floor change, so the incoming floor is drawn by the set that was hidden.
     private(set) var front = true
 
     /// A building's floor swapped for another of its floors cross-fades. Buildings coming and
     /// going with the tiles, as you pan or zoom, are added to and taken from the set showing:
     /// fading the whole airport for a terminal arriving at the edge would flicker.
-    mutating func show(_ floorIDs: [String], among floors: [MapboxIndoorFloor]) {
-        guard floorIDs != current else { return }
+    mutating func show(_ floorIDs: [String], parts new: [String: MapboxIndoorFloorPart] = [:], among floors: [MapboxIndoorFloor]) {
+        guard floorIDs != current || new != parts else { return }
         let buildings = Dictionary(floors.map { ($0.id, $0.structureIDs) }, uniquingKeysWith: { a, _ in a })
-        func structures(_ ids: Set<String>) -> Set<String> { Set(ids.flatMap { buildings[$0] ?? [] }) }
-        let old = Set(current), new = Set(floorIDs)
-        if !structures(old.subtracting(new)).isDisjoint(with: structures(new.subtracting(old))) {
+        // Each floor in each building it's drawn for: a shared floor can leave one and stay in the other.
+        func drawn(_ ids: [String], _ parts: [String: MapboxIndoorFloorPart]) -> [String: Set<String>] {
+            ids.reduce(into: [:]) { all, id in
+                for building in parts[id]?.structureIDs ?? buildings[id] ?? [] { all[building, default: []].insert(id) }
+            }
+        }
+        let old = drawn(current, parts), next = drawn(floorIDs, new)
+        let isSwap = old.contains { building, ids in
+            next[building].map { !ids.subtracting($0).isEmpty && !$0.subtracting(ids).isEmpty } ?? false
+        }
+        if isSwap {
             previous = current
+            previousParts = parts
             front.toggle()
         }
         current = floorIDs
+        parts = new
     }
 }
 
@@ -338,7 +440,8 @@ final class MapboxIndoorViewModel {
     /// After anything that can change the floors drawn: new tiles, another building, another floor.
     private func refreshPhase() {
         var next = phase
-        next.show(MapboxIndoor.visibleFloorIDs(floors: floors, selected: structure.flatMap { selection[$0.id] }), among: floors)
+        let drawn = MapboxIndoor.drawnBuildings(floors: floors, selected: structure.flatMap { selection[$0.id] })
+        next.show(drawn.keys.sorted(), parts: MapboxIndoor.parts(of: drawn, floors: floors, structures: structures), among: floors)
         if next != phase { phase = next }
     }
 

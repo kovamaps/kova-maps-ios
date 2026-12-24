@@ -273,6 +273,73 @@ final class MapboxIndoorLayersTests: XCTestCase {
         XCTAssertEqual(connectors, ["lift"])
     }
 
+    /// Terminals A and B share floor D. With A on its third floor, nothing of A's on D is drawn, and so
+    /// nothing of it can be tapped; B keeps all of its own.
+    func testASharedFloorIsDrawnAndTappedOnlyInTheTerminalStillOnIt() async throws {
+        func ring(_ west: Double, _ east: Double, _ south: Double, _ north: Double) -> [CLLocationCoordinate2D] {
+            [(south, west), (south, east), (north, east), (north, west), (south, west)].map { .init(latitude: $0.0, longitude: $0.1) }
+        }
+        func feature(_ geometry: Geometry, _ properties: [String: String]) -> Feature {
+            var feature = Feature(geometry: geometry)
+            feature.properties = properties.mapValues { .string($0) }
+            return feature
+        }
+        let walls = ["a": ring(-73.7814, -73.7811, 40.6427, 40.6433), "b": ring(-73.7809, -73.7806, 40.6427, 40.6433)]
+        var shapes: [Feature] = [], places: [Feature] = []
+        for (building, floor) in [("a", "D"), ("b", "D"), ("a", "A3")] {
+            let west = try XCTUnwrap(walls[building]?.first?.longitude), id = "\(building)-\(floor)"
+            // A shop on A3 stands clear of the one under it on D, so neither hides the other.
+            let up = floor == "D" ? 0 : 0.0002
+            shapes.append(feature(.polygon(Polygon([try XCTUnwrap(walls[building])])), ["id": floor, "structure_id": building]))
+            places.append(feature(.polygon(Polygon([ring(west + 0.00005, west + 0.00025, 40.6428 + up, 40.64295 + up)])),
+                                  ["id": id + "-room", "floor_id": floor, "shape_type": "room", "class": "retail"]))
+            places.append(feature(.point(Point(.init(latitude: 40.6429 + up, longitude: west + 0.00015))),
+                                  ["id": id + "-shop", "floor_id": floor, "shape_type": "occupant", "class": "retail", "name": "Hudson"]))
+            places.append(feature(.point(Point(.init(latitude: 40.6427 + up, longitude: west - 0.00003))),
+                                  ["id": id + "-gate", "floor_id": floor, "shape_type": "gate", "class": "travel", "name": "7"]))
+        }
+        let floors = [MapboxIndoorFloor(id: "D", name: "1", description: "", structureIDs: ["a", "b"], zIndex: 0, isDefault: true,
+                                        connectedFloorIDs: [], conflictedFloorIDs: ["A3"]),
+                      MapboxIndoorFloor(id: "A3", name: "3", description: "", structureIDs: ["a"], zIndex: 2, isDefault: false,
+                                        connectedFloorIDs: [], conflictedFloorIDs: ["D"])]
+        let structures = MapboxIndoor.sharing(MapboxIndoorSharedFeature.merged(places), among: walls.map { id, ring in
+            MapboxIndoorStructure(id: id, name: id, center: .init(latitude: 40.643, longitude: ring[0].longitude + 0.00015), outline: [[ring]])
+        }, floors: floors)
+        let model = MapboxIndoorViewModel()
+        model.update(floors: floors, structures: structures, center: structures.first { $0.id == "a" }?.center)
+        func drawn(_ map: MapboxMap, _ layer: String) async -> Set<String> {
+            await withCheckedContinuation { done in
+                map.queryRenderedFeatures(with: CGRect(x: 0, y: 0, width: 2_000, height: 3_000), options: RenderedQueryOptions(layerIds: [layer], filter: nil)) {
+                    done.resume(returning: Set(((try? $0.get()) ?? []).compactMap { found in
+                        let of = found.queriedFeature.feature.properties
+                        return [of?["structure_id"]??.string, of?["id"]??.string].compactMap { $0 }.joined(separator: "-")
+                    }))
+                }
+            }
+        }
+        for (level, shown) in [(1.0, ["a-D", "b-D"]), (3, ["a-A3", "b-D"])] {
+            model.pickedLevel = level
+            let set = model.phase.front ? MapboxIndoor.LayerSet.a : .b
+            let map = try await mounted(MapboxIndoorLayers(phase: model.phase, isDark: false, is3D: true), features: shapes + places)
+            let expected = [("waypoint-indoor-floor-\(set.rawValue)", ""), ("waypoint-indoor-edge-\(set.rawValue)", ""),
+                            (MapboxIndoor.floorplanLayerID(set), "-room"), ("waypoint-indoor-walls-\(set.rawValue)", "-room"),
+                            ("waypoint-indoor-room-walls", "-room"), (MapboxIndoorLayers.Tier.shops.dotLayerID, "-shop"),
+                            (MapboxIndoorLayers.Tier.shops.layerID, "-shop"), (MapboxIndoorLayers.gateLayerID, "-gate")]
+            for (layer, suffix) in expected {
+                // GeoJSON has no layers of its own to tell a room's walls from its labels.
+                let isWalls = layer.hasPrefix("waypoint-indoor-walls")
+                let wanted = Set(shown.flatMap { place in (isWalls ? ["-room", "-shop", "-gate"] : [suffix]).map { place + $0 } })
+                let deadline = Date().addingTimeInterval(10)
+                var found = await drawn(map, layer)
+                while found != wanted, Date() < deadline {
+                    try await Task.sleep(for: .milliseconds(100))
+                    found = await drawn(map, layer)
+                }
+                XCTAssertEqual(found, wanted, "\(layer), level \(level)")
+            }
+        }
+    }
+
     /// A marked place's name is a view over the map: a shop's name just under it has to make way.
     func testNamesMakeWayForAMarkedPlace() async throws {
         var shop = Feature(geometry: .point(Point(.init(latitude: 40.64293, longitude: -73.781))))

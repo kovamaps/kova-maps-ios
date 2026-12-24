@@ -228,6 +228,66 @@ final class MapboxIndoorTests: XCTestCase {
         XCTAssertEqual(model.selectedLevel, 3)
     }
 
+    private func feature(_ id: String, _ points: [(Double, Double)], floor: String = "D") -> MapboxIndoorSharedFeature {
+        MapboxIndoorSharedFeature(id: id, floorID: floor, points: points.map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) })
+    }
+    /// D's in both terminals: a shop's label, a room against the wall and a gate out by its jet bridge.
+    private var onD: [MapboxIndoorSharedFeature] {
+        [feature("a-shop", [(40.641, -73.789)]), feature("b-shop", [(40.641, -73.786)]),
+         feature("a-room", [(40.6405, -73.7885), (40.6405, -73.788), (40.641, -73.788), (40.641, -73.7885)]),
+         feature("b-room", [(40.6405, -73.787), (40.6405, -73.7865), (40.641, -73.7865), (40.641, -73.787)]),
+         feature("a-gate", [(40.6421, -73.7885)]), feature("b-gate", [(40.6421, -73.7865)]), feature("a-upstairs", [(40.641, -73.789)], floor: "A3")]
+    }
+
+    func testAFloorKeptForTheNextTerminalIsOnlyDrawnThere() {
+        XCTAssertEqual(MapboxIndoor.drawnBuildings(floors: topology, selected: nil), ["D": ["a", "b"]])
+        XCTAssertEqual(MapboxIndoor.drawnBuildings(floors: topology, selected: "A3"), ["A3": ["a"], "D": ["b"]])
+        XCTAssertEqual(MapboxIndoor.drawnBuildings(floors: topology, selected: "D"), ["D": ["a", "b"]])
+        // A opening on a floor of its own, with nothing chosen.
+        let opened = [shared("D", "1", ["a", "b"], z: 0, opens: true), shared("A3", "3", ["a"], z: 2, opens: true)]
+        for floors in [opened, opened.reversed()] {
+            XCTAssertEqual(MapboxIndoor.drawnBuildings(floors: floors, selected: nil), ["A3": ["a"], "D": ["b"]])
+        }
+    }
+
+    @MainActor
+    func testOnlyTheNextTerminalsPlacesAreLeftOfASharedFloor() throws {
+        for order in [[a, b], [b, a]] {
+            for walls in [true, false] {
+                // Without walls, by the nearer middle.
+                let bare = order.map { building in var building = building; if !walls { building.outline = [] }; return building }
+                let structures = MapboxIndoor.sharing(onD, among: bare, floors: topology)
+                XCTAssertEqual(structures.first { $0.id == "a" }?.sharedFeatureIDs, ["a-shop", "a-room", "a-gate"])
+                XCTAssertEqual(structures.first { $0.id == "b" }?.sharedFeatureIDs, ["b-shop", "b-room", "b-gate"])
+                let model = MapboxIndoorViewModel()
+                model.update(floors: topology, structures: structures, center: a.center)
+                XCTAssertEqual(model.phase.parts, [:], "both on D: all of it")
+                model.pickedLevel = 3
+                XCTAssertEqual(model.phase.current, ["A3", "D"])
+                XCTAssertEqual(model.phase.parts, ["D": MapboxIndoorFloorPart(structureIDs: ["b"], featureIDs: ["b-gate", "b-room", "b-shop"])])
+                XCTAssertFalse(model.phase.front, "A's floor cross-fades")
+                XCTAssertEqual(model.phase.previous, ["D"])
+                XCTAssertEqual(model.phase.previousParts, [:], "the floor left fades out whole")
+                model.pickedLevel = 2
+                XCTAssertEqual(model.phase.parts["D"]?.structureIDs, ["b"])
+                model.pickedLevel = 1
+                XCTAssertEqual(model.phase.parts, [:])
+                XCTAssertEqual(model.phase.current, ["D"])
+            }
+        }
+        // More of B arriving with its tiles joins the set showing.
+        let model = MapboxIndoorViewModel()
+        model.update(floors: topology, structures: MapboxIndoor.sharing([onD[0]], among: [a, b], floors: topology), center: a.center)
+        model.pickedLevel = 3
+        let front = model.phase.front
+        XCTAssertEqual(model.phase.parts["D"]?.featureIDs, [])
+        model.update(floors: topology, structures: MapboxIndoor.sharing(onD, among: [a, b], floors: topology), center: a.center)
+        XCTAssertEqual(model.phase.parts["D"]?.featureIDs, ["b-gate", "b-room", "b-shop"])
+        XCTAssertEqual(model.phase.front, front)
+        // Outside the one terminal loaded, a place may be the other's.
+        XCTAssertEqual(MapboxIndoor.sharing(onD, among: [a], floors: topology).first?.sharedFeatureIDs, ["a-shop", "a-room"])
+    }
+
     /// Opening A on its gates takes the shared default from A, not from B.
     @MainActor
     func testOpeningOneTerminalAtItsGatesLeavesTheOtherItsDefault() {

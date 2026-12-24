@@ -196,6 +196,14 @@ class Stations(unittest.TestCase):
         # An exit OSM doesn't have takes nothing with it, and one without a place is passed over.
         far = {**out, "entrance_latitude": "40.12"}
         self.assertEqual(len(ta.entrances_of(osm, [far, {"entry_allowed": "NO"}], place)), 4)
+        # Nor does one OSM lacks beside an entrance it has, a step or a street's width away.
+        for tags in ({"entrance": "yes", "ref": "A"}, {"ref": "A"}, {"entrance": "main"}, {}):
+            self.assertEqual(ta.entrances_of([node(2, 40.10007, -74.0, **tags)], [out], place), [[40.10007, -74.0, 0, tags.get("ref", "")]])
+        for tags in ({"entrance": "yes"}, {"ref": "A"}):       # 4 m off
+            self.assertEqual(len(ta.entrances_of([node(2, 40.10004, -74.0, **tags)], [out], place)), 1)
+        # On the same spot it is the exit, whatever OSM calls it; a little off, when nothing says otherwise.
+        self.assertEqual(ta.entrances_of([node(2, 40.10001, -74.0, entrance="yes")], [out], place), [])
+        self.assertEqual(ta.entrances_of([node(2, 40.10005, -74.0, description="Downtown trains")], [out], place), [])
         # The MTA's own entrance right beside its exit stays.
         inward = {**out, "entry_allowed": "YES", "entrance_latitude": "40.10005"}
         self.assertIn([40.10005, -74.0, 0, ""], ta.entrances_of(osm, [out, inward], place))

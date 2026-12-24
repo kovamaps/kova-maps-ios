@@ -656,7 +656,13 @@ def stations_of(routes, place):
 KINDS = {"elevator": 1, "ramp": 1}       # a way in without steps; anything else is 0
 
 
-SAME_DOOR = 10            # metres between the MTA's point for a stair and OSM's
+SAME_SPOT = 2             # metres between the MTA's point for a stair and OSM's: the same one, whatever OSM says of it
+SAME_DOOR = 6             # and at most: the ones OSM calls exits too are up to 5.3 m off (December 2026)
+
+
+def is_way_in(tags):
+    """Marked as an entrance, or lettered as the signs over them are: exits have neither."""
+    return tags.get("entrance") in ("yes", "main") or bool(tags.get("ref"))
 
 
 def entrances_of(elements, official, place):
@@ -674,13 +680,13 @@ def entrances_of(elements, official, place):
         seen |= {(cell(p)[0] + i, cell(p)[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
         out.append([round(float(e["entrance_latitude"]), 5), round(float(e["entrance_longitude"]), 5),
                     KINDS.get(e.get("entrance_type", "").split("/")[0].strip().lower(), 0), ""])
-    # OSM often has the MTA's exit too, without saying it is one: the nearest node, so that an entrance
-    # a few steps from it stays.
+    # OSM often has the MTA's exit too, without saying it is one. That is the node nearest it, unless it is
+    # a step away and marked as a way in: then it's another door, and OSM lacks the exit.
     ways_out = set()
     for q in exits:
-        near = min(((math.dist(q, place.xy(e["lat"], e["lon"])), e["id"]) for e in elements), default=(math.inf, None))
-        if near[0] <= SAME_DOOR:
-            ways_out.add(near[1])
+        off, near = min(((math.dist(q, place.xy(e["lat"], e["lon"])), i) for i, e in enumerate(elements)), default=(math.inf, None))
+        if off <= SAME_SPOT or (off <= SAME_DOOR and not is_way_in(elements[near].get("tags", {}))):
+            ways_out.add(elements[near]["id"])
     for e in elements:
         tags, p = e.get("tags", {}), place.xy(e["lat"], e["lon"])
         if not place.has(p) or cell(p) in seen or tags.get("access") in ("no", "private") or tags.get("entrance") in ("emergency", "exit"):

@@ -37,9 +37,26 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     /// Rooms that rise as walls in 3D: not the corridors or open areas people walk through.
     private static let walkable = ["corridor", "post_security", "pre_security", "vacant"]
 
-    private var onFloor: Exp { Self.onFloor(phase.current) }
+    private var onFloor: Exp { Self.onFloor(phase.current, phase.parts) }
 
-    private static func onFloor(_ floorIDs: [String]) -> Exp { isOne(of: floorIDs, "floor_id") }
+    /// Rooms and labels of the floors; of one drawn for only some of its buildings, the ones in those.
+    private static func onFloor(_ floorIDs: [String], _ parts: [String: MapboxIndoorFloorPart]) -> Exp {
+        each(floorIDs, parts, floor: "floor_id") { isOne(of: $0.featureIDs, "id") }
+    }
+
+    /// The floors' own shapes, which say their building.
+    private static func isFloor(_ floorIDs: [String], _ parts: [String: MapboxIndoorFloorPart]) -> Exp {
+        each(floorIDs, parts, floor: "id") { isOne(of: $0.structureIDs, "structure_id") }
+    }
+
+    private static func each(_ floorIDs: [String], _ parts: [String: MapboxIndoorFloorPart], floor key: String,
+                             isIn: (MapboxIndoorFloorPart) -> Exp) -> Exp {
+        let whole = isOne(of: floorIDs.filter { parts[$0] == nil }, key)
+        let some = floorIDs.compactMap { id in
+            parts[id].map { part in Exp(.all) { Exp(.eq) { Exp(.get) { key }; id }; isIn(part) } }
+        }
+        return some.isEmpty ? whole : Exp(operator: .any, arguments: ([whole] + some).flatMap(\.expressionArguments))
+    }
 
     private static func isOne(of ids: [String], _ key: String) -> Exp {
         Exp(.inExpression) { Exp(.get) { key }; Exp(.literal) { ids } }
@@ -198,8 +215,10 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .fillEmissiveStrength(1)
             .slot(.middle)
 
-        planLayers(set: MapboxIndoor.LayerSet.a, floorIDs: phase.front ? phase.current : phase.previous, shown: phase.front)
-        planLayers(set: MapboxIndoor.LayerSet.b, floorIDs: phase.front ? phase.previous : phase.current, shown: !phase.front)
+        planLayers(set: MapboxIndoor.LayerSet.a, floorIDs: phase.front ? phase.current : phase.previous,
+                   parts: phase.front ? phase.parts : phase.previousParts, shown: phase.front)
+        planLayers(set: MapboxIndoor.LayerSet.b, floorIDs: phase.front ? phase.previous : phase.current,
+                   parts: phase.front ? phase.previousParts : phase.parts, shown: !phase.front)
 
         // 3D: the terminals as blocks from afar, sinking away as you step in, then
         // the chosen floor's rooms as short walls. Hidden on a flat map, so it pays nothing for them.
@@ -248,13 +267,13 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
     /// One floor's rooms and walls. The set that isn't `shown` holds the floor just left, fading out.
     @MapboxMaps.MapContentBuilder
-    private func planLayers(set: MapboxIndoor.LayerSet, floorIDs: [String], shown: Bool) -> some MapboxMaps.MapContent {
+    private func planLayers(set: MapboxIndoor.LayerSet, floorIDs: [String], parts: [String: MapboxIndoorFloorPart], shown: Bool) -> some MapboxMaps.MapContent {
         let fade = StyleTransition(duration: IndoorPlanLayers.floorFade, delay: 0)
         let opacity: Double = shown ? 1 : 0
         // The whole floor first, in the units' colour.
         FillLayer(id: "waypoint-indoor-floor-\(set.rawValue)", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floor")
-            .filter(Self.isOne(of: floorIDs, "id"))
+            .filter(Self.isFloor(floorIDs, parts))
             .fillColor(palette.room)
             .fillOpacity(Self.zoomFade(opacity))
             .fillOpacityTransition(fade)
@@ -263,7 +282,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         // Concourses, their checkpoints, then the rooms along them, then baggage carousels on top.
         FillLayer(id: MapboxIndoor.floorplanLayerID(set), source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floorplan")
-            .filter(Self.onFloor(floorIDs))
+            .filter(Self.onFloor(floorIDs, parts))
             .fillSortKey(Exp(.switchCase) {
                 // A checkpoint stands in a concourse, which the tiles draw as a room of its own.
                 Exp(.eq) { Exp(.get) { "class" }; "security" }; 0.75
@@ -281,7 +300,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         LineLayer(id: "waypoint-indoor-walls-\(set.rawValue)", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floorplan")
             .filter(Exp(.all) {
-                Self.onFloor(floorIDs)
+                Self.onFloor(floorIDs, parts)
                 Exp(.neq) { Exp(.get) { "shape_type" }; "area" }
             })
             .lineColor(palette.wall)
@@ -293,7 +312,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         // The floor's outer edge: the one line Apple draws.
         LineLayer(id: "waypoint-indoor-edge-\(set.rawValue)", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floor")
-            .filter(Self.isOne(of: floorIDs, "id"))
+            .filter(Self.isFloor(floorIDs, parts))
             .lineColor(palette.outline)
             .lineJoin(.miter)
             .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 1; 17; 2.6; 18; 4; 20; 6 })

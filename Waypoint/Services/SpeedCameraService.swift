@@ -456,9 +456,18 @@ final class SpeedCameraService {
         }
         var kept = keptMapped + official.filter { !droppedOfficial.contains($0.id) }
         let index = Dictionary(kept.indices.map { (kept[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
-        for (camera, ids) in replaced { handOver(camera, to: ids.compactMap { index[$0] }, in: &kept, within: reach) }
+        /// Who stands for these in the end: an agency row that gave way too has what covers it.
+        func standing(for ids: some Sequence<UUID>) -> [Int] {
+            var left = Array(ids), seen = Set<UUID>(), found = Set<Int>()
+            while let id = left.popLast() {
+                guard seen.insert(id).inserted else { continue }
+                if let place = index[id] { found.insert(place) } else { left += covering[id] ?? [] }
+            }
+            return found.sorted()
+        }
+        for (camera, ids) in replaced { handOver(camera, to: standing(for: ids), in: &kept, within: reach) }
         for camera in official where droppedOfficial.contains(camera.id) {
-            handOver(camera, to: (covering[camera.id] ?? []).compactMap { index[$0] }.sorted(), in: &kept, within: reach)
+            handOver(camera, to: standing(for: covering[camera.id] ?? []), in: &kept, within: reach)
         }
         return kept
     }
@@ -485,7 +494,8 @@ final class SpeedCameraService {
             }
         } else if isOneApproach, let limit = camera.maxSpeedKph,
                   // Two of one kind are one source against another, and the agency's word stands.
-                  let bare = standing.filter({ kept[$0].type != .redLight && kept[$0].type != camera.type && kept[$0].maxSpeedKph == nil })
+                  let bare = standing.filter({ kept[$0].type != .redLight && kept[$0].type != camera.type && kept[$0].maxSpeedKph == nil
+                      && metres($0) < max(reach(camera.type), reach(kept[$0].type)) })
                       .min(by: { metres($0) < metres($1) }) {
             kept[bare].maxSpeedKph = limit
         }
