@@ -626,7 +626,9 @@ final class IndoorViewModel {
     /// way Apple Maps and Google Maps name every storefront once you're close.
     var drawsVenuePlaces: Bool { knownVenue != nil && !isShowing && !pois.isEmpty }
 
-    var currentLevel: IndoorLevel? { selectedLevel.map(IndoorLevel.init(value:)) }
+    var currentLevel: IndoorLevel? {
+        selectedLevel.map { value in levels.first { $0.value == value } ?? IndoorLevel(value: value) }
+    }
 
     /// An airport the map found on its own from Mapbox's floor plans (see
     /// `KnownVenue.airport(fromStructureName:center:)`), used when the directory has no entry.
@@ -921,10 +923,12 @@ final class IndoorViewModel {
         let places: [IndoorPOI]
         /// What each terminal outline is called in the directory (`terminalLabels`), by outline id.
         let terminalLabels: [Int64: String]
+        /// What the signs call the floors of each venue outline's building (`floorNames`), by outline id.
+        let floorNames: [Int64: [Double: String]]
 
         static let empty = Neighbourhood(revision: -1, features: [], venues: [], buildings: [], gates: [], ground: [],
                                          hulls: [:], pierGates: [:], shapeKeys: [:], buildingsKey: "", touching: [:], sameBuilding: [:],
-                                         places: [], terminalLabels: [:])
+                                         places: [], terminalLabels: [:], floorNames: [:])
     }
 
     nonisolated static func makeNeighbourhood(from all: [IndoorFeature], revision: Int) -> Neighbourhood {
@@ -972,13 +976,21 @@ final class IndoorViewModel {
         }
         let terminals = buildings.filter { $0.subtype == "terminal" }
         let labels = terminalLabels(of: terminals, touching: touching)
+        let floorNames = floorNames(of: venues, piers: piers, labels: labels)
+        // Terminals with the same label share their floors' names, so any one of them will do.
+        let namesByTerminal = Dictionary(floorNames.compactMap { id, names in labels[id].map { ($0, names) } },
+                                         uniquingKeysWith: { a, _ in a })
         var gates = airportGateRows(in: unique)
         if !terminals.isEmpty {
             for index in gates.indices {
-                gates[index].gate.terminal = owner(of: gates[index].gate.coordinate, among: terminals).flatMap { labels[$0] }
+                let terminal = owner(of: gates[index].gate.coordinate, among: terminals).flatMap { labels[$0] }
+                gates[index].gate.terminal = terminal
+                gates[index].gate.floorNames = terminal.flatMap { namesByTerminal[$0] } ?? [:]
             }
         }
         var ground = groundPlaces(in: unique)
+        var places = airportPlaces(in: unique, unfloored: unfloored, terminals: terminals, labels: labels)
+        for index in places.indices { places[index].floorNames = places[index].terminal.flatMap { namesByTerminal[$0] } ?? [:] }
         let names = Set(labels.values)
         for index in ground.indices { ground[index].serves = terminalsServed(by: ground[index].name).filter(names.contains) }
         return Neighbourhood(
@@ -989,8 +1001,24 @@ final class IndoorViewModel {
             shapeKeys: Dictionary(keys, uniquingKeysWith: { a, _ in a }),
             buildingsKey: keys.map(\.1).joined(separator: "\n"),
             touching: touching, sameBuilding: sameBuilding,
-            places: airportPlaces(in: unique, unfloored: unfloored, terminals: terminals, labels: labels),
-            terminalLabels: labels)
+            places: places, terminalLabels: labels, floorNames: floorNames)
+    }
+
+    /// Each venue's floors by their signs (`IndoorFloorNames`). A terminal mapped as several outlines
+    /// (LGA's Terminal B: a headhouse and its concourses) is one building to its signs.
+    nonisolated static func floorNames(of venues: [(footprint: IndoorFeature, contents: [IndoorFeature])],
+                                       piers: [Int64: [IndoorFeature]], labels: [Int64: String]) -> [Int64: [Double: String]] {
+        // Most cells carry no signs at all.
+        guard venues.contains(where: { $0.contents.contains { !$0.floorRefs.isEmpty } })
+                || piers.values.contains(where: { $0.contains { !$0.floorRefs.isEmpty } }) else { return [:] }
+        let buildings = Dictionary(grouping: venues) { labels[$0.footprint.id] ?? "\($0.footprint.id)" }
+        var result: [Int64: [Double: String]] = [:]
+        for outlines in buildings.values {
+            let contents = outlines.flatMap { $0.contents + (piers[$0.footprint.id] ?? []) }
+            let names = IndoorFloorNames.names(in: contents, floors: floorValues(in: contents))
+            for outline in outlines where !names.isEmpty { result[outline.footprint.id] = names }
+        }
+        return result
     }
 
     /// The terminals a stop, curb or car park is named for: "Terminal C Bus Stop" and "Terminals
@@ -1228,7 +1256,8 @@ final class IndoorViewModel {
         // them is the plan's (`planHolds`, the footprint's tap layer).
         let scoped = Self.planFootprints(of: venue.footprint, among: unique) + venue.contents + pierGates
         let values = Self.floorValues(in: venue.contents + pierGates)
-        let newLevels = values.map(IndoorLevel.init(value:))
+        let floorNames = hood.floorNames[venue.footprint.id] ?? [:]
+        let newLevels = values.map { IndoorLevel(value: $0, name: floorNames[$0]) }
         let previous = selectedLevel
         // Same building, same cells: the plan and its places are as they were, and redrawing
         // them on every settle only churns the map's annotations.
@@ -1301,7 +1330,7 @@ final class IndoorViewModel {
     }
 
     nonisolated static func shownKey(_ poi: IndoorPOI) -> String {
-        "\(poi.id)|\(poi.name)|\(poi.mapLabel)|\(poi.category.rawValue)|\(poi.floors)|\(poi.terminal ?? "")|\(poi.detail ?? "")|\(poi.coordinate.latitude),\(poi.coordinate.longitude)"
+        "\(poi.id)|\(poi.name)|\(poi.mapLabel)|\(poi.category.rawValue)|\(poi.floors)|\(poi.floorNames.sorted { $0.key < $1.key })|\(poi.terminal ?? "")|\(poi.detail ?? "")|\(poi.coordinate.latitude),\(poi.coordinate.longitude)"
     }
 
     /// A place belongs to a terminal when it's inside the outline or within 150 m of its wall:
@@ -1775,6 +1804,11 @@ final class IndoorViewModel {
             merged.append(poi)
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }
+        // A mall's stores with no outline round them have only each other to go by.
+        let floorNames = venueID.map { neighbourhood.floorNames[$0] ?? [:] } ?? IndoorFloorNames.names(in: mapped, floors: venueLevels)
+        if !floorNames.isEmpty {
+            for index in merged.indices { merged[index].floorNames = floorNames }
+        }
         if let currentTerminal {
             for index in merged.indices where merged[index].terminal == nil { merged[index].terminal = currentTerminal }
         }

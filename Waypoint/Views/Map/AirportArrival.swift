@@ -91,7 +91,8 @@ struct AirportArrivalView: View {
             IndoorDirectoryView(venueName: "\(arrival.airport.shortName) gates",
                                 pois: arrival.gates(in: directory),
                                 countsFromZeroSettled: countsFromZero,
-                                arrivalNote: result, isLoading: indoor.isLoadingDirectory, onSelect: onSelect)
+                                arrivalNote: result, isLoading: indoor.isLoadingDirectory, isAirport: true,
+                                onSelect: onSelect)
         } else {
             NavigationStack {
                 List {

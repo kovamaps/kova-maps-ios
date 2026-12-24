@@ -93,11 +93,11 @@ final class IndoorPlanLayersTests: XCTestCase {
                                  place("cafe", .food, level: 1, name: "Starbucks")],
             isAirport: true, isDark: true, key: "k", prefix: "kova-indoor")
         let icons = content.places.compactMap { property($0, "icon")?.string }
-        XCTAssertEqual(icons, ["kova-indoor-gate", "kova-indoor-gate-unfloored", "kova-indoor-disc-food-cup.and.saucer.fill"])
+        XCTAssertEqual(icons, ["kova-indoor-gate-airport", "kova-indoor-gate-unfloored-airport", "kova-indoor-disc-food-cup.and.saucer.fill-airport"])
         XCTAssertEqual(Set(content.images.map(\.id)), Set(icons))
         XCTAssertEqual(content.places.map { property($0, "gate")?.boolean }, [true, true, false])
         // The gate's plate stretches around its text: only its middle may stretch.
-        let plate = try? XCTUnwrap(content.images.first { $0.id == "kova-indoor-gate" })
+        let plate = try? XCTUnwrap(content.images.first { $0.id == "kova-indoor-gate-airport" })
         XCTAssertGreaterThan(plate?.image.capInsets.left ?? 0, 0)
     }
 

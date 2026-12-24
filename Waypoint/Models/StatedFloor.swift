@@ -64,14 +64,16 @@ enum StatedFloor {
     /// Worded as Apple Maps and the malls' own signs word it: "Level 1" is the ground floor.
     /// `countsFromZero` says the venue's mapped places call the ground floor 0, in which case
     /// every number is one lower than the sign on the wall and is put right here.
-    static func label(for floors: [Double], countsFromZero: Bool) -> String? {
+    /// `names` are the floors its signs name themselves (`IndoorFloorNames`): those are shown as they are.
+    static func label(for floors: [Double], countsFromZero: Bool, names: [Double: String] = [:]) -> String? {
         guard !floors.isEmpty else { return nil }
-        let names = floors.map { floor -> String in
+        let labels = floors.map { floor -> String in
+            if let name = names[floor] { return name }
             if floor < 0 { return IndoorLevel(value: floor).label }          // "B1"
             let shown = countsFromZero ? floor + 1 : floor
             return Int(exactly: shown).map(String.init) ?? String(format: "%g", shown)
         }
-        return "Level " + names.joined(separator: ", ")
+        return "Level " + labels.joined(separator: ", ")
     }
 
     /// Whether a venue's mapped floors start at 0. One place on floor 0 settles it.

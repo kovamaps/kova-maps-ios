@@ -624,7 +624,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// airport.
     nonisolated static func content(features: [IndoorFeature], pois: [IndoorPOI], isAirport: Bool,
                                     isDark: Bool, key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
-        let palette = isDark ? IndoorPlanPalette.dark : IndoorPlanPalette.light
+        let palette = isDark ? (isAirport ? IndoorPlanPalette.airportDark : .dark) : IndoorPlanPalette.light
         let units = allFloors ? [] : features.compactMap(Unit.init)
         let (unitOf, primary) = placesInUnits(units, pois: pois)
         // A unit's tint from the place in it, where its own tags don't say: an unnamed room, or
@@ -686,8 +686,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             // `IndoorViewModel.resolvedFloors`' main floor), is left to the directory. A name on
             // the wrong floor sends people up the wrong escalator.
             guard allFloors || isGate || (!poi.floors.isEmpty && !poi.floorIsGuess) else { continue }
-            let icon = isGate ? gateImage(floorKnown: !poi.floors.isEmpty, prefix: prefix)
-                              : discImage(for: poi, prefix: prefix)
+            let icon = isGate ? gateImage(floorKnown: !poi.floors.isEmpty, prefix: prefix, isAirport: isAirport)
+                              : discImage(for: poi, prefix: prefix, isAirport: isAirport)
             guard let icon else { continue }
             images[icon.id] = icon
             var place = Feature(geometry: .point(Point(poi.coordinate)))
@@ -715,13 +715,13 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 "gate": .boolean(isGate),
                 "tier": .number(Double(tier.rawValue)),
                 "floors": .string(allFloors ? everyFloor : floorsValue(poi.floors)),
-                "text": .string(isGate ? (poi.floors.isEmpty ? palette.gateHex : "#000000")
+                "text": .string(isGate ? (poi.floors.isEmpty ? palette.gateHex : isAirport ? Self.hex(IndoorPOIStyle.gateText) : "#000000")
                                        : palette.textHex(for: poi.category)),
                 "rank": .number(rank(poi, unitArea: isUnitsOwn ? unitArea : nil)),
                 "unit": .boolean(ownsDisc),
                 "unitFill": .string(tint.fill),
                 "unitStroke": .string(tint.stroke),
-                "dot": .string(Self.hex(UIColor(IndoorPOIStyle.color(for: poi.category)))),
+                "dot": .string(Self.hex(UIColor(IndoorPOIStyle.color(for: poi.category, isAirport: isAirport)))),
             ]
             places.append(place)
         }
@@ -851,11 +851,11 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         return image
     }
 
-    /// Apple's place badge: a coloured disc with a white glyph.
-    static func discImage(for poi: IndoorPOI, prefix: String) -> PlanImage? {
+    /// Apple's place badge: a coloured disc with a white glyph, and at an airport no ring round it.
+    static func discImage(for poi: IndoorPOI, prefix: String, isAirport: Bool = false) -> PlanImage? {
         let symbol = IndoorPOIStyle.symbol(for: poi)
-        let key = "disc-\(poi.category.rawValue)-\(symbol)"
-        let colour = UIColor(IndoorPOIStyle.color(for: poi.category))
+        let key = "disc-\(poi.category.rawValue)-\(symbol)" + (isAirport ? "-airport" : "")
+        let colour = UIColor(IndoorPOIStyle.color(for: poi.category, isAirport: isAirport))
         let image = cached(key) {
             let size: CGFloat = 24
             let configuration = UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
@@ -868,10 +868,12 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 let rect = CGRect(x: 1.5, y: 1.5, width: size - 3, height: size - 3)
                 colour.setFill()
                 UIBezierPath(ovalIn: rect).fill()
-                UIColor.white.withAlphaComponent(0.95).setStroke()
-                let ring = UIBezierPath(ovalIn: rect.insetBy(dx: 0.6, dy: 0.6))
-                ring.lineWidth = 1.4
-                ring.stroke()
+                if !isAirport {
+                    UIColor.white.withAlphaComponent(0.95).setStroke()
+                    let ring = UIBezierPath(ovalIn: rect.insetBy(dx: 0.6, dy: 0.6))
+                    ring.lineWidth = 1.4
+                    ring.stroke()
+                }
                 let fit = min(1, 12.5 / max(glyph.size.width, glyph.size.height))
                 let glyphSize = CGSize(width: glyph.size.width * fit, height: glyph.size.height * fit)
                 glyph.draw(in: CGRect(x: (size - glyphSize.width) / 2, y: (size - glyphSize.height) / 2,
@@ -883,8 +885,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     /// The gate tag's plate, stretched around its text (`iconTextFit`): solid yellow when the
     /// gate's floor is known, a dark plate with a yellow edge when it shows on every floor.
-    static func gateImage(floorKnown: Bool, prefix: String) -> PlanImage? {
-        let key = floorKnown ? "gate" : "gate-unfloored"
+    static func gateImage(floorKnown: Bool, prefix: String, isAirport: Bool = false) -> PlanImage? {
+        let key = (floorKnown ? "gate" : "gate-unfloored") + (isAirport ? "-airport" : "")
         let image = cached(key) {
             let size = CGSize(width: 18, height: 18), radius: CGFloat = 4.5
             let format = UIGraphicsImageRendererFormat()
@@ -892,7 +894,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
                 let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.75, dy: 0.75)
                 let plate = UIBezierPath(roundedRect: rect, cornerRadius: radius)
-                let yellow = UIColor(IndoorPOIStyle.color(for: .gate))
+                let yellow = UIColor(IndoorPOIStyle.color(for: .gate, isAirport: isAirport))
                 (floorKnown ? yellow : UIColor.black.withAlphaComponent(0.72)).setFill()
                 plate.fill()
                 (floorKnown ? UIColor.black.withAlphaComponent(0.18) : yellow).setStroke()
@@ -959,4 +961,20 @@ struct IndoorPlanPalette {
             .checkIn: "#B5C8E8", .baggage: "#DCC6AA",
         ],
         plainText: "#EEF0F5")
+
+    /// An airport of ours at night (one Mapbox has no plan of): the same colours as Mapbox's plans
+    /// (`MapboxIndoorLayers.Palette.dark`), units plain and only checkpoints and restrooms tinted.
+    static let airportDark = IndoorPlanPalette(
+        footprint: "#5E6C88", footprintEdge: "#8F9EBA", area: "#8A97B2", corridor: "#8A97B2",
+        wall: "#8A97B2", stairs: "#4B5465", gateHex: "#CFA416",
+        rooms: [.restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
+        plainRoom: ("#5E6C88", "#8A97B2"),
+        texts: [:], plainText: "#FFFFFF")
+}
+
+extension UIColor {
+    /// 0xRRGGBB.
+    convenience init(rgb: UInt32) {
+        self.init(red: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
+    }
 }

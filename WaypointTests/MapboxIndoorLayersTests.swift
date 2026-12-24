@@ -63,14 +63,95 @@ final class MapboxIndoorLayersTests: XCTestCase {
         var phase = MapboxIndoorPhase()
         phase.show(["f1"], among: [])
         for is3D in [false, true] {
-            let map = try await mounted(MapboxIndoorLayers(phase: phase, isDark: is3D, is3D: is3D))
+            let map = try await mounted(MapboxIndoorLayers(phase: phase, isDark: is3D, is3D: is3D, showsFarGates: !is3D))
             let ids = MapboxIndoorLayers.tapLayerIDs + MapboxIndoor.LayerSet.allCases.map(MapboxIndoor.floorplanLayerID)
                 + ["waypoint-indoor-walls-a", "waypoint-indoor-walls-b", "waypoint-indoor-structure", "waypoint-indoor-block", "waypoint-indoor-room-walls"]
             for id in ids { XCTAssertTrue(map.layerExists(withId: id), id) }
             for image in MapboxIndoorLayers.images { XCTAssertTrue(map.imageExists(withId: image.id), image.id) }
-            XCTAssertEqual(Set(MapboxIndoorLayers.images.map(\.id)).count, MapboxIndoorLayers.Kind.allCases.count + 1,
-                           "a badge of its own for every kind, and the gate plate")
+            XCTAssertEqual(Set(MapboxIndoorLayers.images.map(\.id)).count, MapboxIndoorLayers.Kind.allCases.count + MapboxIndoorLayers.glyphs.count + 1,
+                           "a badge of its own for every kind and glyph, and the gate plate")
+            XCTAssertTrue(map.layerExists(withId: MapboxIndoorLayers.apronLayerID))
+            XCTAssertTrue(map.layerExists(withId: MapboxIndoorLayers.farGateLayerID))
+            XCTAssertEqual(try map.layer(withId: MapboxIndoorLayers.farGateLayerID, type: SymbolLayer.self).visibility,
+                           .constant(is3D ? .none : .visible), "none over a trip or a route")
+            XCTAssertFalse(MapboxIndoorLayers.tapLayerIDs.contains(MapboxIndoorLayers.farGateLayerID), "a tap from afar steps inside")
         }
+    }
+
+    /// The renderer's own pixels: each kind of room in Apple's night colour, a checkpoint over the
+    /// concourse it stands in, and the way out past it a walkway.
+    func testRoomsAreDrawnInApplesNightColours() async throws {
+        func room(_ column: Int, _ properties: [String: String]) -> Feature {
+            let west = Self.firstRoomWest + Double(column) * Self.roomWidth, south = 40.6426, north = 40.6434
+            var feature = Feature(geometry: .polygon(Polygon([[
+                .init(latitude: south, longitude: west), .init(latitude: south, longitude: west + Self.roomWidth),
+                .init(latitude: north, longitude: west + Self.roomWidth), .init(latitude: north, longitude: west),
+                .init(latitude: south, longitude: west)]])))
+            feature.properties = ["floor_id": .string("f1"), "shape_type": .string("room")]
+                .merging(properties.mapValues { .string($0) }) { _, new in new }
+            return feature
+        }
+        let cases: [(properties: [String: String], colour: UInt32)] = [
+            (["class": "corridor"], 0x8A97B2),
+            (["class": "security", "shape_type": "area", "name": "Security"], 0xA77B94),
+            (["class": "security", "shape_type": "area", "name": "SecurityZoneExit"], 0x8A97B2),
+            (["class": "venue_services", "type": "restrooms"], 0x855FAF),
+            (["class": "travel", "type": "airport_lounges", "shape_type": "occupant"], 0x5E6C88),
+            (["class": "inaccessible"], 0x4B5465),
+        ]
+        // Listed first, the checkpoints would be painted over by a concourse in the order given.
+        let features = cases.indices.map { room($0, cases[$0].properties) } + [1, 2].map { room($0, ["class": "corridor"]) }
+        var phase = MapboxIndoorPhase()
+        phase.show(["f1"], among: [])
+        _ = try await mounted(MapboxIndoorLayers(phase: phase, isDark: true), features: features)
+        let view = try XCTUnwrap(mapView)
+        func colours() throws -> [UInt32] {
+            let image = try XCTUnwrap(view.snapshot().cgImage)
+            return try cases.indices.map { column in
+                let point = view.mapboxMap.point(for: .init(latitude: 40.6428, longitude: Self.firstRoomWest + (Double(column) + 0.5) * Self.roomWidth))
+                let scale = CGFloat(image.width) / view.bounds.width
+                let pixel = try XCTUnwrap(image.cropping(to: CGRect(x: (point.x * scale).rounded(), y: (point.y * scale).rounded(), width: 1, height: 1)))
+                var bytes = [UInt8](repeating: 0, count: 4)
+                let context = try XCTUnwrap(CGContext(data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return UInt32(bytes[0]) << 16 | UInt32(bytes[1]) << 8 | UInt32(bytes[2])
+            }
+        }
+        func matches(_ drawn: [UInt32]) -> [Bool] {
+            zip(drawn, cases).map { a, b in [16, 8, 0].allSatisfy { abs(Int(a >> $0 & 0xFF) - Int(b.colour >> $0 & 0xFF)) <= 2 } }
+        }
+        let deadline = Date().addingTimeInterval(10)
+        var drawn = try colours()
+        while matches(drawn).contains(false), Date() < deadline {
+            try await Task.sleep(for: .milliseconds(200))
+            drawn = try colours()
+        }
+        for (index, isRight) in matches(drawn).enumerated() {
+            XCTAssertTrue(isRight, "\(cases[index].properties): \(String(drawn[index], radix: 16)), not \(String(cases[index].colour, radix: 16))")
+        }
+    }
+
+    /// Six rooms side by side within the narrowest screen.
+    private static let roomWidth = 0.00015, firstRoomWest = -73.781 - 3 * roomWidth
+
+    func testAnAirportsBadgesAreApples() {
+        func hex(_ category: IndoorPOI.Category, _ isAirport: Bool = true) -> String {
+            IndoorPlanLayers.hex(UIColor(IndoorPOIStyle.color(for: category, isAirport: isAirport)))
+        }
+        XCTAssertEqual(hex(.gate), "#CFA416")
+        XCTAssertEqual(hex(.food), "#E06F17")
+        XCTAssertEqual(hex(.lounge), hex(.food), "a lounge is orange")
+        XCTAssertEqual(hex(.info), hex(.service), "information and a currency exchange are both grey")
+        XCTAssertNotEqual(hex(.restroom), hex(.restroom, false), "a mall keeps its own")
+        func symbol(_ category: IndoorPOI.Category, _ hint: String?) -> String {
+            IndoorPOIStyle.symbol(for: IndoorPOI(id: "", name: "", category: category, level: nil, coordinate: .init(), hint: hint))
+        }
+        XCTAssertEqual(symbol(.security, nil), "hand.raised.fill")
+        XCTAssertNotEqual(symbol(.restroom, "mens"), symbol(.restroom, "womens"))
+        XCTAssertEqual(symbol(.shop, "book"), "book.fill")
+        XCTAssertEqual(symbol(.food, "bar"), "wineglass.fill")
     }
 
     /// What each tier draws, asked of the renderer: a restroom or a lift needs no name, a shop does,
@@ -179,7 +260,8 @@ final class MapboxIndoorLayersTests: XCTestCase {
     }
 
     private var window: UIWindow?
-    override func tearDown() async throws { window?.isHidden = true; window = nil }
+    private var mapView: MapView?
+    override func tearDown() async throws { window?.isHidden = true; window = nil; mapView = nil }
 
     private func mounted(_ layers: MapboxIndoorLayers, features: [Feature] = []) async throws -> MapboxMap {
         let view = MapboxMaps.Map(initialViewport: .camera(center: .init(latitude: 40.643, longitude: -73.781), zoom: 17.8)) {
@@ -200,6 +282,8 @@ final class MapboxIndoorLayersTests: XCTestCase {
         while mapView(in: window)?.mapboxMap.layerExists(withId: MapboxIndoorLayers.gateLayerID) != true, Date() < deadline {
             try await Task.sleep(for: .milliseconds(100))
         }
-        return try XCTUnwrap(mapView(in: window)).mapboxMap
+        let found = try XCTUnwrap(mapView(in: window))
+        self.mapView = found
+        return found.mapboxMap
     }
 }

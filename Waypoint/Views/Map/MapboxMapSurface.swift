@@ -182,6 +182,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
+    /// An airport's floor plans at night: the roads round the terminals go Apple's neutral grey, on the
+    /// navy apron (`MapboxIndoorLayers.showsApron`).
+    var airportNight = false
     /// A venue is drawing its own named places; the style's place labels would double them up.
     var hidesStylePlaces = false
     /// The style's own station labels off: at an airport ours name every stop (AirTrain, rail, bus)
@@ -390,6 +393,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                                thermalState: ProcessInfo.processInfo.thermalState)
     }
 
+    private static var airportRoads: StyleColor { StyleColor(UIColor(rgb: 0x545556)) }
+    private static var airportRoadLabels: StyleColor { StyleColor(UIColor(rgb: 0xD5DCEA)) }
+
     /// The map's style for the mode, out of `body` so its long expression is type-checked on its own.
     private var chosenStyle: MapboxMaps.MapStyle {
         if mode == .satellite { return .standardSatellite(lightPreset: lightPreset) }
@@ -424,7 +430,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
                          showTransitLabels: mode != .transit && !hidesStyleTransitLabels,
                          show3dObjects: mode != .transit && !flattenBuildings,
+                         colorMotorways: airportNight ? Self.airportRoads : nil,
+                         colorRoadLabels: airportNight ? Self.airportRoadLabels : nil,
+                         colorRoads: airportNight ? Self.airportRoads : nil,
+                         colorTrunks: airportNight ? Self.airportRoads : nil,
                          densityPointOfInterestLabels: mode == .explore ? Self.explorePlaceDensity : nil,
+                         roadsBrightness: airportNight ? 1 : nil,
                          // Windows and doors on the buildings and the drawn
                          // landmark icons, where Mapbox has them: the difference
                          // between blank blocks and a street you recognise.

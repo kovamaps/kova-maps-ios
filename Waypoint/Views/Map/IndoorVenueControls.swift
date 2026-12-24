@@ -4,6 +4,24 @@ import SwiftUI
 /// Category colours and glyphs for indoor places, shared by the plan's layers
 /// (`IndoorPlanLayers`), the directory and the directory's pick marker.
 enum IndoorPOIStyle {
+    /// The code on an airport's gate plate.
+    static let gateText = UIColor(rgb: 0x3B310D)
+
+    /// At an airport, Apple Maps' own colours: orange lounges, purple restrooms, grey information and
+    /// money, maroon checkpoints and mustard gates.
+    static func color(for category: IndoorPOI.Category, isAirport: Bool) -> Color {
+        guard isAirport else { return color(for: category) }
+        switch category {
+        case .food, .lounge: return Color(UIColor(rgb: 0xE06F17))
+        case .shop: return Color(UIColor(rgb: 0xDDA51C))
+        case .restroom: return Color(UIColor(rgb: 0x9A6BD0))
+        case .security: return Color(UIColor(rgb: 0x8E2F4C))
+        case .gate: return Color(UIColor(rgb: 0xCFA416))
+        case .info, .service, .other: return Color(UIColor(rgb: 0x80858F))
+        default: return color(for: category)
+        }
+    }
+
     static func color(for category: IndoorPOI.Category) -> Color {
         switch category {
         case .food: Color(red: 0.96, green: 0.48, blue: 0.20)
@@ -56,11 +74,16 @@ enum IndoorPOIStyle {
             if has("golf", "bowling", "skating", "gokart") { return "figure.play" }
             if has("music", "concert", "live", "stage", "show") { return "music.mic" }
             return "star.fill"
-        case .restroom: return "figure.dress.line.vertical.figure"
+        case .restroom:
+            switch hint {
+            case "mens": return "figure.stand"
+            case "womens": return "figure.stand.dress"
+            default: return "figure.dress.line.vertical.figure"
+            }
         case .transit: return hint == "bus_station" ? "bus.fill" : "tram.fill"
         case .lounge: return "sofa.fill"
         case .checkIn: return "ticket.fill"
-        case .security: return "checkmark.shield.fill"
+        case .security: return "hand.raised.fill"
         case .baggage: return "suitcase.rolling.fill"
         case .parking: return "parkingsign"
         case .ground:
@@ -94,6 +117,7 @@ enum IndoorPOIStyle {
 /// a pin, above everything else, so a gate with no floor mapped is still found at a glance.
 struct DirectoryPickMarker: View {
     let poi: IndoorPOI
+    var isAirport = false
 
     var body: some View {
         VStack(spacing: 3) {
@@ -108,7 +132,7 @@ struct DirectoryPickMarker: View {
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+                .background(IndoorPOIStyle.color(for: poi.category, isAirport: isAirport), in: Circle())
                 .overlay(Circle().stroke(.white, lineWidth: 2))
                 .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
         }
@@ -171,6 +195,9 @@ struct IndoorFloorButton: View {
                         } label: {
                             Text(level.label)
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.4)
+                                .padding(.horizontal, 4)
                                 .foregroundStyle(isSelected ? Color.white : Color.primary)
                                 .frame(width: 44, height: 44)
                                 .background(isSelected ? Color.accentColor : Color.clear, in: Circle())
@@ -201,6 +228,9 @@ struct IndoorFloorButton: View {
                 } label: {
                     Text(currentLabel)
                         .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.4)
+                        .padding(.horizontal, 5)
                         .foregroundStyle(.primary)
                         // The new floor's name rolls in, in step with the plan's cross-fade.
                         .contentTransition(.numericText(countsDown: stepDirection < 0))
@@ -343,6 +373,7 @@ struct IndoorBrowseButton: View {
 /// lookup. `List` builds rows as they scroll in, so only rows on screen ever ask.
 struct IndoorDirectoryThumbnail: View {
     let poi: IndoorPOI
+    var isAirport = false
 
     static let photoCategories: Set<IndoorPOI.Category> = [.food, .shop, .lounge, .attraction]
 
@@ -356,7 +387,7 @@ struct IndoorDirectoryThumbnail: View {
             .font(.system(size: 13, weight: .bold))
             .foregroundStyle(.white)
             .frame(width: 30, height: 30)
-            .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+            .background(IndoorPOIStyle.color(for: poi.category, isAirport: isAirport), in: Circle())
         if let url = Self.photoURL(for: poi) {
             GooglePhotoImage(url: url) { image in
                 image.resizable().scaledToFill()
@@ -466,6 +497,8 @@ struct IndoorDirectoryView: View {
     var isLoading = false
     /// The terminal the map is over: its rows come first.
     var currentTerminal: String? = nil
+    /// Its icons are the airport map's (`IndoorPOIStyle.color(for:isAirport:)`).
+    var isAirport = false
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -534,7 +567,7 @@ struct IndoorDirectoryView: View {
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
-                                    IndoorDirectoryThumbnail(poi: poi)
+                                    IndoorDirectoryThumbnail(poi: poi, isAirport: isAirport)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(poi.name).foregroundStyle(.primary)
                                         if let subtitle = IndoorDirectoryListing.subtitle(for: poi, showsTerminal: showsTerminal) {
@@ -618,7 +651,7 @@ struct IndoorDirectoryView: View {
     }
 
     private func floorLabel(for poi: IndoorPOI) -> String? {
-        poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero)
+        poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero, names: poi.floorNames)
     }
 
     /// Sent as map-data feedback (`IndoorPlaceReport`): the venue and the place as shown, never

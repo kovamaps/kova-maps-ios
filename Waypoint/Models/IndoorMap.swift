@@ -39,6 +39,8 @@ struct IndoorFeature: Identifiable, Sendable {
     var unflooredIn: String? = nil
     /// What a station or stop is on: "AirTrain JFK", or a bus stop's routes.
     var detail: String? = nil
+    /// What the building's signs call each of its floors (`level:ref`): 3.5 is "3A".
+    var floorRefs: [Double: String] = [:]
 
     var centroid: CLLocationCoordinate2D {
         guard !coordinates.isEmpty else { return CLLocationCoordinate2D(latitude: 0, longitude: 0) }
@@ -69,6 +71,72 @@ struct IndoorLevel: Identifiable, Equatable {
             return "B" + (Int(exactly: magnitude).map(String.init) ?? String(format: "%g", magnitude))
         }
         return Int(exactly: value).map(String.init) ?? String(format: "%.1f", value)
+    }
+}
+
+/// What a building's signs call its floors, from the `level:ref` beside each feature's `level`.
+enum IndoorFloorNames {
+    /// The sign for each floor one feature is on: "3A" for `level=3.5`, one each for `level=1;2` with
+    /// `level:ref=1;M`. None where the two don't pair up: a wrong sign is worse than a number.
+    static func refs(from tags: [String: String]) -> [Double: String] {
+        guard let level = tags["level"], let ref = tags["level:ref"] else { return [:] }
+        func parts(_ text: String) -> [String] {
+            text.split(separator: ";", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+        let floors = parts(level).map { IndoorMapParsing.levels(from: $0) }, names = parts(ref).map(cleaned)
+        guard floors.count == names.count, floors.allSatisfy({ $0.count == 1 }) else { return [:] }
+        var refs: [Double: String] = [:]
+        for (floor, name) in zip(floors, names) { if let name { refs[floor[0]] = name } }
+        return refs
+    }
+
+    /// "Level 3A" is "3A": the banner and the directory add the word themselves. Longer than a floor
+    /// button can show is a description, not a sign.
+    private static func cleaned(_ ref: String) -> String? {
+        var name = ref
+        for word in ["level ", "floor "] where name.lowercased().hasPrefix(word) {
+            name = String(name.dropFirst(word.count)).trimmingCharacters(in: .whitespaces)
+        }
+        return name.isEmpty || name.count > 10 ? nil : name
+    }
+
+    /// The names of a building's floors: what most of the features on each say.
+    ///
+    /// A sign can count differently from OpenStreetMap ("2" on `level=1`). Put on some floors and not
+    /// others it would read "2, 2, 3", so those are used only when every floor has one. One that
+    /// fits its number ("3A" on 3.5, "L2" on 2) or has none ("M") is used wherever it's mapped,
+    /// unless another floor is already called that.
+    static func names(in features: [IndoorFeature], floors: [Double]) -> [Double: String] {
+        var votes: [Double: [String: Int]] = [:]
+        for feature in features { for (floor, ref) in feature.floorRefs { votes[floor, default: [:]][ref, default: 0] += 1 } }
+        var signs: [Double: String] = [:]
+        for floor in floors {
+            // Among equals the first by name, so it doesn't change from one launch to the next.
+            signs[floor] = votes[floor]?.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key
+        }
+        guard !signs.isEmpty else { return [:] }
+        let complete = signs.count == Set(floors).count && Set(signs.values).count == signs.count
+        if !complete {
+            signs = signs.filter { floor, sign in
+                fits(sign, floor) && !floors.contains { other in
+                    other != floor && (IndoorLevel(value: other).label == sign || signs[other] == sign)
+                }
+            }
+        }
+        // Signs that count as the map does settle every floor's number, the unsigned ones' too. Kept even
+        // where they only repeat it, so a building that starts at 0 isn't counted up past its own
+        // signs (`StatedFloor.label`).
+        if complete || signs.contains(where: { $0.key >= 0 && $0.value.contains(where: \.isNumber) }) {
+            for floor in floors where signs[floor].map({ Double($0) == floor }) ?? true { signs[floor] = IndoorLevel(value: floor).label }
+        }
+        return signs
+    }
+
+    /// Whether a sign's number, if it has one, is the floor's own.
+    private static func fits(_ sign: String, _ floor: Double) -> Bool {
+        let digits = sign.drop { !$0.isNumber }.prefix { $0.isNumber }
+        guard let number = Int(digits) else { return digits.isEmpty }
+        return Double(number) == abs(floor).rounded(.down)
     }
 }
 
@@ -422,7 +490,8 @@ struct OverpassIndoorResponse: Decodable {
                 coordinates: ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
                 isArea: true,
                 subtype: subtype(kind: kind, tags: tags),
-                detail: IndoorMapParsing.transitDetail(for: tags))
+                detail: IndoorMapParsing.transitDetail(for: tags),
+                floorRefs: isPlace || landside != nil ? [:] : IndoorFloorNames.refs(from: tags))
         }
     }
 
@@ -478,6 +547,7 @@ struct OverpassIndoorResponse: Decodable {
             subtype: Self.subtype(kind: kind, tags: tags)
         )
         feature.floorIsGuess = IndoorMapParsing.gateFloorIsGuess(tags, at: feature.centroid)
+        if !feature.levels.isEmpty { feature.floorRefs = IndoorFloorNames.refs(from: tags) }
         feature.detail = IndoorMapParsing.transitDetail(for: tags)
         return feature
     }
@@ -529,7 +599,8 @@ struct OverpassIndoorResponse: Decodable {
             isArea: false,
             subtype: subtype(kind: kind, tags: tags),
             floorIsGuess: IndoorMapParsing.gateFloorIsGuess(tags, at: CLLocationCoordinate2D(latitude: lat, longitude: lon)),
-            detail: IndoorMapParsing.transitDetail(for: tags)
+            detail: IndoorMapParsing.transitDetail(for: tags),
+            floorRefs: levels.isEmpty ? [:] : IndoorFloorNames.refs(from: tags)
         )
     }
 }
@@ -592,6 +663,8 @@ struct IndoorPOI: Identifiable, Sendable {
     /// The terminals a way in or out is named for: "Terminal C Bus Stop", or both of JFK's
     /// "Terminals 5 6". It isn't in them (`terminal`), but belongs under each.
     var serves: [String] = []
+    /// What its building's signs call its floors, where that isn't the number ("3A" for 3.5).
+    var floorNames: [Double: String] = [:]
     /// The mapped place an Apple listing was matched to (`IndoorViewModel.mappedTwin`), so the
     /// airport's directory leaves out that one and not another of the same name.
     var mappedID: String? = nil

@@ -1673,6 +1673,7 @@ struct MapScreen: View {
             frameRateCap: mapFrameRateCap,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
+            airportNight: drawsAirportApron && indoor.isPlanShown && mapLook.drawsDark(in: colorScheme),
             // Venues replace the style's places with their own directory. On the street the
             // style keeps its places and the street search only fills in around them.
             hidesStylePlaces: drawsVenuePlaces,
@@ -1861,7 +1862,8 @@ struct MapScreen: View {
                   isBusy: navigationViewModel.isActive || directionsViewModel.isActive, resume: resume) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero,
-                                currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil) { poi in
+                                currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil,
+                                isAirport: indoor.isAtAirport) { poi in
                 focusDirectoryPlace(poi)
             }
         }
@@ -1894,7 +1896,8 @@ struct MapScreen: View {
         // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
-        MapboxIndoorLayers(phase: airportIndoor.phase, isDark: dark, is3D: is3D)
+        MapboxIndoorLayers(phase: airportIndoor.phase, isDark: dark, is3D: is3D, showsApron: drawsAirportApron,
+                           showsFarGates: !navigationViewModel.isActive && !directionsViewModel.isActive)
         // The venues' own tap targets, under the plan and its places (hit after them). Empty on
         // a trip or a route preview, as building taps are.
         VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
@@ -1923,7 +1926,7 @@ struct MapScreen: View {
             // say which one it is.
             MapViewAnnotation(coordinate: pick.coordinate) {
                 // A tap on it puts it away.
-                Button { directoryPick = nil } label: { DirectoryPickMarker(poi: pick) }.buttonStyle(.plain)
+                Button { directoryPick = nil } label: { DirectoryPickMarker(poi: pick, isAirport: indoor.isAtAirport) }.buttonStyle(.plain)
             }
             .allowOverlap(true)
             .variableAnchors([ViewAnnotationAnchorConfig(anchor: .bottom)])
@@ -3594,35 +3597,13 @@ struct MapScreen: View {
                 if showsStreetControls {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
-                            // Same choice as the narrow layout: Mapbox's airport floors first,
-                            // then our own plan. The unfolded Duo used to offer neither at airports.
-                            // The floors of the plan that's drawn: ours when it draws (a terminal
-                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
-                            if indoor.drawsOwnFloorPlan {
-                                // Kept with its floor while zoomed out past the fade, but shown
-                                // (and answering) only while the plan is visibly drawn.
-                                if indoor.isPlanShown, indoor.levels.count > 1 {
-                                    IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
-                                                      openRequested: $floorListOpenRequested)
-                                        .transition(.scale.combined(with: .opacity))
-                                }
-                            } else if indoor.isPlanShown, airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
-                                                  openRequested: $floorListOpenRequested)
-                                    .transition(.scale.combined(with: .opacity))
+                            ClearMapButton {
+                                toggle3D()
+                            } label: {
+                                Text(is3D ? "2D" : "3D")
+                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                             }
-                            // Out of the way while the floor list is open: on a short map (a card
-                            // up) the column outgrew the space and pushed the weather chip up
-                            // over the status bar. The list is the one thing in use then.
-                            if !isFloorListOpen {
-                                ClearMapButton {
-                                    toggle3D()
-                                } label: {
-                                    Text(is3D ? "2D" : "3D")
-                                        .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
-                                }
-                                lookAroundButton
-                            }
+                            lookAroundButton
                         }
                     }
                     .padding(.bottom, Self.creditsClearance)
@@ -3631,13 +3612,14 @@ struct MapScreen: View {
                 Spacer()
                 GlassEffectContainer(spacing: 12) {
                     VStack(spacing: 12) {
-                        if isMapRotated {
+                        if showsCompass {
                             LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading) {
                                 if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
                                 straightenMap()
                             }
                             .transition(.scale.combined(with: .opacity))
                         }
+                        floorButton
                         HomeGlassCircleButton(
                             systemName: trackingMode.locationSymbol,
                             tint: trackingMode == .off ? .primary : .accentColor,
@@ -3679,34 +3661,13 @@ struct MapScreen: View {
                 if showsStreetControls {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
-                            // Apple stacks the floor above 3D and Look Around inside a venue.
-                            // The floors of the plan that's drawn: ours when it draws (a terminal
-                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
-                            if indoor.drawsOwnFloorPlan {
-                                // Kept with its floor while zoomed out past the fade, but shown
-                                // (and answering) only while the plan is visibly drawn.
-                                if indoor.isPlanShown, indoor.levels.count > 1 {
-                                    IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel, onExpandedChange: { isFloorListOpen = $0 },
-                                                      openRequested: $floorListOpenRequested)
-                                        .transition(.scale.combined(with: .opacity))
-                                }
-                            } else if indoor.isPlanShown, airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel, onExpandedChange: { isFloorListOpen = $0 },
-                                                  openRequested: $floorListOpenRequested)
-                                    .transition(.scale.combined(with: .opacity))
+                            ClearMapButton {
+                                toggle3D()
+                            } label: {
+                                Text(is3D ? "2D" : "3D")
+                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
                             }
-                            // Out of the way while the floor list is open: on a short map (a card
-                            // up) the column outgrew the space and pushed the weather chip up
-                            // over the status bar. The list is the one thing in use then.
-                            if !isFloorListOpen {
-                                ClearMapButton {
-                                    toggle3D()
-                                } label: {
-                                    Text(is3D ? "2D" : "3D")
-                                        .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
-                                }
-                                lookAroundButton
-                            }
+                            lookAroundButton
                         }
                     }
                     // Same clearance as the home screen: the Mapbox wordmark and scale bar ride
@@ -3733,7 +3694,7 @@ struct MapScreen: View {
                     ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
                     : AnyLayout(VStackLayout(spacing: 8))
                 compassLayout {
-                    if isMapRotated {
+                    if showsCompass {
                         LiveCompassRoseButton(bearing: liveBearing, restingHeading: currentCamera?.heading) {
                             // Straightening the map is also how you leave compass mode. Without
                             // this the map snapped straight back to your heading on the next
@@ -3747,6 +3708,7 @@ struct MapScreen: View {
                         }
                         .transition(.scale.combined(with: .opacity))
                     }
+                    floorButton
                     FusedRightControls(
                         trackingMode: trackingMode,
                         onRecenter: handleLocationButtonTap,
@@ -3792,6 +3754,35 @@ struct MapScreen: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isFloorListOpen)
+    }
+
+    /// In an airport Mapbox has the plans of. Not on a trip: the drive's camera never reaches the model,
+    /// so one started at an airport would stay navy all the way.
+    private var drawsAirportApron: Bool {
+        indoor.isAtAirport && airportIndoor.isShowing && mapMode != .satellite && !navigationViewModel.isActive
+    }
+
+    /// The floors of the plan that's drawn: ours when it draws (a terminal Mapbox doesn't map, even
+    /// with a mapped one nearby), else Mapbox's. A plan is kept with its floor while zoomed out past
+    /// the fade, but its floors show, and answer, only while it's visibly drawn.
+    private var showsFloorButton: Bool {
+        showsStreetControls && indoor.isPlanShown && (indoor.drawsOwnFloorPlan ? indoor.levels : airportIndoor.levels).count > 1
+    }
+
+    /// Inside a venue the compass stays up on a map facing north too, over the floor button, as
+    /// Apple's does. It makes way for an open floor list: on a short map (a card up) the two
+    /// together outgrew the space.
+    private var showsCompass: Bool { showsFloorButton ? !isFloorListOpen : isMapRotated }
+
+    /// Apple's floor control, at the right edge directly under the compass.
+    @ViewBuilder
+    private var floorButton: some View {
+        if showsFloorButton {
+            IndoorFloorButton(levels: indoor.drawsOwnFloorPlan ? indoor.levels : airportIndoor.levels,
+                              selected: indoor.drawsOwnFloorPlan ? $indoor.selectedLevel : $airportIndoor.pickedLevel,
+                              onExpandedChange: { isFloorListOpen = $0 }, openRequested: $floorListOpenRequested)
+                .transition(.scale.combined(with: .opacity))
+        }
     }
 
     /// Apple's "Browse <Venue>", centred along the bottom between the control columns.
@@ -5212,6 +5203,9 @@ private struct CompassRoseButton: View {
                 .scaledFont(size: 24, weight: .medium, relativeTo: .title2)
                 .foregroundStyle(.red, .primary)
                 .frame(width: 48, height: 48)
+                // Drawn as a picture: glass recolours a symbol, and on a dark map the red needle came
+                // out nearly as white as its disc.
+                .drawingGroup()
                 .contentShape(Circle())
                 .rotationEffect(.degrees(-heading))
         }
