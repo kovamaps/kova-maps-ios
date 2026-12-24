@@ -91,6 +91,14 @@ final class MapboxIndoorTests: XCTestCase {
                       floor("b1", "Baggage Claim", in: "b", z: 0, opens: true), floor("b2", "", in: "b", z: 1),
                       floor("c1", "Gates Level", in: "c", z: 0), floor("c2", "Gates Level", in: "c", z: 1, opens: true)]
         XCTAssertEqual(MapboxIndoor.openingAtGates(floors).filter(\.isDefault).map(\.id), ["a3", "b1", "c2"])
+        // JFK Terminal 4: two floors described alike, most gates on the upper.
+        let four = [floor("d1", "Baggage Claim & Gates Level", in: "d", z: 0, opens: true), floor("d2", "Gates Level", in: "d", z: 1),
+                    floor("d3", "Gates Level", in: "d", z: 2), floor("d4", "Check-In & Lounge Level", in: "d", z: 3)]
+        XCTAssertEqual(MapboxIndoor.openingAtGates(four).filter(\.isDefault).map(\.id), ["d3"])
+        // LaGuardia Terminal B: its gates share a floor with baggage claim, and no other has any.
+        let b = [floor("e1", "Ground Floor Entrance", in: "e", z: 0, opens: true), floor("e2", "Baggage Claim & Gates Level", in: "e", z: 1),
+                 floor("e3", "Check-In Level", in: "e", z: 2)]
+        XCTAssertEqual(MapboxIndoor.openingAtGates(b).filter(\.isDefault).map(\.id), ["e2"])
         let a = MapboxIndoorStructure(id: "a", name: "Terminal A", center: .init(latitude: 40.696, longitude: -74.177))
         let model = MapboxIndoorViewModel()
         model.update(floors: floors, structures: [a], center: a.center)

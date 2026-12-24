@@ -121,15 +121,19 @@ enum MapboxIndoor {
     /// Mapbox's default: baggage claim, at JFK, LaGuardia and Newark. A building whose own default
     /// has the gates, or with no floor described so, is left as it is.
     static func openingAtGates(_ floors: [MapboxIndoorFloor]) -> [MapboxIndoorFloor] {
-        // Not JFK Terminal 4's "Baggage Claim & Gates Level" (two gates among the carousels) or an "Arrival Gates Level".
-        let hasGates = { (floor: MapboxIndoorFloor) in
-            let says = { (word: String) in floor.description.localizedCaseInsensitiveContains(word) }
-            return says("gates") && !says("baggage") && !says("arrival")
-        }
-        let settled = Set(floors.filter { $0.isDefault && hasGates($0) }.flatMap(\.structureIDs))
+        let says = { (floor: MapboxIndoorFloor, word: String) in floor.description.localizedCaseInsensitiveContains(word) }
+        // Not JFK Terminal 5's "Arrival Gates Level".
+        let hasGates = { (floor: MapboxIndoorFloor) in says(floor, "gates") && !says(floor, "arrival") }
+        // "Baggage Claim & Gates Level" is the last choice: all LaGuardia Terminal B has, but
+        // JFK Terminal 4 has better.
+        let rank = { (floor: MapboxIndoorFloor) in says(floor, "baggage") ? 1 : 0 }
+        let settled = Set(floors.filter { $0.isDefault && hasGates($0) && rank($0) == 0 }.flatMap(\.structureIDs))
         var opened = Set<String>(), chosen = Set<String>()
-        // The plainest first: "Gates Level" before "Check-In & Gates Level".
-        for floor in floors.sorted(by: { ($0.description.count, $0.zIndex, $0.id) < ($1.description.count, $1.zIndex, $1.id) })
+        // The plainest first: "Gates Level" before "Check-In & Gates Level". Of two alike, the upper:
+        // Terminal 4's third floor has most of its gates, its second a few.
+        for floor in floors.sorted(by: {
+            (rank($0), $0.description.count, -$0.zIndex, $0.id) < (rank($1), $1.description.count, -$1.zIndex, $1.id)
+        })
         where hasGates(floor) && !floor.structureIDs.isEmpty && settled.union(opened).isDisjoint(with: floor.structureIDs) {
             chosen.insert(floor.id)
             opened.formUnion(floor.structureIDs)

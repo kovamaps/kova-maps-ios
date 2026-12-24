@@ -37,16 +37,18 @@ final class MapboxIndoorLayersTests: XCTestCase {
     func testTheModelsPhaseFollowsThePickedFloor() {
         let model = MapboxIndoorViewModel()
         model.update(floors: floors, structures: [t4], center: t4.center)
+        XCTAssertEqual(model.visibleFloorIDs, ["t4-2", "t5-1"], "opens on its gates")
+        model.pickedLevel = 1
         XCTAssertEqual(model.visibleFloorIDs, ["t4-1", "t5-1"])
         XCTAssertNil(model.selectedFloorDescription, "no description, no caption")
         model.pickedLevel = 2
         XCTAssertEqual(model.visibleFloorIDs, ["t4-2", "t5-1"])
         XCTAssertEqual(model.selectedLevel, 2)
         XCTAssertEqual(model.selectedFloorDescription, "Gates Level")
-        XCTAssertFalse(model.phase.front)
+        XCTAssertTrue(model.phase.front)
         model.focus(at: t4.center, floors: [1])
         XCTAssertEqual(model.visibleFloorIDs, ["t4-1", "t5-1"], "a directory row's floor too")
-        XCTAssertTrue(model.phase.front)
+        XCTAssertFalse(model.phase.front)
     }
 
     func testTiersComeInInOrderAndGatesWithThePlan() throws {

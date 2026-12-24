@@ -55,6 +55,9 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         let stairs = (0..<6).map { IndoorFeature(id: Int64(10 + $0), kind: .stairs, name: nil, levels: [3], coordinates: [at, at], isArea: false) }
         let shop = IndoorFeature(id: 1, kind: .shop, name: "Shop", levels: [1], coordinates: [at], isArea: false)
         XCTAssertEqual(IndoorViewModel.defaultLevel(in: stairs + [shop]), 1)
+        // A car park mapped space by space, under the shops.
+        let spaces = (0..<9).map { IndoorFeature(id: Int64(30 + $0), kind: .amenity, name: nil, levels: [-3], coordinates: [at, at, at, at], isArea: true, subtype: "parking_space") }
+        XCTAssertEqual(IndoorViewModel.defaultLevel(in: spaces + [shop]), 1)
     }
 
     // MARK: Malls

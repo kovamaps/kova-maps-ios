@@ -1673,9 +1673,10 @@ final class IndoorViewModel {
 
     static func defaultLevel(in features: [IndoorFeature]) -> Double? {
         // Prefer useful mapped content. Areas get extra weight, while gates, walls and
-        // stairs still make a floor useful when a venue has no room polygons.
+        // stairs still make a floor useful when a venue has no room polygons. A mall's car park,
+        // mapped space by space (Centro Colombo, 3,100 of them), is not the floor to open on.
         let counts = Dictionary(features.filter {
-            $0.kind != .footprint && $0.subtype != "elevator" && $0.subtype != "jet_bridge"
+            $0.kind != .footprint && $0.subtype != "elevator" && $0.subtype != "jet_bridge" && $0.subtype != "parking_space"
         }.flatMap { feature in
             feature.levels.map { ($0, feature.isArea ? 2 : 1) }
         }, uniquingKeysWith: +)

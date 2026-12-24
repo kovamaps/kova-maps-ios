@@ -36,7 +36,7 @@ cd Scripts && python3 -m unittest test_transit_atlas
 - **Boxes.** A line stops at its city's box. Where two boxes overlap, the city listed first has the ground.
 - **What is in it (December 24, 2026):** 156 cities, 34,657 stations, 36,307 entrances, 2.3 MB. Track with a colour of its own: metro 97%, light rail 98%, trams 81%, trains 88%, ferries 27% (77% and 16% before #148). Most ferry operators publish no line colour, and theirs stay plain: Waxholmsbolaget, CGN and the Zürichsee boats, and the sea ferries of Hong Kong, Marseille, Athens and Copenhagen. Metros mostly without one: Medellín, Seville, about half of Ho Chi Minh City.
 - To add a city, add its box to `transit_cities.json` and run both scripts.
-- **Colours between builds.** `Scripts/transit_recolour.py DIR --fetch` lays the plain lines over OpenStreetMap's routes, read from Postpass (a small download beside Overpass's), and recolours them by the same rules. Checked against full rebuilds of London, San Francisco and Washington: within a point of each for trains, but where two companies newly known share track only one is drawn until the next build.
+- **Colours between builds.** `Scripts/transit_recolour.py DIR --fetch` lays the plain lines over OpenStreetMap's routes, read from Postpass (a small download beside Overpass's), and recolours them by the same rules. Checked against full rebuilds of London, San Francisco and Washington: trains came within a point of London and San Francisco, but five points high in Washington (86% against 81%), and where two companies newly known share track only one is drawn until the next build. The shares above are the recoloured file's.
 
 ## Bus routes (Scripts/bus_atlas.py)
 
