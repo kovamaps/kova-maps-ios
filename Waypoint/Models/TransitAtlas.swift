@@ -85,7 +85,7 @@ struct BusCity: Sendable {
             parts.append(Reader(bytes: [UInt8](data[data.startIndex + at..<data.startIndex + at + size])))
             at += size
         }
-        guard let routes = try? JSONDecoder().decode([String].self, from: Data(parts[0].bytes)) else { return nil }
+        guard at == data.count, let routes = try? JSONDecoder().decode([String].self, from: Data(parts[0].bytes)) else { return nil }
         var counts = parts[1], starts = parts[2], norths = parts[3], easts = parts[4], far = parts[5], known = parts[6], changes = parts[7]
         var sets: [[Int]] = [], recent: [Int] = [], lines: [Street] = []
         var latitude = 0, longitude = 0
@@ -127,6 +127,8 @@ struct BusCity: Sendable {
             if recent.count > 200 { recent.removeLast() }
             lines.append(Street(set: set, path: path))
         }
+        // The streams end together: anything left over belongs to streets that were not counted.
+        guard [starts, norths, easts, far, known, changes].allSatisfy(\.isAtEnd) else { return nil }
         self.routes = routes
         self.sets = sets
         self.lines = lines.sorted { sets[$0.set].count < sets[$1.set].count }

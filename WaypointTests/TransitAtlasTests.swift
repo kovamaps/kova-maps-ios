@@ -99,6 +99,12 @@ struct TransitAtlasTests {
         #expect(try city("london").lines.contains { $0.mode == "rail" && $0.color == "389CFF" })
     }
 
+    @Test(arguments: TransitAtlas.buses.entries.map(\.id))
+    func everyCitysBusesUnpack(_ id: String) throws {
+        let entry = try #require(TransitAtlas.buses.entries.first { $0.id == id })
+        #expect(TransitAtlas.buses.busCity(entry)?.lines.isEmpty == false)
+    }
+
     @Test func busStreetsKnowTheirRoutes() throws {
         let buses = TransitAtlas.buses
         #expect(buses.entries.count > 140)
@@ -138,6 +144,29 @@ struct TransitAtlasTests {
             damaged[at] ^= 0xFF
             _ = BusCity(damaged)
         }
+    }
+
+    /// Streams that don't end together, or bytes no stream claims, are not a city, least of all an empty one.
+    @Test func streamsThatDontMatchAreNoCity() throws {
+        let packed = try #require(Data(base64Encoded: "CwAAAAIAAAAIAAAAAgAAAAIAAAAEAAAAAgAAAAUAAABbIk0xIiwiTTIiXQMCiLn0Ab/UwwP//wAA6AfoB9jYAgABAQA="))
+        let sizes = (0..<8).map { Int(packed[$0 * 4]) }
+        #expect(32 + sizes.reduce(0, +) == packed.count)
+        /// The city with one stream's bytes replaced and its length to match.
+        func with(_ part: Int, _ change: (Data) -> Data) -> Data {
+            let start = 32 + sizes[..<part].reduce(0, +)
+            let stream = change(Data(packed[start..<start + sizes[part]]))
+            var data = packed
+            data.replaceSubrange(start..<start + sizes[part], with: stream)
+            data[part * 4] = UInt8(stream.count)
+            return data
+        }
+        #expect(BusCity(with(1) { $0 }) != nil)
+        #expect(BusCity(with(1) { _ in Data() }) == nil, "no counts, but geometry")
+        for part in 1..<8 { #expect(BusCity(with(part) { $0 + [0] }) == nil, "stream \(part) goes on") }
+        #expect(BusCity(packed + [0]) == nil, "bytes after the last stream")
+        // Nothing in any stream is a city with no buses.
+        let none = Data([2] + [UInt8](repeating: 0, count: 31)) + Data("[]".utf8)
+        #expect(BusCity(none)?.lines.isEmpty == true)
     }
 
     @Test func aStreetsPlateIsInOrderAndShort() {
