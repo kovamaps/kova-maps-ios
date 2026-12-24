@@ -229,6 +229,12 @@ MALLS = {
     "Forum des Halles": (48.8611, 2.3444, 48.8630, 2.3483), "Les 4 Temps": (48.8894, 2.2345, 48.8938, 2.2412),
     "Metropolis at Metrotown": (49.2245, -123.0033, 49.2283, -122.9952), "CF Pacific Centre": (49.2815, -123.1205, 49.2851, -123.1152),
     "The Trafford Centre": (53.4630, -2.3525, 53.4675, -2.3444), "Bullring": (52.4764, -1.8966, 52.4785, -1.8919),
+    # The next largest by named places on floors, from a count of the whole world on 2026-12-24 (#148).
+    "CF Toronto Eaton Centre": (43.6522, -79.3822, 43.6561, -79.3795), "Square One": (43.5912, -79.6450, 43.5950, -79.6390),
+    "CF Sherway Gardens": (43.6095, -79.5600, 43.6130, -79.5545), "Westfield Stratford City": (51.5420, -0.0110, 51.5455, -0.0040),
+    "Meadowhall": (53.4125, -1.4160, 53.4155, -1.4090), "Centro Colombo": (38.7530, -9.1910, 38.7560, -9.1865),
+    "Part-Dieu": (45.7600, 4.8530, 45.7625, 4.8585), "Galeria Krakowska": (50.0655, 19.9440, 50.0685, 19.9475),
+    "Złote Tarasy": (52.2290, 21.0005, 52.2312, 21.0045), "NorteShopping": (41.1795, -8.6570, 41.1825, -8.6520),
 }
 
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
@@ -261,6 +267,7 @@ STATIONS = {
     "Roma Termini": (41.8975, 12.5007, 41.9021, 12.5096),
     "Amsterdam Centraal": (52.3774, 4.8979, 52.3807, 4.9033), "Utrecht Centraal": (52.0885, 5.1079, 52.0916, 5.1134),
     "Stockholm Central": (59.3293, 18.0558, 59.3309, 18.0594),
+    "Hannover Hauptbahnhof": (52.3755, 9.7390, 52.3780, 9.7430),
 }
 
 # Stadiums and arenas whose concourses OSM maps inside (named stands and eateries on floors),
