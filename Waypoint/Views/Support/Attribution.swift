@@ -36,7 +36,7 @@ struct DataSourcesSection: View {
         Source(name: "Meta and World Resources Institute", detail: "Single trees and their heights, from High Resolution Canopy Height Maps (CC BY 4.0)", url: "https://registry.opendata.aws/dataforgood-fb-forests/"),
         Source(name: "Overture Maps Foundation", detail: "Roads, buildings and water the trees keep clear of (ODbL, CDLA)", url: "https://overturemaps.org"),
         Source(name: "Overture Maps Places", detail: "Names of some shops and cafés inside airports and stations (CDLA-Permissive-2.0; Foursquare Open Source Places, Apache-2.0; AllThePlaces, CC0)", url: "https://docs.overturemaps.org/attribution/"),
-        Source(name: "NYC Open Data", detail: "New York City speed limits", url: "https://opendata.cityofnewyork.us"),
+        Source(name: "NYC Open Data", detail: "New York City speed limits, and speed and red-light camera sites worked out from the city's parking violations and street centerline", url: "https://opendata.cityofnewyork.us"),
         Source(name: "NYC DOT", detail: "New York City traffic cameras and their live pictures", url: "https://webcams.nyctmc.org"),
         // Enforcement cameras (supabase/imports/cameras_import.py). DDOT's CC BY 4.0 and the
         // Canadian open government licences require this credit; Chicago's terms require the notice.

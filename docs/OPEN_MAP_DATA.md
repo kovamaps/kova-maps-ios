@@ -52,6 +52,33 @@ python3 Scripts/indoor_inventory.py --check
 
 Commit the source cells before generating the UTC build date. Use the core bundle plan to copy differing files and write the empty index, then run `python3 -m unittest discover -s Scripts -p 'test_indoor*.py'`. The build date must follow the latest IndoorCells commit, including after integrating another data branch.
 
+## Speed and red-light cameras, 2026-12-24 (#139)
+
+`Scripts/speed_cameras.py` builds the cameras that ship in the app. Nothing comes from Apple, Google, Waze or Mapbox.
+
+| File | Source | Cameras |
+|---|---|---:|
+| `Waypoint/Resources/SpeedCameras.bin` | © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright): `highway=speed_camera` nodes and the devices of `type=enforcement` relations. The file is a derived database, offered under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | 69,839 (62,784 speed, 3,724 red light, 2,548 average speed, 783 both) |
+| `Waypoint/Resources/NYCEnforcementCameras.json` | NYC Open Data: [Parking Violations](https://data.cityofnewyork.us/d/pvqr-7yc4) (codes 36 and 7) and the [Centerline](https://data.cityofnewyork.us/d/inkn-q76z) | 3,032 sites (2,171 speed, 861 red light) |
+
+- **New York City** publishes no list of its cameras, and OSM has 82. Every ticket a camera issues names its site, so sites come from the tickets: only counts per site are downloaded, never a ticket, plate or person. A site needs 20 tickets and a recent one.
+- **Placement** is the named corner, not the pole. Against the 82 cameras OSM maps there, the median distance is about 50 m and most are within 160 m.
+- **Left out by law:** 15,140 OSM cameras in countries where warning drivers is illegal, read from `CameraWarningRegion.swift`, so the file never holds them.
+- The live lookups (OSM around the car, and Kova's `cameras_in_box` feed) still run on a drive and add to these.
+
+### Gaps
+
+- 113 NYC sites (79 speed, 34 red light) have a street name the Centerline doesn't match, and are left out.
+- OSM coverage is only as good as its mappers. A camera mapped solely as a relation with no device has no position and is left out.
+- The files are as old as the last build. Rebuild them before a release.
+
+### Reproduction
+
+```sh
+python3 Scripts/speed_cameras.py --inputs DIR --fetch    # DIR is an empty directory outside the repo
+cd Scripts && python3 -m unittest test_speed_cameras
+```
+
 ## NYC airports sync, 2026-12-22 (#129)
 
 Phase 1 only ever added to JFK, LGA and EWR. `Scripts/nyc_airport_sync.py` brings the same cells in step with one dated OpenStreetMap snapshot: it adds, refreshes and retires. © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), as above. Nothing comes from Mapbox, Apple, Google or an airport diagram.
