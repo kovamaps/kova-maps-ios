@@ -268,6 +268,19 @@ final class CameraPinsTests: XCTestCase {
         XCTAssertTrue(CameraPinsModel.pins(.route(id: UUID(), revision: nil), line: [corner], held: [on], heldAreas: [], bundle: empty).isEmpty)
     }
 
+    /// Seoul to Busan: most of South Korea's list is in the route's box.
+    func testALongRouteThroughAListedCountryIsQuick() {
+        let line = (0...4_000).map { i in
+            CLLocationCoordinate2D(latitude: 37.55 - 2.37 * Double(i) / 4_000, longitude: 126.99 + 2.08 * Double(i) / 4_000)
+        }
+        let bundle = SpeedCameraBundle.shared, start = ContinuousClock.now
+        let pins = CameraPinsModel.pins(.route(id: UUID(), revision: nil), line: line, held: [], heldAreas: [], bundle: bundle)
+        let took = ContinuousClock.now - start
+        print("Seoul to Busan:", pins.count, "pins in", took)
+        XCTAssertGreaterThan(pins.count, 10)
+        XCTAssertLessThan(took, .seconds(2))
+    }
+
     func testOneCornerIsOnePin() throws {
         let speed = camera(corner, .fixedRadar, kph: 40), light = camera(at(10, 45), .redLight)
         let again = camera(at(15, 200), .fixedRadar), average = camera(at(5, 0), .averageSpeed), next = camera(at(60, 0), .fixedRadar)
