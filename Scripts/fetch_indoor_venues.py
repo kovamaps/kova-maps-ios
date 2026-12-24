@@ -118,6 +118,18 @@ AIRPORTS = {
     "BHM": (33.558, -86.758, 33.566, -86.747), "MHT": (42.924, -71.444, 42.931, -71.433), "OAK": (37.706, -122.22, 37.716, -122.207),
     "SAT": (29.522, -98.477, 29.532, -98.467), "MSY": (29.991, -90.263, 29.999, -90.251), "MKE": (42.943, -87.908, 42.954, -87.895),
     "CVG": (39.047, -84.662, 39.058, -84.649), "ONT": (34.057, -117.608, 34.064, -117.582), "BDL": (41.927, -72.694, 41.936, -72.678),
+    # Large airports outside the US whose terminals OSM maps inside (40+ named places on floors),
+    # probed 2026-12-24 (#144). Boxes: every passenger terminal outline that holds them.
+    "ZRH": (47.4490, 8.5550, 47.4545, 8.5640), "SIN": (1.3489, 103.9822, 1.3668, 103.9945),
+    "FRA": (50.0435, 8.5586, 50.0537, 8.5925), "MUC": (48.3485, 11.7770, 48.3590, 11.7960),
+    "CPH": (55.6255, 12.6420, 55.6335, 12.6600), "AMS": (52.3030, 4.7560, 52.3130, 4.7740),
+    "CDG": (49.0010, 2.5560, 49.0080, 2.5830), "ORY": (48.7255, 2.3560, 48.7320, 2.3700),
+    "LHR": (51.4680, -0.4908, 51.4741, -0.4471), "LGW": (51.1538, -0.1790, 51.1640, -0.1600),
+    "VIE": (48.1165, 16.5560, 48.1212, 16.5710), "BER": (52.3607, 13.5040, 52.3678, 13.5150),
+    "DUS": (51.2765, 6.7600, 51.2824, 6.7690), "HAM": (53.6301, 10.0033, 53.6350, 10.0064),
+    "BCN": (41.2858, 2.0695, 41.2921, 2.0828), "MAD": (40.4861, -3.5938, 40.4968, -3.5894),
+    "YVR": (49.1904, -123.1858, 49.1994, -123.1733), "HND": (35.5415, 139.7657, 35.5567, 139.7900),
+    "HKG": (22.3094, 113.9230, 22.3183, 113.9400), "SYD": (-33.9403, 151.1637, -33.9343, 151.1704),
 }
 
 # Probed 2026-11-28 and left out, too little on floors in OSM (named shops or amenities with a
@@ -213,6 +225,10 @@ MALLS = {
     "Boise Towne Square": (43.6057, -116.2825, 43.6117, -116.2737),
     "Pheasant Lane Mall": (42.6986, -71.4397, 42.704, -71.4342),
     "Dayton Mall": (39.631, -84.226, 39.637, -84.2151),
+    # Malls outside the US with 60+ named stores on floors, probed 2026-12-24 (#144). Boxes: the outline.
+    "Forum des Halles": (48.8611, 2.3444, 48.8630, 2.3483), "Les 4 Temps": (48.8894, 2.2345, 48.8938, 2.2412),
+    "Metropolis at Metrotown": (49.2245, -123.0033, 49.2283, -122.9952), "CF Pacific Centre": (49.2815, -123.1205, 49.2851, -123.1152),
+    "The Trafford Centre": (53.4630, -2.3525, 53.4675, -2.3444), "Bullring": (52.4764, -1.8966, 52.4785, -1.8919),
 }
 
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
@@ -228,6 +244,23 @@ STATIONS = {
     "South Station": (42.3479, -71.0585, 42.3536, -71.0525),
     "North Station": (42.3643, -71.0648, 42.3683, -71.0594),
     "Back Bay Station": (42.3458, -71.0777, 42.349, -71.0729),
+    # The big stations outside the US with their halls mapped inside, probed 2026-12-24 (#144).
+    # Boxes: the station building.
+    "Toronto Union Station": (43.6437, -79.3827, 43.6457, -79.3781),
+    "King's Cross St Pancras": (51.5292, -0.1286, 51.5340, -0.1225), "Paddington": (51.5158, -0.1791, 51.5188, -0.1759),
+    "Waterloo": (51.5000, -0.1156, 51.5039, -0.1111), "Liverpool Street": (51.5175, -0.0827, 51.5197, -0.0803),
+    "London Bridge": (51.5023, -0.0873, 51.5059, -0.0814), "Victoria": (51.4941, -0.1461, 51.4971, -0.1415),
+    "Gare du Nord": (48.8799, 2.3538, 48.8820, 2.3569), "Gare de l'Est": (48.8762, 2.3580, 48.8776, 2.3609),
+    "Gare de Lyon": (48.8434, 2.3711, 48.8453, 2.3767), "Gare Montparnasse": (48.8386, 2.3170, 48.8416, 2.3221),
+    "Gare Saint-Lazare": (48.8750, 2.3232, 48.8782, 2.3284),
+    "Berlin Hauptbahnhof": (52.5243, 13.3683, 52.5257, 13.3706), "Hamburg Hauptbahnhof": (53.5520, 10.0053, 53.5540, 10.0083),
+    "München Hauptbahnhof": (48.1396, 11.5540, 48.1418, 11.5629), "Frankfurt Hauptbahnhof": (50.1052, 8.6603, 50.1081, 8.6645),
+    "Leipzig Hauptbahnhof": (51.3437, 12.3791, 51.3472, 12.3848), "Köln Hauptbahnhof": (50.9422, 6.9560, 50.9440, 6.9600),
+    "Zürich Hauptbahnhof": (47.3771, 8.5364, 47.3790, 8.5414), "Bern": (46.9477, 7.4355, 46.9492, 7.4404),
+    "Basel SBB": (47.5455, 7.5877, 47.5483, 7.5918), "Wien Hauptbahnhof": (48.1840, 16.3750, 48.1861, 16.3806),
+    "Roma Termini": (41.8975, 12.5007, 41.9021, 12.5096),
+    "Amsterdam Centraal": (52.3774, 4.8979, 52.3807, 4.9033), "Utrecht Centraal": (52.0885, 5.1079, 52.0916, 5.1134),
+    "Stockholm Central": (59.3293, 18.0558, 59.3309, 18.0594),
 }
 
 # Stadiums and arenas whose concourses OSM maps inside (named stands and eateries on floors),
@@ -239,6 +272,18 @@ STATIONS = {
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
     "Capital One Arena": (38.8969, -77.0226, 38.8993, -77.0193),
+    # Probed 2026-12-24 (#144), with some 95 other stadiums, arenas and convention centres in North
+    # America and Europe: these are the ones with enough named places on floors inside their outline.
+    "The O2": (51.5014, 0.0007, 51.5045, 0.0057), "Little Caesars Arena": (42.3400, -83.0563, 42.3420, -83.0537),
+    "Walter E. Washington Convention Center": (38.9031, -77.0238, 38.9071, -77.0221),
+}
+
+# Buildings that are a venue but carry no tag that says so (the Farley building is `commercial`):
+# the tags they get in our cells, so the app has an outline to draw the plan in. Shapes stay
+# OpenStreetMap's. (type, id) -> (a point in it, tags).
+VENUE_OUTLINES = {
+    ("way", 264667030): ((40.7515, -73.9958), {"building": "train_station", "name": "Moynihan Train Hall"}),
+    ("way", 75309461): ((40.7123, -74.0155), {"shop": "mall", "name": "Brookfield Place"}),  # 225 Liberty Street
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
@@ -282,6 +327,9 @@ def cell_box(row, col):
 def query(box, timeout=25):
     """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause is the bundle's own)."""
     b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
+    s, w, n, e = box
+    outlines = "".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
+                       if s <= lat <= n and w <= lon <= e)
     return (f"[out:json][timeout:{timeout}];("
             f"way[aeroway=jet_bridge][level]({b});"
             f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
@@ -301,7 +349,7 @@ def query(box, timeout=25):
             f"way[leisure=stadium]({b});way[building=stadium]({b});rel[leisure=stadium]({b});"
             f"way[amenity~\"^(conference_centre|exhibition_centre)$\"]({b});"
             f"nwr[amenity~\"^(parking|car_rental|taxi|bus_station)$\"]({b});nwr[aeroway=passenger_pickup]({b});"
-            f"nwr[railway=station]({b});nwr[public_transport=station]({b});"
+            f"nwr[railway=station]({b});nwr[public_transport=station]({b});{outlines}"
             f");out body geom;")
 
 
@@ -422,6 +470,7 @@ def compact(element):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
                 tags[key] = raw[key]
+    tags.update(VENUE_OUTLINES.get((element["type"], element["id"]), (None, {}))[1])
     fixed = NAME_FIXES.get((element["type"], element["id"]))
     if fixed and "name" in tags:
         tags["name"] = fixed

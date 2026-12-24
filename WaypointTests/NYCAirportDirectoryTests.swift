@@ -230,6 +230,40 @@ final class NYCAirportDirectoryTests: XCTestCase {
         model.cameraChanged(center: center, distance: 5_000)
     }
 
+    /// The floor button, its banner and the directory call a floor the same thing, at the New York
+    /// hubs from the bundled cells (`VenueFloorSigns`).
+    func testTheFloorButtonAndTheDirectoryAgreeAtTheHubs() async throws {
+        let hubs: [(name: String, lat: Double, lon: Double, floors: [String: String?])] = [
+            ("Grand Central Terminal", 40.7527, -73.9772, ["2": "Balcony", "1": "Main Concourse", "B1": "Dining Concourse"]),
+            ("Westfield World Trade Center", 40.7114, -74.0111, ["C1": "Balcony", "C2": "Main Level"]),
+            ("Moynihan Train Hall", 40.7518, -73.9958, ["1": nil, "2": nil]),
+            ("Brookfield Place", 40.7125, -74.0152, ["2": nil]),
+        ]
+        for hub in hubs {
+            let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+            StubURLProtocol.reset()
+            model.cameraChanged(center: .init(latitude: hub.lat, longitude: hub.lon), distance: 500)
+            let deadline = Date().addingTimeInterval(8)
+            while model.levels.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+            model.show(applePlaces: [])
+            let labels = model.levels.map(\.label)
+            for (label, purpose) in hub.floors {
+                let level = model.levels.first { $0.label == label }
+                XCTAssertNotNil(level, "\(hub.name) has no \(label): \(labels)")
+                XCTAssertEqual(level?.purpose, purpose, "\(hub.name) \(label)")
+            }
+            XCTAssertEqual(Set(labels).count, labels.count, "\(hub.name): \(labels)")
+            for poi in model.pois where !poi.floorIsGuess {
+                for floor in poi.floors {
+                    guard let level = model.levels.first(where: { $0.value == floor }) else { continue }
+                    XCTAssertEqual(StatedFloor.label(for: [floor], countsFromZero: model.directoryCountsFromZero ?? false, names: poi.floorNames),
+                                   "Level \(level.label)", "\(hub.name): \(poi.name)")
+                }
+            }
+            model.cameraChanged(center: .init(latitude: hub.lat, longitude: hub.lon), distance: 5_000)
+        }
+    }
+
     /// A listing that knows its mapped place claims it before one that doesn't can take it.
     func testAMatchedListingClaimsItsPlaceFirst() {
         func at(_ metres: Double) -> CLLocationCoordinate2D { .init(latitude: 40.64 + metres / 111_000, longitude: -73.78) }

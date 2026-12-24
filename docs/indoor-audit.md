@@ -1546,3 +1546,82 @@ South Station food 7 → 8 (1 unit named from Overture), rooms 17 → 16; BOS ro
 rooms 24 → 23. Prune dropped B1 at BOS, B1 and 3 at South Station, B2 at North Station and B1/0 on
 one Prudential outline (no named place). BOS (and, outside RI/MA, SFO, Mall of America and King of Prussia) were listed in the app
 but missing from `public.venues`; they are now in `schema.sql`.
+
+## 14. Venues and floors everywhere (2026-12-24, #144)
+
+**Before:** 170 venues, all in the US but none of the big foreign airports or stations; one arena; 39
+of ~122,000 mapped elements carried a floor sign (`level:ref`); Moynihan Train Hall and Brookfield
+Place listed with places but no outline, so no plan drew; stations and malls in an older pastel look;
+and the floor button said "0, 1, 2" where the directory said "Level 1, 2, 3" for the same floors.
+
+**Bar:** an outline that can be a venue with at least 8 things on floors inside it, 20 or so of them
+named. Probed on Overpass: the large airports, stations and malls of Europe, Canada and Asia-Pacific,
+and ~95 stadiums, arenas and convention centres.
+
+**Floor signs.** `Scripts/indoor_signs.py` copied `level:ref` onto 1,960 elements (repeats across cells
+counted) in 68 existing cells: Staten Island Mall's 1F/2F, SLC's and MCI's gate floors, Denver
+Union Station's and more. New cells come with
+theirs (Metrotown's LL/P1/GL/UL, Berlin's U1/E0/E1).
+
+**Counting.** OpenStreetMap's floor 0 reads 1 in the US, Canada, Japan, Korea and Singapore and stays 0
+elsewhere. Seven US airports and Haneda are mapped by the numbers on their signs though they have a
+floor 0, and aren't counted up (`VenueFloorSigns.numberedAsSigned`): baggage claim is on 5 and tickets
+on 6 at DEN; gates are on 2 at IAD, LAS, DCA, PDX, MSP and SDF; HND's rooms are named "Arrival Area
+(2nd Floor)" on 2 and "Departure Area (Check-In 3rd Floor)" on 3. SAN, HNL, SJC, SMF, SNA, TUS and BHM
+have gates on 1 and claims on 0, so counting up is right. IND was left out: its data doesn't settle it.
+
+**Airports** (20: ZRH, SIN, FRA, MUC, CPH, AMS, CDG, ORY, LHR, LGW, VIE, BER, DUS, HAM, BCN, MAD, YVR,
+HND, HKG, SYD). In the simulator Mapbox drew its own plan at all but Copenhagen, where ours draws
+(at Frankfurt, ours fills in where Mapbox has none). The others gain Browse, our directory and its
+floors.
+
+**Stations, malls and halls** (35), with the floors the button shows and the places on the plan it
+opens on, from OpenStreetMap alone (`WorldVenuePlanTests` prints these):
+
+| Venue | Floors | Places |
+|---|---|---|
+| Westfield Forum des Halles | B4, B3, B2, B1, 0 | 88 |
+| Westfield Les 4 Temps | B2, B1, 0, 1, 2, 3, 4 | 168 |
+| Metropolis at Metrotown | LL, P1, GL, UL, OG | 324 |
+| CF Pacific Centre | B1, 1 | 18 |
+| The Trafford Centre | 0, 1, 3 | 102 |
+| Bullring | 0, 1, 2 | 76 |
+| Union Station | B2, B1, B0.5, 1, 2 | 64 |
+| King's Cross St Pancras | 0, 1 | 76 |
+| London Paddington | B2, B1, 0 | 35 |
+| London Waterloo | 0, 0.5, 1, 1.5, 2 | 49 |
+| London Liverpool Street | B2, B1, 0 | 30 |
+| London Bridge | 0, 1 | 33 |
+| London Victoria | 0, 1 | 25 |
+| Gare du Nord | B1, 0, 1 | 11 |
+| Gare de l'Est | B1, 0, 1 | 65 |
+| Gare de Lyon | B1, 0, 1, 2 | 67 |
+| Gare Montparnasse | B1.5, B1, 0, 1, 2, 3 | 125 |
+| Gare Saint-Lazare | B3, B1, 0, 1 | 106 |
+| Berlin Hauptbahnhof | B1, 0, 1 | 82 |
+| Hamburg Hauptbahnhof | B1, 0, 1 | 87 |
+| München Hauptbahnhof | B1, 0 | 10 |
+| Frankfurt Hauptbahnhof | B1, 0 | 34 |
+| Leipzig Hauptbahnhof | B1, 0, 1, 2 | 135 |
+| Köln Hauptbahnhof | 0, 1 | 12 |
+| Zürich Hauptbahnhof | B2, B1, 0, 1, 2, 3 | 87 |
+| Bern Railway Station | B1, 0, 1 | 26 |
+| Basel SBB | 0, 1, 2, 3, 4 | 30 |
+| Wien Hauptbahnhof | UG2, B1, 0, 1 | 99 |
+| Roma Termini | B1, 0, 1 | 24 |
+| Amsterdam Centraal | B1, 0, 1 | 58 |
+| Utrecht Centraal | 1 | 41 |
+| Stockholm Central | B1, 0, 1, 2 | 41 |
+| The O2 | 0, 1 | 112 |
+| Little Caesars Arena | 1, 2 | 27 |
+| Walter E. Washington Convention Center | B2, B1, 1, 3, 4 | 96 |
+
+**Not added:** Milano Centrale (no outline to draw in); every other stadium and arena probed. Yankee
+Stadium, Citi Field, MetLife, Barclays Center and Madison Square Garden have nothing on floors, and
+Chase Center, Arthur Ashe, Wembley, Fenway and Tokyo Dome have too little or have it outside the
+building. The Port Authority Bus Terminal has no floor of the building itself mapped: its plan is
+still the subway station's under it. Penn Station's plan is one floor (B1).
+
+**Publishing:** the app bundles only the New York and Orlando cells, so the new cells reach phones when
+`supabase/imports/publish_indoor.py` is run. Until then the app asks Overpass for them. The `venues`
+table has no rows for them; the bundled list is enough.

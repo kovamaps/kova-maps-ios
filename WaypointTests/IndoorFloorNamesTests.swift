@@ -48,7 +48,10 @@ final class IndoorFloorNamesTests: XCTestCase {
 
     func testSignsThatCountDifferentlyAreUsedOnlyWhenEveryFloorHasOne() {
         XCTAssertEqual(names("0/1", "1/2"), [0: "1", 1: "2"])
-        XCTAssertEqual(names("0/1", "1/2", "2"), [:], "or it would read 1, 2, 2")
+        XCTAssertEqual(names("0/1", "1", "2"), [:], "or it would read 1, 1, 2")
+        XCTAssertEqual(names("0/1", "1/2", "2", "-1"), [0: "1", 1: "2", 2: "3", -1: "B1"], "two that count alike settle the rest")
+        XCTAssertEqual(names("-2/1", "0/3", "1/4", "-1", "2"), [-2: "1", -1: "2", 0: "3", 1: "4", 2: "5"], "Hong Kong's")
+        XCTAssertEqual(names("0/1", "1/3", "2"), [:], "they don't count alike")
         XCTAssertEqual(names("0/1F", "1", "2"), [:], "or it would read 1F, 1, 2")
         XCTAssertEqual(names("0/G", "1/1", "2/2"), [0: "G", 1: "1", 2: "2"])
         XCTAssertEqual(names("0", "1/1", "2"), [0: "0", 1: "1", 2: "2"], "the signs count from 0 too")

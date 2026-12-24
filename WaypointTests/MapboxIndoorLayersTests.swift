@@ -220,15 +220,14 @@ final class MapboxIndoorLayersTests: XCTestCase {
     /// Seven rooms side by side within the narrowest screen.
     private static let roomWidth = 0.00013, firstRoomWest = -73.781 - 3.5 * roomWidth
 
-    func testAnAirportsBadgesAreApples() {
-        func hex(_ category: IndoorPOI.Category, _ isAirport: Bool = true) -> String {
-            IndoorPlanLayers.hex(UIColor(IndoorPOIStyle.color(for: category, isAirport: isAirport)))
+    func testBadgesAreApples() {
+        func hex(_ category: IndoorPOI.Category) -> String {
+            IndoorPlanLayers.hex(UIColor(IndoorPOIStyle.color(for: category)))
         }
         XCTAssertEqual(hex(.gate), "#CFA416")
         XCTAssertEqual(hex(.food), "#E2874D")
         XCTAssertEqual(hex(.lounge), hex(.food), "a lounge is orange")
         XCTAssertEqual(hex(.info), hex(.service), "information and a currency exchange are both grey")
-        XCTAssertNotEqual(hex(.restroom), hex(.restroom, false), "a mall keeps its own")
         func symbol(_ category: IndoorPOI.Category, _ hint: String?) -> String {
             IndoorPOIStyle.symbol(for: IndoorPOI(id: "", name: "", category: category, level: nil, coordinate: .init(), hint: hint))
         }

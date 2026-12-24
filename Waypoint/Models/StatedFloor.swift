@@ -5,7 +5,9 @@ import Foundation
 /// carry the floor in words, and that is the only floor information there is for a store no one
 /// has mapped indoors. Counted the way the building's own signs count: 1 is the ground floor.
 enum StatedFloor {
-    static func floor(in text: String?) -> Int? {
+    /// `groundIsOne` is false where the ground floor is 0 (`VenueFloorSigns.groundIsOne`): "Ground
+    /// Floor" is 0 there and "First Floor" the one above it.
+    static func floor(in text: String?, groundIsOne: Bool = true) -> Int? {
         guard let text, !text.isEmpty else { return nil }
         let lower = text.lowercased()
         // "level 2", "floor 3", "fl 2", "lvl. 1"; then "2nd floor", "3rd level".
@@ -20,7 +22,10 @@ enum StatedFloor {
                 return number
             }
         }
-        let words: [(String, Int)] = [
+        let words: [(String, Int)] = !groundIsOne ? [
+            ("ground floor", 0), ("ground level", 0), ("street level", 0), ("first floor", 1),
+            ("second floor", 2), ("third floor", 3),
+        ] : [
             ("ground floor", 1), ("ground level", 1), ("street level", 1), ("first floor", 1),
             ("lower level", 1), ("second floor", 2), ("upper level", 2), ("third floor", 3),
         ]

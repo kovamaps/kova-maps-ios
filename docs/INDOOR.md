@@ -601,6 +601,14 @@ web have no Apple search; use the OSM places alone or a Google Places nearby sea
   floor sends people up the wrong escalator; Hudson Yards drew every Apple store on floor 1) and
   doesn't tint a unit; the directory lists it with no floor, and picking it doesn't switch floors
   (ours or Mapbox's).
+- Floor names: one name per floor, in the floor button, its banner, the directory and a place's card.
+  In order: the building's mapped signs (`level:ref`, `IndoorFloorNames`; two signs that count alike
+  name the rest), our short table of signs and purposes (`VenueFloorSigns`: the Oculus's C1 and C2,
+  Grand Central's "Dining Concourse"), then the number. OpenStreetMap's floor 0 reads 1 in the US,
+  Canada, Japan, Korea and Singapore, and 0 elsewhere (`VenueFloorSigns.groundIsOne`), unless the
+  venue's own addresses say otherwise (`StatedFloor.calibratedOffset`).
+- One look for every venue, the airports' (Apple Maps' colours, #137): units and corridors in two
+  greys, only restrooms and checkpoints tinted, and the badges saying what a place is.
 - Bundled store points: malls and stations also carry Overture shops and eateries as points on a
   floor something real states (`indoor_enrich.py` pass 4, tags `level:source=address|unit`), so
   their names draw with the plan instead of waiting for Apple's search. They are ordinary floored
@@ -624,9 +632,8 @@ or `"*"` for every floor: the venue outline and a gate with no floor; other shap
 with no floor are left off) and the floor shown is a layer
 filter (`["in", ",1,", ["get", "floors"]]`). So a floor change uploads nothing. Two sets of
 fill and outline layers take turns (`IndoorPlanLayers.Phase`): the floor left fades out as the
-new one fades in (0.22 s opacity transitions). Rooms are tinted by what they are (food orange,
-shops gold, restrooms blue, security red, lounges violet, check-in steel, baggage tan; plain
-rooms grey, corridors near white), each with a darker outline of its tint; the footprint has a
+new one fades in (0.22 s opacity transitions). Units are plain grey and corridors near
+white, parted by thin pale walls, with only restrooms (purple) and checkpoints (rose) tinted; the footprint has a
 heavier edge. Light and dark palettes are `IndoorPlanPalette`.
 
 Places are one symbol layer per zoom tier, so Mapbox places and collides them on the GPU:

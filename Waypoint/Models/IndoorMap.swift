@@ -55,12 +55,15 @@ struct IndoorLevel: Identifiable, Equatable {
     let value: Double
     /// What the building's signs call it when that isn't a number: Newark's "M", LaGuardia's "3A".
     let name: String?
+    /// What the floor is, where known: Grand Central's "Dining Concourse" (`VenueFloorSigns`).
+    let purpose: String?
     var id: Double { value }
 
     init(value: Double) { self.init(value: value, name: nil) }
-    init(value: Double, name: String?) {
+    init(value: Double, name: String?, purpose: String? = nil) {
         self.value = value
         self.name = name
+        self.purpose = purpose
     }
 
     /// Its own name, else "B1" below ground, otherwise the number — the way Apple's picker reads.
@@ -147,6 +150,7 @@ enum IndoorFloorNames {
             signs[floor] = votes[floor]?.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key
         }
         guard !signs.isEmpty else { return [:] }
+        signs.merge(counted(on: signs, floors: floors)) { mapped, _ in mapped }
         let complete = signs.count == Set(floors).count && Set(signs.values).count == signs.count
         if !complete {
             signs = signs.filter { floor, sign in
@@ -162,6 +166,19 @@ enum IndoorFloorNames {
             for floor in floors where signs[floor].map({ Double($0) == floor }) ?? true { signs[floor] = IndoorLevel(value: floor).label }
         }
         return signs
+    }
+
+    /// The signs of the floors nobody signed, where two or more signed ones count alike: Hong Kong's
+    /// 3 to 8 on floors 0 to 5 make floor 6 "9". A floor that would come out below 1 stays "B1".
+    private static func counted(on signs: [Double: String], floors: [Double]) -> [Double: String] {
+        let offsets = signs.compactMap { floor, sign in Double(sign).map { $0 - floor } }
+        guard offsets.count >= 2, offsets.count == signs.count, let offset = offsets.first, offset >= 1,
+              offsets.allSatisfy({ $0 == offset }) else { return [:] }
+        return Dictionary(floors.map { floor in
+            let number = floor + offset
+            if number < 1 { return (floor, IndoorLevel(value: floor).label) }
+            return (floor, IndoorLevel(value: number).label)
+        }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Whether a sign's number, if it has one, is the floor's own.

@@ -397,7 +397,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         fileprivate func image(isDark: Bool) -> IndoorPlanLayers.PlanImage? { image(for: sample, isDark: isDark) }
 
         fileprivate func image(for poi: IndoorPOI, isDark: Bool) -> IndoorPlanLayers.PlanImage? {
-            IndoorPlanLayers.discImage(for: poi, prefix: MapboxIndoor.sourceID, isAirport: true, isDark: isDark)
+            IndoorPlanLayers.discImage(for: poi, prefix: MapboxIndoor.sourceID, isDark: isDark)
         }
     }
 
@@ -624,7 +624,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     }
     private static let dayBadge = badge(isDark: false), nightBadge = badge(isDark: true)
     private static func gateImage(isDark: Bool) -> IndoorPlanLayers.PlanImage? {
-        IndoorPlanLayers.gateImage(floorKnown: true, prefix: MapboxIndoor.sourceID, isAirport: true, isDark: isDark)
+        IndoorPlanLayers.gateImage(floorKnown: true, prefix: MapboxIndoor.sourceID, isDark: isDark)
     }
     private static let dayGateID = gateImage(isDark: false)?.id ?? "", nightGateID = gateImage(isDark: true)?.id ?? ""
     /// Drawn once: `body` runs on every SwiftUI pass of the map.
@@ -663,7 +663,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     }
 
     /// The badge's own colour, for its dot.
-    private static let categoryColor = perKind { UIColor(IndoorPOIStyle.color(for: $0.sample.category, isAirport: true)) }
+    private static let categoryColor = perKind { UIColor(IndoorPOIStyle.color(for: $0.sample.category)) }
 
     private var palette: Palette { isDark ? .dark : .light }
 

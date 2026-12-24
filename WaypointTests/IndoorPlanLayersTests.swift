@@ -79,12 +79,6 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(fill(square(5, kind: .room, levels: [0])), palette.plainRoom.fill)
         XCTAssertEqual(fill(square(6, kind: .corridor, levels: [0])), palette.corridor)
         XCTAssertNil(IndoorPlanLayers.shapeStyle(square(7, kind: .landside, levels: []), isAirport: true, palette: palette))
-        // Every tinted category stands apart from a plain room, in both palettes.
-        for palette in [IndoorPlanPalette.light, .dark] {
-            for category in [IndoorPOI.Category.food, .shop, .restroom, .security, .lounge] {
-                XCTAssertNotEqual(palette.room(for: category).fill, palette.plainRoom.fill)
-            }
-        }
     }
 
     func testGateTagsShowTheirFloorStateAndPlacesGetAnIcon() {
@@ -93,12 +87,12 @@ final class IndoorPlanLayersTests: XCTestCase {
                                  place("cafe", .food, level: 1, name: "Starbucks")],
             isAirport: true, isDark: true, key: "k", prefix: "kova-indoor")
         let icons = content.places.compactMap { property($0, "icon")?.string }
-        XCTAssertEqual(icons, ["kova-indoor-gate-airport-night", "kova-indoor-gate-unfloored-airport-night",
-                               "kova-indoor-disc-food-cup.and.saucer.fill-airport-night"])
+        XCTAssertEqual(icons, ["kova-indoor-gate-night", "kova-indoor-gate-unfloored-night",
+                               "kova-indoor-disc-food-cup.and.saucer.fill-night"])
         XCTAssertEqual(Set(content.images.map(\.id)), Set(icons))
         XCTAssertEqual(content.places.map { property($0, "gate")?.boolean }, [true, true, false])
         // The gate's plate stretches around its text: only its middle may stretch.
-        let plate = try? XCTUnwrap(content.images.first { $0.id == "kova-indoor-gate-airport-night" })
+        let plate = try? XCTUnwrap(content.images.first { $0.id == "kova-indoor-gate-night" })
         XCTAssertGreaterThan(plate?.image.capInsets.left ?? 0, 0)
     }
 
@@ -186,21 +180,21 @@ final class IndoorPlanLayersTests: XCTestCase {
         let rooms = [unit(1, south: 40, west: -73, size: 0.0002, levels: [0]),
                      unit(2, south: 40.001, west: -73, size: 0.0002, levels: [0]),
                      unit(3, south: 40.002, west: -73, size: 0.0002, levels: [0], name: "Information Booth")]
-        let pois = [place("Cafe", .food, at: 40.0001, -72.9999),
+        let pois = [place("Restroom", .restroom, at: 40.0001, -72.9999),
                     // On another floor: not in room 2 on floor 0.
-                    place("Shoes", .shop, at: 40.0011, -72.9999, level: 1),
+                    place("Men's Room", .restroom, at: 40.0011, -72.9999, level: 1),
                     // A named room is something of its own, whatever pin landed in it.
-                    place("Oysters", .food, at: 40.0021, -72.9999)]
+                    place("Women's Room", .restroom, at: 40.0021, -72.9999)]
         let palette = IndoorPlanPalette.light
         let content = IndoorPlanLayers.content(features: rooms, pois: pois, isAirport: false, isDark: false, key: "k", prefix: "p")
-        XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, palette.room(for: .food).fill)
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, palette.room(for: .restroom).fill)
         XCTAssertEqual(shape(content, 2).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
         XCTAssertEqual(shape(content, 3).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
     }
 
     func testAPlaceOnAGuessedFloorDoesNotTintTheUnitUnderIt() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
-        var guessed = place("Guess", .shop, at: 40.0001, -72.9999)
+        var guessed = place("Restroom", .restroom, at: 40.0001, -72.9999)
         guessed.floorIsGuess = true
         let content = IndoorPlanLayers.content(features: [room], pois: [guessed], isAirport: false, isDark: false, key: "k", prefix: "p")
         XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, IndoorPlanPalette.light.plainRoom.fill)
@@ -364,19 +358,6 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Cart", .food, at: 40, -73), unitArea: 30), .kiosk)
     }
 
-    func testPlacesOnAFloorWithNoUnitsGetDiscs() {
-        // Floor 0 has its units mapped; floor 1 (Hudson Yards' every floor) has none.
-        let rooms = (0..<5).map { unit(Int64($0 + 1), south: 40 + Double($0) * 0.001, west: -73, size: 0.0002, levels: [0]) }
-        let content = IndoorPlanLayers.content(
-            features: rooms,
-            pois: [place("InCorridor", .shop, at: 40.0005, -72.99), place("Upstairs", .shop, at: 40.0005, -72.99, level: 1),
-                   place("UpstairsTwin", .shop, at: 40.00051, -72.99, level: 1), place("ATM", .service, at: 40.0007, -72.99, level: 1)],
-            isAirport: false, isDark: false, key: "k", prefix: "p")
-        let discs = content.places.filter { property($0, "unit")?.boolean == true }.compactMap { property($0, "id")?.string }
-        XCTAssertEqual(discs, ["Upstairs"], "a corridor pin on a mapped floor, a twin a metre away and a cash machine get none")
-        XCTAssertGreaterThan(content.unitRadius, 1)
-    }
-
     func testTheVenueIsCutOutOfTheDimmedWorld() throws {
         let footprint = square(1, kind: .footprint, levels: [])
         let venue = IndoorPlanLayers.venueFeatures([footprint])
@@ -410,14 +391,32 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(Set(mask.coordinates[1].map(\.latitude)), [39.999, 40.002])
     }
 
-    func testBothPalettesTellTheFloorCorridorsAndUnitsApart() {
+    /// Apple's look: units a shade off the corridors, only restrooms and checkpoints tinted.
+    func testBothPalettesTellCorridorsUnitsRestroomsAndCheckpointsApart() {
         for palette in [IndoorPlanPalette.light, .dark] {
-            let bases = [palette.footprint, palette.corridor, palette.plainRoom.fill]
-            XCTAssertEqual(Set(bases).count, 3)
-            for category in [IndoorPOI.Category.food, .shop, .restroom, .service, .gate] {
+            XCTAssertNotEqual(palette.corridor, palette.plainRoom.fill)
+            XCTAssertNotEqual(palette.plainRoom.stroke, palette.plainRoom.fill, "units have a wall between them")
+            let bases = [palette.corridor, palette.plainRoom.fill]
+            for category in [IndoorPOI.Category.restroom, .security] {
                 XCTAssertFalse(bases.contains(palette.room(for: category).fill), "\(category) stands out")
             }
-            XCTAssertNotEqual(palette.room(for: .food).fill, palette.room(for: .shop).fill)
+            for category in [IndoorPOI.Category.food, .shop, .gate] {
+                XCTAssertEqual(palette.room(for: category).fill, palette.plainRoom.fill, "\(category) is told by its badge")
+            }
+        }
+    }
+
+    /// A mall, a station and an airport look the same: `isAirport` only decides what rooms are.
+    func testEveryVenueHasTheAirportLook() {
+        let features = [square(1, kind: .shop, levels: [0], subtype: "clothes"), square(2, kind: .amenity, levels: [0], subtype: "toilets")]
+        let pois = [place("cafe", .food, level: 0, name: "Starbucks")]
+        for isDark in [false, true] {
+            let looks = [true, false].map { isAirport in
+                IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAirport, isDark: isDark, key: "k", prefix: "p")
+            }
+            XCTAssertEqual(looks[0].shapes.map { property($0, "fill")?.string }, looks[1].shapes.map { property($0, "fill")?.string })
+            XCTAssertEqual(looks[0].images.map(\.id), looks[1].images.map(\.id))
+            XCTAssertEqual(looks[0].places.map { property($0, "text")?.string }, looks[1].places.map { property($0, "text")?.string })
         }
     }
 }

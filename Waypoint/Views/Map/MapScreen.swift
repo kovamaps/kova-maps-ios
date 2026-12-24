@@ -1872,8 +1872,7 @@ struct MapScreen: View {
                   isBusy: navigationViewModel.isActive || directionsViewModel.isActive, resume: resume) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero,
-                                currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil,
-                                isAirport: indoor.isAtAirport) { poi in
+                                currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil) { poi in
                 focusDirectoryPlace(poi)
             }
         }
@@ -3788,7 +3787,7 @@ struct MapScreen: View {
             let level = (ownPlan ? indoor.levels : airportIndoor.levels).first { $0.value == value }
             let venue = indoor.knownVenue.map { $0.isAirport && $0.shortName != $0.name ? "\($0.name) (\($0.shortName))" : $0.name }
                 ?? indoor.directoryTitle
-            IndoorFloorBanner(level: level, venue: venue, purpose: ownPlan ? nil : airportIndoor.selectedFloorDescription)
+            IndoorFloorBanner(level: level, venue: venue, purpose: ownPlan ? level?.purpose : airportIndoor.selectedFloorDescription)
                 .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
                 .padding(.bottom, 8)
                 .transition(.move(edge: .bottom).combined(with: .opacity))

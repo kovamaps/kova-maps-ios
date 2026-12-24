@@ -7,27 +7,12 @@ enum IndoorPOIStyle {
     /// The code on an airport's gate plate.
     static let gateText = UIColor(rgb: 0x3B310D)
 
-    /// At an airport, Apple Maps' own colours: orange lounges, purple restrooms, grey information and
-    /// money, maroon checkpoints and mustard gates.
-    static func color(for category: IndoorPOI.Category, isAirport: Bool) -> Color {
-        guard isAirport else { return color(for: category) }
-        switch category {
-        case .food, .lounge: return Color(UIColor(rgb: 0xE2874D))
-        case .shop: return Color(UIColor(rgb: 0xD7A33C))
-        case .restroom: return Color(UIColor(rgb: 0x9269BE))
-        case .security: return Color(UIColor(rgb: 0xD96E77))
-        case .gate: return Color(UIColor(rgb: 0xCFA416))
-        case .info, .service, .other: return Color(UIColor(rgb: 0x80858F))
-        default: return color(for: category)
-        }
-    }
-
     /// Round a badge, a dot and the selected place's marker at night.
     static let nightRing = UIColor(rgb: 0x343C4E)
 
     static func gatePlate(isDark: Bool) -> UIColor { UIColor(rgb: isDark ? 0xCFA416 : 0xFFC70D) }
 
-    /// An airport badge's disc, top to bottom, sampled from Apple's.
+    /// A badge's disc, top to bottom, sampled from Apple's.
     static func shades(for category: IndoorPOI.Category, isDark: Bool) -> (top: UIColor, bottom: UIColor) {
         let shades: (UInt32, UInt32)
         switch category {
@@ -50,22 +35,22 @@ enum IndoorPOIStyle {
         isDark && category != .restroom ? shades(for: category, isDark: true).bottom.mixed(with: .black, 0.75) : .white
     }
 
+    /// Apple Maps' own colours: orange food and lounges, gold shops, purple restrooms, grey
+    /// information and money, maroon checkpoints and mustard gates.
     static func color(for category: IndoorPOI.Category) -> Color {
         switch category {
-        case .food: Color(red: 0.96, green: 0.48, blue: 0.20)
-        case .shop: Color(red: 0.95, green: 0.74, blue: 0.16)
+        case .food, .lounge: Color(UIColor(rgb: 0xE2874D))
+        case .shop: Color(UIColor(rgb: 0xD7A33C))
         case .attraction: Color(red: 0.69, green: 0.32, blue: 0.87)
-        case .lounge: Color(red: 0.58, green: 0.40, blue: 0.86)
-        case .restroom: Color(red: 0.36, green: 0.55, blue: 0.94)
+        case .restroom: Color(UIColor(rgb: 0x9269BE))
         case .transit: Color(red: 0.20, green: 0.45, blue: 0.95)
         case .ground: Color(red: 0.10, green: 0.62, blue: 0.60)
         case .parking: Color(red: 0.24, green: 0.48, blue: 0.86)
         case .checkIn: Color(red: 0.30, green: 0.50, blue: 0.78)
-        case .security: Color(red: 0.86, green: 0.30, blue: 0.34)
+        case .security: Color(UIColor(rgb: 0xD96E77))
         case .baggage: Color(red: 0.55, green: 0.45, blue: 0.35)
-        case .gate: Color(red: 0.98, green: 0.80, blue: 0.10)
-        case .info: Color(red: 0.25, green: 0.55, blue: 0.95)
-        case .service, .other: Color(white: 0.6)
+        case .gate: Color(UIColor(rgb: 0xCFA416))
+        case .info, .service, .other: Color(UIColor(rgb: 0x80858F))
         }
     }
 
@@ -471,7 +456,6 @@ struct IndoorBrowseButton: View {
 /// lookup. `List` builds rows as they scroll in, so only rows on screen ever ask.
 struct IndoorDirectoryThumbnail: View {
     let poi: IndoorPOI
-    var isAirport = false
 
     static let photoCategories: Set<IndoorPOI.Category> = [.food, .shop, .lounge, .attraction]
 
@@ -485,7 +469,7 @@ struct IndoorDirectoryThumbnail: View {
             .font(.system(size: 13, weight: .bold))
             .foregroundStyle(.white)
             .frame(width: 30, height: 30)
-            .background(IndoorPOIStyle.color(for: poi.category, isAirport: isAirport), in: Circle())
+            .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
         if let url = Self.photoURL(for: poi) {
             GooglePhotoImage(url: url) { image in
                 image.resizable().scaledToFill()
@@ -595,8 +579,6 @@ struct IndoorDirectoryView: View {
     var isLoading = false
     /// The terminal the map is over: its rows come first.
     var currentTerminal: String? = nil
-    /// Its icons are the airport map's (`IndoorPOIStyle.color(for:isAirport:)`).
-    var isAirport = false
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -665,7 +647,7 @@ struct IndoorDirectoryView: View {
                                 dismiss()
                             } label: {
                                 HStack(spacing: 12) {
-                                    IndoorDirectoryThumbnail(poi: poi, isAirport: isAirport)
+                                    IndoorDirectoryThumbnail(poi: poi)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(poi.name).foregroundStyle(.primary)
                                         if let subtitle = IndoorDirectoryListing.subtitle(for: poi, showsTerminal: showsTerminal) {

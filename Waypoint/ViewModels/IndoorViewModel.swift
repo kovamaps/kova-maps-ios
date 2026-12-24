@@ -457,9 +457,37 @@ final class IndoorViewModel {
     /// airport numbers its floors one way throughout.
     private(set) var statedFloorOffset: Double?
 
-    /// Whether the directory should read level 0 as the sign's "Level 1": settled by the venue's
-    /// own places when they can, else (nil) by whether it has a floor 0.
-    var directoryCountsFromZero: Bool? { statedFloorOffset.map { $0 == -1 } }
+    /// Whether level 0 reads as the sign's "Level 1", in the floor button and the directory alike:
+    /// settled by the venue's own places when they can, else by how the country counts
+    /// (`VenueFloorSigns.groundIsOne`) and whether the venue has a floor 0. Nil with no plan to
+    /// tell by: the directory then goes by its own rows.
+    var directoryCountsFromZero: Bool? {
+        if let statedFloorOffset { return statedFloorOffset == -1 }
+        guard let place = venueCenter ?? knownVenue?.center else { return nil }
+        guard VenueFloorSigns.groundIsOne(at: place) else { return false }
+        guard venueID != nil else { return nil }
+        // An airport numbers its floors one way throughout, whichever terminal is showing.
+        return levels.contains { $0.value == 0 }
+            || (isAtAirport && (nearbyGates + nearbyPlaces).contains { !$0.floorIsGuess && $0.floors.contains(0) })
+    }
+
+    /// The floors as the button shows them, by their signs or counted as the directory counts.
+    private func nameLevels() {
+        guard let venueID else { return }
+        let signs = neighbourhood.floorNames[venueID] ?? [:]
+        let purposes = VenueFloorSigns.venue(in: venueBoundary)?.purposes ?? [:]
+        let names = Self.shownNames(signs: signs, floors: levels.map(\.value), countsFromZero: directoryCountsFromZero ?? false)
+        let named = levels.map { IndoorLevel(value: $0.value, name: names[$0.value], purpose: purposes[$0.value]) }
+        if named != levels { levels = named }
+    }
+
+    /// `signs`, and the ground floor and those above it counted from 1 where the venue counts so
+    /// (`StatedFloor.label` words the directory's rows the same way).
+    nonisolated static func shownNames(signs: [Double: String], floors: [Double], countsFromZero: Bool) -> [Double: String] {
+        guard countsFromZero else { return signs }
+        let counted = floors.filter { $0 >= 0 && signs[$0] == nil }.map { ($0, IndoorLevel(value: $0 + 1).label) }
+        return signs.merging(counted) { sign, _ in sign }
+    }
 
     /// Airport gates from OpenStreetMap, drawn as Apple's yellow tags over Apple's own venue:
     /// MapKit draws the terminal and its shops for apps, but not the gates.
@@ -846,7 +874,10 @@ final class IndoorViewModel {
 
     /// A room's name that names someone: not a unit number ("3").
     nonisolated static func isTenantName(_ name: String) -> Bool {
-        !name.allSatisfy { $0.isNumber || $0.isWhitespace }
+        // "150A" is a meeting room at Washington's convention center.
+        let digits = name.prefix { $0.isNumber }, rest = name.dropFirst(digits.count)
+        if !digits.isEmpty, rest.count == 1, rest.allSatisfy(\.isLetter) { return false }
+        return !name.allSatisfy { $0.isNumber || $0.isWhitespace }
     }
 
     /// What a mall's bare named room is: a restroom or an information desk when its name says so
@@ -1011,6 +1042,7 @@ final class IndoorViewModel {
         // Most cells carry no signs at all.
         let isSigned = venues.contains { $0.contents.contains { !$0.floorRefs.isEmpty } }
             || piers.values.contains { $0.contains { !$0.floorRefs.isEmpty } }
+            || venues.contains { VenueFloorSigns.venue(in: $0.footprint.coordinates) != nil }
         guard isSigned || labels.values.contains(where: { label in AirportFloorSigns.terminals.contains { $0.name == label } }) else { return [:] }
         let buildings = Dictionary(grouping: venues) { labels[$0.footprint.id] ?? "\($0.footprint.id)" }
         var result: [Int64: [Double: String]] = [:]
@@ -1020,6 +1052,9 @@ final class IndoorViewModel {
             var names = IndoorFloorNames.names(in: contents, floors: floors)
             if let outline = outlines.first?.footprint, let label = labels[outline.id], let place = outline.coordinates.first {
                 names = AirportFloorSigns.adding(to: names, terminal: label, at: place, floors: floors)
+            }
+            if outlines.count == 1, let outline = outlines.first?.footprint {
+                names = VenueFloorSigns.adding(to: names, outline: outline.coordinates, floors: floors)
             }
             for outline in outlines where !names.isEmpty { result[outline.footprint.id] = names }
         }
@@ -1261,8 +1296,6 @@ final class IndoorViewModel {
         // them is the plan's (`planHolds`, the footprint's tap layer).
         let scoped = Self.planFootprints(of: venue.footprint, among: unique) + venue.contents + pierGates
         let values = Self.floorValues(in: venue.contents + pierGates)
-        let floorNames = hood.floorNames[venue.footprint.id] ?? [:]
-        let newLevels = values.map { IndoorLevel(value: $0, name: floorNames[$0]) }
         let previous = selectedLevel
         // Same building, same cells: the plan and its places are as they were, and redrawing
         // them on every settle only churns the map's annotations.
@@ -1278,7 +1311,8 @@ final class IndoorViewModel {
             // The same plan, its search cut short when the car took the map (`stop`).
             loadApplePlacesIfNeeded(around: venueCenter ?? center)
         }
-        if newLevels != levels { levels = newLevels }
+        if values != levels.map(\.value) { levels = values.map(IndoorLevel.init(value:)) }
+        nameLevels()
         // A pending row's floor applies in its own building; one with no outline to go by, when
         // the camera has landed on it.
         let pendingHere = pendingFocus.map { pending in
@@ -1788,11 +1822,14 @@ final class IndoorViewModel {
             return (stated, twin.floors)
         })
         statedFloorOffset = offset
+        // Where the ground floor is 0, an address's "Level 2" is the map's 2 (`StatedFloor.level`).
+        let countsGroundAsOne = (venueCenter ?? knownVenue?.center).map(VenueFloorSigns.groundIsOne) ?? true
+        let statedOffset = offset ?? (countsGroundAsOne ? nil : 0)
         for (place, twin) in zip(applePlaces, twins) {
-            if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: offset) { continue }
+            if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: statedOffset) { continue }
             if let twin { matchedOSM.insert(twin.id) }
             let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
-                                               venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: offset)
+                                               venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: statedOffset)
             let floors = resolved.floors
             // At an airport Apple's parking, rental cars and named checkpoints get their traveller
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
@@ -1819,6 +1856,7 @@ final class IndoorViewModel {
         }
         pois = merged
         venueName = Self.venueName(from: applePlaces, osm: features, near: venueCenter)
+        nameLevels()
     }
 
     /// The mapped (OpenStreetMap) places in a plan, gates aside: named shops, eateries and
