@@ -182,6 +182,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// The camera pins, read in a view of their own as the dot is: they change with the route and
     /// the area, and nothing else here should be rebuilt for them.
     var cameraPins: () -> CameraPinsContent = { CameraPinsContent() }
+    /// The Transit map's lines and stops, read the same way.
+    var transit: () -> TransitMapContent = { TransitMapContent() }
+    /// Neighbourhood names off: the map gives them the room before a station's lines.
+    var hidesPlaceLabels = false
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
@@ -432,6 +436,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          lightPreset: lightPreset,
                          showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
                          showTransitLabels: mode != .transit && !hidesStyleTransitLabels,
+                         showPlaceLabels: !hidesPlaceLabels,
                          // Jetways are paths to the style, and a tangle round every gate.
                          showPedestrianRoads: airportRoads == nil,
                          show3dObjects: mode != .transit && !flattenBuildings,
@@ -448,7 +453,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          show3dFacades: fineDetail,
                          show3dLandmarks: shows3DBuildings,
                          show3dTrees: showsStyleTrees,
-                         showLandmarkIcons: fineDetail && !flattenBuildings)
+                         // Not on the Transit map: the pictures push station names off it.
+                         showLandmarkIcons: fineDetail && !flattenBuildings && mode != .transit)
     }
 
     /// The map itself with its own (Mapbox) modifiers. Split from `body` so neither half is too
@@ -472,6 +478,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // Hit-test the rendered indoor layers, so hidden floors cannot be selected.
             ForEvery(MapboxIndoorLayers.tapLayerIDs, id: \.self) { layer in
                 TapInteraction(.layer(layer), action: selectIndoorPlace)
+            }
+            // A station on the Transit map opens its card, as one on the other maps does.
+            ForEvery(MapboxTransitLayers.stationLayerIDs, id: \.self) { layer in
+                TapInteraction(.layer(layer), radius: Self.placeTapRadius) { feature, _ in
+                    guard case let .point(point) = feature.geometry,
+                          let name = (feature.properties["name_en"] ?? nil)?.string ?? (feature.properties["name"] ?? nil)?.string else { return false }
+                    let item = MKMapItem(location: CLLocation(latitude: point.coordinates.latitude, longitude: point.coordinates.longitude), address: nil)
+                    item.name = TransitNetwork.placeName(station: name, mode: (feature.properties["mode"] ?? nil)?.string ?? "")
+                    onSelectPlace(item)
+                    return true
+                }
             }
             // Standard's landmark icons (a library, a tower), named as its POIs are.
             TapInteraction(.standardLandmarkIcons, radius: Self.placeTapRadius) { landmark, _ in
@@ -594,6 +611,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             puckFeed.push(puck)
             puckFeed.routeLine.set(liveRoute)
             puckFeed.cameraPins.set(cameraPins())
+            puckFeed.transit.set(transit())
             restartGlide(proxy: proxy, geometry: geometry)
             guard !appliedInitialCamera else { return }
             appliedInitialCamera = true
@@ -760,6 +778,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
             }
             ObservedChange(value: cameraPins) { _, value in puckFeed.cameraPins.set(value) }
+            ObservedChange(value: transit) { _, value in puckFeed.transit.set(value) }
         }
         .onChange(of: glide) { _, value in
             if value {
@@ -1244,11 +1263,13 @@ final class MapboxPuckFeed {
     /// The trip's route line, trimmed to wherever the dot is drawn.
     let routeLine = MapboxLiveRouteLine()
     let cameraPins = MapboxCameraPins()
+    let transit = MapboxTransitLayers()
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
         routeLine.install(on: proxy.map)
         cameraPins.install(on: proxy.map)
+        transit.install(on: proxy.map)
     }
 
     /// For a map held directly, as the car's is.

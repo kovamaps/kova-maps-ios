@@ -85,9 +85,17 @@ enum TransitNetwork {
     static let busCellSize = 0.02
     /// Bus stops only mean something at street zoom, as with New York's.
     static let busStopMaxCameraDistance = 1_800.0
-    /// Stations show from across a city; lines from across a region.
-    static let stationMaxCameraDistance = 60_000.0
     static let lineMaxCameraDistance = 250_000.0
+    /// Station names and badges show, and neighbourhood names make way for them.
+    static let stationNamesMaxCameraDistance = 14_000.0
+
+    /// What to look a station up as. "Times Sq-42 St" on its own finds the street.
+    static func placeName(station name: String, mode: String) -> String {
+        guard mode != "ferry" else { return name }
+        let words = name.lowercased()
+        let isPlain = !["station", "terminal", "airport", "bahnhof", "bhf", "gare", "estaci", "stazione", "centraal"].contains { words.contains($0) }
+        return isPlain ? name + " Station" : name
+    }
 
     /// PostgREST query for the stops inside a cell. Rail cells ask for everything but buses.
     static func stopsQuery(in cell: Cell, buses: Bool) -> [URLQueryItem] {
@@ -113,18 +121,5 @@ enum TransitNetwork {
             URLQueryItem(name: "east", value: "gte.\(cell.west)"),
             URLQueryItem(name: "limit", value: "200"),
         ]
-    }
-
-    /// The nearest few to the middle of the map, so a dense downtown doesn't put hundreds of
-    /// live labels on screen.
-    static func nearest(_ stops: [TransitStop], to center: CLLocationCoordinate2D, within radius: CLLocationDistance,
-                        limit: Int) -> [TransitStop] {
-        let here = CLLocation(latitude: center.latitude, longitude: center.longitude)
-        return stops
-            .map { ($0, here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))) }
-            .filter { $0.1 <= radius }
-            .sorted { $0.1 < $1.1 }
-            .prefix(limit)
-            .map(\.0)
     }
 }

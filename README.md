@@ -108,8 +108,8 @@ SwiftUI handles the interface, Mapbox draws the map, and the app combines routin
 - **Mapbox:** the map itself, traffic colouring, airport floor plans, and an additional source of nationwide speed limits.
 - **Apple:** driving routes and arrival estimates, walking routes, search autocomplete, Look Around, and weather through WeatherKit. Bike routes try Apple first.
 - **Google:** place details, photos, reviews, transit routes, and bike routes where Apple has no coverage.
-- **OpenStreetMap:** speed limits outside NYC and fallback coverage, lane guidance, indoor plans, and mapped speed and red-light cameras (a worldwide copy ships in the app).
-- **MTA and NYC Open Data:** New York live transit times, city speed limits, and the sites of the city's speed and red-light cameras.
+- **OpenStreetMap:** speed limits outside NYC and fallback coverage, lane guidance, indoor plans, mapped speed and red-light cameras (a worldwide copy ships in the app), and the Transit map's lines, stations and entrances in major cities (also in the app).
+- **MTA and NYC Open Data:** New York live transit times, subway and commuter rail lines and entrances, city speed limits, and the sites of the city's speed and red-light cameras.
 - **State transport agencies and partners:** road-work feeds in WZDx, a shared format for construction and closure information.
 - **Supabase:** accounts, sync, shared reports, feedback, and the venue and feed tables.
 - **Open-Meteo:** air quality and backup weather when WeatherKit cannot answer.

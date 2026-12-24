@@ -233,6 +233,8 @@ struct MapScreen: View {
     /// The venues' own tap targets, from zoom 14 (`VenueTapTargets`).
     @State private var venueTargets = VenueTapTargets()
     @State private var transit = TransitDirectory()
+    @State private var transitMap = TransitMapModel()
+    @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
     @State private var streetPlaces = StreetPlacesViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
     /// The buildings in Mapbox's last indoor report (see `reportMapboxCoverage`).
@@ -1186,11 +1188,6 @@ struct MapScreen: View {
         .onChange(of: mapLook) { _, look in
             UserDefaults.standard.set(look.rawValue, forKey: MapLook.storageKey)
         }
-        // Switching the Transit map on (or closing a card) with the map standing still.
-        .onChange(of: drawsSystemwideTransit) { _, enabled in
-            guard let center = mapCenter, let distance = currentCamera?.distance else { return }
-            transit.cameraChanged(center: center, distance: distance, enabled: enabled)
-        }
         .onChange(of: mapMode) { _, mode in
             // A screenshot run's debug mode is for that launch only: saved, it became the mode
             // every later launch opened in (a fresh-looking install opening in Transit).
@@ -1675,6 +1672,9 @@ struct MapScreen: View {
             frameRateCap: mapFrameRateCap,
             liveRoute: liveRoute,
             cameraPins: { cameraPinsContent },
+            transit: { transitMap.content },
+            hidesPlaceLabels: drawsSystemwideTransit && !transitMap.stations.isEmpty
+                && (currentCamera?.distance ?? .infinity) < TransitNetwork.stationNamesMaxCameraDistance,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
             airportRoads: drawsAirportApron && indoor.isPlanShown ? (mapLook.drawsDark(in: colorScheme) ? .night : .day) : nil,
             // Venues replace the style's places with their own directory. On the street the
@@ -2003,50 +2003,23 @@ struct MapScreen: View {
                 searchViewModel.selectMapItem(item)
             }
         }
-        if shouldDrawTransitLines {
-            // The bundled subway geometry is shared with the existing transit services.
-            ForEvery(MTASubwayLines.all) { line in
-                MapboxRouteLine(coordinates: line.drawnCoordinates)
-                    .stroke(line.color, style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
-            }
-            // Apple's line roundels — the "A" in its blue circle, stacked where
-            // services share a corridor. A coloured line with nothing on it doesn't say
-            // which train it is, which was the whole point of drawing it.
-            ForEvery(visibleSubwayBullets) { cluster in
-                MapViewAnnotation(coordinate: cluster.coordinate) {
-                    SubwayBulletStack(bullets: cluster.bullets)
+        // The lines, stations and stops are the map's own layers (`MapboxTransitLayers`), which
+        // VoiceOver can't see: it gets the nearest stations as elements of their own.
+        if isVoiceOverOn, drawsSystemwideTransit {
+            ForEvery(spokenStations, id: \.id) { station in
+                MapViewAnnotation(coordinate: station.coordinate) {
+                    Color.clear.frame(width: 44, height: 44)
+                        .accessibilityElement()
+                        .accessibilityLabel(station.label)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction {
+                            let item = MKMapItem(location: CLLocation(latitude: station.coordinate.latitude,
+                                                                      longitude: station.coordinate.longitude), address: nil)
+                            item.name = station.place
+                            searchViewModel.selectMapItem(item)
+                        }
                 }
-            }
-        }
-        // Stations come in later than the lines: at the zoom where you're reading
-        // street names, not the one where you're seeing the system.
-        ForEvery(visibleSubwayStations) { station in
-            MapViewAnnotation(coordinate: station.coordinate) {
-                SubwayStationLabel(station: station)
-            }
-        }
-        // Everywhere but New York: lines, stations and stops from our own database.
-        ForEvery(visibleRegionalLines) { line in
-            MapboxRouteLine(coordinates: line.coordinates)
-                .stroke(Color(hex: line.color) ?? Self.regionalLineColor(mode: line.mode),
-                        style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
-        }
-        ForEvery(visibleRegionalStations) { stop in
-            MapViewAnnotation(coordinate: stop.coordinate) {
-                RegionalStationLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 30_000)
-            }
-        }
-        ForEvery(visibleRegionalBusStops) { stop in
-            MapViewAnnotation(coordinate: stop.coordinate) {
-                BusStopLabel(stop: MTASubwayData.BusStop(id: stop.id, name: stop.name, coordinate: stop.coordinate, routes: stop.routes),
-                             showsName: (currentCamera?.distance ?? 0) < 850)
-            }
-        }
-        // Only earns a place on the map once you're zoomed to street level — see
-        // `visibleBusStops`.
-        ForEvery(visibleBusStops) { stop in
-            MapViewAnnotation(coordinate: stop.coordinate) {
-                BusStopLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 850)
+                .allowOverlap(true)
             }
         }
 
@@ -2377,8 +2350,7 @@ struct MapScreen: View {
                                    enabled: !navigationViewModel.isActive && !directionsViewModel.isActive) {
             await indoorModel.storedOutline(for: $0)
         }
-        transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
-                              enabled: drawsSystemwideTransit)
+        updateTransit(center: context.region.center, distance: context.camera.distance)
         streetPlaces.cameraChanged(center: context.region.center, distance: context.camera.distance,
                                    enabled: allowsStreetPlaces)
         // On a drive the map never settles, so the trees follow the car instead (see the
@@ -2440,33 +2412,48 @@ struct MapScreen: View {
         }
     }
 
-    private var visibleSubwayBullets: [MTASubwayLines.BulletCluster] {
-        guard drawsSystemwideTransit,
-              let center = mapCenter, let distance = currentCamera?.distance, distance < 22_000
-        else { return [] }
-        let radius = max(distance, 1_000) * 0.8
-        // Each roundel is a live SwiftUI view on the map, so cap them like stations and stops.
-        return nearest(MTASubwayLines.bulletIndex.items(within: radius, of: center), to: center, limit: 40) { $0.coordinate }
+    private func updateTransit(center: CLLocationCoordinate2D?, distance: CLLocationDistance?) {
+        transitMap.setOn(drawsSystemwideTransit, isDark: mapLook.drawsDark(in: colorScheme))
+        guard let center, let distance else { return }
+        transit.cameraChanged(center: center, distance: distance, enabled: drawsSystemwideTransit)
+        transitMap.update(center: center, distance: distance, directory: transit)
     }
 
-    private var visibleSubwayStations: [MTASubwayData.Station] {
-        guard drawsSystemwideTransit,
-              let center = mapCenter, let distance = currentCamera?.distance, distance < 9_000
-        else { return [] }
-        let radius = max(700, distance * 0.65)
-        return nearest(MTASubwayData.stationIndex.items(within: radius, of: center), to: center, limit: 18) { $0.coordinate }
+    /// What the Transit map depends on besides the camera: the mode, the light, and the tables'
+    /// answers arriving.
+    private struct TransitTrigger: Equatable {
+        let isOn: Bool
+        let isDark: Bool
+        let railCount: Int
+        let firstRail: String?
+        let busCount: Int
+        let firstBus: String?
     }
 
-    /// Bus stops only earn a place on the map at street zoom — Apple's own progressive detail,
-    /// and the alternative is turning several thousand official MTA stops into map noise at
-    /// neighbourhood scale.
-    private var visibleBusStops: [MTASubwayData.BusStop] {
-        guard drawsSystemwideTransit,
-              let center = mapCenter, let distance = currentCamera?.distance, distance < 1_800
-        else { return [] }
-        let radius = max(450, distance * 0.7)
-        let limit = distance < 850 ? 20 : 14
-        return nearest(MTASubwayData.busStopIndex.items(within: radius, of: center), to: center, limit: limit) { $0.coordinate }
+    private var transitTrigger: TransitTrigger {
+        TransitTrigger(isOn: drawsSystemwideTransit, isDark: mapLook.drawsDark(in: colorScheme),
+                       railCount: transit.lines.count + transit.stations.count, firstRail: transit.stations.first?.id,
+                       busCount: transit.busStops.count, firstBus: transit.busStops.first?.id)
+    }
+
+    private struct SpokenStation: Identifiable {
+        let id: String
+        let coordinate: CLLocationCoordinate2D
+        let label: String
+        /// What its card looks up.
+        let place: String
+    }
+
+    /// The stations nearest the middle of the map, once it is close enough to show their names.
+    private var spokenStations: [SpokenStation] {
+        guard let center = mapCenter, let distance = currentCamera?.distance, distance < 12_000 else { return [] }
+        return nearest(transitMap.stations, to: center, limit: 18) { $0.coordinate }.map { station in
+            let lines = station.badges.compactMap(\.first).filter { !$0.isEmpty }
+            let about = [station.name] + (lines.isEmpty ? station.networks : lines)
+            return SpokenStation(id: "\(station.name)|\(station.latitude)|\(station.longitude)", coordinate: station.coordinate,
+                                 label: about.joined(separator: ", "),
+                                 place: TransitNetwork.placeName(station: station.name, mode: station.mode))
+        }
     }
 
     /// A listed venue's places drawn on the map: only where no floor plan (ours or Mapbox's) is
@@ -2528,35 +2515,6 @@ struct MapScreen: View {
         return { labels, area in model.baseMapPlacesChanged(labels, over: area) }
     }
 
-    private var visibleRegionalLines: [TransitLine] {
-        guard drawsSystemwideTransit, (currentCamera?.distance ?? .greatestFiniteMagnitude) <= TransitNetwork.lineMaxCameraDistance
-        else { return [] }
-        return transit.lines
-    }
-
-    private var visibleRegionalStations: [TransitStop] {
-        guard drawsSystemwideTransit, let center = mapCenter, let distance = currentCamera?.distance,
-              distance <= TransitNetwork.stationMaxCameraDistance else { return [] }
-        return TransitNetwork.nearest(transit.stations, to: center, within: max(1_500, distance * 0.8), limit: 24)
-    }
-
-    private var visibleRegionalBusStops: [TransitStop] {
-        guard drawsSystemwideTransit, let center = mapCenter, let distance = currentCamera?.distance,
-              distance < TransitNetwork.busStopMaxCameraDistance else { return [] }
-        return TransitNetwork.nearest(transit.busStops, to: center, within: max(450, distance * 0.7),
-                                      limit: distance < 850 ? 20 : 14)
-    }
-
-    /// For lines whose agency publishes no colour.
-    private static func regionalLineColor(mode: String) -> Color {
-        switch mode {
-        case "ferry": .cyan
-        case "tram": .orange
-        case "metro": .purple
-        default: .indigo
-        }
-    }
-
     /// The grid returns everything in radius unsorted; this keeps only the closest few so a
     /// dense corner of the city doesn't hand MapKit dozens of overlapping labels at once.
     private func nearest<Item>(
@@ -2590,27 +2548,6 @@ struct MapScreen: View {
         // (through `transit.cameraChanged`) stops the stop and line requests.
         .drawsSystemwideTransit && RemoteFlags.allows(.transit)
     }
-
-    /// Apple's subway lines thicken as you zoom in rather than holding one width across every
-    /// scale — thin enough at city zoom that 29 overlapping trunks don't turn into a solid mass,
-    /// thick enough at street zoom to read as the dominant thing on screen, the way theirs does.
-    private var subwayLineWidth: CGFloat {
-        switch currentCamera?.distance ?? .greatestFiniteMagnitude {
-        case ..<3_000: 5.5
-        case ..<9_000: 4.5
-        case ..<22_000: 3.5
-        default: 2.5
-        }
-    }
-
-    private var shouldDrawTransitLines: Bool {
-        guard drawsSystemwideTransit, let center = mapCenter else { return false }
-        let inRegion = (40.4...41.1).contains(center.latitude)
-            && (-74.35...(-73.6)).contains(center.longitude)
-        let zoomedIn = (currentCamera?.distance ?? 0) < 45_000
-        return inRegion && zoomedIn
-    }
-
 
     // MARK: - Card hosting
 
@@ -4084,6 +4021,11 @@ struct MapScreen: View {
         ObservedChange<CLLocationDirection?>(value: { viewModel.currentHeading }) { _, newHeading in
             followCompass(newHeading)
         }
+        // The Transit map turned on (or a card closed over it) with the map standing still, or its
+        // tables answering.
+        ObservedChange<TransitTrigger>(value: { transitTrigger }, initial: true) { _, _ in
+            updateTransit(center: mapCenter, distance: currentCamera?.distance)
+        }
         // Another route, a trip begun or ended, the drive's cameras arriving, or warnings being
         // turned off or not allowed here: mark the cameras again.
         ObservedChange<CameraPinsTrigger>(value: { cameraPinsTrigger }, initial: true) { _, _ in
@@ -5077,139 +5019,6 @@ private struct TransitStationBead: View {
             )
             // Enough to lift the bead off the line it sits on, without the halo Apple's don't have.
             .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
-    }
-}
-
-/// A bus stop on the browse map: the bus glyph, up to two route badges, and the stop name —
-/// the same "capsule, name, badges" shape as `SubwayStationLabel`, just at a smaller scale
-/// befitting eleven thousand of them instead of a few hundred.
-///
-/// The name is only worth showing at all at the closer of the two bus-visibility zooms — Sol's
-/// original bus overlay left it off entirely, but next to a subway station with a name label the
-/// unlabelled bus icons read as unfinished. Route badges cap at two for the same reason a stop
-/// served by six lines would otherwise draw a chain wider than the street it sits on.
-private struct BusStopLabel: View {
-    let stop: MTASubwayData.BusStop
-    let showsName: Bool
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "bus.fill")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 14, height: 14)
-                .background(Color.blue, in: RoundedRectangle(cornerRadius: 4))
-            if showsName {
-                Text(stop.name)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .shadow(color: .black, radius: 1.5)
-            }
-            ForEach(Array(stop.routes.prefix(2)), id: \.self) { route in
-                Text(route)
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 3)
-                    .frame(height: 14)
-                    .background(Color.blue.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
-            }
-        }
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(stop.name) bus stop, \(stop.routes.joined(separator: ", "))")
-    }
-}
-
-/// A station outside New York: the kind of service, the name, and the routes that call there.
-private struct RegionalStationLabel: View {
-    let stop: TransitStop
-    let showsName: Bool
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: stop.symbol)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 18, height: 18)
-                .background(Color.indigo, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.8), lineWidth: 0.8))
-            if showsName {
-                Text(stop.name)
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .shadow(color: .black, radius: 1.5)
-            }
-        }
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(stop.name) station, \(stop.agencyName), \(stop.routes.joined(separator: ", "))")
-    }
-}
-
-/// The line roundels for one spot on the map, stacked the way Apple stacks a shared corridor.
-private struct SubwayBulletStack: View {
-    let bullets: [MTASubwayLines.Bullet]
-
-    var body: some View {
-        VStack(spacing: 1) {
-            ForEach(bullets) { bullet in
-                Text(bullet.id)
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 16, height: 16)
-                    .background(bullet.color, in: Circle())
-            }
-        }
-        // Purely decorative: the station markers carry the names VoiceOver needs.
-        .accessibilityHidden(true)
-    }
-}
-
-/// A station on the browse map: the platform capsule, the name, and a roundel for every service
-/// calling there — Apple's "135 St ⒷⒸ".
-///
-/// The name is drawn here rather than handed to `Annotation`'s title so it can sit inline with
-/// the bullets; a MapKit title would stack underneath and split the station across two rows.
-private struct SubwayStationLabel: View {
-    let station: MTASubwayData.Station
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Capsule()
-                .fill(.white)
-                .frame(width: 9, height: 6)
-                .overlay(Capsule().stroke(.black.opacity(0.45), lineWidth: 0.5))
-
-            Text(station.name)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .shadow(color: .black, radius: 1.5)
-
-            HStack(spacing: 2) {
-                ForEach(station.lines, id: \.self) { line in
-                    Text(line.replacingOccurrences(of: "X", with: ""))
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .foregroundStyle(Self.usesDarkText(line) ? Color.black : Color.white)
-                        .frame(width: 17, height: 17)
-                        .background(
-                            MTASubwayLines.officialColor(forLine: line) ?? Color.gray,
-                            in: Circle()
-                        )
-                }
-            }
-        }
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(station.name) station, \(station.lines.joined(separator: ", ")) trains")
-    }
-
-    /// The Broadway line's yellow is too light to carry white text — the MTA prints those
-    /// bullets with black letters, and so does Apple.
-    private static func usesDarkText(_ line: String) -> Bool {
-        ["N", "Q", "R", "W"].contains(line)
     }
 }
 
