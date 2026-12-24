@@ -96,7 +96,7 @@ final class MapboxIndoorLayersTests: XCTestCase {
             (["class": "corridor"], 0x8A97B2),
             (["class": "security", "shape_type": "area", "name": "Security"], 0xA77B94),
             (["class": "security", "shape_type": "area", "name": "SecurityZoneExit"], 0x8A97B2),
-            (["class": "venue_services", "type": "restrooms"], 0x766C95),
+            (["class": "venue_services", "type": "restrooms"], 0x855FAF),
             (["class": "travel", "type": "airport_lounges", "shape_type": "occupant"], 0x5E6C88),
             (["class": "inaccessible", "id": "back"], 0x4B5465),
             (["class": "inaccessible", "id": "slab"], 0x5E6C88),

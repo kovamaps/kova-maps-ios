@@ -902,7 +902,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     static func gateImage(floorKnown: Bool, prefix: String, isAirport: Bool = false, isDark: Bool = false) -> PlanImage? {
         let key = (floorKnown ? "gate" : "gate-unfloored") + (isAirport ? isDark ? "-airport-night" : "-airport" : "")
         let image = cached(key) {
-            let size = CGSize(width: 18, height: 18), radius: CGFloat = isAirport ? 2.5 : 4.5
+            let size = CGSize(width: 18, height: 18), radius: CGFloat = isAirport ? 3 : 4.5
             let format = UIGraphicsImageRendererFormat()
             format.scale = 3
             let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
@@ -981,7 +981,7 @@ struct IndoorPlanPalette {
     static let airportDark = IndoorPlanPalette(
         footprint: "#5E6C88", footprintEdge: "#8F9EBA", area: "#8A97B2", corridor: "#8A97B2",
         wall: "#8A97B2", stairs: "#4B5465", gateHex: "#CFA416",
-        rooms: [.restroom: ("#766C95", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
+        rooms: [.restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
         plainRoom: ("#5E6C88", "#8A97B2"),
         texts: [:], plainText: "#E4EAF0")
 

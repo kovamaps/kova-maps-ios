@@ -141,15 +141,18 @@ enum MapboxIndoor {
     /// that's a number. One named otherwise keeps its name and gets a value of its own between its
     /// neighbours': Newark's gates are on "M", between 2 and 3, and its place in the order (2) was
     /// floor 2's number, so the floor with every gate on it was missing from the button.
-    static func levels(of floors: [MapboxIndoorFloor]) -> [(floor: MapboxIndoorFloor, level: IndoorLevel)] {
+    ///
+    /// `building` is Mapbox's name for it: some of their floors go by Apple's name (`AirportFloorSigns`).
+    static func levels(of floors: [MapboxIndoorFloor], building: String? = nil) -> [(floor: MapboxIndoorFloor, level: IndoorLevel)] {
         let names = floors.map { $0.name.trimmingCharacters(in: .whitespaces) }
+        let signs = names.map { name in building.flatMap { AirportFloorSigns.sign(building: $0, floor: name) } }
         let numbers = names.map { Double($0).flatMap { $0.isFinite ? $0 : nil } }
         var last: Double?
         return floors.indices.map { index in
             func isAbove(_ value: Double) -> Bool { last.map { value > $0 } ?? true }
             if let number = numbers[index], isAbove(number) {
                 last = number
-                return (floors[index], IndoorLevel(value: number))
+                return (floors[index], IndoorLevel(value: number, name: signs[index]))
             }
             let next = numbers[(index + 1)...].lazy.compactMap { $0 }.first(where: isAbove)
             let order = Double(floors[index].zIndex)
@@ -158,7 +161,7 @@ enum MapboxIndoor {
                 else if let last { last + 0.5 }
                 else { (next ?? order) - 0.5 }
             last = value
-            return (floors[index], IndoorLevel(value: value, name: names[index].isEmpty ? nil : names[index]))
+            return (floors[index], IndoorLevel(value: value, name: signs[index] ?? (names[index].isEmpty ? nil : names[index])))
         }
     }
 
@@ -299,12 +302,12 @@ final class MapboxIndoorViewModel {
     func whereabouts(ofFloor id: String) -> String? {
         guard let floor = floors.first(where: { $0.id == id }),
               let building = structures.first(where: { floor.structureIDs.contains($0.id) }), !building.name.isEmpty else { return nil }
-        let level = MapboxIndoor.levels(of: MapboxIndoor.floors(of: building, in: floors)).first { $0.floor.id == id }?.level
+        let level = MapboxIndoor.levels(of: MapboxIndoor.floors(of: building, in: floors), building: building.name).first { $0.floor.id == id }?.level
         return level.map { "\(building.name), \(IndoorFloorBanner.title(for: $0))" } ?? building.name
     }
 
     /// The floor button's choices for the building on screen.
-    var levels: [IndoorLevel] { MapboxIndoor.levels(of: structureFloors).map(\.level) }
+    var levels: [IndoorLevel] { MapboxIndoor.levels(of: structureFloors, building: structure?.name).map(\.level) }
 
     /// The building's floor that's showing — chosen, or its default.
     var selectedLevel: Double? {

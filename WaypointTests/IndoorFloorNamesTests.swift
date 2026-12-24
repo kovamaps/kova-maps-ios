@@ -67,6 +67,44 @@ final class IndoorFloorNamesTests: XCTestCase {
                        "a sign is never counted up")
     }
 
+    /// Apple's names for two gate floors, where neither map has the sign.
+    func testAGateFloorWithoutASignGoesByApplesName() {
+        XCTAssertEqual(AirportFloorSigns.sign(building: "LGA Terminal B", floor: "2"), "AL")
+        XCTAssertEqual(AirportFloorSigns.sign(building: "EWR Terminal C", floor: "M"), "L2")
+        XCTAssertNil(AirportFloorSigns.sign(building: "EWR Terminal B", floor: "M"))
+        XCTAssertNil(AirportFloorSigns.sign(building: "JFK Terminal 4", floor: "3"), "already Apple's")
+
+        let laGuardia = CLLocationCoordinate2D(latitude: 40.7735, longitude: -73.871), newark = CLLocationCoordinate2D(latitude: 40.696, longitude: -74.177)
+        func added(_ names: [Double: String], _ terminal: String, _ place: CLLocationCoordinate2D, _ floors: [Double]) -> [Double: String] {
+            AirportFloorSigns.adding(to: names, terminal: terminal, at: place, floors: floors)
+        }
+        XCTAssertEqual(added([:], "Terminal B", laGuardia, [1, 2, 3.5]), [2: "AL"])
+        XCTAssertEqual(added([1: "1", 2: "2", 3.5: "3A"], "Terminal B", laGuardia, [1, 2, 3.5]), [1: "1", 2: "AL", 3.5: "3A"], "beside a real sign")
+        XCTAssertEqual(added([2: "G"], "Terminal B", laGuardia, [1, 2]), [2: "G"], "the building's own sign wins")
+        XCTAssertEqual(added([:], "Terminal C", newark, [2, 2.5, 3]), [2.5: "L2"])
+        XCTAssertEqual(added([:], "Terminal B", newark, [1, 2]), [:], "another airport's Terminal B")
+        XCTAssertEqual(added([:], "Terminal B", laGuardia, [1, 3]), [:], "no such floor")
+    }
+
+    /// The floor button, banner and card of Mapbox's plan, which picks floors by value all the same.
+    func testMapboxFloorsGoByApplesNameInTheirOwnBuildingOnly() {
+        func floor(_ name: String, _ index: Int) -> MapboxIndoorFloor {
+            MapboxIndoorFloor(id: name, name: name, description: "", structureIDs: ["s"], zIndex: index, isDefault: index == 0,
+                              connectedFloorIDs: [], conflictedFloorIDs: [])
+        }
+        func shown(_ names: [String], _ building: String?) -> ([String], [Double]) {
+            let levels = MapboxIndoor.levels(of: names.enumerated().map { floor($1, $0) }, building: building).map(\.level)
+            return (levels.map(\.label), levels.map(\.value))
+        }
+        let laGuardia = shown(["1", "2", "3", "3A", "4"], "LGA Terminal B"), newark = shown(["1", "2", "M", "3", "4"], "EWR Terminal C")
+        XCTAssertEqual(laGuardia.0, ["1", "AL", "3", "3A", "4"])
+        XCTAssertEqual(newark.0, ["1", "2", "L2", "3", "4"])
+        XCTAssertEqual(laGuardia.1, shown(["1", "2", "3", "3A", "4"], nil).1)
+        XCTAssertEqual(newark.1, shown(["1", "2", "M", "3", "4"], nil).1)
+        XCTAssertEqual(shown(["1", "2", "M", "3"], "EWR Terminal B").0, ["1", "2", "M", "3"])
+        XCTAssertEqual(shown(["1", "2", "3", "4"], "JFK Terminal 4").0, ["1", "2", "3", "4"])
+    }
+
     /// A Floor Plan Studio cell: LaGuardia's Terminal B with its mezzanine. Only one room carries the
     /// sign; everything on that floor is named by it, in every outline of the terminal.
     func testAnAuthoredCellsFloorIsNamedThroughout() throws {

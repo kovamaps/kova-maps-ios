@@ -182,8 +182,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
-    /// Inside an airport the roads round the terminals are Apple's plain asphalt, near black at night
-    /// and grey by day, on the airport's ground (`MapboxIndoorLayers.showsApron`).
+    /// Inside an airport the roads round the terminals are Apple's plain grey, dark at night
+    /// and light by day, on the airport's ground (`MapboxIndoorLayers.showsApron`).
     var airportRoads: AirportRoads? = nil
     /// A venue is drawing its own named places; the style's place labels would double them up.
     var hidesStylePlaces = false
@@ -424,7 +424,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         // Transit takes the faded theme (Apple's muted transit base) and keeps
         // whatever light you picked — it no longer snaps to day.
-        let airportRoad = airportRoads.map { StyleColor(UIColor(rgb: $0 == .night ? 0x2E3441 : 0x9CA2A4)) }
+        let airportRoad = airportRoads.map { StyleColor(UIColor(rgb: $0 == .night ? 0x545556 : 0x9CA2A4)) }
         return .standard(theme: mode == .transit ? .faded : .default,
                          lightPreset: lightPreset,
                          showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,

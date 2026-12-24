@@ -1009,13 +1009,18 @@ final class IndoorViewModel {
     nonisolated static func floorNames(of venues: [(footprint: IndoorFeature, contents: [IndoorFeature])],
                                        piers: [Int64: [IndoorFeature]], labels: [Int64: String]) -> [Int64: [Double: String]] {
         // Most cells carry no signs at all.
-        guard venues.contains(where: { $0.contents.contains { !$0.floorRefs.isEmpty } })
-                || piers.values.contains(where: { $0.contains { !$0.floorRefs.isEmpty } }) else { return [:] }
+        let isSigned = venues.contains { $0.contents.contains { !$0.floorRefs.isEmpty } }
+            || piers.values.contains { $0.contains { !$0.floorRefs.isEmpty } }
+        guard isSigned || labels.values.contains(where: { label in AirportFloorSigns.terminals.contains { $0.name == label } }) else { return [:] }
         let buildings = Dictionary(grouping: venues) { labels[$0.footprint.id] ?? "\($0.footprint.id)" }
         var result: [Int64: [Double: String]] = [:]
         for outlines in buildings.values {
             let contents = outlines.flatMap { $0.contents + (piers[$0.footprint.id] ?? []) }
-            let names = IndoorFloorNames.names(in: contents, floors: floorValues(in: contents))
+            let floors = floorValues(in: contents)
+            var names = IndoorFloorNames.names(in: contents, floors: floors)
+            if let outline = outlines.first?.footprint, let label = labels[outline.id], let place = outline.coordinates.first {
+                names = AirportFloorSigns.adding(to: names, terminal: label, at: place, floors: floors)
+            }
             for outline in outlines where !names.isEmpty { result[outline.footprint.id] = names }
         }
         return result

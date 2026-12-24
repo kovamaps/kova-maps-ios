@@ -17,6 +17,11 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     var is3D = false
     /// An airport's ground in Apple's colours: navy at night, pale blue by day. Not over satellite.
     var showsApron = false
+    /// The plan is open: the buildings round it are a soft slate at night, where the style's own are near black.
+    var softensBuildings = false
+    /// And its roads a flat grey with a faint edge, where the style's are cased in black. Not under
+    /// traffic or a route, which lie on the style's own.
+    var softensRoads = false
     /// The gates from further out, with the terminals' "Look Inside": not over a trip or a route.
     var showsFarGates = true
     /// Rooms small enough to be back rooms, shaded dark (`MapboxIndoorBackRooms`).
@@ -42,6 +47,8 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
     static let apronLayerID = "waypoint-indoor-apron"
     static let standsLayerID = "waypoint-indoor-stands"
+    static let roadsLayerID = "waypoint-indoor-roads"
+    static let buildingsLayerID = "waypoint-indoor-other-buildings"
     static let runwayLayerID = "waypoint-indoor-runways"
     /// The airport's own boundary and its runways, from Mapbox's street tiles: the ground colour stops
     /// at the fence, and the streets outside keep the map's.
@@ -69,6 +76,8 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .fillOpacity(Self.groundOpacity(showsApron))
             .fillEmissiveStrength(1)
             .slot(.bottom)
+        roadLayer(isEdge: true)
+        roadLayer(isEdge: false)
         // Where the planes park, over the service roads and the buildings' overhangs drawn on it: Apple
         // leaves it empty. The terminals and their plans are laid on top.
         FillLayer(id: Self.standsLayerID, source: Self.groundSourceID)
@@ -79,6 +88,15 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .fillOpacity(Self.groundOpacity(showsApron))
             .fillEmissiveStrength(1)
             .slot(.middle)
+        // The style's own building colour is lit by its night, which turns any colour set for it black.
+        FillLayer(id: Self.buildingsLayerID, source: Self.groundSourceID)
+            .sourceLayer("building")
+            .minZoom(IndoorPlanLayers.fadeIn.start)
+            .fillColor(palette.building)
+            .fillOpacity(Self.zoomFade(softensBuildings && isDark ? 1 : 0))
+            .fillEmissiveStrength(1)
+            .slot(.middle)
+        roadArrows
         // The style draws runways and taxiways as roads, in the roads' colour: these lie over them, at
         // their real width (45 and 23 m).
         LineLayer(id: Self.runwayLayerID, source: Self.groundSourceID)
@@ -96,6 +114,61 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             })
             .lineOpacity(Self.groundOpacity(showsApron))
             .lineEmissiveStrength(1)
+            .slot(.middle)
+    }
+
+    /// The style's roads again, at its widths and a little over to cover its casing.
+    private func roadLayer(isEdge: Bool) -> LineLayer {
+        func width(at scale: Double) -> Exp {
+            let edge = isEdge ? 2.6 : 0
+            return Exp(.match) {
+                Exp(.get) { "class" }
+                ["motorway", "trunk", "primary"]; 32 * scale + edge
+                ["secondary", "tertiary"]; 26 * scale + edge
+                ["street", "street_limited", "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"]; 18 * scale + edge
+                10 * scale + edge
+            }
+        }
+        return LineLayer(id: Self.roadsLayerID + (isEdge ? "-edge" : ""), source: Self.groundSourceID)
+            .sourceLayer("road")
+            .minZoom(IndoorPlanLayers.fadeIn.start)
+            .filter(Exp(.all) {
+                Exp(.match) {
+                    Exp(.get) { "class" }
+                    ["motorway", "trunk", "primary", "secondary", "tertiary", "street", "street_limited", "service", "motorway_link",
+                     "trunk_link", "primary_link", "secondary_link", "tertiary_link"]; true
+                    false
+                }
+                Exp(.neq) { Exp(.get) { "structure" }; "tunnel" }
+            })
+            .lineColor(isEdge ? palette.roadEdge : palette.otherFloor)
+            .lineWidth(Exp(.interpolate) { Exp(.exponential) { 1.5 }; Exp(.zoom); 15; width(at: 0.296); 18; width(at: 1); 20; width(at: 2.25) })
+            .lineCap(.round)
+            .lineJoin(.round)
+            .lineOpacity(Self.zoomFade(softensRoads && isDark ? 1 : 0))
+            .lineEmissiveStrength(1)
+            .slot(.middle)
+    }
+
+    /// Which way a one-way road runs: the style's own arrows are under the roads laid over it.
+    private var roadArrows: SymbolLayer {
+        SymbolLayer(id: Self.roadsLayerID + "-arrows", source: Self.groundSourceID)
+            .sourceLayer("road")
+            .minZoom(16)
+            .filter(Exp(.all) {
+                Exp(.eq) { Exp(.get) { "oneway" }; "true" }
+                Exp(.match) { Exp(.get) { "class" }; ["path", "pedestrian", "track", "service"]; false; true }
+                Exp(.neq) { Exp(.get) { "structure" }; "tunnel" }
+            })
+            .symbolPlacement(.line)
+            .symbolSpacing(180)
+            .textField("→")
+            .textFont(["Arial Unicode MS Bold"])
+            .textSize(15)
+            .textKeepUpright(false)
+            .textColor(palette.label)
+            .textOpacity(Self.zoomFade(softensRoads && isDark ? 0.85 : 0))
+            .textEmissiveStrength(1)
             .slot(.middle)
     }
 
@@ -204,15 +277,15 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .fillOpacityTransition(fade)
             .fillEmissiveStrength(1)
             .slot(.middle)
-        // The gap between two units, in the concourse's own colour: Apple draws no walls.
+        // A thin line between two units, and between them and the concourse.
         LineLayer(id: "waypoint-indoor-walls-\(set.rawValue)", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floorplan")
             .filter(Exp(.all) {
                 Self.onFloor(floorIDs)
                 Exp(.neq) { Exp(.get) { "shape_type" }; "area" }
             })
-            .lineColor(palette.corridor)
-            .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 0.5; 17; 1.3; 18; 2.4; 20; 4 })
+            .lineColor(palette.wall)
+            .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 0.5; 17; 1; 18; 1.5; 20; 2.5 })
             .lineOpacity(Self.zoomFade(opacity))
             .lineOpacityTransition(fade)
             .lineEmissiveStrength(1)
@@ -517,11 +590,11 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .filter(isOnFloor ? Exp(.all) { onFloor; isGate; Exp(.neq) { Exp(.get) { "id" }; hiddenID ?? "" } } : isGate)
             .iconImage(isDark ? Self.nightGateID : Self.dayGateID)
             .iconTextFit(.both)
-            .iconTextFitPadding(UIEdgeInsets(top: 0, left: 1, bottom: 0, right: 1))
+            .iconTextFitPadding(UIEdgeInsets(top: -3.5, left: 0, bottom: -3.5, right: 0))
             .iconOpacity(Self.fadeIn(from: isOnFloor ? planIn : Self.farGateZoom))
             .textField(Exp(.get) { "name" })
             .textFont(Self.font)
-            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 10.5; 16; 11.5; 18; 14; 20; 15 })
+            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 11; 16; 13; 17; 15 })
             .textColor(IndoorPOIStyle.gateText)
             .textOpacity(Self.fadeIn(from: isOnFloor ? planIn : Self.farGateZoom))
             .textAllowOverlap(false)
@@ -598,17 +671,17 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     /// (December 2026): flat units set into lighter concourses, told apart by the gap between them.
     struct Palette {
         /// `terminal` is a building from afar, `otherFloor` the parts the floor shown doesn't reach.
-        let apron, runway, terminal, otherFloor, outline, corridor, room, restroom, backRoom, security, label, halo: UIColor
+        let apron, runway, terminal, otherFloor, building, roadEdge, outline, wall, corridor, room, restroom, backRoom, security, label, halo: UIColor
 
         static let dark = Palette(
             apron: UIColor(rgb: 0x314E77), runway: UIColor(rgb: 0x2B4872), terminal: UIColor(rgb: 0x556A92),
-            otherFloor: UIColor(rgb: 0x545556), outline: UIColor(rgb: 0x8F9EBA), corridor: UIColor(rgb: 0x8A97B2),
-            room: UIColor(rgb: 0x5E6C88), restroom: UIColor(rgb: 0x766C95), backRoom: UIColor(rgb: 0x4B5465),
+            otherFloor: UIColor(rgb: 0x545556), building: UIColor(rgb: 0x4B5465), roadEdge: UIColor(rgb: 0x3F4C63), outline: UIColor(rgb: 0x8F9EBA), wall: UIColor(rgb: 0x8F9EBA), corridor: UIColor(rgb: 0x8A97B2),
+            room: UIColor(rgb: 0x5E6C88), restroom: UIColor(rgb: 0x855FAF), backRoom: UIColor(rgb: 0x4B5465),
             security: UIColor(rgb: 0xA77B94), label: UIColor(rgb: 0xE4EAF0), halo: UIColor(rgb: 0x2A2A2E))
 
         static let light = Palette(
             apron: UIColor(rgb: 0xEBF3F9), runway: UIColor(rgb: 0xDFE9F1), terminal: UIColor(rgb: 0xAED1F1),
-            otherFloor: UIColor(rgb: 0xF6F2ED), outline: UIColor(rgb: 0xAAAAAA), corridor: UIColor(rgb: 0xFEFEFE),
+            otherFloor: UIColor(rgb: 0xF6F2ED), building: UIColor(rgb: 0xF6F2ED), roadEdge: UIColor(rgb: 0xAAAAAA), outline: UIColor(rgb: 0xAAAAAA), wall: UIColor(rgb: 0xFEFEFE), corridor: UIColor(rgb: 0xFEFEFE),
             room: UIColor(rgb: 0xEBEBEB), restroom: UIColor(rgb: 0xE5DDEB), backRoom: UIColor(rgb: 0xE6DED0),
             security: UIColor(rgb: 0xF5D8D9), label: UIColor(rgb: 0x5C5C60), halo: UIColor.white)
     }

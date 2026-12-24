@@ -77,7 +77,7 @@ final class MapboxIndoorTests: XCTestCase {
         model.update(floors: floors, structures: [c], center: c.center)
         model.pickedLevel = IndoorFloorButton.neighbour(of: 2, in: model.levels, step: 1)
         XCTAssertEqual(model.visibleFloorIDs, ["M"])
-        XCTAssertEqual(model.levels.first { $0.value == model.pickedLevel }?.label, "M")
+        XCTAssertEqual(model.levels.first { $0.value == model.pickedLevel }?.label, "L2")
     }
 
     // MARK: A directory row's floor from Mapbox's label of it

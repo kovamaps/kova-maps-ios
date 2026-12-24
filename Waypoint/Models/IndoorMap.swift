@@ -74,6 +74,38 @@ struct IndoorLevel: Identifiable, Equatable {
     }
 }
 
+/// What Apple Maps calls the gate floor of the two New York terminals whose data names it otherwise:
+/// LaGuardia's Terminal B says "AL" and Newark's Terminal C "L2". Only a fallback: a floor with a
+/// `level:ref` of its own keeps it.
+enum AirportFloorSigns {
+    struct Terminal {
+        let airport: String, name: String
+        let center: CLLocationCoordinate2D
+        /// The gate floor's name on Mapbox's plan, and its `level` in OpenStreetMap.
+        let mapboxFloor: String, level: Double
+        let sign: String
+    }
+
+    static let terminals = [
+        Terminal(airport: "LGA", name: "Terminal B", center: .init(latitude: 40.7737, longitude: -73.8714), mapboxFloor: "2", level: 2, sign: "AL"),
+        Terminal(airport: "EWR", name: "Terminal C", center: .init(latitude: 40.6961, longitude: -74.1770), mapboxFloor: "M", level: 2.5, sign: "L2"),
+    ]
+
+    /// By Mapbox's names: "LGA Terminal B", floor "2".
+    static func sign(building: String, floor: String) -> String? {
+        terminals.first { "\($0.airport) \($0.name)" == building && $0.mapboxFloor == floor }?.sign
+    }
+
+    /// `names` with the gate floor's sign added, for a terminal of ours that has that floor and no sign on it.
+    static func adding(to names: [Double: String], terminal: String, at place: CLLocationCoordinate2D, floors: [Double]) -> [Double: String] {
+        guard let known = terminals.first(where: {
+            $0.name == terminal && abs($0.center.latitude - place.latitude) < 0.01 && abs($0.center.longitude - place.longitude) < 0.01
+        }), floors.contains(known.level), !names.values.contains(known.sign),
+              names[known.level].map({ $0 == IndoorLevel(value: known.level).label }) ?? true else { return names }
+        return names.merging([known.level: known.sign]) { _, sign in sign }
+    }
+}
+
 /// What a building's signs call its floors, from the `level:ref` beside each feature's `level`.
 enum IndoorFloorNames {
     /// The sign for each floor one feature is on: "3A" for `level=3.5`, one each for `level=1;2` with

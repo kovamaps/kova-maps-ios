@@ -33,7 +33,7 @@ enum IndoorPOIStyle {
         switch category {
         case .food, .lounge: shades = isDark ? (0xEA975A, 0xD66D35) : (0xFF9E40, 0xFC7A1C)
         case .shop: shades = isDark ? (0xE6CC75, 0xBE8E38) : (0xFBCF17, 0xF2A00E)
-        case .restroom: shades = isDark ? (0xAB7EDA, 0x7753A0) : (0xBB7DF0, 0x8E4FCB)
+        case .restroom: shades = isDark ? (0x9F7CC6, 0x6F5199) : (0xBB7DF0, 0x8E4FCB)
         case .security: shades = isDark ? (0xEE898E, 0xC45362) : (0xF65A8E, 0xE1274E)
         case .gate: shades = isDark ? (0xCFA416, 0xCFA416) : (0xFFC70D, 0xFFC70D)
         case .info, .service, .other: shades = isDark ? (0xBAC4CF, 0x7E8894) : (0x9DA3AF, 0x7D818E)
@@ -44,9 +44,10 @@ enum IndoorPOIStyle {
         return (UIColor(rgb: shades.0), UIColor(rgb: shades.1))
     }
 
-    /// White by day. At night a near-black of the disc's own hue, as Apple's are.
+    /// White by day. At night a near-black of the disc's own hue, as Apple's are, but for the restrooms'
+    /// figures, which stay white on their muted purple.
     static func glyphColor(for category: IndoorPOI.Category, isDark: Bool) -> UIColor {
-        isDark ? shades(for: category, isDark: true).bottom.mixed(with: .black, 0.75) : .white
+        isDark && category != .restroom ? shades(for: category, isDark: true).bottom.mixed(with: .black, 0.75) : .white
     }
 
     static func color(for category: IndoorPOI.Category) -> Color {

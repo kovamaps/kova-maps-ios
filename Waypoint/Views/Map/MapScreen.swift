@@ -1916,6 +1916,8 @@ struct MapScreen: View {
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
         MapboxIndoorLayers(phase: airportIndoor.phase, isDark: dark, is3D: is3D, showsApron: mapMode != .satellite,
+                           softensBuildings: drawsAirportApron && indoor.isPlanShown && !is3D,
+                           softensRoads: drawsAirportApron && indoor.isPlanShown && mapMode != .driving && !directionsViewModel.isActive,
                            showsFarGates: !navigationViewModel.isActive && !directionsViewModel.isActive,
                            backRoomIDs: airportIndoor.backRoomIDs, hiddenID: searchViewModel.selectedResult?.airportSpot?.place.id)
         // The venues' own tap targets, under the plan and its places (hit after them). Empty on
