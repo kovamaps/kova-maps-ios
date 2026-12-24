@@ -235,6 +235,42 @@ final class RouteAwareCameraTests: XCTestCase {
         let onRoute: (SpeedCamera) -> SpeedCameraAlertEvaluator.RoutePass? = { _ in .init(metres: 200, course: 180) }
         XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: fix(bearing: 0, metres: 200, course: 180), cameras: [northbound], onRoute: onRoute))
     }
+
+    /// The shipped rows of Washington and Canberra that name a direction in the middle of the text or a
+    /// diagonal one: the traffic they enforce is warned, the opposite approach is not, on a route or off it.
+    func testShippedCityDirectionsWarnOneWay() throws {
+        let sites = SpeedCameraBundle.shared.citySites
+        let examples: [(name: String, type: SpeedCamera.CameraType, travel: Double)] = [
+            ("Malcolm X Ave e/b @ MLK Jr Ave SE", .redLight, 90),
+            ("Southern Ave ne/b @ Wheeler Rd SE", .redLight, 45),
+            ("400 blk Southern Ave SE", .fixedRadar, 225),
+            ("2300 BLK MARION BARRY AVE SE", .fixedRadar, 315),
+            ("HINDMARSH DRIVE EASTBOUND BETWEEN PALMER STREET AND DALRYMPLE STREET", .averageSpeed, 90),
+            ("HINDMARSH DRIVE WESTBOUND BETWEEN MUGGA LANE AND TYAGARAH STREET", .averageSpeed, 270),
+        ]
+        for example in examples {
+            let found = sites.filter { $0.name == example.name && $0.type == example.type }
+            XCTAssertEqual(found.count, 1, example.name)
+            let camera = try XCTUnwrap(found.first, example.name)
+            XCTAssertTrue(camera.watchesNamedTraffic, example.name)
+            XCTAssertFalse(camera.isOmnidirectional, example.name)
+            func warns(course: Double, metresBefore: Double, onRoute: Bool) -> Bool {
+                let start = RadarGeometry.destination(from: camera.coordinate, bearingDegrees: course + 180, distanceMeters: metresBefore)
+                let car = CLLocation(coordinate: start, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: course, speed: 15, timestamp: Date())
+                let pass = SpeedCameraAlertEvaluator.RoutePass(metres: metresBefore, course: course)
+                return SpeedCameraAlertEvaluator.evaluate(location: car, cameras: [camera], onRoute: onRoute ? { _ in pass } : nil) != nil
+            }
+            let opposite = RadarGeometry.normalizedBearing(example.travel + 180)
+            for onRoute in [false, true] {
+                for metres in [200.0, 50] {
+                    XCTAssertTrue(warns(course: example.travel, metresBefore: metres, onRoute: onRoute), "\(example.name) \(metres) \(onRoute)")
+                    XCTAssertFalse(warns(course: opposite, metresBefore: metres, onRoute: onRoute), "opposite \(example.name) \(metres) \(onRoute)")
+                }
+            }
+        }
+        let washington = CameraBox(south: 38.79, west: -77.12, north: 39.0, east: -76.9)
+        XCTAssertTrue(sites.filter { washington.contains($0.coordinate) }.allSatisfy(\.watchesNamedTraffic))
+    }
 }
 
 final class CameraPinsTests: XCTestCase {
