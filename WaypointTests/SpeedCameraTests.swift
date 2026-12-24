@@ -729,6 +729,29 @@ final class OfficialCameraMergeTests: XCTestCase {
         }
     }
 
+    /// The city's record with no direction gives way to the light on this approach and to the radar on the
+    /// opposite one: that radar doesn't stand for this approach's speed.
+    func testAnotherApproachsCameraDoesntStandForThisOne() throws {
+        for (light, radar) in [(SpeedCamera.CameraType.redLight, SpeedCamera.CameraType.fixedRadar), (.fixedRadar, .redLight)] {
+            let both = device(.redLightSpeed, heading: 180, kph: 40), opposite = device(radar, heading: 0)
+            let around = device(radar, heading: nil), record = device(light, heading: 180)
+            for mapped in [[both, opposite], [opposite, both]] {
+                for city in [[around, record], [record, around]] {
+                    let got = held(mapped, city: city)
+                    XCTAssertEqual(got.count, 2)
+                    let here = try XCTUnwrap(got.first { $0.headingDegrees == 180 }), there = try XCTUnwrap(got.first { $0.headingDegrees == 0 })
+                    XCTAssertEqual(here.id, record.id)
+                    XCTAssertEqual(here.type, .redLightSpeed)
+                    XCTAssertEqual(here.maxSpeedKph, 40)
+                    XCTAssertEqual(there.id, opposite.id)
+                    XCTAssertEqual(there.type, radar, "only what it was")
+                    XCTAssertNil(there.maxSpeedKph)
+                    XCTAssertFalse(got.contains(where: \.isOmnidirectional))
+                }
+            }
+        }
+    }
+
     func testStableIDIsStable() {
         XCTAssertEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:1"))
         XCTAssertNotEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:2"))

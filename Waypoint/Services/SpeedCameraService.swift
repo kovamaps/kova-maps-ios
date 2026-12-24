@@ -480,6 +480,10 @@ final class SpeedCameraService {
     private nonisolated static func handOver(_ camera: SpeedCamera, to standing: [Int], in kept: inout [SpeedCamera],
                                              within reach: (SpeedCamera.CameraType) -> Double) {
         func metres(_ index: Int) -> Double { RadarGeometry.distance(from: kept[index].coordinate, to: camera.coordinate) }
+        // A record with no direction can lead to a camera on another approach, which says nothing of this one.
+        let standing = camera.isOmnidirectional ? standing : standing.filter {
+            kept[$0].isOmnidirectional || abs(RadarGeometry.angularDifference(from: kept[$0].headingDegrees, to: camera.headingDegrees)) <= 60
+        }
         guard camera.type == .redLightSpeed || camera.type == .fixedRadar,
               let nearest = standing.min(by: { metres($0) < metres($1) }) else { return }
         let headings = standing.filter { !kept[$0].isOmnidirectional }.map { kept[$0].headingDegrees }
