@@ -85,6 +85,8 @@ enum TransitNetwork {
     static let busCellSize = 0.02
     /// Bus stops only mean something at street zoom, as with New York's.
     static let busStopMaxCameraDistance = 1_800.0
+    /// Bus routes come in a neighbourhood at a time, once the rail lines have room between them.
+    static let busRouteMaxCameraDistance = 15_000.0
     static let lineMaxCameraDistance = 250_000.0
     /// Station names and badges show, and neighbourhood names make way for them.
     static let stationNamesMaxCameraDistance = 14_000.0

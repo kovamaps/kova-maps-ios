@@ -133,11 +133,31 @@ class NewYork(unittest.TestCase):
         months = [("2026-07-01", [row("NB 1ST AVE @ E 43RD", "ST", 90), row("NB 1 AVE @ E 43 ST", None, 40)]),
                   ("2026-11-01", [row("NB 1ST AVE @ E 43RD", "ST", 5), row("SB 1ST AVE @ E 43RD", "ST", 3),
                                   row("NB OTHER ST @ 1ST AV", "E", 50)])]
-        rows, dropped, missed = sc.nyc_cameras({"speed": months}, self.streets())
+        rows, dropped, missed, _ = sc.nyc_cameras({"speed": months}, self.streets())
         self.assertEqual([(r["name"], r["mph"], r["kind"]) for r in rows], [("NB 1st Ave @ E 43rd St", 25, "speed")])
         self.assertEqual(dict(dropped), {("speed", "under 20 tickets"): 1, ("speed", "no recent ticket"): 1,
                                          ("speed", "not placed"): 1})
         self.assertEqual(missed[0][0], 50)
+
+    def test_a_name_the_tickets_cut_short_is_read_by_likeness(self):
+        months = [("2026-11-01", [{"street_name": "NB 1 AVE @ E 43", "intersecting_street": None, "violation_county": "BK", "n": "40"},
+                                  {"street_name": "NB 1 @ E 43 ST", "intersecting_street": None, "violation_county": None, "n": "40"},
+                                  {"street_name": "NB 1 AVE @ NOWHERE", "intersecting_street": None, "violation_county": "BK", "n": "40"}])]
+        rows, _, missed, read_loosely = sc.nyc_cameras({"speed": months}, self.streets())
+        self.assertEqual([r["name"] for r in rows], ["NB 1st Ave @ E 43rd St"])
+        self.assertEqual(sorted((r[2:] for r in read_loosely), reverse=True), [("NB 1 AVE @ E 43", "1 AVE x E 43 ST"), ("NB 1 @ E 43 ST", "1 AVE x E 43 ST")])
+        self.assertEqual([m[2] for m in missed], ["NB 1 AVE @ NOWHERE"])
+
+    def test_two_places_that_fit_are_neither(self):
+        corner = lambda x: [x, 40.7]
+        streets = sc.Streets([segment("1 AVE", [[-73.95, 40.7], corner(-73.9)]), segment("MAIN ST", [corner(-73.9), [-73.9, 40.71]]),
+                              segment("MAIN AVE", [[-73.95, 40.7], [-73.95, 40.71]])])
+        self.assertIsNone(sc.loosely(streets, "3", None, "1 AVE", "MAIN", False))
+        self.assertIsNotNone(sc.loosely(streets, "3", None, "1 AVE", "MAIN ST", False))
+
+    def test_a_stretch_of_a_street(self):
+        self.assertEqual(sc.block("NB 33 ST. 30 AV - 28AV"), (0, "33 ST", "30 AVE", "28 AVE"))
+        self.assertIsNone(sc.block("NB 1 AVE @ E 43 ST"))
 
     def test_committed_sites(self):
         with open(os.path.join(RESOURCES, "NYCEnforcementCameras.json")) as f:
@@ -149,6 +169,42 @@ class NewYork(unittest.TestCase):
             self.assertIn(r["kind"], ("speed", "red_light"))
             # Places only: nothing about a ticket or a car.
             self.assertEqual(set(r), {"id", "kind", "lat", "lon", "bearing", "mph", "name"})
+
+
+class OtherCities(unittest.TestCase):
+    def rows(self, **files):
+        return sc.city_cameras(lambda name: files.get(name.split(".")[0], {"features": []} if name in ("dc.json", "toronto_red.json") else []))
+
+    def test_a_camera_for_each_way_it_watches(self):
+        rows = self.rows(chicago_red=[{"latitude": "41.9", "longitude": "-87.7", "intersection": "A  and B", "first_approach": "SB", "second_approach": "EB"}])
+        self.assertEqual(sorted((r["bearing"], r["kind"], r["name"]) for r in rows), [(90, "red_light", "A and B"), (180, "red_light", "A and B")])
+
+    def test_washington_limits_and_closed_ones(self):
+        def camera(kind, status, limit, lat):
+            return {"properties": {"ENFORCEMENT_TYPE": kind, "ACTIVE_STATUS": status, "SPEED_LIMIT": limit, "CAMERA_LATITUDE": lat, "CAMERA_LONGITUDE": -77.0,
+                                   "LOCATION_DESCRIPTION": "600 blk K St NE W/B"}}
+        rows = self.rows(dc={"features": [camera("Speed", "Active", 25, 38.9), camera("Speed", "Inactive", 25, 38.8), camera("Red Light", "Active", 25, 38.7),
+                                          camera("Truck Restriction", "Active", 25, 38.6)]})
+        self.assertEqual(sorted((r["kind"], r["mph"], r["bearing"], r["name"]) for r in rows),
+                         [("red_light", None, 270, "600 blk K St NE"), ("speed", 25, 270, "600 blk K St NE")])
+
+    def test_no_place_no_camera(self):
+        self.assertEqual(self.rows(edmonton=[{"latitude": None, "longitude": None}, {"latitude": "0", "longitude": "0"}],
+                                   act=[{"camera_type": "MOBILE SPEED CAMERA", "latitude": "-35.3", "longitude": "149.1"}]), [])
+
+    def test_committed_cities(self):
+        with open(os.path.join(RESOURCES, "CityEnforcementCameras.json"), encoding="utf-8") as f:
+            rows = json.load(f)
+        self.assertEqual(len({r["id"] for r in rows}), len(rows))
+        boxes = {"chi": (41.6, -87.95, 42.05, -87.5), "dc": (38.79, -77.12, 39.0, -76.9), "yyz": (43.55, -79.65, 43.86, -79.1),
+                 "yeg": (53.38, -113.75, 53.72, -113.25), "yyc": (50.84, -114.32, 51.22, -113.85), "act": (-35.6, 148.9, -35.1, 149.25)}
+        for r in rows:
+            s, w, n, e = boxes[r["id"].split(":")[0]]
+            self.assertTrue(s <= r["lat"] <= n and w <= r["lon"] <= e, r)
+            self.assertIn(r["kind"], ("speed", "red_light", "red_light_speed", "average_speed"))
+        self.assertEqual({r["id"].split(":")[0] for r in rows}, set(boxes))
+        # Speed cameras are illegal in Ontario and, at intersections, in Alberta.
+        self.assertEqual({r["kind"] for r in rows if r["id"][:3] in ("yyz", "yeg", "yyc")}, {"red_light"})
 
 
 if __name__ == "__main__":

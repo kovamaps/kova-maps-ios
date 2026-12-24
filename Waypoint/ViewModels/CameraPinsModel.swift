@@ -113,6 +113,7 @@ final class CameraPinsModel {
         } else {
             cameras += SpeedCameraService.addingOfficial(city, to: world, within: SpeedCameraService.cityReach)
         }
+        if case .around = scope { return merged(cameras, junction: CameraAlertCenter.sameJunctionMetres) }
         return merged(cameras)
     }
 
@@ -130,18 +131,20 @@ final class CameraPinsModel {
     /// Cameras this close are one pin.
     nonisolated static let oneSpotMetres = 25.0
 
-    nonisolated static func merged(_ cameras: [SpeedCamera]) -> [CameraPinSpot] {
+    /// `junction`: how close cameras of one kind are one pin. Wider round a browsing map, where a
+    /// light watched from every approach is one place; a driven route keeps each where it stands.
+    nonisolated static func merged(_ cameras: [SpeedCamera], junction: Double = oneSpotMetres) -> [CameraPinSpot] {
         var spots: [CameraPinSpot] = []
         // By cell, so a city's worth is compared only with its neighbours.
         struct Cell: Hashable { let x: Int, y: Int }
-        let size = 0.0005
+        let size = 0.0012
         func cell(_ c: CLLocationCoordinate2D) -> Cell { Cell(x: Int((c.longitude / size).rounded(.down)), y: Int((c.latitude / size).rounded(.down))) }
         var filed: [Cell: [Int]] = [:]
         // In id order, so the same cameras make the same pins whichever source came first.
         for camera in cameras.sorted(by: { $0.id.uuidString < $1.id.uuidString }) where CLLocationCoordinate2DIsValid(camera.coordinate) {
             let at = cell(camera.coordinate)
             let match = (-1...1).lazy.flatMap { dx in (-1...1).lazy.flatMap { dy in filed[Cell(x: at.x + dx, y: at.y + dy)] ?? [] } }
-                .first { joins(spots[$0], camera) }
+                .first { joins(spots[$0], camera, junction: junction) }
             if let match {
                 spots[match].ids.insert(camera.id)
                 if spots[match].type != camera.type { spots[match].type = .redLightSpeed }
@@ -155,9 +158,9 @@ final class CameraPinsModel {
         return spots
     }
 
-    private nonisolated static func joins(_ spot: CameraPinSpot, _ camera: SpeedCamera) -> Bool {
+    private nonisolated static func joins(_ spot: CameraPinSpot, _ camera: SpeedCamera, junction: Double) -> Bool {
         let fixed: Set<SpeedCamera.CameraType> = [.fixedRadar, .redLight, .redLightSpeed]
         guard spot.type == camera.type || (fixed.contains(spot.type) && fixed.contains(camera.type)) else { return false }
-        return RadarGeometry.distance(from: spot.coordinate, to: camera.coordinate) <= oneSpotMetres
+        return RadarGeometry.distance(from: spot.coordinate, to: camera.coordinate) <= (spot.type == camera.type ? max(junction, oneSpotMetres) : oneSpotMetres)
     }
 }

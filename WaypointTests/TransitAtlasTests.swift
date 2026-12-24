@@ -78,6 +78,57 @@ struct TransitAtlasTests {
         #expect(city.lines.allSatisfy { UInt32($0.color, radix: 16) != nil && $0.color.count == 6 && abs($0.side) <= 6 })
     }
 
+    /// Kilometres in the plain colour of their mode, which lines nobody has given a colour wear.
+    @Test func mostRailwaysAndTheFerriesWithAColourWearIt() throws {
+        func plainShare(_ id: String, _ mode: String, _ plain: String) throws -> Double {
+            var all = 0.0, uncoloured = 0.0
+            for line in try city(id).lines where line.mode == mode {
+                let path = PolylineDecoder.decode(line.path)
+                let length = zip(path, path.dropFirst()).reduce(0) { $0 + RadarGeometry.distance(from: $1.0, to: $1.1) }
+                all += length
+                if line.color == plain { uncoloured += length }
+            }
+            return uncoloured / max(all, 1)
+        }
+        #expect(try plainShare("london", "rail", "6B7A90") < 0.1)
+        #expect(try plainShare("tokyo", "rail", "6B7A90") < 0.1)
+        #expect(try plainShare("newyork", "ferry", "2F7FB8") < 0.3)
+        #expect(try plainShare("auckland", "ferry", "2F7FB8") < 0.5)
+        // The Staten Island Ferry's orange, and Southeastern's blue.
+        #expect(try city("newyork").lines.contains { $0.mode == "ferry" && $0.color == "FF8330" })
+        #expect(try city("london").lines.contains { $0.mode == "rail" && $0.color == "389CFF" })
+    }
+
+    @Test func busStreetsKnowTheirRoutes() throws {
+        let buses = TransitAtlas.buses
+        #expect(buses.entries.count > 140)
+        for id in ["newyork", "london", "tokyo", "saopaulo"] {
+            let entry = try #require(buses.entries.first { $0.id == id })
+            let city = try #require(buses.busCity(entry))
+            #expect(city.routes.count > 100 && city.lines.count > 1_000, "\(id)")
+            #expect(city.lines.allSatisfy { !$0.on.isEmpty && $0.on.allSatisfy(city.routes.indices.contains) }, "\(id)")
+        }
+        let entry = try #require(buses.entries.first { $0.id == "newyork" })
+        let newYork = try #require(buses.busCity(entry))
+        // The M15 down Second Avenue at 14th Street, midway along a straight line of many blocks.
+        let corner = CLLocationCoordinate2D(latitude: 40.7317, longitude: -73.9853)
+        let hasM15 = newYork.lines.contains { street in
+            let path = PolylineDecoder.decode(street.path)
+            return street.on.contains { newYork.routes[$0] == "M15" } && zip(path, path.dropFirst()).contains { a, b in
+                // No longer by way of the corner than straight on.
+                RadarGeometry.distance(from: a, to: corner) + RadarGeometry.distance(from: corner, to: b) - RadarGeometry.distance(from: a, to: b) < 10
+            }
+        }
+        #expect(hasM15)
+    }
+
+    @Test func aStreetsPlateIsInOrderAndShort() {
+        #expect(BusCity.label(["M20", "M7", "M7"]) == "M7 · M20")
+        #expect(BusCity.label(["5", "4", "3", "2"]) == "2 · 3 · 4 · 5")
+        #expect(BusCity.label(["10", "2", "1", "3", "4", "5"]) == "1 · 2 · 3 +3")
+        #expect(BusCity.label([]) == "")
+    }
+
     @Test func citiesAreFoundByPlace() {
         let center = CLLocationCoordinate2D(latitude: 40.75, longitude: -73.98)
         #expect(atlas.entry(at: center)?.id == "newyork")
@@ -128,6 +179,43 @@ struct TransitMapModelTests {
     private func wait(_ model: TransitMapModel, until isDone: (TransitMapContent) -> Bool) async throws {
         for _ in 0..<200 where !isDone(model.content) { try await Task.sleep(for: .milliseconds(50)) }
         #expect(isDone(model.content))
+    }
+
+    @Test func busRoutesComeUpCloseAndGoAgain() async throws {
+        let model = TransitMapModel(), directory = TransitDirectory()
+        model.setOn(true, isDark: false)
+        model.update(center: midtown, distance: TransitNetwork.busRouteMaxCameraDistance + 1_000, directory: directory)
+        #expect(model.content.busRoutes.isEmpty)
+        model.update(center: midtown, distance: 5_000, directory: directory)
+        try await wait(model) { !$0.busRoutes.isEmpty }
+        let revision = model.content.busRouteRevision
+        model.update(center: CLLocationCoordinate2D(latitude: 40.74, longitude: -73.99), distance: 4_000, directory: directory)
+        #expect(model.content.busRouteRevision == revision)
+        model.update(center: midtown, distance: 60_000, directory: directory)
+        #expect(model.content.busRoutes.isEmpty)
+    }
+
+    /// Lost when bus stops moved from views to a map layer, which VoiceOver cannot see.
+    @Test func voiceOverReadsTheNearestBusStops() async throws {
+        let model = TransitMapModel(), directory = TransitDirectory()
+        model.setOn(true, isDark: false)
+        model.update(center: midtown, distance: 1_000, directory: directory)
+        for _ in 0..<200 where model.nearbyBusStops.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect((1...20).contains(model.nearbyBusStops.count))
+        let nearest = try #require(model.nearbyBusStops.first)
+        #expect(RadarGeometry.distance(from: midtown, to: nearest.coordinate) < 300)
+        #expect(!nearest.routes.isEmpty && nearest.spoken.contains(nearest.routes[0]))
+        model.update(center: midtown, distance: 20_000, directory: directory)
+        #expect(model.nearbyBusStops.isEmpty)
+    }
+
+    @Test func aBusStopIsReadByItsNameThenItsRoutes() {
+        let stop = { (id: String, lat: Double) in
+            TransitMapModel.BusStopPlace(id: id, name: "Broadway & W 42 St", latitude: lat, longitude: -73.985, routes: ["M7", "M20"])
+        }
+        #expect(stop("a", 40.75).spoken == String(localized: "\("Broadway & W 42 St") bus stop") + ", M7, M20")
+        let found = TransitMapModel.nearest([stop("far", 40.76), stop("b", 40.7530), stop("a", 40.7528)], to: midtown, distance: 600)
+        #expect(found.map(\.id) == ["a", "b"])
     }
 
     @Test func drawsNothingUntilTurnedOn() {

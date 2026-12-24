@@ -19,6 +19,9 @@ struct TransitMapContent: Equatable {
     var railRevision = 0
     var buses: [Feature] = []
     var busRevision = 0
+    /// The streets buses run on, with the routes on each.
+    var busRoutes: [Feature] = []
+    var busRouteRevision = 0
     /// Rails and stations by kind, for places we hold no lines for.
     var showsKinds = true
     /// Bus stops without their routes, likewise.
@@ -26,6 +29,7 @@ struct TransitMapContent: Equatable {
 
     static func == (a: Self, b: Self) -> Bool {
         a.isOn == b.isOn && a.isDark == b.isDark && a.railRevision == b.railRevision && a.busRevision == b.busRevision
+            && a.busRouteRevision == b.busRouteRevision
             && a.showsKinds == b.showsKinds && a.showsPlainBuses == b.showsPlainBuses
     }
 }
@@ -39,6 +43,20 @@ final class TransitMapModel {
     private(set) var content = TransitMapContent()
     /// The stations drawn, for VoiceOver, which cannot see a map layer.
     private(set) var stations: [TransitCity.Station] = []
+    /// The bus stops nearest the middle of the map while they are drawn, for VoiceOver likewise.
+    private(set) var nearbyBusStops: [BusStopPlace] = []
+
+    struct BusStopPlace: Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let latitude: Double
+        let longitude: Double
+        let routes: [String]
+
+        var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
+        /// "Broadway & W 42 St bus stop, M7, M20".
+        var spoken: String { ([String(localized: "\(name) bus stop")] + routes).joined(separator: ", ") }
+    }
 
     @ObservationIgnored private let atlas: TransitAtlas
     @ObservationIgnored private var loaded: [String: Loaded] = [:]
@@ -49,7 +67,13 @@ final class TransitMapModel {
     @ObservationIgnored private var shown: Rail = .none
     @ObservationIgnored private var shownBuses: Buses = .none
     @ObservationIgnored private var cityBuses: TransitMapContent.Features?
+    @ObservationIgnored private var cityStops: [BusStopPlace] = []
+    @ObservationIgnored private var lastCamera: (center: CLLocationCoordinate2D, distance: Double)?
     @ObservationIgnored private var wantsCityBuses = false
+    @ObservationIgnored private let busAtlas: TransitAtlas
+    @ObservationIgnored private var busRoutes: [String: [Feature]] = [:]
+    @ObservationIgnored private var wantedBusRoutes: [String] = []
+    @ObservationIgnored private var shownBusRoutes: [String] = []
 
     private struct Loaded: Sendable {
         let features: TransitMapContent.Features
@@ -64,8 +88,9 @@ final class TransitMapModel {
 
     @ObservationIgnored private var memoryWarning: AnyCancellable?
 
-    init(atlas: TransitAtlas = .shared) {
+    init(atlas: TransitAtlas = .shared, busAtlas: TransitAtlas = .buses) {
         self.atlas = atlas
+        self.busAtlas = busAtlas
         memoryWarning = NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.trim() } }
@@ -80,8 +105,12 @@ final class TransitMapModel {
     /// Call when the camera settles, or when the tables bring something new.
     func update(center: CLLocationCoordinate2D, distance: Double, directory: TransitDirectory) {
         guard content.isOn else { return }
+        lastCamera = (center, distance)
         updateRail(center: center, distance: distance, directory: directory)
         updateBuses(center: center, distance: distance, directory: directory)
+        updateBusRoutes(center: center, distance: distance)
+        let near = distance <= TransitNetwork.busStopMaxCameraDistance ? Self.nearest(busStops(directory), to: center, distance: distance) : []
+        if near != nearbyBusStops { nearbyBusStops = near }
     }
 
     /// Memory pressure: only what is on the map stays.
@@ -89,6 +118,62 @@ final class TransitMapModel {
         loaded = loaded.filter { wanted.contains($0.key) }
         recent = recent.filter { loaded[$0] != nil }
         if shownBuses != .newYork { cityBuses = nil }
+        busRoutes = busRoutes.filter { wantedBusRoutes.contains($0.key) }
+    }
+
+    // MARK: Bus routes
+
+    /// A city's streets take a moment to unpack, so they are asked for before the zoom they show at,
+    /// and let go once the map has moved to another city.
+    private func updateBusRoutes(center: CLLocationCoordinate2D, distance: Double) {
+        guard distance <= TransitNetwork.busRouteMaxCameraDistance else { wantedBusRoutes = []; return showBusRoutes() }
+        let entries = busAtlas.entries(in: CameraBox(around: center, metres: max(1_000, distance * 0.6)), around: center).prefix(2)
+        wantedBusRoutes = entries.map(\.id)
+        busRoutes = busRoutes.filter { wantedBusRoutes.contains($0.key) }
+        for entry in entries where busRoutes[entry.id] == nil && !loading.contains("routes " + entry.id) {
+            loading.insert("routes " + entry.id)
+            let atlas = busAtlas
+            Task {
+                let streets = await Task.detached(priority: .userInitiated) {
+                    TransitMapContent.Features(lines: atlas.busCity(entry).map(Self.features) ?? [])
+                }.value
+                loading.remove("routes " + entry.id)
+                guard content.isOn, wantedBusRoutes.contains(entry.id) else { return }
+                busRoutes[entry.id] = streets.lines
+                showBusRoutes()
+            }
+        }
+        showBusRoutes()
+    }
+
+    private func showBusRoutes() {
+        let ready = wantedBusRoutes.filter { busRoutes[$0] != nil }.sorted()
+        // What is on the map stays until something else is ready.
+        guard shownBusRoutes != ready, wantedBusRoutes.isEmpty || !ready.isEmpty else { return }
+        shownBusRoutes = ready
+        content.busRoutes = ready.flatMap { busRoutes[$0] ?? [] }
+        content.busRouteRevision += 1
+    }
+
+    // MARK: VoiceOver's bus stops
+
+    /// The stops with names and routes we hold: New York's in the app, others from our tables.
+    private func busStops(_ directory: TransitDirectory) -> [BusStopPlace] {
+        switch shownBuses {
+        case .none: []
+        case .newYork: cityStops
+        case .table: directory.busStops.map { BusStopPlace(id: $0.id, name: $0.name, latitude: $0.latitude, longitude: $0.longitude, routes: $0.routes) }
+        }
+    }
+
+    /// As many as a screen of streets holds without VoiceOver reading for minutes.
+    nonisolated static func nearest(_ stops: [BusStopPlace], to center: CLLocationCoordinate2D, distance: Double) -> [BusStopPlace] {
+        let reach = max(450, distance * 0.7), box = CameraBox(around: center, metres: reach)
+        return stops.filter { box.contains($0.coordinate) }
+            .map { ($0, RadarGeometry.distance(from: center, to: $0.coordinate)) }
+            .filter { $0.1 <= reach }
+            .sorted { ($0.1, $0.0.id) < ($1.1, $1.0.id) }
+            .prefix(distance < 850 ? 20 : 14).map(\.0)
     }
 
     private func updateRail(center: CLLocationCoordinate2D, distance: Double, directory: TransitDirectory) {
@@ -160,13 +245,17 @@ final class TransitMapModel {
             guard !loading.contains("buses") else { return }
             loading.insert("buses")
             Task {
-                let stops = await Task.detached(priority: .userInitiated) {
-                    TransitMapContent.Features(stations: MTASubwayData.busStops.map { Self.busFeature(name: $0.name, at: $0.coordinate, routes: $0.routes) })
+                let (stops, places) = await Task.detached(priority: .userInitiated) {
+                    let all = MTASubwayData.busStops
+                    return (TransitMapContent.Features(stations: all.map { Self.busFeature(name: $0.name, at: $0.coordinate, routes: $0.routes) }),
+                            all.map { BusStopPlace(id: $0.id, name: $0.name, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, routes: $0.routes) })
                 }.value
                 loading.remove("buses")
                 cityBuses = stops
+                cityStops = places
                 // The map may have moved on, or been switched, while they were read.
-                if content.isOn, wantsCityBuses { show(.newYork, stops.stations) }
+                guard content.isOn, wantsCityBuses, let lastCamera else { return }
+                update(center: lastCamera.center, distance: lastCamera.distance, directory: directory)
             }
         } else if directory.busStops.isEmpty {
             show(.none, [])
@@ -191,6 +280,14 @@ final class TransitMapModel {
             feature.properties = ["icon": .string(TransitBadge.entrance(label: entrance.label, isStepFree: entrance.isStepFree))]
             return feature
         })
+    }
+
+    nonisolated static func features(_ city: BusCity) -> [Feature] {
+        city.lines.map { street in
+            var feature = Feature(geometry: .lineString(LineString(PolylineDecoder.decode(street.path))))
+            feature.properties = ["label": .string(city.label(street))]
+            return feature
+        }
     }
 
     nonisolated private static func feature(_ line: TransitCity.Line) -> Feature {

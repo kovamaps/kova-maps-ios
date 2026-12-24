@@ -2003,7 +2003,7 @@ struct MapScreen: View {
             }
         }
         // The lines, stations and stops are the map's own layers (`MapboxTransitLayers`), which
-        // VoiceOver can't see: it gets the nearest stations as elements of their own.
+        // VoiceOver can't see: it gets the nearest stations and bus stops as elements of their own.
         if isVoiceOverOn, drawsSystemwideTransit {
             ForEvery(spokenStations, id: \.id) { station in
                 MapViewAnnotation(coordinate: station.coordinate) {
@@ -2017,6 +2017,14 @@ struct MapScreen: View {
                             item.name = station.place
                             searchViewModel.selectMapItem(item)
                         }
+                }
+                .allowOverlap(true)
+            }
+            ForEvery(transitMap.nearbyBusStops) { stop in
+                MapViewAnnotation(coordinate: stop.coordinate) {
+                    Color.clear.frame(width: 30, height: 30)
+                        .accessibilityElement()
+                        .accessibilityLabel(stop.spoken)
                 }
                 .allowOverlap(true)
             }
@@ -2119,7 +2127,8 @@ struct MapScreen: View {
         // Traffic lights and stop signs on the route ahead, as Google's driving map shows them.
         if navigationViewModel.isActive, tripMode == .automobile,
            let here = viewModel.currentLocation?.coordinate {
-            ForEvery(TrafficSignalService.nearest(trafficSignals.onRoute, to: here)) { signal in
+            let warned = cameraAlerts.shown.flatMap { shown in speedCameras.cameras.first { $0.id == shown.cameraID }?.coordinate }
+            ForEvery(TrafficSignalService.nearest(trafficSignals.onRoute, to: here, clearOf: warned)) { signal in
                 MapViewAnnotation(coordinate: signal.coordinate) {
                     TrafficSignalMarker(kind: signal.kind, isAllWay: signal.isAllWay == true)
                 }

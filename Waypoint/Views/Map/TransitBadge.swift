@@ -9,6 +9,7 @@ enum TransitBadge {
     private static let busPrefix = "kova-transit-bus|"
     private static let kindPrefix = "kova-transit-kind|"
     private static let entrancePrefix = "kova-transit-entrance|"
+    private static let platePrefix = "kova-transit-plate|"
 
     // MARK: Names
 
@@ -30,6 +31,12 @@ enum TransitBadge {
         entrancePrefix + (isStepFree ? "1" : "0") + "|" + safe(label)
     }
 
+    /// The square plate a street's bus routes are printed on. The map stretches it to the text.
+    static func busPlate(isDark: Bool) -> String { platePrefix + busRouteColor(isDark: isDark) }
+    static func isPlate(_ id: String) -> Bool { id.hasPrefix(platePrefix) }
+    /// Between the plate's edge and its text.
+    static let plateInset: CGFloat = 2
+
     static func kind(mode: String) -> String { kindPrefix + (symbols[mode] == nil ? "rail" : mode) }
 
     private static func safe(_ text: String) -> String {
@@ -49,6 +56,9 @@ enum TransitBadge {
         default: "6B7A90"
         }
     }
+
+    /// Kova Web's, by day and by night.
+    static func busRouteColor(isDark: Bool) -> String { isDark ? "5FD3E6" : "0B6E7F" }
 
     static func luminance(_ hex: String) -> Double {
         guard let value = UInt32(hex, radix: 16) else { return 0 }
@@ -72,6 +82,12 @@ enum TransitBadge {
     static func image(named id: String) -> UIImage? {
         func parts(_ prefix: String) -> [String]? {
             id.hasPrefix(prefix) ? id.dropFirst(prefix.count).split(separator: "|", omittingEmptySubsequences: false).map(String.init) : nil
+        }
+        if let color = parts(platePrefix)?.first {
+            let plate = ImageRenderer(content: RoundedRectangle(cornerRadius: 3.5, style: .continuous).fill(Color(hex: color) ?? .teal).frame(width: 18, height: 18))
+            plate.scale = 3
+            // The cap insets are what the map leaves unstretched.
+            return plate.uiImage?.resizableImage(withCapInsets: UIEdgeInsets(top: 5, left: 5, bottom: 5, right: 5))
         }
         let view: AnyView
         if let badges = parts(rowPrefix) {

@@ -73,3 +73,6 @@
 "Live search unavailable." = "La búsqueda en vivo no está disponible.";
 "No live matches." = "No hay resultados en vivo.";
 /* END Live NYC search (#79) */
+/* MARK: - Bus stops on the Transit map, for VoiceOver (#148) */
+"%@ bus stop" = "Parada de autobús %@";
+/* END Bus stops (#148) */

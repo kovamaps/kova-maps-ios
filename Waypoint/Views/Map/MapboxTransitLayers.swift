@@ -15,16 +15,18 @@ import UIKit
 final class MapboxTransitLayers {
     private static let lineSource = "kova-transit-lines", stationSource = "kova-transit-stations"
     private static let entranceSource = "kova-transit-entrances", busSource = "kova-transit-buses"
+    private static let busRouteSource = "kova-transit-bus-routes"
     private static let streetSource = "kova-transit-streets"
     private static let puckLayerID = "waypoint-puck"
 
     /// Layers a tap can land on: a station, by its name, bead or badges.
     static let stationLayerIDs = ["kova-transit-names", "kova-transit-beads", "kova-transit-badges", "kova-transit-world-stations"]
 
-    /// Zooms: lines across a region, station beads across a city, badges and names in a borough, then
-    /// entrances and bus stops on a street.
+    /// Zooms: lines across a region, station beads across a city, badges and names in a borough, bus
+    /// routes in a neighbourhood, then entrances and bus stops on a street.
     private enum Zoom {
         static let lines = 7.5, beads = 11.0, badges = 12.4, names = 12.8, trams = 13.5
+        static let busRoutes = 13.0, busNumbers = 13.6
         static let entrances = 15.4, buses = 16.0, busNames = 16.8
     }
 
@@ -53,7 +55,10 @@ final class MapboxTransitLayers {
         // a screen shows a few dozen.
         missingImages = map?.onStyleImageMissing.observe { [weak map] missing in
             guard let map, let image = TransitBadge.image(named: missing.imageId) else { return }
-            Self.attempt { try map.addImage(image, id: missing.imageId) }
+            let inset = TransitBadge.isPlate(missing.imageId) ? TransitBadge.plateInset : 0
+            Self.attempt {
+                try map.addImage(image, id: missing.imageId, contentInsets: UIEdgeInsets(top: inset, left: inset, bottom: inset, right: inset))
+            }
         }
         // Each style load drops everything added by hand. The first may be over before the map gets
         // here, so it is also drawn now.
@@ -73,6 +78,7 @@ final class MapboxTransitLayers {
             update(Self.entranceSource, content.rail.entrances)
         }
         if content.busRevision != before.busRevision { update(Self.busSource, content.buses) }
+        if content.busRouteRevision != before.busRouteRevision { update(Self.busRouteSource, content.busRoutes) }
         showFallbacks()
     }
 
@@ -97,7 +103,8 @@ final class MapboxTransitLayers {
             Self.attempt { try map.removeLayer(withId: id) }
         }
         let sources = [(Self.lineSource, content.rail.lines), (Self.stationSource, content.rail.stations),
-                       (Self.entranceSource, content.rail.entrances), (Self.busSource, content.buses)]
+                       (Self.entranceSource, content.rail.entrances), (Self.busSource, content.buses),
+                       (Self.busRouteSource, content.busRoutes)]
         guard content.isOn else {
             for id in sources.map(\.0) + [Self.streetSource] where map.sourceExists(withId: id) {
                 Self.attempt { try map.removeSource(withId: id) }
@@ -172,6 +179,17 @@ final class MapboxTransitLayers {
             out.append(layer)
         }
 
+        // Bus routes, under every rail line and thinner. Told from one at a glance: dashes on a pale
+        // band, which lifts them off the street they run along, and square plates where rail lines have
+        // round badges. As on Kova Web.
+        let busColor = "#" + TransitBadge.busRouteColor(isDark: isDark)
+        let fadesIn = zoomed(Zoom.busRoutes, 0, Zoom.busRoutes + 0.4, 1)
+        add("bus-casing", "line", busRouteSource, from: Zoom.busRoutes, layout: round,
+            paint: plainLine.merging(["line-color": isDark ? "#0D1420" : "#FFFFFF", "line-width": zoomed(13, 2.6, 15, 5, 18, 9), "line-opacity": fadesIn]) { a, _ in a })
+        add("bus-routes", "line", busRouteSource, from: Zoom.busRoutes, layout: ["line-join": "round"],
+            paint: plainLine.merging(["line-color": busColor, "line-width": zoomed(13, 1.4, 15, 2.8, 18, 5), "line-dasharray": [2.4, 0.9],
+                                      "line-opacity": fadesIn]) { a, _ in a })
+
         // Lines.
         let railTypes: [Any] = ["match", get("type"), "subway", "#" + TransitBadge.plainColor(mode: "metro"),
                                 ["light_rail", "tram", "monorail", "funicular"], "#" + TransitBadge.plainColor(mode: "light_rail"),
@@ -193,6 +211,15 @@ final class MapboxTransitLayers {
         add("tracks", "line", lineSource, from: Zoom.lines, filter: notFerry,
             layout: round.merging(["line-sort-key": ["match", get("mode"), "metro", 2, "rail", 1, 0] as [Any]]) { a, _ in a },
             paint: plainLine.merging(["line-color": get("color"), "line-width": lineWidth, "line-offset": offset]) { a, _ in a })
+
+        // Which buses, along the street. First of the symbols, so a stop, a station or a rail line's
+        // name wins the room.
+        add("bus-numbers", "symbol", busRouteSource, from: Zoom.busNumbers, filter: ["!=", get("label"), ""],
+            layout: ["symbol-placement": "line", "symbol-spacing": 340, "text-field": get("label"), "text-font": bold,
+                     "text-size": zoomed(Zoom.busNumbers, 9.5, 17, 12), "text-rotation-alignment": "viewport", "text-pitch-alignment": "viewport",
+                     "text-padding": 12, "icon-image": TransitBadge.busPlate(isDark: isDark), "icon-text-fit": "both",
+                     "icon-text-fit-padding": [2, 4, 2, 4], "icon-rotation-alignment": "viewport", "icon-pitch-alignment": "viewport", "icon-padding": 12],
+            paint: ["text-color": isDark ? "#0D1420" : "#FFFFFF", "text-emissive-strength": 1, "icon-emissive-strength": 1])
 
         // Bus stops and entrances.
         let blue = isDark ? "#A9CDFB" : "#1F5DA8"

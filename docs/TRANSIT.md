@@ -6,7 +6,9 @@
 | The rest of Florida, and any agency added to our tables | Lines, stations, bus stops with routes | Supabase (below) |
 | Everywhere else | Rails, ferries, stations and entrances by kind, without line colours | Mapbox's street tiles |
 
-Bus stops carry their routes in the five boroughs (MTA, in the app) and where our tables have them; elsewhere they are plain, from the tiles. Bus routes aren't drawn as lines.
+Bus stops carry their routes in the five boroughs (MTA, in the app) and where our tables have them; elsewhere they are plain, from the tiles. While stops are drawn, VoiceOver reads the nearest 14 to 20 with a known name: "Broadway & W 42 St bus stop, M7, M20".
+
+Bus routes are drawn in the atlas's cities, from `BusAtlas.bin`: each street with a bus on it is one dashed teal line under the rail lines, with the routes on it on a square plate ("M1 · M2 · M3 +5").
 
 `TransitMapModel` picks the source for the camera, `MapboxTransitLayers` draws it as native layers, and `TransitBadge` draws the badges when the map first asks for one. A tap on a station opens its place card.
 
@@ -15,6 +17,7 @@ Bus stops carry their routes in the five boroughs (MTA, in the app) and where ou
 | 7.5 | Lines |
 | 11 | Station beads |
 | 12.4 to 12.8 | Badges, then names. Neighbourhood names make way for them |
+| 13 | Bus routes, their numbers from 13.6 |
 | 13.5 | Tram stops |
 | 15.4 | Entrances (blue: elevator, ramp or marked step-free) |
 | 16 | Bus stops, with names from 16.8 |
@@ -28,11 +31,21 @@ cd Scripts && python3 -m unittest test_transit_atlas
 ```
 
 - **New York:** the subway, Staten Island Railway, LIRR, Metro-North, PATH and NYC Ferry come from their GTFS feeds, colours included. Subway stations are the MTA's list with daytime service (data.ny.gov `39hk-dx4f`), entrances its list of those (`i9wp-a4ja`). NJ Transit, AirTrain and the other ferries are OpenStreetMap's, NJ Transit in the colours of its own GTFS.
-- **Elsewhere:** OpenStreetMap route relations (subway, light rail, monorail, tram, train, ferry), in their `colour` tag. A line nobody has coloured gets a plain one by kind. Long-distance and regional express trains (`service` in OpenStreetMap) and tourist railways are left out. A metro or railway whose two directions run in separate tunnels is one line.
+- **Elsewhere:** OpenStreetMap route relations (subway, light rail, monorail, tram, train, ferry), in their `colour` tag. One without wears what its operator is known by (`KNOWN` in the script): the `route_color` of its own timetable feed first, else the colour Wikipedia or Wikidata records for the line or the company. One nobody has given a colour gets a plain one by kind. Long-distance and regional express trains (`service` in OpenStreetMap) and tourist railways are left out. A metro or railway whose two directions run in separate tunnels is one line.
 - **One line per colour.** Parallel tracks and variants are merged, and each stretch says how many line widths to the side it is drawn (`side`). The LIRR and NJ Transit become one line where four or more branches run together.
 - **Boxes.** A line stops at its city's box. Where two boxes overlap, the city listed first has the ground.
-- **What is in it (December 24, 2026):** 156 cities, 34,657 stations, 36,307 entrances, 2.3 MB. Track with a colour of its own: metro 96%, light rail 98%, trams 78%, trains 77%, ferries 16%. Metros mostly without one: Medellín, Seville, about half of Ho Chi Minh City.
+- **What is in it (December 24, 2026):** 156 cities, 34,657 stations, 36,307 entrances, 2.3 MB. Track with a colour of its own: metro 97%, light rail 98%, trams 81%, trains 88%, ferries 27% (77% and 16% before #148). Most ferry operators publish no line colour, and theirs stay plain: Waxholmsbolaget, CGN and the Zürichsee boats, and the sea ferries of Hong Kong, Marseille, Athens and Copenhagen. Metros mostly without one: Medellín, Seville, about half of Ho Chi Minh City.
 - To add a city, add its box to `transit_cities.json` and run both scripts.
+- **Colours between builds.** `Scripts/transit_recolour.py DIR --fetch` lays the plain lines over OpenStreetMap's routes, read from Postpass (a small download beside Overpass's), and recolours them by the same rules. Checked against full rebuilds of London, San Francisco and Washington: within a point of each for trains, but where two companies newly known share track only one is drawn until the next build.
+
+## Bus routes (Scripts/bus_atlas.py)
+
+```sh
+python3 Scripts/bus_atlas.py DIR --fetch       # resumes; writes Waypoint/Resources/BusAtlas.bin
+cd Scripts && python3 -m unittest test_bus_atlas test_transit_recolour
+```
+
+OpenStreetMap's bus and trolleybus relations in the atlas's 156 cities, read from Postpass: 14 MB, each city unpacked only while the map is over it and closer than 15 km. Coaches, school, night-only and rail-replacement services are left out. A route OpenStreetMap doesn't have isn't drawn.
 
 © OpenStreetMap contributors, ODbL 1.0; the atlas is offered under the same licence. Nothing in it comes from Apple, Google or Mapbox.
 
@@ -100,5 +113,5 @@ and bus stops, and the shapes are display geometry. The two agency imports are p
 
 - No timetables or live arrivals: stops and lines only. Trip planning still comes from Google.
 - Tapping a bus stop or an entrance does nothing yet.
-- Bus routes are not drawn as lines.
+- Bus routes are drawn only in the atlas's cities, and a tap on one does nothing.
 - Feeds are snapshots; re-run every few months.

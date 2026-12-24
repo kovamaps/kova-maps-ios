@@ -31,7 +31,7 @@ struct DataSourcesSection: View {
     private let sources = [
         Source(name: "Google Maps", detail: "Places, photos, reviews, transit and bike routes", url: "https://cloud.google.com/maps-platform/terms"),
         Source(name: "© Mapbox", detail: "Map rendering and traffic layer", url: "https://www.mapbox.com/about/maps/"),
-        Source(name: "© OpenStreetMap contributors", detail: "Speed limits, lane guidance, speed and toll cameras, traffic signals, transit lines, stations and entrances (ODbL)", url: "https://www.openstreetmap.org/copyright"),
+        Source(name: "© OpenStreetMap contributors", detail: "Speed limits, lane guidance, speed and toll cameras, traffic signals, transit lines, bus routes, stations and entrances (ODbL)", url: "https://www.openstreetmap.org/copyright"),
         Source(name: "© ESA WorldCover project 2021", detail: "Where trees stand on the 3D map. Contains modified Copernicus Sentinel data (CC BY 4.0)", url: "https://esa-worldcover.org"),
         Source(name: "Meta and World Resources Institute", detail: "Single trees and their heights, from High Resolution Canopy Height Maps (CC BY 4.0)", url: "https://registry.opendata.aws/dataforgood-fb-forests/"),
         Source(name: "Overture Maps Foundation", detail: "Roads, buildings and water the trees keep clear of (ODbL, CDLA)", url: "https://overturemaps.org"),
@@ -48,6 +48,8 @@ struct DataSourcesSection: View {
         Source(name: "York Region", detail: "York Region red-light cameras. Contains information licensed under the York Region Open Data Licence", url: "https://insights-york.opendata.arcgis.com"),
         Source(name: "Region of Peel", detail: "Brampton and Mississauga red-light cameras. Contains information licensed under the Open Data Licence for The Regional Municipality of Peel", url: "https://data.peelregion.ca"),
         Source(name: "City of Edmonton", detail: "Edmonton intersection safety cameras. Contains information licensed under the Open Government Licence – Edmonton", url: "https://data.edmonton.ca/stories/s/City-of-Edmonton-Open-Data-Terms-of-Use/msh8-if28/"),
+        Source(name: "City of Calgary", detail: "Calgary intersection safety cameras. Contains information licensed under the Open Government Licence – City of Calgary", url: "https://data.calgary.ca/stories/s/Open-Calgary-Terms-of-Use/u45n-7awa"),
+        Source(name: "ACT Government", detail: "Canberra speed and red-light cameras, from dataACT (CC BY 4.0)", url: "https://www.data.act.gov.au"),
         Source(name: "State DOT work zone feeds", detail: "Roadworks and closures (WZDx)", url: "https://www.transportation.gov/av/data/wzdx"),
         Source(name: "MTA", detail: "New York subway, bus, LIRR and Metro-North lines, stations and entrances, and live arrivals", url: "https://new.mta.info/developers"),
         Source(name: "PATH and NYC Ferry", detail: "Their lines and stops, from their public timetables", url: "https://www.ferry.nyc/developer-tools/"),

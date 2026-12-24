@@ -80,6 +80,27 @@ final class MapboxIndoorTests: XCTestCase {
         XCTAssertEqual(model.levels.first { $0.value == model.pickedLevel }?.label, "L2")
     }
 
+    @MainActor
+    func testATerminalOpensOnItsGates() {
+        func floor(_ id: String, _ purpose: String, in building: String, z: Int, opens: Bool = false) -> MapboxIndoorFloor {
+            MapboxIndoorFloor(id: id, name: "\(z + 1)", description: purpose, structureIDs: [building], zIndex: z, isDefault: opens,
+                              connectedFloorIDs: [], conflictedFloorIDs: [])
+        }
+        let floors = [floor("a1", "Baggage Claim & Gates Level", in: "a", z: 0, opens: true), floor("a2", "Check-In & Gates Level", in: "a", z: 1),
+                      floor("a3", "Gates Level", in: "a", z: 2),
+                      floor("b1", "Baggage Claim", in: "b", z: 0, opens: true), floor("b2", "", in: "b", z: 1),
+                      floor("c1", "Gates Level", in: "c", z: 0), floor("c2", "Gates Level", in: "c", z: 1, opens: true)]
+        XCTAssertEqual(MapboxIndoor.openingAtGates(floors).filter(\.isDefault).map(\.id), ["a3", "b1", "c2"])
+        let a = MapboxIndoorStructure(id: "a", name: "Terminal A", center: .init(latitude: 40.696, longitude: -74.177))
+        let model = MapboxIndoorViewModel()
+        model.update(floors: floors, structures: [a], center: a.center)
+        XCTAssertEqual(model.selectedLevel, 3)
+        // A floor picked by hand still wins, and stays.
+        model.pickedLevel = 1
+        model.update(floors: floors, structures: [a], center: a.center)
+        XCTAssertEqual(model.selectedLevel, 1)
+    }
+
     // MARK: A directory row's floor from Mapbox's label of it
 
     private let t4 = MapboxIndoorStructure(id: "t4", name: "JFK Terminal 4", center: .init(latitude: 40.6420, longitude: -73.7815))

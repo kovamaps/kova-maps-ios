@@ -60,7 +60,113 @@ SHORT = {"LIRR": ("LIRR", "0039A6"), "Metro-North": ("MNR", "0039A6"), "PATH": (
 # New York's own feeds: which networks of OpenStreetMap's they stand in for.
 REPLACED = re.compile(r"nyc subway|new york city subway|staten island railway|\blirr\b|long island rail|metro-north|\bpath\b|nyc ferry", re.I)
 SHOWN_AS = {"6X": "6", "7X": "7", "FX": "F", "GS": "S", "FS": "S", "H": "S", "SF": "S", "SR": "S", "SI": "SIR"}
-INTERCITY = re.compile(r"amtrak|acela|\bice\b|intercity|\btgv\b|thalys|eurostar|flixtrain|nightjet|shinkansen|lner|avanti|crosscountry|via rail|\bave\b", re.I)
+# Trains that call once or twice in a city and leave: not its transit. India's expresses go by a five-digit
+# number from 1 or 2 (its locals' start with another), China's by a letter and a number.
+INTERCITY = re.compile(
+    r"amtrak|acela|\bice\b|\bicn\b|intercity|eurocity|\btgv\b|thalys|eurostar|flixtrain|nightjet|shinkansen|lner|london north eastern"
+    r"|avanti|crosscountry|via rail|\bave\b|alvia|media distancia|frecciarossa|railjet|\bhsr\b|\bktx\b|\byht\b|al boraq"
+    r"|rajdhani|shatabdi|duronto|gatimaan|superfast|sampark kranti|vande bharat|double decker express|\bmail\b|shosholoza|northern explorer"
+    r"|新幹線|サンダーバード|はまかぜ|のぞみ|ひかり|こだま|みずほ|さくら|つばさ|かがやき|はくたか|しらさぎ|かもめ|ソニック|ゆふ|きのさき|まいづる"
+    r"|自強|莒光|太魯閣|普悠瑪|\b[12]\d{4}\b|\b[VGDCKTZ]\d{1,4}[/：:](?=.*[\u4e00-\u9fff])", re.I)
+# Whose colour a line wears that OpenStreetMap has none for: (mode, network or operator, ref or name,
+# colour), the first that fits. All read December 24, 2026.
+KNOWN = [(mode, re.compile(who, re.I), re.compile(what, re.I), colour) for mode, who, what, colour in [
+    # From the operators' own timetables (route_color in their GTFS).
+    ("ferry", r"san francisco bay ferry|^WETA", r"shuttle", "FFD400"),
+    ("ferry", r"san francisco bay ferry|^WETA", r"richmond", "004576"),
+    ("ferry", r"san francisco bay ferry|^WETA", r"harbor bay", "C74A5D"),
+    ("ferry", r"san francisco bay ferry|^WETA", r"south san francisco", "851F83"),
+    ("ferry", r"san francisco bay ferry|^WETA", r"vallejo", "008C99"),
+    ("ferry", r"san francisco bay ferry|^WETA", r"seaplane", "DF7A1C"),
+    ("ferry", r"san francisco bay ferry|^WETA", r"oakland|alameda", "4FAB47"),
+    ("ferry", r"^staten island ferry|NYCDOT", r"", "FF8330"),
+    ("ferry", r"^seastreak", r"", "013067"),
+    ("ferry", r"ny waterway", r"^PI-M\b", "4FBFA5"),
+    ("ferry", r"ny waterway", r"^PI-H14-BPC-11\b", "9A4597"),
+    ("ferry", r"ny waterway", r"^HT-11\b", "7D004E"),
+    ("ferry", r"ny waterway", r"^HT-BPC\b", "F47D38"),
+    ("ferry", r"ny waterway", r"^LH-H14-M\b", "EB859C"),
+    ("ferry", r"ny waterway", r"^PH-HT-M\b", "FF0000"),
+    ("ferry", r"ny waterway", r"^E-PI-M\b", "F9AA8F"),
+    ("ferry", r"ny waterway", r"^PH-BPC\b", "00B2E6"),
+    ("ferry", r"ny waterway", r"^MB-PH-11\b", "85C557"),
+    ("ferry", r"king county|metro transit", r"973|west seattle", "4298CC"),
+    ("ferry", r"king county|metro transit", r"975|vashon", "32CD32"),
+    ("ferry", r"^MBTA|massachusetts bay trans", r"", "008EAA"),
+    ("ferry", r"chicago water taxi", r"", "E9F602"),
+    ("ferry", r"^aquabus", r"", "995AA4"),
+    ("ferry", r"^translink$|west coast express|coast mountain", r"seabus", "746661"),
+    ("ferry", r"^AT$|^fullers|auckland transport|sealink (new zealand|pine|travel)|^explore group|belaire|island direct", r"", "00B1BF"),
+    ("ferry", r"brisbane|citycat|river ?city ferries|translink.*queensland", r"", "61C5C9"),
+    ("ferry", r"transperth", r"", "009645"),
+    ("ferry", r"transport for new south wales|^sydney ferries", r"", "5AB031"),
+    ("ferry", r"^movia", r"", "1A4F6C"),
+    ("ferry", r"^BKK|budapesti közlekedési", r"", "D0033F"),
+    ("ferry", r"transtejo|soflusa|^TTSL", r"montijo", "E6126C"),
+    ("ferry", r"transtejo|soflusa|^TTSL", r"seixal", "009A9E"),
+    ("ferry", r"transtejo|soflusa|^TTSL", r"cacilhas", "FAB900"),
+    ("ferry", r"transtejo|soflusa|^TTSL", r"barreiro", "5185C4"),
+    ("ferry", r"transtejo|soflusa|^TTSL", r"trafaria|porto brandão", "ED7402"),
+    ("rail", r"^mbta|^keolis commuter", r"", "80276C"),
+    ("rail", r"^septa", r"", "4F758B"),
+    ("rail", r"altamont|^ACE\b", r"", "77297D"),
+    ("rail", r"^trenitalia", r"", "DA1D2A"),
+    ("rail", r"philippine national rail|^PNR", r"", "E58E11"),
+    # From Wikipedia's or Wikidata's record of the lines (Module:Adjacent stations, sRGB colour).
+    ("rail", r"mumbai suburban|central railway.*mumbai", r"trans.?harbour", "EBAB27"),
+    ("rail", r"mumbai suburban", r"harbour", "5664AE"),
+    ("rail", r"mumbai suburban", r"western", "EF4A27"),
+    ("rail", r"mumbai suburban", r"central", "34B556"),
+    ("rail", r"southern railway|^SR$", r"^west line", "FB3210"),
+    ("rail", r"southern railway|^SR$", r"^north line", "0700FD"),
+    ("rail", r"southern railway|^SR$", r"^south line", "16A117"),
+    ("rail", r"iarnród|irish rail", r"dart", "00BB00"),
+    ("rail", r"iarnród|irish rail", r"commuter", "00A550"),
+    ("rail", r"marmaray", r"", "5A5F5C"),
+    ("rail", r"北京市郊铁路", r"城市副中心|S1\d\d|sub-central", "11385B"),
+    ("rail", r"上海市域铁路", r"机场", "BBBBBB"),
+    ("rail", r"VRR", r"^S5\b", "98C60F"),
+    ("rail", r"VRR", r"^S68\b", "14BAE6"),
+    ("rail", r"VRR", r"^S8\b", "B23815"),
+    ("rail", r"VRR", r"^S28\b", "4A0B4D"),
+    ("rail", r"A-Welle|Passepartout", r"^S25\b", "F17079"),
+    ("rail", r"A-Welle", r"^S27\b", "75593B"),
+    ("rail", r"A-Welle|Passepartout", r"^S29\b", "00C0F3"),
+    ("rail", r"A-Welle", r"^S23\b", "FECE08"),
+    ("rail", r"Ostwind", r"^S27\b", "BB9977"),
+    ("rail", r"Ostwind", r"^S17\b", "798649"),
+    ("rail", r"Schwyz", r"^S31\b", "FFC709"),
+    ("ferry", r"river services|woolwich", r"woolwich", "B3304A"),
+    ("tram", r"^STIBM|azienda trasporti milanesi|^ATM$", r"", "F38230"),
+    ("tram", r"^MARTA", r"", "4ABDD0"),
+    ("tram", r"دبي|dubai|^RTA$", r"", "01A0B1"),
+    ("monorail", r"", r"palm (jumeirah )?monorail", "748477"),
+    # A train with no colour of its own wears its company's.
+    ("rail", r"", r"^HX\b|heathrow express", "532E63"),
+    ("rail", r"south western railway$", r"waterloo|SWR|guildford|reading|windsor|hounslow", "24398C"),
+    ("rail", r"southeastern|^south eastern$", r"", "389CFF"),
+    ("rail", r"greater anglia", r"", "D70428"),
+    ("rail", r"thameslink", r"", "FF5AA4"),
+    ("rail", r"^southern$|govia thameslink", r"", "8CC63E"),
+    ("rail", r"great western railway|^GWR$", r"", "0A493E"),
+    ("rail", r"chiltern", r"", "00BFFF"),
+    ("rail", r"west midlands (railway|trains)", r"", "FF8300"),
+    ("rail", r"london northwestern", r"", "00BF6F"),
+    ("rail", r"scotrail", r"", "1E467D"),
+    ("rail", r"^東急|^tokyu", r"新横浜|shin-?yokohama", "890D84"),
+    ("rail", r"東日本旅客鉄道|^JR ?成田|east japan railway|JR ?東日本", r"", "0A8C0D"),
+    ("rail", r"西日本旅客鉄道|アーバンネットワーク|^JR west|west japan railway", r"", "0068B7"),
+    ("rail", r"東海旅客鉄道|^JR ?東海|^JR central", r"", "EE6D00"),
+    ("rail", r"九州旅客鉄道|^JR kyushu|kyushu railway", r"", "E50012"),
+    ("rail", r"北海道旅客鉄道|^JR hokkaido|hokkaido railway", r"", "00BD16"),
+    ("rail", r"^近鉄|近畿日本鉄道|^kintetsu", r"", "0068B7"),
+    ("rail", r"^小田急|^odakyu", r"", "0583C8"),
+    ("rail", r"^京成|^keisei", r"", "011A68"),
+    ("rail", r"^京急|^京浜急行|^keikyu", r"", "00BFFF"),
+    ("rail", r"^阪神|^hanshin", r"", "1F64B1"),
+    ("rail", r"^相模鉄道|^sotetsu", r"", "0F0536"),
+    ("rail", r"臺灣鐵路|臺鐵|台鐵|^TRA$|taiwan railway", r"", "090980"),
+]]
 NAMED = {"red": "E0342C", "blue": "0A5FC4", "green": "1F9A4C", "yellow": "F2C21A", "orange": "F08A1C",
          "purple": "8A3FB0", "brown": "8A5A33", "pink": "E55A9B", "gray": "7A858F", "grey": "7A858F",
          "silver": "A5ACB0", "gold": "C8A02C", "black": "2B2B2B", "magenta": "C4268A", "cyan": "1FA8C9",
@@ -81,6 +187,23 @@ def colour_of(raw):
     if re.fullmatch(r"#[0-9a-f]{3}", text):
         return "".join(c + c for c in text[1:]).upper()
     return NAMED.get(text)
+
+
+def known_colour(mode, tags):
+    """KNOWN's colour for a route: by its network, else its operator."""
+    called = [tags.get(k) or "" for k in ("ref", "name", "name:en")]
+    for who in filter(None, map(tags.get, ("network", "network:en", "operator", "operator:en", "name"))):
+        for m, whose, which, colour in KNOWN:
+            if m == mode and whose.search(who) and any(map(which.search, called)):
+                return colour
+
+
+def network_of(tags):
+    return (tags.get("network:en") or tags.get("network") or tags.get("operator:en") or tags.get("operator") or "").split(";")[0].strip()
+
+
+def is_intercity(tags):
+    return bool(INTERCITY.search(" ".join(filter(None, map(tags.get, ("network", "network:en", "operator", "name", "service", "ref"))))))
 
 
 def ref_of(tags):
@@ -289,16 +412,16 @@ def osm_routes(elements, place, skip=None):
         mode = MODES.get(t.get("route"))
         if not mode or t.get("state") in ("proposed", "construction", "abandoned", "disused") or "tourism" in (t.get("usage"), t.get("service")):
             continue
-        network = (t.get("network:en") or t.get("network") or t.get("operator:en") or t.get("operator") or "").split(";")[0].strip()
-        about = " ".join(filter(None, (network, t.get("operator"), t.get("name"), t.get("service"), t.get("ref"))))
-        if mode == "rail" and INTERCITY.search(about):
+        network = network_of(t)
+        if mode == "rail" and is_intercity(t):
             continue
         if skip and skip.search(f"{network} {t.get('operator', '')}"):
             continue
         ref = ref_of(t)
         own = OFFICIAL.get(network, {})
         colour = own.get(ref) or own.get("*") or colour_of(t.get("colour") or t.get("color")) \
-            or tagged.get((t.get("route"), t.get("network"), ref)) or PLAIN[mode]
+            or tagged.get((t.get("route"), t.get("network"), ref)) \
+            or known_colour(mode, t) or PLAIN[mode]
         if colour in ("FFFFFF", "FEFEFE"):
             colour = PLAIN[mode]
         members = r.get("members", [])

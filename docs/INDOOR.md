@@ -110,7 +110,10 @@ the two metadata layers and de-duplicate by `id`. Below zoom 14, report nothing 
 
 Which floors draw (`MapboxIndoor.visibleFloorIDs`):
 
-1. No floor chosen: every floor with `is_default`.
+1. No floor chosen: every floor with `is_default`, except that a building with a floor described
+   as its gates' ("Gates Level") opens there, as Apple Maps does (`MapboxIndoor.openingAtGates`).
+   Mapbox's own default at JFK, LaGuardia and Newark is baggage claim. A floor also described by
+   baggage claim or arrivals does not count, and "Gates Level" comes before "Check-In & Gates Level".
 2. A floor chosen: that floor, plus its `connected_floor_ids`, plus the default floors of any
    building those do not cover and that are not in their `conflicted_floor_ids`.
 

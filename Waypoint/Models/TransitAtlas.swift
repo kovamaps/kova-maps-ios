@@ -58,7 +58,36 @@ struct TransitCity: Decodable, Sendable {
     let entrances: [Entrance]
 }
 
-/// The cities that ship with the app (TransitAtlas.bin): an index, then each city compressed on its
+/// One city's bus routes, as `Scripts/bus_atlas.py` writes them.
+struct BusCity: Decodable, Sendable {
+    /// A street, or a stretch of one, with the same routes all along it.
+    struct Street: Decodable, Sendable {
+        /// Places in `routes`.
+        let on: [Int]
+        /// Google-encoded.
+        let path: String
+
+        init(from decoder: Decoder) throws {
+            var row = try decoder.unkeyedContainer()
+            on = try row.decode([Int].self)
+            path = try row.decode(String.self)
+        }
+    }
+
+    /// What the bus says on its front. Two operators' "1" are two routes.
+    let routes: [String]
+    let lines: [Street]
+
+    /// What a street's plate says: "M1 · M2 · M3", and past four "M1 · M2 · M3 +5".
+    func label(_ street: Street) -> String { Self.label(street.on.compactMap { routes.indices.contains($0) ? routes[$0] : nil }) }
+
+    static func label(_ refs: [String]) -> String {
+        let all = Set(refs).sorted { $0.compare($1, options: [.numeric, .caseInsensitive]) == .orderedAscending }
+        return all.count > 4 ? all.prefix(3).joined(separator: " · ") + " +\(all.count - 3)" : all.joined(separator: " · ")
+    }
+}
+
+/// The cities that ship with the app (TransitAtlas.bin, and BusAtlas.bin in the same format): an index, then each city compressed on its
 /// own, so only the ones being looked at are ever unpacked. Works with no signal.
 struct TransitAtlas: Sendable {
     struct Entry: Decodable, Sendable, Identifiable, Equatable {
@@ -78,8 +107,14 @@ struct TransitAtlas: Sendable {
         }
     }
 
-    static let shared = TransitAtlas(data: Bundle.main.url(forResource: "TransitAtlas", withExtension: "bin")
-        .flatMap { try? Data(contentsOf: $0, options: .alwaysMapped) })
+    static let shared = TransitAtlas(resource: "TransitAtlas")
+    /// The same cities' bus routes, apart so that looking at the subway never unpacks them.
+    static let buses = TransitAtlas(resource: "BusAtlas")
+
+    private init(resource: String) {
+        self.init(data: Bundle.main.url(forResource: resource, withExtension: "bin")
+            .flatMap { try? Data(contentsOf: $0, options: .alwaysMapped) })
+    }
 
     let entries: [Entry]
     private let cities: Data
@@ -105,11 +140,15 @@ struct TransitAtlas: Sendable {
         return entries
     }
 
-    func city(_ entry: Entry) -> TransitCity? {
+    func city(_ entry: Entry) -> TransitCity? { unpack(entry) }
+
+    func busCity(_ entry: Entry) -> BusCity? { unpack(entry) }
+
+    private func unpack<City: Decodable>(_ entry: Entry) -> City? {
         let start = cities.startIndex + entry.at
         let packed = Data(cities[start..<start + entry.size])
         guard let json = try? (packed as NSData).decompressed(using: .zlib) as Data else { return nil }
-        return try? JSONDecoder().decode(TransitCity.self, from: json)
+        return try? JSONDecoder().decode(City.self, from: json)
     }
 
     /// The city the map is over: where two boxes meet, the one listed first, whose lines are drawn.

@@ -36,7 +36,7 @@ struct CameraBox: Equatable, Sendable {
 
 /// The enforcement cameras that ship inside the app, built by `Scripts/speed_cameras.py`: every
 /// speed, red-light and average-speed camera OpenStreetMap has worldwide (outside the countries of
-/// `CameraWarningLaw`, whose cameras aren't in the file at all), and New York City's own sites.
+/// `CameraWarningLaw`, whose cameras aren't in the file at all), and the sites cities list themselves.
 ///
 /// They are what a drive starts with, and all it has offline or while Overpass is busy. A live
 /// answer for an area replaces the OpenStreetMap part there; ids are the same in both.
@@ -44,12 +44,15 @@ struct SpeedCameraBundle: Sendable {
     /// Loaded off the main thread on first use; the file is mapped, not read.
     static let shared = SpeedCameraBundle(
         world: Bundle.main.url(forResource: "SpeedCameras", withExtension: "bin").flatMap { try? Data(contentsOf: $0, options: .alwaysMapped) },
-        city: Bundle.main.url(forResource: "NYCEnforcementCameras", withExtension: "json").flatMap { try? Data(contentsOf: $0) })
+        cities: ["NYCEnforcementCameras", "CityEnforcementCameras"].compactMap { name in
+            Bundle.main.url(forResource: name, withExtension: "json").flatMap { try? Data(contentsOf: $0) }
+        })
 
     /// The day the OpenStreetMap data is from.
     let date: Date
     let count: Int
-    /// New York City's speed and red-light sites, from the city's own ticket records.
+    /// The cameras cities publish themselves: New York's from its ticket records; Chicago's,
+    /// Washington's, Toronto's, Edmonton's, Calgary's and Canberra's from their lists.
     let citySites: [SpeedCamera]
     private let records: Data
 
@@ -57,8 +60,8 @@ struct SpeedCameraBundle: Sendable {
     private static let recordSize = 20
 
     /// A file that isn't whole or isn't this format counts as none.
-    init(world: Data?, city: Data?) {
-        citySites = city.flatMap(SpeedCameraService.parseOfficial) ?? []
+    init(world: Data?, cities: [Data] = []) {
+        citySites = cities.flatMap { SpeedCameraService.parseOfficial($0) ?? [] }
         guard let world, world.count >= Self.headerSize, world.prefix(4) == Data("KCM1".utf8) else {
             records = Data(); count = 0; date = .distantPast
             return

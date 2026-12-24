@@ -77,6 +77,22 @@ class Names(unittest.TestCase):
         self.assertIsNone(ta.colour_of("chartreuse-ish"))
         self.assertIsNone(ta.colour_of(None))
 
+    def test_the_operators_colour_when_the_map_has_none(self):
+        for mode, tags, colour in [("ferry", {"network": "San Francisco Bay Ferry", "name": "Vallejo => San Francisco"}, "008C99"),
+                                   ("ferry", {"network": "AT", "operator": "Fullers360", "ref": "DEV"}, "00B1BF"),
+                                   ("rail", {"network": "National Rail", "operator": "South Western Railway", "name": "SWR: Waterloo => Shepperton"}, "24398C"),
+                                   ("rail", {"operator": "東日本旅客鉄道"}, "0A8C0D"),
+                                   ("rail", {"network": "National Rail"}, None), ("ferry", {"operator": "Southeastern"}, None)]:
+            self.assertEqual(ta.known_colour(mode, tags), colour, tags)
+        for _, _, _, colour in ta.KNOWN:
+            self.assertRegex(colour, "^[0-9A-F]{6}$")
+
+    def test_long_distance_trains(self):
+        for name in ("のぞみ: 東京 -> 博多", "Rajdhani Express 12432", "G12：北京 -> 上海", "Ankara - İstanbul YHT Hattı", "Train 12951: Mumbai"):
+            self.assertTrue(ta.is_intercity({"name": name}), name)
+        for name in ("C5: Móstoles - Humanes", "Train 64425: Ghaziabad-New Delhi Local", "S5: Hagen => Dortmund", "S106：乔庄东 -> 良乡"):
+            self.assertFalse(ta.is_intercity({"name": name}), name)
+
     def test_refs(self):
         self.assertEqual(ta.ref_of({"ref": "<6>"}), "6")
         self.assertEqual(ta.ref_of({"ref": "2号线"}), "2")

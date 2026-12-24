@@ -376,6 +376,8 @@ final class SpeedCameraService {
         /// The direction of the traffic it enforces; the beam points back at it.
         let bearing: Double?
         let mph: Int?
+        /// Instead of `mph`, where signs are metric.
+        let kph: Int?
         let name: String?
     }
 
@@ -397,7 +399,7 @@ final class SpeedCameraService {
                                coordinate: CLLocationCoordinate2D(latitude: row.lat, longitude: row.lon),
                                headingDegrees: heading ?? 0, beamAngle: heading == nil ? 360 : type.defaultBeamAngle,
                                rangeMeters: type.defaultRangeMeters, type: type,
-                               maxSpeedKph: row.mph.flatMap { SpeedLimitService.postedSpeeds.contains(Double($0)) ? Int((Double($0) * 1.609344).rounded()) : nil },
+                               maxSpeedKph: row.mph.flatMap { SpeedLimitService.postedSpeeds.contains(Double($0)) ? Int((Double($0) * 1.609344).rounded()) : nil } ?? row.kph,
                                name: row.name)
             camera.watchesNamedTraffic = heading != nil
             return camera

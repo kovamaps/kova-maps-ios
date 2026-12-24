@@ -20,6 +20,11 @@ struct MapboxIndoorFloor: Equatable, Identifiable, Sendable {
     let connectedFloorIDs: [String]
     /// Floors this one replaces — the other levels of the same building.
     let conflictedFloorIDs: [String]
+
+    func opening(_ isDefault: Bool) -> MapboxIndoorFloor {
+        MapboxIndoorFloor(id: id, name: name, description: description, structureIDs: structureIDs, zIndex: zIndex,
+                          isDefault: isDefault, connectedFloorIDs: connectedFloorIDs, conflictedFloorIDs: conflictedFloorIDs)
+    }
 }
 
 struct MapboxIndoorStructure: Equatable, Identifiable, Sendable {
@@ -110,6 +115,30 @@ enum MapboxIndoor {
             !replaced.contains(floor.id) && Set(floor.structureIDs).isDisjoint(with: covered)
         }
         return Set((shown + others).map(\.id)).sorted()
+    }
+
+    /// The floors with each terminal opening on its gates, as Apple Maps opens it, rather than on
+    /// Mapbox's default: baggage claim, at JFK, LaGuardia and Newark. A building whose own default
+    /// has the gates, or with no floor described so, is left as it is.
+    static func openingAtGates(_ floors: [MapboxIndoorFloor]) -> [MapboxIndoorFloor] {
+        // Not JFK Terminal 4's "Baggage Claim & Gates Level" (two gates among the carousels) or an "Arrival Gates Level".
+        let hasGates = { (floor: MapboxIndoorFloor) in
+            let says = { (word: String) in floor.description.localizedCaseInsensitiveContains(word) }
+            return says("gates") && !says("baggage") && !says("arrival")
+        }
+        let settled = Set(floors.filter { $0.isDefault && hasGates($0) }.flatMap(\.structureIDs))
+        var opened = Set<String>(), chosen = Set<String>()
+        // The plainest first: "Gates Level" before "Check-In & Gates Level".
+        for floor in floors.sorted(by: { ($0.description.count, $0.zIndex, $0.id) < ($1.description.count, $1.zIndex, $1.id) })
+        where hasGates(floor) && !floor.structureIDs.isEmpty && settled.union(opened).isDisjoint(with: floor.structureIDs) {
+            chosen.insert(floor.id)
+            opened.formUnion(floor.structureIDs)
+        }
+        guard !chosen.isEmpty else { return floors }
+        return floors.map { floor in
+            if chosen.contains(floor.id) { return floor.opening(true) }
+            return opened.isDisjoint(with: floor.structureIDs) ? floor : floor.opening(false)
+        }
     }
 
     /// The building the camera is looking at: the nearest centre within reach. Parking garages
@@ -339,6 +368,7 @@ final class MapboxIndoorViewModel {
 
     func update(floors: [MapboxIndoorFloor], structures: [MapboxIndoorStructure], center: CLLocationCoordinate2D?) {
         defer { refreshPhase() }
+        let floors = MapboxIndoor.openingAtGates(floors)
         if floors != self.floors { self.floors = floors }
         self.structures = structures
         lastCenter = center

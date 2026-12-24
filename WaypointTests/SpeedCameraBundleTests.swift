@@ -19,7 +19,7 @@ final class SpeedCameraBundleTests: XCTestCase {
         let bundle = SpeedCameraBundle(world: file([
             (1, -33.8, 151.2, .max, 1, 60), (2, 40.7, -73.9, 900, 2, 0), (3, 40.7, -73.9, 2_700, 0x12, 0),
             (4, 40.71, -73.0, .max, 3, 40), (5, 40.72, -73.91, .max, 4, 48), (6, 52, 0, .max, 9, 0),
-        ]), city: nil)
+        ]))
         XCTAssertEqual(bundle.count, 6)
         XCTAssertEqual(bundle.date, Date(timeIntervalSince1970: 20_811 * 86_400))
         let found = bundle.cameras(in: CameraBox(south: 40.69, west: -74, north: 40.73, east: -73.8))
@@ -36,13 +36,13 @@ final class SpeedCameraBundleTests: XCTestCase {
     func testADamagedFileIsNoCameras() {
         let whole = file([(1, 40.7, -73.9, .max, 1, 0)])
         for data in [nil, Data(), whole.dropLast(3), whole + Data([0]), file([(1, 40.7, -73.9, .max, 1, 0)], magic: "NOPE"), Data("KCM1".utf8)] {
-            let bundle = SpeedCameraBundle(world: data, city: Data("not json".utf8))
+            let bundle = SpeedCameraBundle(world: data, cities: [Data("not json".utf8)])
             XCTAssertEqual(bundle.count, 0)
             XCTAssertTrue(bundle.cameras(in: CameraBox(south: -90, west: -180, north: 90, east: 180)).isEmpty)
             XCTAssertTrue(bundle.citySites.isEmpty)
         }
         // A slice, whose indices don't start at zero, reads the same.
-        XCTAssertEqual(SpeedCameraBundle(world: (Data([9, 9]) + whole).dropFirst(2), city: nil).count, 1)
+        XCTAssertEqual(SpeedCameraBundle(world: (Data([9, 9]) + whole).dropFirst(2)).count, 1)
     }
 
     /// The files in the app, looked at where cameras are known to be, and known not to be.
@@ -62,8 +62,26 @@ final class SpeedCameraBundleTests: XCTestCase {
         for (name, lat, lon) in [("Paris", 48.857, 2.352), ("Berlin", 52.52, 13.405), ("Zurich", 47.377, 8.541)] {
             XCTAssertTrue(bundle.cameras(in: CameraBox(around: CLLocationCoordinate2D(latitude: lat, longitude: lon), metres: 10_000)).isEmpty, name)
         }
-        XCTAssertTrue(bundle.citySites.allSatisfy { $0.type == .fixedRadar || $0.type == .redLight })
+        // Canberra also lists cameras that time cars between two points, or watch a light and their speed.
+        XCTAssertTrue(bundle.citySites.allSatisfy { [.fixedRadar, .redLight, .redLightSpeed, .averageSpeed].contains($0.type) })
+        // The lists other cities publish of their own, beside New York's.
+        for (name, lat, lon, least) in [("Chicago", 41.85, -87.68, 400), ("Washington", 38.905, -77.02, 200), ("Toronto", 43.72, -79.39, 200),
+                                        ("Edmonton", 53.54, -113.5, 50), ("Calgary", 51.05, -114.07, 40), ("Canberra", -35.3, 149.12, 20)] {
+            let box = CameraBox(around: CLLocationCoordinate2D(latitude: lat, longitude: lon), metres: 30_000)
+            XCTAssertGreaterThan(bundle.citySites.filter { box.contains($0.coordinate) }.count, least, name)
+        }
         XCTAssertGreaterThan(bundle.citySites.filter(\.watchesNamedTraffic).count, 2_500)
+    }
+
+    func testACityListsLimitInItsOwnUnit() {
+        let row = { (unit: String) in Data("""
+        [{"id":"x:speed:1","kind":"speed","lat":-35.3,"lon":149.1,"bearing":null,\(unit),"name":"A Rd"}]
+        """.utf8) }
+        let limits = [row("\"mph\":25"), row("\"mph\":null,\"kph\":80"), row("\"mph\":null,\"kph\":null")]
+            .map { SpeedCameraBundle(world: nil, cities: [$0]).citySites.map(\.maxSpeedKph) }
+        XCTAssertEqual(limits, [[40], [80], [nil]])
+        // One file that can't be read doesn't take the others with it.
+        XCTAssertEqual(SpeedCameraBundle(world: nil, cities: [Data("no".utf8), row("\"mph\":25")]).citySites.count, 1)
     }
 
     func testReadingAnAreaIsQuick() {
@@ -120,7 +138,7 @@ final class SpeedCameraFallbackTests: XCTestCase {
     func testOfflineDriveHasTheBundledCameras() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [Refusing.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
-        let bundle = SpeedCameraBundle(world: nil, city: Data(site.utf8))
+        let bundle = SpeedCameraBundle(world: nil, cities: [Data(site.utf8)])
         let service = SpeedCameraService(session: URLSession(configuration: configuration), bundle: { bundle }, reportStore: MemoryStore())
         service.refresh(around: CLLocationCoordinate2D(latitude: -48.87, longitude: -123.39))
         for _ in 0..<200 where service.status != .loaded { try await Task.sleep(for: .milliseconds(20)) }
@@ -211,7 +229,7 @@ final class CameraPinsTests: XCTestCase {
         return camera
     }
 
-    private let empty = SpeedCameraBundle(world: nil, city: nil)
+    private let empty = SpeedCameraBundle(world: nil)
 
     func testRoutePinsAreTheOnesPassed() {
         // North to the corner, then east.
@@ -238,10 +256,19 @@ final class CameraPinsTests: XCTestCase {
         XCTAssertEqual(CameraPinsModel.merged([next, average, again, light, speed]), pins, "whatever order they came in")
     }
 
+    /// A light watched from every approach is one place on a browsing map; on a route each camera stands where it is.
+    func testAJunctionsLightsAreOnePinWhenBrowsing() {
+        let lights = [camera(corner, .redLight), camera(at(45, 90), .redLight)], speed = camera(at(45, 180), .fixedRadar)
+        let around = CameraPinsModel.Scope.around(CameraBox(around: corner, metres: 1_000)), none = SpeedCameraBundle(world: nil, cities: [])
+        let pins = CameraPinsModel.pins(around, line: [], held: lights + [speed], heldAreas: [], bundle: none)
+        XCTAssertEqual(pins.map(\.ids.count).sorted(), [1, 2])
+        XCTAssertEqual(CameraPinsModel.merged(lights).count, 2)
+    }
+
     /// Where the drive has a live answer, the bundle's copy (perhaps of a camera since removed) is not drawn.
     func testLiveAreasReplaceTheBundle() {
         let site = Data(#"[{"id":"a","kind":"speed","lat":40.7,"lon":-73.9}]"#.utf8)
-        let bundle = SpeedCameraBundle(world: nil, city: site)
+        let bundle = SpeedCameraBundle(world: nil, cities: [site])
         let box = CameraPinsModel.Scope.around(CameraBox(around: corner, metres: 1_000))
         XCTAssertEqual(CameraPinsModel.pins(box, line: [], held: [], heldAreas: [], bundle: bundle).count, 1)
         XCTAssertEqual(CameraPinsModel.pins(box, line: [], held: [], heldAreas: [SpeedCameraService.tileKey(for: corner)], bundle: bundle).count, 0)
