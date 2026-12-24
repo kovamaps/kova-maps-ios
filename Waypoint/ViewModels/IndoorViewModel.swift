@@ -1826,11 +1826,13 @@ final class IndoorViewModel {
         // Where the ground floor is 0, an address's "Level 2" is the map's 2 (`StatedFloor.level`).
         let countsGroundAsOne = (venueCenter ?? knownVenue?.center).map(VenueFloorSigns.groundIsOne) ?? true
         let statedOffset = offset ?? (countsGroundAsOne ? nil : 0)
+        // A mall's stores with no outline round them have only each other to go by.
+        let floorNames = venueID.map { neighbourhood.floorNames[$0] ?? [:] } ?? IndoorFloorNames.names(in: mapped, floors: venueLevels)
         for (place, twin) in zip(applePlaces, twins) {
-            if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: statedOffset) { continue }
+            if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: statedOffset, names: floorNames) { continue }
             if let twin { matchedOSM.insert(twin.id) }
             let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
-                                               venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: statedOffset)
+                                               venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: statedOffset, names: floorNames)
             let floors = resolved.floors
             // At an airport Apple's parking, rental cars and named checkpoints get their traveller
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
@@ -1847,8 +1849,6 @@ final class IndoorViewModel {
             merged.append(poi)
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }
-        // A mall's stores with no outline round them have only each other to go by.
-        let floorNames = venueID.map { neighbourhood.floorNames[$0] ?? [:] } ?? IndoorFloorNames.names(in: mapped, floors: venueLevels)
         if !floorNames.isEmpty {
             for index in merged.indices { merged[index].floorNames = floorNames }
         }
@@ -1915,10 +1915,11 @@ final class IndoorViewModel {
     /// An Apple place whose own address puts it well above every mapped floor: an office in the
     /// tower over the mall (a high floor over the Oculus, whose plan stops at 3). It isn't in the
     /// venue, and would otherwise be listed on a floor the plan doesn't have.
-    nonisolated static func isAboveVenue(_ place: IndoorPOI, venueLevels: [Double], offset: Double? = nil) -> Bool {
+    nonisolated static func isAboveVenue(_ place: IndoorPOI, venueLevels: [Double], offset: Double? = nil,
+                                         names: [Double: String] = [:]) -> Bool {
         // A venue entirely underground (a station's platforms) says nothing about a building above.
         guard let stated = place.statedFloor, let top = venueLevels.max(), venueLevels.count > 1, top >= 0 else { return false }
-        return StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: offset) > top + 1
+        return StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: offset, names: names) > top + 1
     }
 
     /// Where a floor for one of Apple's places (which carry none) comes from, best first.
@@ -1942,10 +1943,11 @@ final class IndoorViewModel {
     /// Maps audit (`IndoorAppleAuditTests`) grades places exactly as the map places them.
     nonisolated static func resolvedFloors(for place: IndoorPOI, twin: IndoorPOI?, mapped: [IndoorFeature],
                                            osm: [IndoorPOI], venueLevels: [Double],
-                                           mainLevel: Double?, statedOffset: Double? = nil) -> (floors: [Double], source: FloorSource) {
+                                           mainLevel: Double?, statedOffset: Double? = nil,
+                                           names: [Double: String] = [:]) -> (floors: [Double], source: FloorSource) {
         if let twin { return (twin.floors, .twin) }
         if let stated = place.statedFloor {
-            return ([StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: statedOffset)], .stated)
+            return ([StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: statedOffset, names: names)], .stated)
         }
         let coordinate = place.coordinate
         let room = mapped

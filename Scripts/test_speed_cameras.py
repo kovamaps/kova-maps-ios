@@ -127,6 +127,34 @@ class NewYork(unittest.TestCase):
         self.assertIsNone(streets.place("3", 0, "1 AVE", "E 44 ST"))      # not the next number over
         self.assertIsNone(streets.place("1", 0, "1 AVE", "E 43 ST"))      # not in another borough
 
+    def test_a_site_whose_corner_is_on_the_other_carriageway(self):
+        """Hylan Boulevard at Rose Avenue: the cross street ends at the southbound side."""
+        north, south = [[-73.9, 40.69], [-73.9, 40.71]], [[-73.9002, 40.71], [-73.9002, 40.7]]
+        streets = sc.Streets([segment("MAIN BLVD", [north[0], [-73.9, 40.7], north[1]], "FT"), segment("MAIN BLVD", south, "FT", "30"),
+                              segment("MAIN BLVD", [south[1], [-73.9002, 40.69]], "FT", "30"), segment("ROSE AVE", [[-73.91, 40.7], south[1]])])
+        ticket = lambda text: [("2026-11-01", [{"street_name": text, "intersecting_street": None, "violation_county": "BK", "n": "40"}])]
+        self.assertIsNone(streets.place("3", 0, "MAIN BLVD", "ROSE AVE")[1])
+        for text, way, mph in (("NB MAIN BLVD @ ROSE AVE", 0, 25), ("SB MAIN BLVD @ ROSE AVE", 180, 30)):
+            rows, dropped, _, _ = sc.nyc_cameras({"speed": ticket(text)}, streets)
+            self.assertEqual([(r["name"], r["mph"]) for r in rows], [(text[:2] + " Main Blvd @ Rose Ave", mph)])
+            self.assertLess(sc.turn(rows[0]["bearing"], way), 1)
+            self.assertFalse(dropped)
+        # Nothing on Main Boulevard goes east: no all-round warning in its place.
+        rows, dropped, missed, _ = sc.nyc_cameras({"speed": ticket("EB MAIN BLVD @ ROSE AVE")}, streets)
+        self.assertEqual((rows, dict(dropped), len(missed)), ([], {("speed", "no such direction"): 1}, 1))
+        # A ticket that names no direction still makes a site, whichever way.
+        rows, *_ = sc.nyc_cameras({"speed": ticket("MAIN BLVD @ ROSE AVE")}, streets)
+        self.assertEqual([r["bearing"] for r in rows], [None])
+
+    def test_a_street_that_leans_far_from_the_ticket(self):
+        """Boston Road runs 64° and 244°: "NB" can only be the first, "SB" the second."""
+        streets = sc.Streets([segment("BOSTON RD", [[-73.912, 40.6956], [-73.9, 40.7], [-73.888, 40.7044]])])
+        self.assertAlmostEqual(streets.beside("BOSTON RD", (-73.9, 40.7), 0)[0], 64, delta=2)
+        self.assertAlmostEqual(streets.beside("BOSTON RD", (-73.9, 40.7), 180)[0], 244, delta=2)
+        self.assertIsNone(streets.beside("BOSTON RD", (-73.9, 40.71), 0), "another street's corner")
+        across = sc.Streets([segment("BOSTON RD", [[-73.91, 40.7], [-73.89, 40.7]])])
+        self.assertIsNone(across.beside("BOSTON RD", (-73.9, 40.7), 0), "as far from north either way")
+
     def test_only_active_sites(self):
         def row(first, second, n):
             return {"street_name": first, "intersecting_street": second, "violation_county": "BK", "n": str(n)}
@@ -184,6 +212,11 @@ class NewYork(unittest.TestCase):
             self.assertIn(r["kind"], ("speed", "red_light"))
             # Places only: nothing about a ticket or a car.
             self.assertEqual(set(r), {"id", "kind", "lat", "lon", "bearing", "mph", "name"})
+            # A site that says which traffic it watches never ships as an all-round warning.
+            bound = sc.BOUND.get(r["name"].split()[0])
+            if bound is not None:
+                self.assertIsNotNone(r["bearing"], r)
+                self.assertLessEqual(sc.turn(r["bearing"], bound), 75, r)
 
 
 # An empty list, in the shape each source gives one.

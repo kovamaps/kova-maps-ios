@@ -656,21 +656,36 @@ def stations_of(routes, place):
 KINDS = {"elevator": 1, "ramp": 1}       # a way in without steps; anything else is 0
 
 
+SAME_DOOR = 10            # metres between the MTA's point for a stair and OSM's
+
+
 def entrances_of(elements, official, place):
     """[latitude, longitude, 1 if step-free, its letter or number]. New York's own list first; OSM's
-    where that has none (PATH, and stations of others)."""
-    out, seen = [], set()
+    where that has none (PATH, and stations of others). Ways out only are neither."""
+    out, seen, exits = [], set(), []
     cell = lambda p: (int(p[0] // 60), int(p[1] // 60))
     for e in official:
-        if e.get("entry_allowed") == "NO" or not e.get("entrance_latitude"):
+        if not e.get("entrance_latitude"):
             continue
         p = place.xy(float(e["entrance_latitude"]), float(e["entrance_longitude"]))
+        if e.get("entry_allowed") == "NO":
+            exits.append(p)
+            continue
         seen |= {(cell(p)[0] + i, cell(p)[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)}
         out.append([round(float(e["entrance_latitude"]), 5), round(float(e["entrance_longitude"]), 5),
                     KINDS.get(e.get("entrance_type", "").split("/")[0].strip().lower(), 0), ""])
+    # OSM often has the MTA's exit too, without saying it is one: the nearest node, so that an entrance
+    # a few steps from it stays.
+    ways_out = set()
+    for q in exits:
+        near = min(((math.dist(q, place.xy(e["lat"], e["lon"])), e["id"]) for e in elements), default=(math.inf, None))
+        if near[0] <= SAME_DOOR:
+            ways_out.add(near[1])
     for e in elements:
         tags, p = e.get("tags", {}), place.xy(e["lat"], e["lon"])
-        if not place.has(p) or cell(p) in seen or tags.get("access") in ("no", "private") or tags.get("entrance") == "emergency":
+        if not place.has(p) or cell(p) in seen or tags.get("access") in ("no", "private") or tags.get("entrance") in ("emergency", "exit"):
+            continue
+        if e["id"] in ways_out:
             continue
         ref = (tags.get("ref") or "").split(";")[0].strip()
         out.append([round(e["lat"], 5), round(e["lon"], 5), int(tags.get("wheelchair") == "yes" or tags.get("highway") == "elevator"),

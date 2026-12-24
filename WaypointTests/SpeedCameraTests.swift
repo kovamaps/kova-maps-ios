@@ -616,6 +616,77 @@ final class OfficialCameraMergeTests: XCTestCase {
         XCTAssertEqual(SpeedCameraService.addingOfficial([directional, roundAbout], to: [osm]).map(\.id), [directional.id])
     }
 
+    // MARK: A camera for both the light and speed, beside a list with one of them
+
+    /// As a held area draws them: OpenStreetMap's camera and the city's record.
+    private func held(_ mapped: [SpeedCamera], city: [SpeedCamera]) -> [SpeedCamera] {
+        SpeedCameraService.combined(reports: [], areas: [mapped], city: [city], traffic: [], trafficAreas: [], tollsAndTraffic: true)
+    }
+
+    private func device(_ type: SpeedCamera.CameraType, north metres: Double = 0, heading: Double?, kph: Int? = nil) -> SpeedCamera {
+        var camera = SpeedCamera(id: UUID(), coordinate: .init(latitude: 38.9 + metres / 111_195, longitude: -77.0), headingDegrees: heading ?? 0,
+                                 beamAngle: heading == nil ? 360 : type.defaultBeamAngle, rangeMeters: type.defaultRangeMeters, type: type, maxSpeedKph: kph)
+        camera.watchesNamedTraffic = heading != nil
+        return camera
+    }
+
+    func testACombinedCameraKeepsBothKindsBesideASingleKindRecord() throws {
+        let both = device(.redLightSpeed, heading: 180, kph: 40)
+        for (known, limit, shown) in [(SpeedCamera.CameraType.fixedRadar, 50, 50), (.fixedRadar, nil, 40), (.redLight, nil, 40)] as [(SpeedCamera.CameraType, Int?, Int)] {
+            let record = device(known, north: 30, heading: 170, kph: limit)
+            // Mapped with a direction, and without.
+            for mapped in [both, device(.redLightSpeed, heading: nil, kph: 40)] {
+                let got = held([mapped], city: [record])
+                XCTAssertEqual(got.map(\.id), [record.id])
+                let camera = try XCTUnwrap(got.first)
+                XCTAssertEqual(camera.type, .redLightSpeed)
+                XCTAssertEqual(camera.maxSpeedKph, shown, "the city's own limit first")
+                XCTAssertEqual(camera.headingDegrees, 170)
+                XCTAssertFalse(camera.isOmnidirectional)
+                XCTAssertTrue(camera.watchesNamedTraffic)
+                XCTAssertGreaterThanOrEqual(camera.rangeMeters, record.rangeMeters)
+            }
+            // The other way round: the city has the combined one, OpenStreetMap the single.
+            let mapped = device(known, heading: 180, kph: known == .redLight ? nil : 40)
+            let official = held([mapped], city: [device(.redLightSpeed, north: 30, heading: 170)])
+            XCTAssertEqual(official.map(\.type), [.redLightSpeed])
+            XCTAssertEqual(official.first?.maxSpeedKph, mapped.maxSpeedKph)
+            // With no direction it gives way to the mapped one, which takes its other kind and the limit.
+            let kept = held([mapped], city: [device(.redLightSpeed, north: 30, heading: nil, kph: 60)])
+            XCTAssertEqual(kept.map(\.id), [mapped.id])
+            XCTAssertEqual(kept.first?.type, .redLightSpeed)
+            XCTAssertEqual(kept.first?.maxSpeedKph, mapped.maxSpeedKph ?? 60)
+            XCTAssertEqual(kept.first?.headingDegrees, 180)
+        }
+        // Both records listed: nothing to add.
+        let records = [device(.fixedRadar, north: 10, heading: 180, kph: 50), device(.redLight, north: 10, heading: 180)]
+        XCTAssertEqual(held([both], city: records).map(\.type), [.fixedRadar, .redLight])
+    }
+
+    func testACombinedCameraDoesntReachOtherApproaches() {
+        let both = device(.redLightSpeed, heading: 180, kph: 40)
+        // The opposite approach's record is another camera: neither changes.
+        let opposite = device(.fixedRadar, north: 10, heading: 0, kph: 50)
+        let apart = held([both], city: [opposite])
+        XCTAssertEqual(apart.map(\.type), [.redLightSpeed, .fixedRadar])
+        XCTAssertEqual(apart.map(\.maxSpeedKph), [40, 50])
+        // Records for two approaches and a mapped camera that names none: whose light it watches isn't known,
+        // so it stays for the light alone and neither record claims it.
+        let around = device(.redLightSpeed, heading: nil, kph: 40)
+        let two = held([around], city: [device(.fixedRadar, north: 10, heading: 0), device(.fixedRadar, north: 12, heading: 180)])
+        XCTAssertEqual(two.map(\.type), [.fixedRadar, .fixedRadar, .redLight])
+        XCTAssertEqual(two.map(\.maxSpeedKph), [nil, nil, nil])
+        XCTAssertEqual(two.last?.id, around.id)
+        // Two records for one approach: the nearer takes it.
+        let near = device(.fixedRadar, north: 10, heading: 180), far = device(.fixedRadar, north: 50, heading: 180)
+        XCTAssertEqual(held([both], city: [far, near]).map(\.type), [.fixedRadar, .redLightSpeed])
+        // A speed site down the block isn't at the light: the light stays where it is.
+        let block = held([both], city: [device(.fixedRadar, north: 100, heading: 180, kph: 50)])
+        XCTAssertEqual(block.map(\.type), [.fixedRadar, .redLight])
+        XCTAssertEqual(block.last?.coordinate.latitude, both.coordinate.latitude)
+        XCTAssertEqual(block.last?.headingDegrees, 180)
+    }
+
     func testStableIDIsStable() {
         XCTAssertEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:1"))
         XCTAssertNotEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:2"))

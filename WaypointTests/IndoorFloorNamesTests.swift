@@ -140,4 +140,105 @@ final class IndoorFloorNamesTests: XCTestCase {
         let element = try JSONDecoder().decode(Element.self, from: Data(json.utf8))
         XCTAssertEqual(element.tags?["name"], Element.readsLatinScript(Locale.preferredLanguages.first) ? "Tokyo" : "東京")
     }
+
+    /// The card a tap on our airport plan opens says the floor the place's row in Browse says.
+    func testACardAndItsDirectoryRowSayOneFloor() {
+        func place(_ id: String, _ floor: Double, names: [Double: String] = [:]) -> IndoorPOI {
+            var poi = IndoorPOI(id: id, name: id, category: .shop, level: floor, coordinate: .init(latitude: 33.64, longitude: -84.43))
+            poi.floorNames = names
+            poi.terminal = "Terminal 4"
+            return poi
+        }
+        func said(_ directory: [IndoorPOI], settled: Bool?) -> (card: [String?], browse: [String?]) {
+            let counts = IndoorDirectoryView.countsFromZero(in: directory, settled: settled)
+            return (directory.map { AirportSpot(place: $0, airport: "JFK", directory: directory, countsFromZeroSettled: settled).whereabouts },
+                    directory.map { place in IndoorDirectoryView.floorLabel(for: place, countsFromZero: counts).map { "JFK Terminal 4, \($0)" } })
+        }
+        // No signs, and nothing has settled how the venue counts: its floor 0 does.
+        let unsigned = said([place("a", 0), place("b", 1)], settled: nil)
+        XCTAssertEqual(unsigned.card, ["JFK Terminal 4, Level 1", "JFK Terminal 4, Level 2"])
+        XCTAssertEqual(unsigned.card, unsigned.browse)
+        // Settled either way, that wins.
+        for (settled, floors) in [(true, ["1", "2"]), (false, ["0", "1"])] {
+            let got = said([place("a", 0), place("b", 1)], settled: settled)
+            XCTAssertEqual(got.card, floors.map { "JFK Terminal 4, Level \($0)" })
+            XCTAssertEqual(got.card, got.browse)
+        }
+        // Signed floors read as signed, however the rest are counted.
+        let names: [Double: String] = [0: "G", 1: "1", 3.5: "3A"]
+        for settled in [nil, true, false] {
+            let got = said([place("a", 0, names: names), place("b", 1, names: names), place("c", 3.5, names: names)], settled: settled)
+            XCTAssertEqual(got.card, ["JFK Terminal 4, Level G", "JFK Terminal 4, Level 1", "JFK Terminal 4, Level 3A"])
+            XCTAssertEqual(got.card, got.browse)
+        }
+        // One only guessed says no floor, and doesn't settle the count.
+        var guess = place("d", 0)
+        guess.floorIsGuess = true
+        let guessed = said([guess, place("b", 1)], settled: nil)
+        XCTAssertEqual(guessed.card, ["JFK Terminal 4", "JFK Terminal 4, Level 1"])
+        XCTAssertEqual(guessed.browse, [nil, "JFK Terminal 4, Level 1"])
+    }
+}
+
+/// A Hong Kong mall whose floors -2 to 2 are signed 1 to 5, with a store only Apple lists.
+@MainActor
+final class OffsetFloorSignTests: XCTestCase {
+    private var cacheFolder: URL!
+
+    override func setUp() {
+        super.setUp()
+        cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
+        IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
+    }
+
+    override func tearDown() {
+        IndoorMapService.cacheDirectoryOverride = nil
+        StubURLProtocol.reset()
+        try? FileManager.default.removeItem(at: cacheFolder)
+        super.tearDown()
+    }
+
+    func testAnAppleOnlyStoreOpensOnTheFloorItsAddressSigns() async throws {
+        let middle = CLLocationCoordinate2D(latitude: 22.345, longitude: 114.0205)
+        let ring = [(-1.0, -1.0), (-1, 1), (1, 1), (1, -1), (-1, -1)]
+            .map { #"{"lat":\#(middle.latitude + $0.0 * 0.001),"lon":\#(middle.longitude + $0.1 * 0.001)}"# }.joined(separator: ",")
+        var elements = [#"{"type":"way","id":1,"tags":{"shop":"mall","building":"yes","name":"Harbour Mall"},"geometry":[\#(ring)]}"#]
+        for (index, level) in (-2...2).enumerated() {
+            for copy in 0..<2 {
+                elements.append(#"{"type":"node","id":\#(100 + index * 10 + copy),"lat":\#(middle.latitude - 0.0008),"lon":\#(middle.longitude - 0.0008 + Double(index * 2 + copy) * 0.00005),"tags":{"shop":"gift","name":"Shop \#(index)\#(copy)","level":"\#(level)","level:ref":"\#(index + 1)"}}"#)
+            }
+        }
+        let body = #"{"elements":[\#(elements.joined(separator: ","))]}"#
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in body }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        model.cameraChanged(center: middle, distance: 300)
+        let deadline = Date().addingTimeInterval(8)
+        while model.levels.count < 5, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(model.levels.sorted { $0.value < $1.value }.map(\.label), ["1", "2", "3", "4", "5"])
+
+        func apple(_ name: String, _ address: String, at place: CLLocationCoordinate2D) -> IndoorPOI {
+            var poi = IndoorPOI(id: "apple:\(name)", name: name, category: .shop, level: nil, coordinate: place)
+            poi.statedFloor = StatedFloor.floor(in: address, groundIsOne: VenueFloorSigns.groundIsOne(at: middle))
+            return poi
+        }
+        let corner = CLLocationCoordinate2D(latitude: middle.latitude + 0.0008, longitude: middle.longitude + 0.0008)
+        let twinned = CLLocationCoordinate2D(latitude: middle.latitude - 0.0008, longitude: middle.longitude - 0.0008)
+        model.show(applePlaces: [apple("Lantern Books", "Shop 512, Level 5, Harbour Mall", at: corner),
+                                 apple("Tower Office", "Level 28, Harbour Tower", at: corner),
+                                 apple("Shop 00", "Level 5, Harbour Mall", at: twinned)])
+        let store = try XCTUnwrap(model.directoryPOIs.first { $0.name == "Lantern Books" }, "not taken for one above the mall")
+        XCTAssertEqual(store.floors, [2])
+        let counts = IndoorDirectoryView.countsFromZero(in: model.directoryPOIs, settled: model.directoryCountsFromZero)
+        XCTAssertEqual(IndoorDirectoryView.floorLabel(for: store, countsFromZero: counts), "Level 5")
+        XCTAssertFalse(model.directoryPOIs.contains { $0.name == "Tower Office" })
+        XCTAssertEqual(model.directoryPOIs.first { $0.id == "apple:Shop 00" }?.floors, [-2], "its mapped twin knows better than its address")
+
+        XCTAssertNotEqual(model.selectedLevel, 2)
+        model.focus(on: store)
+        XCTAssertEqual(model.selectedLevel, 2)
+        XCTAssertEqual(model.currentLevel?.label, "5")
+        model.cameraChanged(center: middle, distance: 5_000)
+    }
 }

@@ -300,6 +300,9 @@ def turn(a, b):
     return abs((a - b + 180) % 360 - 180)
 
 
+BESIDE = 40               # metres from a corner to the far carriageway of a boulevard
+
+
 class Streets:
     """The city's Centerline, by borough and street name. Its lines end at every corner;
     OpenStreetMap's run on, so there a corner can be `inside` a line."""
@@ -373,6 +376,33 @@ class Streets:
                     if off <= 60 and (best is None or off < best[0]):
                         best = (off, heading, mph)
         return best and (best[1], best[2])
+
+    def beside(self, on, point, bound):
+        """`approach` for a corner that isn't on the carriageway a site names: the street's lines within
+        `BESIDE` metres, in whichever borough, by the way each runs past the corner. Up to 75° off
+        what the ticket says ("NB" on Boston Road, which runs 64° or 244°): the other way is then at
+        least 105° off, so the two can't be confused. None when no line there runs that way."""
+        best, limits = None, set()
+        for known in self.lines.values():
+            for line, way, mph in known.get(on, ()):
+                near = min(range(len(line)), key=lambda i: metres(line[i], point))
+                if metres(line[near], point) > BESIDE:
+                    continue
+                first = next((i for i in range(near, -1, -1) if metres(line[i], line[near]) >= 15), 0)
+                last = next((i for i in range(near, len(line)) if metres(line[i], line[near]) >= 15), len(line) - 1)
+                if metres(line[first], line[last]) < 1:
+                    continue
+                out = bearing(line[first], line[last])
+                for heading, digitised in ((out, True), ((out + 180) % 360, False)):
+                    if (way == "FT" and not digitised) or (way == "TF" and digitised) or way == "NV":
+                        continue
+                    off = turn(heading, bound)
+                    if off <= 75:
+                        limits.add(mph)
+                        best = min(best or (off, heading), (off, heading))
+        # A limit only where every line that way has the same, and never an expressway's: the camera
+        # may be on its service road, which has a lower one.
+        return best and (best[1], limits.pop() if len(limits) == 1 and not on.endswith("EXPY") else None)
 
     def place(self, borough, bound, on, cross):
         """((lon, lat), travel bearing or None, mph or None, the two streets as the city spells
@@ -566,6 +596,15 @@ def nyc_cameras(tickets, streets, osm=None):
                 missed.append((count, kind, readings(first, second)[0], county))
                 continue
             (lon, lat), heading, mph, (on, cross) = placed
+            if heading is None and parsed[0] is not None:
+                way = next((w for m in maps if (w := m.beside(on, (lon, lat), parsed[0]))), None)
+                # The ticket names the traffic it watches: without its direction the app would warn
+                # every other approach too, so a site whose street doesn't run that way is left out.
+                if not way:
+                    dropped[kind, "no such direction"] += 1
+                    missed.append((count, kind, readings(first, second)[0], county))
+                    continue
+                heading, mph = way
             # Two spellings of one site ("N CONDUIT AVE", "N.CONDUIT AVE") land on one corner.
             id_ = f"nyc:{kind}:{round(lat, 5)},{round(lon, 5)}:" + ("x" if heading is None else str(round(heading)))
             if id_ in out:

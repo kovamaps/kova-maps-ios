@@ -168,4 +168,117 @@ final class MapboxIndoorTests: XCTestCase {
         again.placeFound(old, matches: [match("f3", metresNorth: 1)])
         XCTAssertEqual(again.selectedLevel, 2, "an answer about the row before")
     }
+
+    // MARK: A floor two terminals share
+
+    private func shared(_ id: String, _ name: String, _ buildings: [String], z: Int, opens: Bool = false, purpose: String = "",
+                        conflicted: [String] = []) -> MapboxIndoorFloor {
+        MapboxIndoorFloor(id: id, name: name, description: purpose, structureIDs: buildings, zIndex: z, isDefault: opens,
+                          connectedFloorIDs: [], conflictedFloorIDs: conflicted)
+    }
+    /// Terminals A and B open on D; floor 3 is A's alone.
+    private var topology: [MapboxIndoorFloor] {
+        [shared("D", "1", ["a", "b"], z: 0, opens: true, conflicted: ["A3"]), shared("A2", "2", ["a"], z: 1, conflicted: ["D", "A3"]),
+         shared("A3", "3", ["a"], z: 2, conflicted: ["D", "A2"])]
+    }
+    /// Two buildings side by side, 200 m each, their walls known.
+    private func terminal(_ id: String, _ name: String, west: Double, walls: Bool = true) -> MapboxIndoorStructure {
+        let ring = [(40.640, west), (40.642, west), (40.642, west + 0.002), (40.640, west + 0.002), (40.640, west)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        return MapboxIndoorStructure(id: id, name: name, center: .init(latitude: 40.641, longitude: west + 0.001), outline: walls ? [[ring]] : [])
+    }
+    private var a: MapboxIndoorStructure { terminal("a", "Terminal A", west: -73.790) }
+    private var b: MapboxIndoorStructure { terminal("b", "Terminal B", west: -73.787) }
+
+    func testAFloorOfOneTerminalLeavesTheOneItSharesADefaultWith() {
+        XCTAssertEqual(MapboxIndoor.visibleFloorIDs(floors: topology, selected: nil), ["D"])
+        XCTAssertEqual(MapboxIndoor.visibleFloorIDs(floors: topology, selected: "A3"), ["A3", "D"], "B has only D")
+        XCTAssertEqual(MapboxIndoor.visibleFloorIDs(floors: topology, selected: "D"), ["D"])
+        // B opens on a floor of its own: D isn't needed.
+        let own = topology + [shared("B2", "2", ["b"], z: 1, opens: true)]
+        XCTAssertEqual(MapboxIndoor.visibleFloorIDs(floors: own, selected: "A3"), ["A3", "B2"])
+        // Connected to a floor of B's, that one is B's.
+        let joined = MapboxIndoorFloor(id: "A4", name: "4", description: "", structureIDs: ["a"], zIndex: 3, isDefault: false,
+                                       connectedFloorIDs: ["B4"], conflictedFloorIDs: ["D"])
+        XCTAssertEqual(MapboxIndoor.visibleFloorIDs(floors: topology + [joined, shared("B4", "4", ["b"], z: 3)], selected: "A4"), ["A4", "B4"])
+    }
+
+    @MainActor
+    func testPickingAFloorDoesntBlankTheNextTerminal() {
+        for byHand in [true, false] {
+            let model = MapboxIndoorViewModel()
+            model.update(floors: topology, structures: [a, b], center: a.center)
+            XCTAssertEqual(model.selectedLevel, 1)
+            for level in [3.0, 2] {
+                if byHand { model.pickedLevel = level } else { model.selectedLevel = level }
+                XCTAssertEqual(model.visibleFloorIDs, ["A\(Int(level))", "D"])
+                XCTAssertEqual(model.selectedLevel, level, "the button reads the floor chosen, not the one drawn for B")
+            }
+            // Over B its own floor shows, and A keeps the choice.
+            model.update(floors: topology, structures: [a, b], center: b.center)
+            XCTAssertEqual([model.structure?.id, model.visibleFloorIDs.joined()], ["b", "D"])
+            model.update(floors: topology, structures: [a, b], center: a.center)
+            XCTAssertEqual(model.selectedLevel, 2)
+        }
+        // A directory row's floor, chosen for it.
+        let model = MapboxIndoorViewModel()
+        model.update(floors: topology, structures: [a, b], center: a.center)
+        model.focus(at: a.center, floors: [3])
+        XCTAssertEqual(model.visibleFloorIDs, ["A3", "D"])
+        XCTAssertEqual(model.selectedLevel, 3)
+    }
+
+    /// Opening A on its gates takes the shared default from A, not from B.
+    @MainActor
+    func testOpeningOneTerminalAtItsGatesLeavesTheOtherItsDefault() {
+        let floors = [shared("D", "1", ["a", "b"], z: 0, opens: true, purpose: "Baggage Claim"), shared("A3", "3", ["a"], z: 2, purpose: "Gates Level")]
+        XCTAssertEqual(MapboxIndoor.openingAtGates(floors).filter(\.isDefault).map(\.id), ["D", "A3"])
+        let model = MapboxIndoorViewModel()
+        model.update(floors: floors, structures: [a, b], center: a.center)
+        XCTAssertEqual(model.visibleFloorIDs, ["A3", "D"])
+        XCTAssertEqual(model.selectedLevel, 3)
+        XCTAssertEqual(model.selectedFloorDescription, "Gates Level")
+        model.update(floors: floors, structures: [a, b], center: b.center)
+        XCTAssertEqual(model.selectedLevel, 1)
+    }
+
+    @MainActor
+    func testAPlaceOnASharedFloorIsInTheTerminalItStandsIn() throws {
+        for order in [[a, b], [b, a]] {
+            let model = MapboxIndoorViewModel()
+            model.update(floors: topology, structures: order, center: nil)
+            XCTAssertEqual(model.whereabouts(ofFloor: "D", at: a.center), "Terminal A, Level 1")
+            XCTAssertEqual(model.whereabouts(ofFloor: "D", at: b.center), "Terminal B, Level 1")
+            XCTAssertEqual(model.whereabouts(ofFloor: "D", structureID: "b", at: a.center), "Terminal B, Level 1", "the feature says")
+            let between = CLLocationCoordinate2D(latitude: 40.641, longitude: -73.7875)
+            XCTAssertEqual(model.whereabouts(ofFloor: "D", at: between), "Level 1", "in neither")
+            XCTAssertEqual(model.whereabouts(ofFloor: "D"), "Level 1")
+            XCTAssertEqual(model.whereabouts(ofFloor: "A3"), "Terminal A, Level 3", "one building's floor needs no more")
+            // The label found for a directory row, likewise.
+            model.update(floors: topology, structures: order, center: b.center)
+            model.focus(at: b.center, floors: [], name: "Gate 5")
+            model.placeFound(try XCTUnwrap(model.placeQuery), matches: [.init(floorID: "D", coordinate: b.center)])
+            XCTAssertEqual(model.structure?.id, "b")
+        }
+        // Walls that weren't read, that overlap, or a second terminal not loaded: no guess at the terminal.
+        let bare = [terminal("a", "Terminal A", west: -73.790, walls: false), terminal("b", "Terminal B", west: -73.787, walls: false)]
+        let over = [a, terminal("b", "Terminal B", west: -73.790)]
+        for structures in [bare, bare.reversed(), over, over.reversed()] {
+            let model = MapboxIndoorViewModel()
+            model.update(floors: topology, structures: structures, center: nil)
+            XCTAssertEqual(model.whereabouts(ofFloor: "D", at: a.center), "Level 1")
+        }
+        let model = MapboxIndoorViewModel()
+        model.update(floors: topology, structures: [bare[0]], center: nil)
+        XCTAssertNil(model.whereabouts(ofFloor: "D", at: b.center))
+    }
+
+    func testWallsWithAHole() {
+        func ring(_ half: Double) -> [CLLocationCoordinate2D] {
+            [(-1.0, -1.0), (-1, 1), (1, 1), (1, -1), (-1, -1)].map { .init(latitude: 40 + $0.0 * half, longitude: -73 + $0.1 * half) }
+        }
+        let yard = MapboxIndoorStructure(id: "y", name: "", center: .init(latitude: 40, longitude: -73), outline: [[ring(0.002), ring(0.001)]])
+        XCTAssertFalse(yard.holds(yard.center))
+        XCTAssertTrue(yard.holds(.init(latitude: 40.0015, longitude: -73)))
+    }
 }

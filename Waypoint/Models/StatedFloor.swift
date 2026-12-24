@@ -18,7 +18,7 @@ enum StatedFloor {
         for pattern in patterns {
             if let match = lower.range(of: pattern, options: .regularExpression),
                let digits = lower[match].range(of: #"\d{1,2}"#, options: .regularExpression),
-               let number = Int(lower[match][digits]), (1...60).contains(number) {
+               let number = Int(lower[match][digits]), ((groundIsOne ? 1 : 0)...60).contains(number) {
                 return number
             }
         }
@@ -39,7 +39,13 @@ enum StatedFloor {
     /// `offset`, when the venue's own places have settled it (`calibratedOffset`), wins over that
     /// rule: the Apple Maps audit found O'Hare mapped with a floor 0 *and* its level numbers
     /// matching the addresses' floor numbers.
-    static func level(forStatedFloor floor: Int, venueLevels: [Double], offset: Double? = nil) -> Double {
+    ///
+    /// `names` are the floors' own signs (`IndoorFloorNames`), which an address repeats: "Level 5" is
+    /// the floor signed 5, whatever number it's mapped as (Hong Kong's is 2). They win when exactly
+    /// one floor has that number on its sign.
+    static func level(forStatedFloor floor: Int, venueLevels: [Double], offset: Double? = nil, names: [Double: String] = [:]) -> Double {
+        let signed = venueLevels.filter { names[$0].flatMap { Int($0) } == floor }
+        if signed.count == 1 { return signed[0] }
         if let offset { return Double(floor) + offset }
         return venueLevels.contains(0) ? Double(floor - 1) : Double(floor)
     }

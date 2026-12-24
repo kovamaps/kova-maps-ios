@@ -597,6 +597,11 @@ struct IndoorDirectoryView: View {
         settled ?? StatedFloor.countsFromZero(directory.filter { !$0.floorIsGuess }.map(\.floors))
     }
 
+    /// The floor beside a row, and on the place's card (`AirportSpot`). None for one only guessed.
+    static func floorLabel(for poi: IndoorPOI, countsFromZero: Bool) -> String? {
+        poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero, names: poi.floorNames)
+    }
+
     private var countsFromZero: Bool {
         Self.countsFromZero(in: pois, settled: countsFromZeroSettled)
     }
@@ -731,7 +736,7 @@ struct IndoorDirectoryView: View {
     }
 
     private func floorLabel(for poi: IndoorPOI) -> String? {
-        poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero, names: poi.floorNames)
+        Self.floorLabel(for: poi, countsFromZero: countsFromZero)
     }
 
     /// Sent as map-data feedback (`IndoorPlaceReport`): the venue and the place as shown, never

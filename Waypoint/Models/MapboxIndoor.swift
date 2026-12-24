@@ -31,8 +31,18 @@ struct MapboxIndoorStructure: Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let center: CLLocationCoordinate2D
+    /// Its walls, a list of rings (the outer one, then holes) for each piece the tiles cut it into.
+    /// Read only where a floor is shared by two buildings (`MapboxMapSurface.readIndoor`).
+    var outline: [[[CLLocationCoordinate2D]]] = []
 
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+
+    /// Whether a point is inside its walls. Never, when they weren't read.
+    func holds(_ point: CLLocationCoordinate2D) -> Bool {
+        outline.contains { rings in
+            rings.filter { IndoorViewModel.contains($0, point) }.count % 2 == 1
+        }
+    }
 }
 
 /// Points inside our selected venue, asked of the map: does Mapbox draw a floor there? A
@@ -101,7 +111,9 @@ enum MapboxIndoor {
     static let tilesetURL = "mapbox://mapbox.indoor-v3"
 
     /// Floors to draw: every building's default floor, except where the chosen floor (and the
-    /// floors it connects to) take a building's place.
+    /// floors it connects to) take a building's place. A default shared with a building the choice
+    /// doesn't cover stays when nothing else draws that one: choosing Terminal A's floor 3 must not
+    /// blank Terminal B.
     static func visibleFloorIDs(floors: [MapboxIndoorFloor], selected: String?) -> [String] {
         let defaults = floors.filter(\.isDefault)
         guard let selected, let chosen = floors.first(where: { $0.id == selected }) else {
@@ -111,10 +123,19 @@ enum MapboxIndoor {
         let shown = [chosen] + chosen.connectedFloorIDs.compactMap { byID[$0] }
         let covered = Set(shown.flatMap(\.structureIDs))
         let replaced = Set(shown.flatMap(\.conflictedFloorIDs))
-        let others = defaults.filter { floor in
+        var drawn = shown + defaults.filter { floor in
             !replaced.contains(floor.id) && Set(floor.structureIDs).isDisjoint(with: covered)
         }
-        return Set((shown + others).map(\.id)).sorted()
+        var served = Set(drawn.flatMap(\.structureIDs))
+        // The one reaching least into the buildings already drawn first.
+        let shared = defaults.filter { !Set($0.structureIDs).isDisjoint(with: covered) }
+            .map { (floor: $0, overlap: covered.intersection($0.structureIDs).count) }
+            .sorted { ($0.overlap, $0.floor.id) < ($1.overlap, $1.floor.id) }
+        for (floor, _) in shared where !served.isSuperset(of: floor.structureIDs) {
+            drawn.append(floor)
+            served.formUnion(floor.structureIDs)
+        }
+        return Set(drawn.map(\.id)).sorted()
     }
 
     /// The floors with each terminal opening on its gates, as Apple Maps opens it, rather than on
@@ -141,7 +162,8 @@ enum MapboxIndoor {
         guard !chosen.isEmpty else { return floors }
         return floors.map { floor in
             if chosen.contains(floor.id) { return floor.opening(true) }
-            return opened.isDisjoint(with: floor.structureIDs) ? floor : floor.opening(false)
+            // A default shared with a building that has no gates floor of its own is still that one's.
+            return floor.structureIDs.isEmpty || !opened.isSuperset(of: floor.structureIDs) ? floor : floor.opening(false)
         }
     }
 
@@ -320,10 +342,18 @@ final class MapboxIndoorViewModel {
         if next != phase { phase = next }
     }
 
+    /// The floor showing in the building on screen: the one chosen, else its own default before one it
+    /// shares, which may be drawn only for the building next door.
+    private var shownFloor: MapboxIndoorFloor? {
+        let shown = Set(visibleFloorIDs)
+        let own = structureFloors.filter { shown.contains($0.id) }
+        let chosen = structure.flatMap { selection[$0.id] }
+        return own.first { $0.id == chosen } ?? own.min { $0.structureIDs.count < $1.structureIDs.count }
+    }
+
     /// What the floor showing is for ("Gates Level"), where Mapbox says.
     var selectedFloorDescription: String? {
-        let shown = Set(visibleFloorIDs)
-        let text = structureFloors.first { shown.contains($0.id) }?.description.trimmingCharacters(in: .whitespaces)
+        let text = shownFloor?.description.trimmingCharacters(in: .whitespaces)
         return text?.isEmpty == false ? text : nil
     }
 
@@ -331,12 +361,35 @@ final class MapboxIndoorViewModel {
     private(set) var backRoomIDs: Set<String> = []
     func backRoomsRead(_ ids: Set<String>) { if ids != backRoomIDs { backRoomIDs = ids } }
 
-    /// Where a floor is, as Apple's card says it: "JFK Terminal 4, Level 3".
-    func whereabouts(ofFloor id: String) -> String? {
-        guard let floor = floors.first(where: { $0.id == id }),
-              let building = structures.first(where: { floor.structureIDs.contains($0.id) }), !building.name.isEmpty else { return nil }
-        let level = MapboxIndoor.levels(of: MapboxIndoor.floors(of: building, in: floors), building: building.name).first { $0.floor.id == id }?.level
-        return level.map { "\(building.name), \(IndoorFloorBanner.title(for: $0))" } ?? building.name
+    /// Where a place is, as Apple's card says it: "JFK Terminal 4, Level 3". On a floor two terminals
+    /// share, the one the tapped feature names or stands in; with neither to go by, only the level.
+    func whereabouts(ofFloor id: String, structureID: String? = nil, at coordinate: CLLocationCoordinate2D? = nil) -> String? {
+        guard let floor = floors.first(where: { $0.id == id }) else { return nil }
+        func title(in building: MapboxIndoorStructure) -> String? {
+            MapboxIndoor.levels(of: MapboxIndoor.floors(of: building, in: floors), building: building.name)
+                .first { $0.floor.id == id }.map { IndoorFloorBanner.title(for: $0.level) }
+        }
+        if let building = building(of: floor, structureID: structureID, at: coordinate) {
+            guard !building.name.isEmpty else { return nil }
+            return [building.name, title(in: building)].compactMap { $0 }.joined(separator: ", ")
+        }
+        let holders = holders(of: floor), titles = Set(holders.map(title(in:)))
+        return !holders.isEmpty && holders.count == Set(floor.structureIDs).count && titles.count == 1 ? titles.first ?? nil : nil
+    }
+
+    private func holders(of floor: MapboxIndoorFloor) -> [MapboxIndoorStructure] {
+        structures.filter { floor.structureIDs.contains($0.id) }
+    }
+
+    /// The building a place on `floor` is in: the one its feature names, the floor's only one, or the
+    /// one whose walls hold it. Nil when that doesn't settle it.
+    private func building(of floor: MapboxIndoorFloor, structureID: String?, at coordinate: CLLocationCoordinate2D?) -> MapboxIndoorStructure? {
+        let holders = holders(of: floor)
+        if let named = holders.first(where: { $0.id == structureID }) { return named }
+        guard Set(floor.structureIDs).count > 1 else { return holders.first }
+        guard let coordinate else { return nil }
+        let around = holders.filter { $0.holds(coordinate) }
+        return around.count == 1 ? around.first : nil
     }
 
     /// The floor button's choices for the building on screen.
@@ -345,8 +398,8 @@ final class MapboxIndoorViewModel {
     /// The building's floor that's showing — chosen, or its default.
     var selectedLevel: Double? {
         get {
-            let shown = Set(visibleFloorIDs)
-            return MapboxIndoor.levels(of: structureFloors).first { shown.contains($0.floor.id) }?.level.value
+            guard let shownFloor else { return nil }
+            return MapboxIndoor.levels(of: structureFloors).first { $0.floor.id == shownFloor.id }?.level.value
         }
         set {
             guard let structure, let newValue,
@@ -448,11 +501,13 @@ final class MapboxIndoorViewModel {
         guard query == placeQuery, Date() < query.expires else { return }
         let row = CLLocation(latitude: query.latitude, longitude: query.longitude)
         let near = matches
-            .map { (floorID: $0.floorID, distance: CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude).distance(from: row)) }
+            .map { (floorID: $0.floorID, coordinate: $0.coordinate, distance: CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude).distance(from: row)) }
             .filter { $0.distance <= MapboxIndoorPlaceQuery.reach }
             .sorted { $0.distance < $1.distance }
         guard let found = near.first, let floor = floors.first(where: { $0.id == found.floorID }),
-              let building = structures.first(where: { floor.structureIDs.contains($0.id) }) else { return }
+              // On a floor two buildings share, the one it stands in, else the nearer.
+              let building = building(of: floor, structureID: nil, at: found.coordinate)
+                ?? holders(of: floor).min(by: { Self.metres($0.center, row) < Self.metres($1.center, row) }) else { return }
         placeQuery = nil
         // Restrooms stand one over another: with the name as near on another floor, the row's own
         // floor number is the better witness, where it has one.
@@ -464,6 +519,10 @@ final class MapboxIndoorViewModel {
         anchor = Anchor(structureID: building.id, coordinate: .init(latitude: query.latitude, longitude: query.longitude),
                         arrived: false, expires: Date().addingTimeInterval(patience))
         if let shown = anchored(at: lastCenter), shown != structure { structure = shown }
+    }
+
+    private static func metres(_ point: CLLocationCoordinate2D, _ place: CLLocation) -> Double {
+        CLLocation(latitude: point.latitude, longitude: point.longitude).distance(from: place)
     }
 
     /// Picks the row's building and floor. True once that's settled: its own building (by our

@@ -247,6 +247,9 @@ final class RouteAwareCameraTests: XCTestCase {
             ("2300 BLK MARION BARRY AVE SE", .fixedRadar, 315),
             ("HINDMARSH DRIVE EASTBOUND BETWEEN PALMER STREET AND DALRYMPLE STREET", .averageSpeed, 90),
             ("HINDMARSH DRIVE WESTBOUND BETWEEN MUGGA LANE AND TYAGARAH STREET", .averageSpeed, 270),
+            // New York sites whose corner is on the other carriageway, or whose street leans far from the ticket's word.
+            ("NB Hylan Blvd @ Rose Ave", .fixedRadar, 37), ("WB Atlantic Ave @ 6th Ave", .redLight, 285),
+            ("EB Queens Blvd @ 65th Ave", .fixedRadar, 116), ("NB Boston Rd @ Baychester Ave", .fixedRadar, 64),
         ]
         for example in examples {
             let found = sites.filter { $0.name == example.name && $0.type == example.type }
@@ -270,6 +273,10 @@ final class RouteAwareCameraTests: XCTestCase {
         }
         let washington = CameraBox(south: 38.79, west: -77.12, north: 39.0, east: -76.9)
         XCTAssertTrue(sites.filter { washington.contains($0.coordinate) }.allSatisfy(\.watchesNamedTraffic))
+        let newYork = CameraBox(south: 40.49, west: -74.26, north: 40.92, east: -73.70)
+        let named = sites.filter { newYork.contains($0.coordinate) && ["NB ", "SB ", "EB ", "WB "].contains($0.name?.prefix(3) ?? "") }
+        XCTAssertGreaterThan(named.count, 3_000)
+        XCTAssertEqual(named.filter { $0.isOmnidirectional || !$0.watchesNamedTraffic }.map(\.name), [])
     }
 }
 

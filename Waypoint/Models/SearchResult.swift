@@ -71,6 +71,21 @@ struct AirportSpot {
     /// "JFK Terminal 4, Level 3".
     let whereabouts: String?
 
+    init(place: IndoorPOI, whereabouts: String?) {
+        self.place = place
+        self.whereabouts = whereabouts
+    }
+
+    /// A place of our own plan, on the floor its directory row says. Terminals go by their number here:
+    /// "JFK Terminal 4", as Mapbox's buildings are named.
+    init(place: IndoorPOI, airport: String?, directory: [IndoorPOI], countsFromZeroSettled: Bool?) {
+        let countsFromZero = IndoorDirectoryView.countsFromZero(in: directory, settled: countsFromZeroSettled)
+        self.init(place: place, whereabouts: [
+            place.terminal.map { [airport, $0].compactMap { $0 }.joined(separator: " ") },
+            IndoorDirectoryView.floorLabel(for: place, countsFromZero: countsFromZero),
+        ].compactMap { $0 }.joined(separator: ", "))
+    }
+
     /// "Gate 42" for the plate that says "42".
     func title(_ name: String) -> String {
         place.category == .gate && !name.localizedCaseInsensitiveContains("gate") ? "Gate \(name)" : name

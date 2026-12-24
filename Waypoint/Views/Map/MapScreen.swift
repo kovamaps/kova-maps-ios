@@ -1750,7 +1750,10 @@ struct MapScreen: View {
                 searchViewModel.selectMapItem(
                     item, isIndoors: true, isFacility: MapboxIndoorSelection.isFacility(properties),
                     airportSpot: AirportSpot(place: MapboxIndoorLayers.place(for: properties),
-                                             whereabouts: floor.flatMap(airportIndoor.whereabouts(ofFloor:))))
+                                             whereabouts: floor.flatMap {
+                                                 airportIndoor.whereabouts(ofFloor: $0, structureID: properties?["structure_id"]??.string,
+                                                                           at: item.location.coordinate)
+                                             }))
             },
             onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
             // Moving the map outdates a building's address still being looked up. A tap doesn't:
@@ -1895,11 +1898,8 @@ struct MapScreen: View {
         guard let poi = indoor.place(withID: id) else { return }
         let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
         item.name = poi.name
-        // Terminals go by their number here: "JFK Terminal 4", as Mapbox's buildings are named.
-        let spot = !indoor.isAtAirport ? nil : AirportSpot(place: poi, whereabouts: [
-            poi.terminal.map { [indoor.knownVenue?.shortName, $0].compactMap { $0 }.joined(separator: " ") },
-            poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: indoor.directoryCountsFromZero ?? false, names: poi.floorNames)
-        ].compactMap { $0 }.joined(separator: ", "))
+        let spot = !indoor.isAtAirport ? nil : AirportSpot(place: poi, airport: indoor.knownVenue?.shortName, directory: indoor.directoryPOIs,
+                                                           countsFromZeroSettled: indoor.directoryCountsFromZero)
         searchViewModel.selectMapItem(item, isIndoors: true, isFacility: poi.isFacility, airportSpot: spot)
     }
 

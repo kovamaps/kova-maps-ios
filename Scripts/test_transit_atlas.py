@@ -185,6 +185,21 @@ class Stations(unittest.TestCase):
         osm = [node(1, 40.1001, -74.0, ref="1"), node(2, 40.15, -74.0, ref="B2"), node(3, 40.16, -74.0, access="private"), node(4, 41, -74.0)]
         self.assertEqual(ta.entrances_of(osm, official, place), [[40.1, -74.0, 1, ""], [40.15, -74.0, 0, "B2"]])
 
+    def test_a_way_out_is_not_a_way_in(self):
+        place = ta.Place(BOX)
+        out = {"entry_allowed": "NO", "entrance_latitude": "40.1", "entrance_longitude": "-74.0", "entrance_type": "Stair"}
+        # The MTA's exit (3 m from OSM's node for it), an entrance 11 m from that node, one across the
+        # street, and an exit only OSM knows with an entrance beside it.
+        osm = [node(1, 40.10003, -74.0), node(2, 40.10007, -74.0, ref="A"), node(3, 40.1004, -74.0, ref="B"),
+               node(4, 40.15, -74.0, entrance="exit"), node(5, 40.1501, -74.0, entrance="yes", ref="C")]
+        self.assertEqual(ta.entrances_of(osm, [out], place), [[40.10007, -74.0, 0, "A"], [40.1004, -74.0, 0, "B"], [40.1501, -74.0, 0, "C"]])
+        # An exit OSM doesn't have takes nothing with it, and one without a place is passed over.
+        far = {**out, "entrance_latitude": "40.12"}
+        self.assertEqual(len(ta.entrances_of(osm, [far, {"entry_allowed": "NO"}], place)), 4)
+        # The MTA's own entrance right beside its exit stays.
+        inward = {**out, "entry_allowed": "YES", "entrance_latitude": "40.10005"}
+        self.assertIn([40.10005, -74.0, 0, ""], ta.entrances_of(osm, [out, inward], place))
+
 
 class Pack(unittest.TestCase):
     def test_round_trip(self):

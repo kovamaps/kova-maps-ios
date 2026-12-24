@@ -413,6 +413,9 @@ final class SpeedCameraService {
     /// 60° apart are both kept (opposite sides of a junction). Where the agency gives no
     /// direction but OSM does, OSM's camera is kept and the agency's dropped, so a directional
     /// alert never becomes an all-round one.
+    ///
+    /// A camera for both the light and speed that gives way to one listed for only one of them hands
+    /// over the other (`handOver`), whichever list has it.
     nonisolated static func addingOfficial(_ official: [SpeedCamera], to mapped: [SpeedCamera],
                                            within reach: (SpeedCamera.CameraType) -> Double = { _ in 40 }) -> [SpeedCamera] {
         guard !official.isEmpty else { return mapped }
@@ -424,19 +427,68 @@ final class SpeedCameraService {
         }
         var keptMapped: [SpeedCamera] = []
         var droppedOfficial = Set<UUID>()
+        /// Each mapped camera that gave way with the agency's for it, and what stands for each of the
+        /// agency's own that did.
+        var replaced: [(camera: SpeedCamera, by: [UUID])] = []
+        var covering: [UUID: Set<UUID>] = [:]
         for camera in mapped {
             let matches = official.filter { same($0, camera) }
+            let allRound = matches.filter(\.isOmnidirectional)
             if matches.isEmpty {
                 keptMapped.append(camera)
-            } else if !camera.isOmnidirectional, matches.allSatisfy(\.isOmnidirectional) {
+            } else if !camera.isOmnidirectional, allRound.count == matches.count {
                 keptMapped.append(camera)
-                matches.forEach { droppedOfficial.insert($0.id) }
-            } else if !camera.isOmnidirectional {
+                for match in matches {
+                    droppedOfficial.insert(match.id)
+                    covering[match.id, default: []].insert(camera.id)
+                }
+            } else {
+                replaced.append((camera, matches.map(\.id)))
                 // A directional agency row covers this camera: the all-round ones beside it go.
-                matches.filter(\.isOmnidirectional).forEach { droppedOfficial.insert($0.id) }
+                if !camera.isOmnidirectional {
+                    let directional = matches.filter { !$0.isOmnidirectional }.map(\.id)
+                    for match in allRound {
+                        droppedOfficial.insert(match.id)
+                        covering[match.id, default: []].formUnion(directional)
+                    }
+                }
             }
         }
-        return keptMapped + official.filter { !droppedOfficial.contains($0.id) }
+        var kept = keptMapped + official.filter { !droppedOfficial.contains($0.id) }
+        let index = Dictionary(kept.indices.map { (kept[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (camera, ids) in replaced { handOver(camera, to: ids.compactMap { index[$0] }, in: &kept, within: reach) }
+        for camera in official where droppedOfficial.contains(camera.id) {
+            handOver(camera, to: (covering[camera.id] ?? []).compactMap { index[$0] }.sorted(), in: &kept, within: reach)
+        }
+        return kept
+    }
+
+    /// Gives what a camera left out of `kept` says to those standing for it there (`standing`). A
+    /// combined one's kind that none of them enforces goes to the nearest, with the limit, when they
+    /// all watch one approach and it is near enough to be the same device; otherwise the camera stays,
+    /// for that alone, where its own source has it, so no other approach is said to have what isn't
+    /// known of it.
+    private nonisolated static func handOver(_ camera: SpeedCamera, to standing: [Int], in kept: inout [SpeedCamera],
+                                             within reach: (SpeedCamera.CameraType) -> Double) {
+        func metres(_ index: Int) -> Double { RadarGeometry.distance(from: kept[index].coordinate, to: camera.coordinate) }
+        guard camera.type == .redLightSpeed || camera.type == .fixedRadar,
+              let nearest = standing.min(by: { metres($0) < metres($1) }) else { return }
+        let headings = standing.filter { !kept[$0].isOmnidirectional }.map { kept[$0].headingDegrees }
+        let isOneApproach = headings.allSatisfy { a in headings.allSatisfy { abs(RadarGeometry.angularDifference(from: a, to: $0)) <= 60 } }
+        let types = Set(standing.map { kept[$0].type })
+        if camera.type == .redLightSpeed, types == [.redLight] || types == [.fixedRadar] {
+            let missing: SpeedCamera.CameraType = types == [.redLight] ? .fixedRadar : .redLight
+            if isOneApproach, metres(nearest) < reach(missing) {
+                kept[nearest] = kept[nearest].enforcing(.redLightSpeed, maxSpeedKph: camera.maxSpeedKph)
+            } else {
+                kept.append(camera.only(missing))
+            }
+        } else if isOneApproach, let limit = camera.maxSpeedKph,
+                  // Two of one kind are one source against another, and the agency's word stands.
+                  let bare = standing.filter({ kept[$0].type != .redLight && kept[$0].type != camera.type && kept[$0].maxSpeedKph == nil })
+                      .min(by: { metres($0) < metres($1) }) {
+            kept[bare].maxSpeedKph = limit
+        }
     }
 
     /// How far a city site may be from the camera OpenStreetMap has for it: the city names the

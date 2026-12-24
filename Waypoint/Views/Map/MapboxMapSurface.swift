@@ -1037,6 +1037,24 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 }
             }
         }
+        /// The buildings' walls by id. Without them (a failed read) a shared floor's terminal goes unnamed.
+        func outlines(needed: Bool, _ done: @escaping ([String: [[[CLLocationCoordinate2D]]]]) -> Void) {
+            guard needed else { done([:]); return }
+            map.querySourceFeatures(for: MapboxIndoor.sourceID,
+                                    options: SourceQueryOptions(sourceLayerIds: ["indoor_structure"], filter: ["has", "id"])) { result in
+                var walls: [String: [[[CLLocationCoordinate2D]]]] = [:]
+                for found in (try? result.get()) ?? [] {
+                    let feature = found.queriedFeature.feature
+                    guard let id = feature.properties?["id"]??.string else { continue }
+                    switch feature.geometry {
+                    case .polygon(let polygon): walls[id, default: []].append(polygon.coordinates)
+                    case .multiPolygon(let polygons): walls[id, default: []] += polygons.coordinates
+                    default: break
+                    }
+                }
+                done(walls)
+            }
+        }
         func query(_ layer: String, _ done: @escaping ([[String: Any]]?) -> Void) {
             map.querySourceFeatures(for: MapboxIndoor.sourceID,
                                     options: SourceQueryOptions(sourceLayerIds: [layer], filter: ["has", "id"])) { result in
@@ -1052,14 +1070,22 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 var seenFloors = Set<String>(), seenStructures = Set<String>()
                 let floors = floorRows.compactMap(MapboxIndoor.floor(from:)).filter { seenFloors.insert($0.id).inserted }
                 let structures = structureRows.compactMap(MapboxIndoor.structure(from:)).filter { seenStructures.insert($0.id).inserted }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        let now = map.cameraState
-                        guard generation == IndoorReadGeneration.current,
-                              abs(now.center.latitude - started.center.latitude) < 1e-6,
-                              abs(now.center.longitude - started.center.longitude) < 1e-6,
-                              abs(now.zoom - started.zoom) < 1e-3 else { return }
-                        report(floors, structures)
+                // Only a floor two buildings share needs their walls to tell which one a place is in.
+                outlines(needed: floors.contains { $0.structureIDs.count > 1 }) { walls in
+                    let buildings = structures.map { structure in
+                        var structure = structure
+                        structure.outline = walls[structure.id] ?? []
+                        return structure
+                    }
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            let now = map.cameraState
+                            guard generation == IndoorReadGeneration.current,
+                                  abs(now.center.latitude - started.center.latitude) < 1e-6,
+                                  abs(now.center.longitude - started.center.longitude) < 1e-6,
+                                  abs(now.zoom - started.zoom) < 1e-3 else { return }
+                            report(floors, buildings)
+                        }
                     }
                 }
             }

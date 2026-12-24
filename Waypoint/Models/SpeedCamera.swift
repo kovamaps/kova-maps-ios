@@ -166,6 +166,29 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         return moved
     }
 
+    /// The same camera, also enforcing `type`: where one source knows of only one of the things it does.
+    /// It reaches as far as the wider of the two, and keeps its own direction and limit.
+    func enforcing(_ type: CameraType, maxSpeedKph limit: Int?) -> SpeedCamera {
+        var both = SpeedCamera(id: id, coordinate: coordinate, headingDegrees: headingDegrees,
+                               beamAngle: isOmnidirectional ? 360 : max(beamAngle, type.defaultBeamAngle),
+                               rangeMeters: max(rangeMeters, type.defaultRangeMeters), type: type,
+                               maxSpeedKph: maxSpeedKph ?? limit, reportedAt: reportedAt, name: name, liveImageURL: liveImageURL)
+        both.members = members
+        both.watchesNamedTraffic = watchesNamedTraffic
+        return both
+    }
+
+    /// The same camera for only one of the two things it does, the other being another source's.
+    func only(_ type: CameraType) -> SpeedCamera {
+        var one = SpeedCamera(id: id, coordinate: coordinate, headingDegrees: headingDegrees,
+                              beamAngle: isOmnidirectional ? 360 : type.defaultBeamAngle,
+                              rangeMeters: type.defaultRangeMeters, type: type,
+                              maxSpeedKph: type == .redLight ? nil : maxSpeedKph, reportedAt: reportedAt, name: name, liveImageURL: liveImageURL)
+        one.members = members
+        one.watchesNamedTraffic = watchesNamedTraffic
+        return one
+    }
+
     /// "25 mph" / "40 km/h", when the limit is known.
     func formattedLimit(usesMiles: Bool) -> String? {
         limit(usesMiles: usesMiles).map { usesMiles ? "\($0) mph" : "\($0) km/h" }
