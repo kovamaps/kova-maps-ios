@@ -119,7 +119,7 @@ final class SpeedCameraFallbackTests: XCTestCase {
     /// In the middle of the Pacific, so no cache from another run can hold this area.
     func testOfflineDriveHasTheBundledCameras() async throws {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [Refusing.self]
+        configuration.protocolClasses = [Refusing.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         let bundle = SpeedCameraBundle(world: nil, city: Data(site.utf8))
         let service = SpeedCameraService(session: URLSession(configuration: configuration), bundle: { bundle }, reportStore: MemoryStore())
         service.refresh(around: CLLocationCoordinate2D(latitude: -48.87, longitude: -123.39))
