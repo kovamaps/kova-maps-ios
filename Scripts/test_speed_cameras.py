@@ -188,6 +188,33 @@ class OtherCities(unittest.TestCase):
         self.assertEqual(sorted((r["kind"], r["mph"], r["bearing"], r["name"]) for r in rows),
                          [("red_light", None, 270, "600 blk K St NE"), ("speed", 25, 270, "600 blk K St NE")])
 
+    def test_the_way_traffic_goes_is_not_the_address_quadrant(self):
+        for text, bearing in {
+            "Malcolm X Ave e/b @ MLK Jr Ave SE": 90, "Southern Ave ne/b @ Wheeler Rd SE": 45, "400 blk Southern Ave SE sw/b": 225,
+            "2300 BLK MARION BARRY AVE SE NW/B": 315, "2500 BLK BENNING RD NE SE/B": 135, "3RD ST TUNNEL NW S/B BY 3RD ST": 180,
+            "1300 blk Pennsylvania Ave SE w/b (WZ)": 270, "BRANCH AVE N/B @ ALABAMA AVE SE": 0,
+            "HINDMARSH DRIVE EASTBOUND BETWEEN PALMER STREET AND DALRYMPLE STREET": 90, "TUGGERANONG PARKWAY NEAR COTTER ROAD OVERPASS, NORTHBOUND": 0,
+            "A ST NORTHEAST BOUND": 45, "SEB": 135, "NWB": 315, "Southwestbound": 225, "W": 270, "se": 135, "North": 0,
+            "600 blk K St NE": None, "N CAPITOL ST @ H ST NW": None, "MONARO HIGHWAY NEAR HINDMARSH DRIVE OVERPASS": None, "E B St": None,
+            "NA": None, "": None, None: None, "K ST N/B AND S/B": None, "NORTHBOUND/SOUTHBOUND": None,
+        }.items():
+            self.assertEqual(sc.travel(text), bearing, text)
+
+    def test_chicago_diagonals_and_no_second_approach(self):
+        row = {"latitude": "41.7", "longitude": "-87.5", "address": "A"}
+        ways = lambda *a: [r["bearing"] for r in self.rows(chicago_speed=[{**row, "first_approach": a[0], "second_approach": a[1]}])]
+        self.assertEqual(sorted(ways("SEB", "NWB")), [135, 315])
+        self.assertEqual(ways("SB", "NA"), [180])
+        self.assertEqual(ways("NA", None), [None])
+
+    def test_canberra_and_calgary_directions(self):
+        act = {"camera_type": "FIXED ONLY SPEED CAMERA", "latitude": "-35.3193", "longitude": "149.06346",
+               "location_description": "TUGGERANONG PARKWAY NEAR COTTER ROAD OVERPASS, NORTHBOUND"}
+        self.assertEqual([(r["bearing"], r["name"]) for r in self.rows(act=[act])], [(0, "TUGGERANONG PARKWAY NEAR COTTER ROAD OVERPASS")])
+        for text, name in (("37 Street SW and 46 Avenue SW Direction : Southbound", "37 Street SW and 46 Avenue SW"), ("52 ST & Peigan TR SE SB", "52 ST & Peigan TR SE SB")):
+            rows = self.rows(calgary=[{"point": {"coordinates": [-114.1, 51.0]}, "description": text}])
+            self.assertEqual([(r["bearing"], r["name"]) for r in rows], [(180, name)])
+
     def test_no_place_no_camera(self):
         self.assertEqual(self.rows(edmonton=[{"latitude": None, "longitude": None}, {"latitude": "0", "longitude": "0"}],
                                    act=[{"camera_type": "MOBILE SPEED CAMERA", "latitude": "-35.3", "longitude": "149.1"}]), [])
@@ -203,6 +230,10 @@ class OtherCities(unittest.TestCase):
             self.assertTrue(s <= r["lat"] <= n and w <= r["lon"] <= e, r)
             self.assertIn(r["kind"], ("speed", "red_light", "red_light_speed", "average_speed"))
         self.assertEqual({r["id"].split(":")[0] for r in rows}, set(boxes))
+        # A name that says which way it watches never ships as an all-round warning (Toronto's "404 Nb Off Ramp" is a street).
+        self.assertEqual([r["name"] for r in rows if r["bearing"] is None and r["id"][:3] != "yyz" and sc.travel(r["name"]) is not None], [])
+        self.assertEqual([r["name"] for r in rows if r["bearing"] is None and r["id"].startswith("dc:")], [])
+        self.assertEqual(sum(r["bearing"] is not None for r in rows if r["id"].startswith("act:")), 6)
         # Speed cameras are illegal in Ontario and, at intersections, in Alberta.
         self.assertEqual({r["kind"] for r in rows if r["id"][:3] in ("yyz", "yeg", "yyc")}, {"red_light"})
 

@@ -517,46 +517,68 @@ def nyc_cameras(tickets, streets):
 
 # MARK: Other cities' own lists
 
+COMPASS = {"N": 0, "NE": 45, "E": 90, "SE": 135, "S": 180, "SW": 225, "W": 270, "NW": 315}
+TRAVEL = re.compile(r"\b(?:([NS][EW]|[NSEW])/?B|(NORTH|SOUTH)?[ -]?(EAST|WEST)?[ -]?BOUND)\b")
+
+
+def travel(text):
+    """The bearing of the traffic a city's text names ("Malcolm X Ave e/b @ MLK Jr Ave SE", "SEB",
+    "HINDMARSH DRIVE EASTBOUND BETWEEN ..."), wherever it stands in it, or None when it names none or
+    several. An address's quadrant ("Wheeler Rd SE") is not one, as `travel_bearing` of
+    supabase/imports/cameras_import.py. A field may also be only the letter or the word."""
+    text = (text or "").upper().strip()
+    initials = lambda *words: "".join(w[0] for w in words if w)
+    ways = {m.group(1) or initials(m.group(2), m.group(3)) for m in TRAVEL.finditer(text)} - {""}
+    if alone := re.fullmatch(r"(NORTH|SOUTH)?[ -]?(EAST|WEST)?", text):
+        ways = {initials(*alone.groups())}
+    elif text in COMPASS:
+        ways = {text}
+    return COMPASS.get(ways.pop()) if len(ways) == 1 else None
+
+
+def approaches(*fields):
+    """The bearing for each way a camera's fields list ("NA" is none), or one None when none does."""
+    return sorted({way for f in fields if (way := travel(f)) is not None}) or [None]
+
+
 def city_cameras(load):
     """The feed's rows from what each city publishes. Positions are the cities' own, so nothing is
     looked up. Vans that move about (most of Canberra's list) are not cameras at a place."""
     out = {}
 
-    def add(city, kind, lat, lon, name, way=None, mph=None, kph=None):
+    def add(city, kind, lat, lon, name, bearing=None, mph=None, kph=None):
         try:
             lat, lon = float(lat), float(lon)
         except (TypeError, ValueError):
             return
         if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
             return
-        bearing = {"N": 0, "E": 90, "S": 180, "W": 270}.get((way or " ").strip()[:1].upper())
         id_ = f"{city}:{kind}:{round(lat, 5)},{round(lon, 5)}:{'x' if bearing is None else bearing}"
         out[id_] = {"id": id_, "kind": kind, "lat": round(lat, 6), "lon": round(lon, 6), "bearing": bearing,
                     "mph": mph, "kph": kph, "name": re.sub(r"\s+", " ", name or "").strip() or None}
 
     for r in load("chicago_speed.json"):
         # A camera for each way it lists; one that lists both has two.
-        for way in filter(None, (r.get("first_approach"), r.get("second_approach"))):
+        for way in approaches(r.get("first_approach"), r.get("second_approach")):
             add("chi", "speed", r.get("latitude"), r.get("longitude"), r.get("address"), way)
     for r in load("chicago_red.json"):
-        for way in filter(None, (r.get("first_approach"), r.get("second_approach"), r.get("third_approach"))):
+        for way in approaches(r.get("first_approach"), r.get("second_approach"), r.get("third_approach")):
             add("chi", "red_light", r.get("latitude"), r.get("longitude"), r.get("intersection"), way)
     for f in load("dc.json")["features"]:
         p = f["properties"]
         kind = {"Speed": "speed", "Red Light": "red_light"}.get(p.get("ENFORCEMENT_TYPE"))
         if kind and p.get("ACTIVE_STATUS") == "Active":
             text = p.get("LOCATION_DESCRIPTION") or ""
-            way = re.search(r"\s([NSEW])/?B\s*$", text, re.I)
             limit = p.get("SPEED_LIMIT") if kind == "speed" else None
-            add("dc", kind, p.get("CAMERA_LATITUDE"), p.get("CAMERA_LONGITUDE"), re.sub(r"\s[NSEW]/?B\s*$", "", text, flags=re.I),
-                way and way.group(1), mph=int(limit) if limit and 5 <= int(limit) <= 65 else None)
+            add("dc", kind, p.get("CAMERA_LATITUDE"), p.get("CAMERA_LONGITUDE"), re.sub(r"\s(?:[NS][EW]|[NSEW])/?B\s*$", "", text, flags=re.I),
+                travel(text), mph=int(limit) if limit and 5 <= int(limit) <= 65 else None)
     # Since April 2025 Alberta's intersection cameras may only watch the light.
     for r in load("edmonton.json"):
-        add("yeg", "red_light", r.get("latitude"), r.get("longitude"), f"{r.get('approach', '')} {r.get('cross_street', '')}", r.get("travel_direction"))
+        add("yeg", "red_light", r.get("latitude"), r.get("longitude"), f"{r.get('approach', '')} {r.get('cross_street', '')}", travel(r.get("travel_direction")))
     for r in load("calgary.json"):
         lon, lat = (r.get("point") or {}).get("coordinates") or (None, None)
-        name, _, way = (r.get("description") or "").partition("Direction:")
-        add("yyc", "red_light", lat, lon, name, way)
+        text = r.get("description") or ""
+        add("yyc", "red_light", lat, lon, re.split(r"Direction\s*:", text)[0], travel(text))
     # Speed cameras have been illegal in Ontario since November 2025; its red-light ones stay.
     for f in load("toronto_red.json")["features"]:
         for lon, lat in (f.get("geometry") or {}).get("coordinates") or []:
@@ -564,7 +586,8 @@ def city_cameras(load):
     kinds = {"RED LIGHT AND SPEED CAMERA": "red_light_speed", "FIXED ONLY SPEED CAMERA": "speed", "POINT TO POINT CAMERA": "average_speed"}
     for r in load("act.json"):
         if kind := kinds.get(r.get("camera_type")):
-            add("act", kind, r.get("latitude"), r.get("longitude"), (r.get("location_description") or "").split(", ")[0])
+            text = r.get("location_description") or ""
+            add("act", kind, r.get("latitude"), r.get("longitude"), text.split(", ")[0], travel(text))
     return sorted(out.values(), key=lambda r: r["id"])
 
 
