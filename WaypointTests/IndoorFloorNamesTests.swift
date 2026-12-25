@@ -264,7 +264,7 @@ final class OffsetFloorSignTests: XCTestCase {
             while model.levels.count < 5, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
             XCTAssertEqual(model.levels.count, 5)
             let others = model.levels.map(\.value).filter { $0 != model.selectedLevel }
-            let (rows, byHand) = (others[0], others[1])
+            let rows = try XCTUnwrap(others.first), byHand = try XCTUnwrap(others.dropFirst().first)
             // Past the 150 m in which a place counts as the mall's: the camera landing on it is what brings its floor.
             let kiosk = IndoorPOI(id: "kiosk", name: "Kiosk", category: .shop, level: rows,
                                   coordinate: .init(latitude: middle.latitude + 0.0026, longitude: middle.longitude))

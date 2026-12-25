@@ -127,6 +127,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var appliedInitialCamera = false
+    /// Not view state: a change to it draws nothing.
+    @State private var loadWatch = LoadWatch()
     /// What the map's viewport is bound to: nil (the starting camera) until the map has taken
     /// that camera, then `.idle` for good. See `mapViewport`. This lives exactly as long as the
     /// Mapbox view does only because nothing in this view puts `Map` behind a condition or an
@@ -575,6 +577,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             MapboxIndoorLayers.addMissingImage(missing.imageId, to: proxy.map)
         }
         .onStyleLoaded { _ in
+            loadWatch.isWaiting = true
             releaseStartingViewport()
             // A style reload (mode or light change) drops every layer added by hand,
             // so traffic is re-added whenever the style comes back.
@@ -589,52 +592,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             puckFeed.cameraPins.styleReloaded()
             baseMapQuery.reset()
         }
-        .onMapLoaded { _ in
-            releaseStartingViewport()
-            if let map = proxy.map {
-                MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
-                // Already up from `onStyleLoaded`, usually: handed over again, thousands of trees
-                // and houses were parsed twice in the busiest second of a launch.
-                if !map.sourceExists(withId: MapboxTreeLayers.sourceID) { MapboxTreeLayers.sync(on: map, cover: trees) }
-                MapboxGreenLayers.sync(on: map, cover: greenery)
-                if !map.sourceExists(withId: MapboxExtraBuildingLayers.sourceID) {
-                    MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
-                }
-                syncWideRoads(on: map)
-                #if DEBUG
-                DebugPerfSweep.start(on: map)
-                DebugBench.mapLoaded(map)
-                #endif
-            }
-            // Hold more decoded tiles in memory than the default screen-sized budget, so
-            // zooming back out or swinging the map around after a fold/unfold redraws
-            // from memory instead of re-parsing tiles and flashing blank squares.
-            // Sized to the phone's memory: a 4 GB iPhone keeps half what a 12 GB one does.
-            Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytes())
-            puckFeed.install(on: proxy)
-            puckFeed.push(puck)
-            puckFeed.routeLine.set(liveRoute)
-            puckFeed.cameraPins.set(cameraPins())
-            puckFeed.transit.set(transit())
-            restartGlide(proxy: proxy, geometry: geometry)
-            guard !appliedInitialCamera else { return }
-            appliedInitialCamera = true
-            if var startingCamera, let map = proxy.map {
-                // Padding of its own: the viewport no longer adds the safe area to it.
-                if startingCamera.padding == nil { startingCamera.padding = .zero }
-                map.setCamera(to: startingCamera)
-                return
-            }
-            apply(position, proxy: proxy, size: geometry.size, animated: false)
-            // A position that names no place ("automatic") leaves a new map on its
-            // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
-            // the car handed the map back after a trip in Florida. Open on the phone.
-            if position.camera == nil, position.region == nil, position.rect == nil,
-               let puck, let map = proxy.map {
-                map.setCamera(to: CameraOptions(center: puck.coordinate, padding: .zero, zoom: 15, bearing: 0, pitch: 0))
-            }
-        }
+        .onMapLoaded { _ in mapDidLoad(proxy: proxy, geometry: geometry) }
         .onMapIdle { _ in
+            if loadWatch.isWaiting {
+                #if DEBUG
+                DebugBench.mark("loadMissed")
+                #endif
+                mapDidLoad(proxy: proxy, geometry: geometry)
+            }
             guard let map = proxy.map else { return }
             if let onIndoorData {
                 Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: { floors, structures in
@@ -689,6 +654,56 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             if cameraReports.shouldReport(bearing: bearing) {
                 DispatchQueue.main.async { onBearingChange(bearing) }
             }
+        }
+    }
+
+    /// Once per style, from `onMapLoaded`, or from the first idle if that never came. Mapbox drops
+    /// and re-adds its listeners on every SwiftUI pass, and it says "loaded" only once: said in
+    /// between, nobody hears it, and the map stayed without its dot, route line and Transit lines.
+    private func mapDidLoad(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) {
+        loadWatch.isWaiting = false
+        releaseStartingViewport()
+        if let map = proxy.map {
+            MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+            // Already up from `onStyleLoaded`, usually: handed over again, thousands of trees
+            // and houses were parsed twice in the busiest second of a launch.
+            if !map.sourceExists(withId: MapboxTreeLayers.sourceID) { MapboxTreeLayers.sync(on: map, cover: trees) }
+            MapboxGreenLayers.sync(on: map, cover: greenery)
+            if !map.sourceExists(withId: MapboxExtraBuildingLayers.sourceID) {
+                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+            }
+            syncWideRoads(on: map)
+            #if DEBUG
+            DebugPerfSweep.start(on: map)
+            DebugBench.mapLoaded(map)
+            #endif
+        }
+        // Hold more decoded tiles in memory than the default screen-sized budget, so
+        // zooming back out or swinging the map around after a fold/unfold redraws
+        // from memory instead of re-parsing tiles and flashing blank squares.
+        // Sized to the phone's memory: a 4 GB iPhone keeps half what a 12 GB one does.
+        Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytes())
+        puckFeed.install(on: proxy)
+        puckFeed.push(puck)
+        puckFeed.routeLine.set(liveRoute)
+        puckFeed.cameraPins.set(cameraPins())
+        puckFeed.transit.set(transit())
+        restartGlide(proxy: proxy, geometry: geometry)
+        guard !appliedInitialCamera else { return }
+        appliedInitialCamera = true
+        if var startingCamera, let map = proxy.map {
+            // Padding of its own: the viewport no longer adds the safe area to it.
+            if startingCamera.padding == nil { startingCamera.padding = .zero }
+            map.setCamera(to: startingCamera)
+            return
+        }
+        apply(position, proxy: proxy, size: geometry.size, animated: false)
+        // A position that names no place ("automatic") leaves a new map on its
+        // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
+        // the car handed the map back after a trip in Florida. Open on the phone.
+        if position.camera == nil, position.region == nil, position.rect == nil,
+           let puck, let map = proxy.map {
+            map.setCamera(to: CameraOptions(center: puck.coordinate, padding: .zero, zoom: 15, bearing: 0, pitch: 0))
         }
     }
 
@@ -2599,6 +2614,12 @@ final class MapboxCameraReports {
 /// One counter for the app: there is a single map surface (MapScreen's); a second one would need
 /// its own.
 private let indoorReads = ReadTurns()
+
+/// Whether the style on the map still has its `mapDidLoad` to come.
+@MainActor
+private final class LoadWatch {
+    var isWaiting = true
+}
 
 /// The same for the probes of our venue (`MapboxIndoorProbe`).
 @MainActor

@@ -138,16 +138,6 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertNil(model.browseTitle)
     }
 
-    func testAPlansLayersWaitForAVenueThenStay() {
-        let mounted = IndoorPlanLayers.Mounted()
-        let nothing = IndoorPlanLayers.Content.empty(prefix: "p", isDark: false)
-        XCTAssertFalse(mounted.holds(nothing), "a launch away from any venue")
-        let mall = IndoorPlanLayers.content(features: [], pois: [place("cafe", .food, level: 1)], isAirport: false, isDark: false, key: "k", prefix: "p")
-        XCTAssertTrue(mounted.holds(mall))
-        XCTAssertTrue(mounted.holds(nothing), "zoomed out again: emptied, not taken off")
-        XCTAssertFalse(mounted.holds(.empty(prefix: "q", isDark: false)), "another set still waits")
-    }
-
     /// Each settle of a map zoomed out past any plan used to clear the plan again, and every view
     /// reading it redrew.
     func testAMapWithNoPlanLeavesNothingToRedraw() {

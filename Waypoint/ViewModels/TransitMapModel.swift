@@ -167,8 +167,11 @@ final class TransitMapModel {
         for entry in entries where busRoutes[entry.id] == nil && loading[.routes(entry.id)] == nil {
             let job = Load.routes(entry.id)
             loading[job] = Task(priority: .userInitiated) { [weak self, reader, busAtlas] in
-                let streets = await reader.read {
-                    TransitMapContent.Features(lines: busAtlas.busCity(entry).map(Self.features) ?? [])
+                let streets = await reader.read { () -> TransitMapContent.Features? in
+                    let city = busAtlas.busCity(entry)
+                    // Moved on during the unpack: the next city is waiting for this lane.
+                    guard !Task.isCancelled else { return nil }
+                    return TransitMapContent.Features(lines: city.map(Self.features) ?? [])
                 }
                 // A cancelled task may already have a replacement under the same key.
                 guard !Task.isCancelled, let self, let streets else { return }
@@ -220,8 +223,9 @@ final class TransitMapModel {
         for entry in entries where loaded[entry.id] == nil && loading[.rail(entry.id)] == nil {
             let job = Load.rail(entry.id)
             loading[job] = Task(priority: .userInitiated) { [weak self, reader, atlas] in
-                let city = await reader.read {
-                    atlas.city(entry).map { Loaded(features: Self.features($0), stations: $0.stations) }
+                let city = await reader.read { () -> Loaded? in
+                    guard let city = atlas.city(entry), !Task.isCancelled else { return nil }
+                    return Loaded(features: Self.features(city), stations: city.stations)
                 }
                 guard !Task.isCancelled, let self else { return }
                 loading[job] = nil

@@ -36,14 +36,14 @@ final class GuideShelvesTests: XCTestCase {
 
     /// Panned from one city to the next before the first answered: its guides land last and are
     /// dropped, and a second ask for the city on its way doesn't search again.
-    func testASlowCitysGuidesDontReplaceTheOneBeingLookedAt() async {
+    func testASlowCitysGuidesDontReplaceTheOneBeingLookedAt() async throws {
         let boston = CLLocationCoordinate2D(latitude: 42.3601, longitude: -71.0589)
         let service = HeldNearby()
         let guides = GuidesViewModel(service: service)
         let first = Task { await guides.loadIfNeeded(around: midtown) }
-        while service.held(at: midtown) < 5 { await Task.yield() }
+        try await waitForFive(service, at: midtown)
         let second = Task { await guides.loadIfNeeded(around: boston) }
-        while service.held(at: boston) < 5 { await Task.yield() }
+        try await waitForFive(service, at: boston)
 
         await guides.loadIfNeeded(around: boston)
         XCTAssertEqual(service.held(at: boston), 5, "already on its way")
@@ -58,10 +58,19 @@ final class GuideShelvesTests: XCTestCase {
 
         // The city shown is the one it knows it has: New York is asked for again.
         let back = Task { await guides.loadIfNeeded(around: midtown) }
-        while service.held(at: midtown) < 5 { await Task.yield() }
+        try await waitForFive(service, at: midtown)
         service.answer(at: midtown)
         await back.value
         XCTAssertEqual(guides.guides.first?.places.first?.location?.latitude, midtown.latitude)
+    }
+
+    private func waitForFive(_ service: HeldNearby, at place: CLLocationCoordinate2D) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while service.held(at: place) < 5, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        guard service.held(at: place) == 5 else {
+            service.answer(at: midtown)
+            throw XCTestError(.timeoutWhileWaiting)
+        }
     }
 
     func testCancelledCityLoadDoesNotPublishOrPreventRetry() async {

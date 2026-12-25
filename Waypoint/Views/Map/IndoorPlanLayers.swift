@@ -34,24 +34,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let isDark: Bool
         static func == (a: Content, b: Content) -> Bool { a.key == b.key && a.prefix == b.prefix && a.isDark == b.isDark }
 
-        var isEmpty: Bool { shapes.isEmpty && places.isEmpty && venue.isEmpty }
-
-        /// Nothing to draw: layers already on the map stay mounted, empty (`Mounted`).
+        /// Nothing to draw: the layers stay mounted, empty.
         static func empty(prefix: String, isDark: Bool) -> Content {
             Content(key: "empty", prefix: prefix, shapes: [], places: [], images: [], isDark: isDark)
-        }
-    }
-
-    /// The sets of layers this map has needed. A set goes on the map with the first venue that fills
-    /// it and stays, so coming and going adds and removes nothing; until then its 20-odd layers
-    /// would only slow the launch and every update of the map.
-    @MainActor
-    final class Mounted {
-        private var prefixes: Set<String> = []
-
-        func holds(_ content: Content) -> Bool {
-            if !content.isEmpty { prefixes.insert(content.prefix) }
-            return prefixes.contains(content.prefix)
         }
     }
 

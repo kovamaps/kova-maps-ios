@@ -79,6 +79,7 @@ final class CameraPinsModel {
         let line = line(), held = service.cameras.filter { CameraAlertGroup($0.type) == .enforcement }, keys = service.heldAreaKeys
         let bundle = bundle
         work = Task { [weak self] in
+            guard !Task.isCancelled else { return }
             let search = Task.detached(priority: .userInitiated) {
                 // Panned on before it got its turn: nobody is waiting for these.
                 Task.isCancelled ? [] : Self.pins(scope, line: line, held: held, heldAreas: keys, bundle: bundle())
@@ -104,6 +105,8 @@ final class CameraPinsModel {
         }
         var cameras = held.filter { box.contains($0.coordinate) }
         let world = bundle.cameras(in: box).filter(unheld), city = bundle.citySites(in: box).filter(unheld)
+        // Nobody is waiting any more: placing a whole route's cameras is the slow part.
+        guard !Task.isCancelled else { return [] }
         // Off the route first: on a long one the box holds a whole region's cameras.
         if case .route = scope {
             let index = RouteSegmentIndex(line, reach: routeReach)

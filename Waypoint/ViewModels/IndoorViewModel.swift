@@ -144,7 +144,7 @@ final class IndoorViewModel {
         }
         guard !Task.isCancelled, generation == loadGeneration else { return }
         let whole = await service.airportNeighbourhood(in: cells)
-        guard generation == loadGeneration, knownVenue?.name == venue.name else { return }
+        guard !Task.isCancelled, generation == loadGeneration, knownVenue?.name == venue.name else { return }
         airportName = venue.name
         if airport?.revision != whole.revision { airport = whole }
     }
@@ -790,7 +790,7 @@ final class IndoorViewModel {
                 // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
                 // shows straight away, while the network or the airport's surroundings load.
                 await service.loadStoredOnly(cell)
-                for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
+                for neighbour in neighbours where !Task.isCancelled { await service.loadStoredOnly(neighbour) }
                 // Off the bundled core, a venue's other cells come from the CDN (Overpass is asked
                 // for the camera's cell only), a few at a time, alongside the camera's own cell; each
                 // is drawn as it lands (`cellsChanged`).
@@ -857,7 +857,7 @@ final class IndoorViewModel {
                 // stale while the centre is current). `load` joins one already running, so this
                 // never doubles up; a cell that just failed answers at once until its back-off
                 // ends, so a drag (a camera every 0.3 s) asks nothing new meanwhile.
-                if await !service.hasLoaded(cell, includesLandside: landside) {
+                if await !service.hasLoaded(cell, includesLandside: landside), !Task.isCancelled {
                     _ = await service.load(cell, includesLandside: landside)
                 }
                 guard !Task.isCancelled else { return }
@@ -1751,6 +1751,8 @@ final class IndoorViewModel {
         // told each view reading it to redraw.
         guard !isEmpty else { return }
         directoryCache = nil
+        planCache = nil
+        venuePlacesCache = nil
         listedVenue = nil
         placesTask?.cancel()
         placesTask = nil

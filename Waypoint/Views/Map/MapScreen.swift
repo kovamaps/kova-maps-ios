@@ -246,7 +246,6 @@ struct MapScreen: View {
     @State private var isFloorListOpen = false
     /// A "Look Inside" tap asks for the floor list; the floor button opens it once it shows.
     @State private var floorListOpenRequested = false
-    @State private var mountedPlans = IndoorPlanLayers.Mounted()
     @State private var floorListRequestTimeout: Task<Void, Never>?
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
@@ -1933,16 +1932,6 @@ struct MapScreen: View {
     }
 
     @MapboxMaps.MapContentBuilder
-    private func planLayers(_ content: IndoorPlanLayers.Content, phase: IndoorPlanLayers.Phase = .init(current: 0),
-                            hiddenID: String? = nil, is3D: Bool = false) -> some MapboxMaps.MapContent {
-        if mountedPlans.holds(content) {
-            IndoorPlanLayers(content: content, phase: phase, hiddenID: hiddenID, is3D: is3D,
-                             onSelect: { id in selectIndoorPlace(id) },
-                             onEmptyTap: { searchViewModel.cancelBuildingLookup() })
-        }
-    }
-
-    @MapboxMaps.MapContentBuilder
     private func mapOverlays(streetLayer: StreetPlaceLayers.Content?) -> some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
@@ -1958,21 +1947,26 @@ struct MapScreen: View {
         // a trip or a route preview, as building taps are.
         VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
                                        ? .empty : venueTargets.content)
-        // Our floor plan, a mall's places and an airport's ground places stay mounted once a venue
-        // has filled them (empty when not drawn): adding and removing layers re-lays every label, and the venue now comes and
+        // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
+        // not drawn): adding and removing layers re-lays every label, and the venue now comes and
         // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
         // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
         // marker, not a second time by its own tag.
         // Not on a trip: the drive's camera never reaches the model, so a plan left up would stay.
-        planLayers(indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
-                       ? indoor.planContent(isDark: dark)
-                       : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                   phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D)
+        IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
+                                      ? indoor.planContent(isDark: dark)
+                                      : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
+                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         // Over both plans, so the names round a marked place make way for its marker's.
         AirportPlaceClearing(marked: markedAirportPlace)
         // A mall, a district, a park: no floor plan, so its places are named on the map.
-        planLayers(drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
-                                    : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark))
+        IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
+                                                   : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
             // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
@@ -1993,8 +1987,11 @@ struct MapScreen: View {
         }
         // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars, named the
         // way Apple Maps names them around an airport.
-        planLayers(drawsAirportGround ? indoor.groundContent(isDark: dark)
-                                      : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark))
+        IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
+                                                     : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
+                         phase: IndoorPlanLayers.Phase(current: 0),
+                         onSelect: { id in selectIndoorPlace(id) },
+                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         if !navigationViewModel.isActive, !directionsViewModel.isActive {
             // Added after the plan layers so it draws, and is hit, above a venue's outline:
             // a tap on the badge steps inside rather than opening the venue's card.
