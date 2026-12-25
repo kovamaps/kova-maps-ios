@@ -74,18 +74,22 @@ final class TransitMapModel {
     @ObservationIgnored private var loaded: [String: Loaded] = [:]
     /// Cities asked for lately, newest last.
     @ObservationIgnored private var recent: [String] = []
-    enum Load: Hashable { case rail(String), routes(String), stops }
+    /// `routes` unpacks a city's bus streets, `streets` makes the ones around the view into features.
+    enum Load: Hashable { case rail(String), routes(String), streets, stops }
     @ObservationIgnored private(set) var loading: [Load: Task<Void, Never>] = [:]
     @ObservationIgnored private var wanted: [String] = []
     @ObservationIgnored private var shown: Rail = .none
     @ObservationIgnored private var shownBuses: Buses = .none
     @ObservationIgnored private var cityBuses: TransitMapContent.Features?
     @ObservationIgnored private var cityStops: [BusStopPlace] = []
-    @ObservationIgnored private var lastCamera: (center: CLLocationCoordinate2D, distance: Double, readsAloud: Bool)?
+    @ObservationIgnored private var lastCamera: (center: CLLocationCoordinate2D, distance: Double, view: CameraBox?, readsAloud: Bool)?
     @ObservationIgnored private var wantsCityBuses = false
-    @ObservationIgnored private var busRoutes: [String: [Feature]] = [:]
+    @ObservationIgnored private var busCities: [String: BusStreets] = [:]
     @ObservationIgnored private var wantedBusRoutes: [String] = []
-    @ObservationIgnored private var shownBusRoutes: [String] = []
+    /// What must be on the map, and what to put there when it isn't.
+    @ObservationIgnored private var busNeed: (need: CameraBox, window: CameraBox)?
+    @ObservationIgnored private var shownStreets: BusWindow?
+    @ObservationIgnored private var cuttingStreets: BusWindow?
 
     private struct Loaded: Sendable {
         let features: TransitMapContent.Features
@@ -114,6 +118,7 @@ final class TransitMapModel {
         lastCamera = nil
         wanted = []
         wantedBusRoutes = []
+        busNeed = nil
         wantsCityBuses = false
         nearbyBusStops = []
         show(.none, TransitMapContent.Features(), [])
@@ -123,17 +128,18 @@ final class TransitMapModel {
     }
 
     /// Call when the camera settles, or when the tables bring something new.
-    /// `readsAloud` is whether VoiceOver is on.
-    func update(center: CLLocationCoordinate2D, distance: Double, directory: TransitDirectory, readsAloud: Bool) {
+    /// `view` is everything on screen, where the caller knows it. `readsAloud` is whether VoiceOver is on.
+    func update(center: CLLocationCoordinate2D, distance: Double, view: CameraBox? = nil, directory: TransitDirectory, readsAloud: Bool) {
         guard content.isOn else { return }
-        lastCamera = (center, distance, readsAloud)
+        lastCamera = (center, distance, view, readsAloud)
         updateRail(center: center, distance: distance, directory: directory)
         updateBuses(center: center, distance: distance, directory: directory)
-        updateBusRoutes(center: center, distance: distance)
+        updateBusRoutes(center: center, distance: distance, view: view)
         for (job, task) in loading {
             let needed = switch job {
             case .rail(let id): wanted.contains(id)
             case .routes(let id): wantedBusRoutes.contains(id)
+            case .streets: cuttingStreets != nil
             case .stops: wantsCityBuses
             }
             if !needed {
@@ -152,31 +158,76 @@ final class TransitMapModel {
         loaded = loaded.filter { wanted.contains($0.key) }
         recent = recent.filter { loaded[$0] != nil }
         if shownBuses != .newYork { cityBuses = nil; cityStops = [] }
-        busRoutes = busRoutes.filter { wantedBusRoutes.contains($0.key) }
+        busCities = busCities.filter { wantedBusRoutes.contains($0.key) }
     }
 
     // MARK: Bus routes
 
+    /// A city's bus streets as they are kept: small. As map features New York's took some 45 MB, most
+    /// of it the map's own copy, so only the streets around the view are ever made into those.
+    struct BusStreets: Sendable {
+        /// Nil when it couldn't be read: kept as a city with no streets, not unpacked again and again.
+        private let city: BusCity?
+        /// Around each street, in the city's order.
+        private let boxes: [CameraBox?]
+
+        init(_ city: BusCity?) {
+            self.city = city
+            boxes = city?.lines.map { CameraBox(line: $0.path, margin: 0) } ?? []
+        }
+
+        /// The streets that reach into `window`, whole, busiest still last.
+        func features(in window: CameraBox) -> [Feature] {
+            guard let city else { return [] }
+            return TransitMapModel.features(city) { boxes[$0]?.overlaps(window) ?? false }
+        }
+    }
+
+    private struct BusWindow: Equatable {
+        let cities: [String]
+        let box: CameraBox
+
+        /// Still right for a view of `need`: takes it in, and isn't left over from much further out.
+        func serves(_ cities: [String], need: CameraBox, fresh: CameraBox) -> Bool {
+            self.cities == cities && box.contains(need) && box.north - box.south <= 3 * (fresh.north - fresh.south)
+        }
+    }
+
+    /// The ground whose streets must be on the map: what is in view (a tilted map sees far ahead),
+    /// never less than what the camera's distance shows. Capped, since a view near the horizon has no end.
+    nonisolated static func busNeed(center: CLLocationCoordinate2D, distance: Double, view: CameraBox?) -> CameraBox {
+        let around = CameraBox(around: center, metres: max(1_000, distance * 0.6))
+        guard let seen = view?.intersection(CameraBox(around: center, metres: max(1_000, distance * 2.5))) else { return around }
+        return around.union(seen)
+    }
+
+    /// With room to pan before the next streets are needed.
+    nonisolated static func busWindow(for need: CameraBox, distance: Double) -> CameraBox {
+        need.grown(by: max(1_500, distance * 0.6))
+    }
+
     /// A city's streets take a moment to unpack, so they are asked for before the zoom they show at,
     /// and let go once the map has moved to another city.
-    private func updateBusRoutes(center: CLLocationCoordinate2D, distance: Double) {
-        guard distance <= TransitNetwork.busRouteMaxCameraDistance else { wantedBusRoutes = []; return showBusRoutes() }
+    private func updateBusRoutes(center: CLLocationCoordinate2D, distance: Double, view: CameraBox?) {
+        guard distance <= TransitNetwork.busRouteMaxCameraDistance else { wantedBusRoutes = []; busNeed = nil; return showBusRoutes() }
+        let need = Self.busNeed(center: center, distance: distance, view: view)
+        busNeed = (need, Self.busWindow(for: need, distance: distance))
         let entries = busAtlas.entries(in: CameraBox(around: center, metres: max(1_000, distance * 0.6)), around: center).prefix(2)
         wantedBusRoutes = entries.map(\.id)
-        busRoutes = busRoutes.filter { wantedBusRoutes.contains($0.key) }
-        for entry in entries where busRoutes[entry.id] == nil && loading[.routes(entry.id)] == nil {
+        busCities = busCities.filter { wantedBusRoutes.contains($0.key) }
+        for entry in entries where busCities[entry.id] == nil && loading[.routes(entry.id)] == nil {
             let job = Load.routes(entry.id)
             loading[job] = Task(priority: .userInitiated) { [weak self, reader, busAtlas] in
-                let streets = await reader.read { () -> TransitMapContent.Features? in
+                let streets = await reader.read { () -> BusStreets? in
                     let city = busAtlas.busCity(entry)
                     // Moved on during the unpack: the next city is waiting for this lane.
                     guard !Task.isCancelled else { return nil }
-                    return TransitMapContent.Features(lines: city.map(Self.features) ?? [])
+                    return BusStreets(city)
                 }
                 // A cancelled task may already have a replacement under the same key.
                 guard !Task.isCancelled, let self, let streets else { return }
                 loading[job] = nil
-                busRoutes[entry.id] = streets.lines
+                busCities[entry.id] = streets
                 showBusRoutes()
             }
         }
@@ -184,11 +235,52 @@ final class TransitMapModel {
     }
 
     private func showBusRoutes() {
-        let ready = wantedBusRoutes.filter { busRoutes[$0] != nil }.sorted()
+        guard !wantedBusRoutes.isEmpty, let (need, fresh) = busNeed else {
+            stopCuttingStreets()
+            return releaseStreets()
+        }
+        // Another city, or far across this one: nothing drawn is in view, so it goes before the next
+        // streets are made instead of both being held at once.
+        if let shownStreets, !shownStreets.box.overlaps(need) { releaseStreets() }
+        let ready = wantedBusRoutes.filter { busCities[$0] != nil }.sorted()
         // What is on the map stays until something else is ready.
-        guard shownBusRoutes != ready, wantedBusRoutes.isEmpty || !ready.isEmpty else { return }
-        shownBusRoutes = ready
-        content.busRoutes = ready.flatMap { busRoutes[$0] ?? [] }
+        guard !ready.isEmpty else { return stopCuttingStreets() }
+        if let shownStreets, shownStreets.serves(ready, need: need, fresh: fresh) { return stopCuttingStreets() }
+        if let cuttingStreets, cuttingStreets.serves(ready, need: need, fresh: fresh) { return }
+        stopCuttingStreets()
+        let window = BusWindow(cities: ready, box: fresh), cities = ready.compactMap { busCities[$0] }
+        cuttingStreets = window
+        loading[.streets] = Task(priority: .userInitiated) { [weak self, reader] in
+            let cut = await reader.read { () -> TransitMapContent.Features? in
+                var streets = TransitMapContent.Features()
+                for city in cities {
+                    guard !Task.isCancelled else { return nil }
+                    streets.lines += city.features(in: window.box)
+                }
+                return streets
+            }
+            guard !Task.isCancelled, let self, let cut else { return }
+            loading[.streets] = nil
+            cuttingStreets = nil
+            shownStreets = window
+            drawStreets(cut.lines)
+        }
+    }
+
+    private func stopCuttingStreets() {
+        loading.removeValue(forKey: .streets)?.cancel()
+        cuttingStreets = nil
+    }
+
+    private func releaseStreets() {
+        shownStreets = nil
+        drawStreets([])
+    }
+
+    private func drawStreets(_ streets: [Feature]) {
+        // Nothing before and nothing now (a city whose buses are all elsewhere) is no change.
+        guard !streets.isEmpty || !content.busRoutes.isEmpty else { return }
+        content.busRoutes = streets
         content.busRouteRevision += 1
     }
 
@@ -293,7 +385,7 @@ final class TransitMapModel {
                 cityStops = places
                 // The map may have moved on, or been switched, while they were read.
                 guard content.isOn, wantsCityBuses, let lastCamera else { return }
-                update(center: lastCamera.center, distance: lastCamera.distance, directory: directory, readsAloud: lastCamera.readsAloud)
+                update(center: lastCamera.center, distance: lastCamera.distance, view: lastCamera.view, directory: directory, readsAloud: lastCamera.readsAloud)
             }
         } else if directory.busStops.isEmpty {
             show(.none, [])
@@ -322,9 +414,11 @@ final class TransitMapModel {
         })
     }
 
-    nonisolated static func features(_ city: BusCity) -> [Feature] {
+    /// Its streets, or those whose place in `lines` is wanted.
+    nonisolated static func features(_ city: BusCity, where isWanted: (Int) -> Bool = { _ in true }) -> [Feature] {
         let labels = city.sets.indices.map { JSONValue.string(city.label(set: $0)) }
-        return city.lines.map { street in
+        return city.lines.indices.filter(isWanted).map { index in
+            let street = city.lines[index]
             var feature = Feature(geometry: .lineString(LineString(street.path)))
             feature.properties = ["label": labels[street.set]]
             return feature

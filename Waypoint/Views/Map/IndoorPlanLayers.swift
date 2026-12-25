@@ -918,3 +918,22 @@ extension UIColor {
         self.init(red: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
     }
 }
+
+/// Which sets of `IndoorPlanLayers` are on the map. Each is some fourteen layers and three sources,
+/// built and laid out at launch even on a street with no venue near. So a set goes up when first
+/// needed, and then stays: taking layers off again re-lays every label.
+@MainActor
+final class IndoorPlanMounts {
+    struct Mounted: Equatable {
+        var plan = false, venue = false, ground = false
+    }
+
+    private var mounted = Mounted()
+
+    func update(plan: Bool, venue: Bool, ground: Bool) -> Mounted {
+        if plan { mounted.plan = true }
+        if venue { mounted.venue = true }
+        if ground { mounted.ground = true }
+        return mounted
+    }
+}

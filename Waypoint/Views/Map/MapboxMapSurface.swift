@@ -127,8 +127,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var appliedInitialCamera = false
-    /// Not view state: a change to it draws nothing.
-    @State private var loadWatch = LoadWatch()
+    /// Not read from `body`: a change to it draws nothing.
+    @State private var loadWatch = MapLoadWatch()
     /// What the map's viewport is bound to: nil (the starting camera) until the map has taken
     /// that camera, then `.idle` for good. See `mapViewport`. This lives exactly as long as the
     /// Mapbox view does only because nothing in this view puts `Map` behind a condition or an
@@ -579,20 +579,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             MapboxIndoorLayers.addMissingImage(missing.imageId, to: proxy.map)
         }
         .onStyleLoaded { _ in
-            loadWatch.isWaiting = true
-            releaseStartingViewport()
-            // A style reload (mode or light change) drops every layer added by hand,
-            // so traffic is re-added whenever the style comes back.
-            if let map = proxy.map {
-                MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
-                MapboxTreeLayers.sync(on: map, cover: trees)
-                MapboxGreenLayers.sync(on: map, cover: greenery)
-                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
-                syncWideRoads(on: map)
-            }
-            puckFeed.routeLine.styleReloaded()
-            puckFeed.cameraPins.styleReloaded()
-            baseMapQuery.reset()
+            loadWatch.styleHandled()
+            loadWatch.follow(proxy.map)
+            styleDidLoad(proxy: proxy)
         }
         .onMapLoaded { _ in mapDidLoad(proxy: proxy, geometry: geometry) }
         .onMapIdle { _ in
@@ -633,6 +622,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // can let go now rather than wait for the style (which may never load offline).
             if viewport != .idle { releaseStartingViewport() }
             if let map = proxy.map {
+                // The first camera change comes before the style: early enough to hear everything.
+                loadWatch.follow(map)
                 baseMapQuery.cameraMoved(on: map, size: geometry.size, style: placeLabelsKey,
                                          gliding: glide, report: onBaseMapPlaces, streetCamera: onStreetCamera,
                                          fillInsStale: onFillInsStale)
@@ -659,27 +650,75 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
-    /// Once per style, from `onMapLoaded`, or from the first idle if that never came. Mapbox drops
-    /// and re-adds its listeners on every SwiftUI pass, and it says "loaded" only once: said in
-    /// between, nobody hears it, and the map stayed without its dot, route line and Transit lines.
-    private func mapDidLoad(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) {
-        loadWatch.isWaiting = false
+    /// A style reload (mode or light change) drops every layer added by hand, so they are added
+    /// again whenever the style comes back.
+    private func styleDidLoad(proxy: MapboxMaps.MapProxy) {
         releaseStartingViewport()
         if let map = proxy.map {
             MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
-            // Already up from `onStyleLoaded`, usually: handed over again, thousands of trees
-            // and houses were parsed twice in the busiest second of a launch.
-            if !map.sourceExists(withId: MapboxTreeLayers.sourceID) { MapboxTreeLayers.sync(on: map, cover: trees) }
+            MapboxTreeLayers.sync(on: map, cover: trees)
             MapboxGreenLayers.sync(on: map, cover: greenery)
-            if !map.sourceExists(withId: MapboxExtraBuildingLayers.sourceID) {
-                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
-            }
+            MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
             syncWideRoads(on: map)
-            #if DEBUG
-            DebugPerfSweep.start(on: map)
-            DebugBench.mapLoaded(map)
-            #endif
         }
+        puckFeed.routeLine.styleReloaded()
+        puckFeed.cameraPins.styleReloaded()
+        baseMapQuery.reset()
+    }
+
+    /// Once per style, from `onMapLoaded`, from the first idle if that never came, or from
+    /// `MapLoadWatch` when this view heard neither.
+    private func mapDidLoad(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) {
+        // No map to set up yet: still waiting, so the next idle or the watch tries again.
+        guard let map = proxy.map else { return }
+        let needsOverlays = loadWatch.loadHandled()
+        releaseStartingViewport()
+        if needsOverlays { syncGround(on: map) }
+        #if DEBUG
+        DebugPerfSweep.start(on: map)
+        DebugBench.mapLoaded(map)
+        #endif
+        if needsOverlays { attachOverlays(proxy: proxy, geometry: geometry) }
+    }
+
+    /// Catches up on what the map said while nobody was listening (`MapLoadWatch`).
+    private func recoverLoad(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) {
+        guard let map = proxy.map else { return }
+        let owed = loadWatch.takeOwed()
+        if owed.contains(.style) { styleDidLoad(proxy: proxy) }
+        if owed.contains(.loaded) {
+            #if DEBUG
+            DebugBench.mark("loadMissed")
+            #endif
+            mapDidLoad(proxy: proxy, geometry: geometry)
+        } else if owed.contains(.overlays) {
+            Logger.mapStyle.error("Map drawn but never reported loaded: overlays added anyway")
+            #if DEBUG
+            DebugBench.mark("overlaysRecovered")
+            #endif
+            loadWatch.overlaysAttached()
+            releaseStartingViewport()
+            syncGround(on: map)
+            attachOverlays(proxy: proxy, geometry: geometry)
+            // A map that stopped short of idle may finish with one more frame.
+            map.triggerRepaint()
+        }
+    }
+
+    private func syncGround(on map: MapboxMap) {
+        MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+        // Already up from `onStyleLoaded`, usually: handed over again, thousands of trees
+        // and houses were parsed twice in the busiest second of a launch.
+        if !map.sourceExists(withId: MapboxTreeLayers.sourceID) { MapboxTreeLayers.sync(on: map, cover: trees) }
+        MapboxGreenLayers.sync(on: map, cover: greenery)
+        if !map.sourceExists(withId: MapboxExtraBuildingLayers.sourceID) {
+            MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+        }
+        syncWideRoads(on: map)
+    }
+
+    /// The dot, the route line, the pins and the Transit lines, and the starting camera.
+    private func attachOverlays(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) {
         // Hold more decoded tiles in memory than the default screen-sized budget, so
         // zooming back out or swinging the map around after a fold/unfold redraws
         // from memory instead of re-parsing tiles and flashing blank squares.
@@ -803,6 +842,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
             ObservedChange(value: cameraPins) { _, value in puckFeed.cameraPins.set(value) }
             ObservedChange(value: transit) { _, value in puckFeed.transit.set(value) }
+            ObservedChange(value: { loadWatch.recoveries }) { _, _ in recoverLoad(proxy: proxy, geometry: geometry) }
         }
         .onChange(of: glide) { _, value in
             if value {
@@ -826,6 +866,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // follow camera froze until the app was backgrounded or Reduce Motion toggled.
         .onAppear {
             isOnScreen = true
+            loadWatch.follow(proxy.map)
             restartGlide(proxy: proxy, geometry: geometry, onScreen: true)
         }
         .onDisappear {
@@ -2616,12 +2657,6 @@ final class MapboxCameraReports {
 /// One counter for the app: there is a single map surface (MapScreen's); a second one would need
 /// its own.
 private let indoorReads = ReadTurns()
-
-/// Whether the style on the map still has its `mapDidLoad` to come.
-@MainActor
-private final class LoadWatch {
-    var isWaiting = true
-}
 
 /// The same for the probes of our venue (`MapboxIndoorProbe`).
 @MainActor

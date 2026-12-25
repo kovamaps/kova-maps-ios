@@ -31,12 +31,18 @@ struct WaypointSearchScreen: View {
         var id: Self { self }
     }
     @State private var pageSheet: PageSheet?
+    /// The results come a frame after the page: building both at once froze the map under it.
+    @State private var showsContent = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            content
+            if showsContent {
+                content
+            } else {
+                Color.clear
+            }
         }
         .measuresHorizontalSafeArea()
         .overlay(alignment: .topLeading) { searchAreaChip }
@@ -49,6 +55,11 @@ struct WaypointSearchScreen: View {
             // The map stays faintly visible behind the page — the glass needs something to
             // refract, and it keeps you anchored to where you're searching.
             Rectangle().fill(.ultraThinMaterial).ignoresSafeArea()
+        }
+        .task {
+            // Closed again before that: never built.
+            try? await Task.sleep(for: .milliseconds(16))
+            if !Task.isCancelled { showsContent = true }
         }
         .task {
             viewModel.loadDiscover(fallback: currentLocation?.coordinate)
