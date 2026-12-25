@@ -122,6 +122,20 @@ struct MapboxIndoorPlaceMatch: Sendable {
     let coordinate: CLLocationCoordinate2D
 }
 
+/// A named place on Mapbox's plan, on whatever floor: read when the directory opens, so its rows say
+/// the floor the map does (`MapboxIndoorViewModel.floorTitles`).
+struct MapboxIndoorLabel: Equatable, Sendable {
+    let name: String
+    let floorID: String
+    let structureID: String?
+    let coordinate: CLLocationCoordinate2D
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.name == b.name && a.floorID == b.floorID && a.structureID == b.structureID
+            && a.coordinate.latitude == b.coordinate.latitude && a.coordinate.longitude == b.coordinate.longitude
+    }
+}
+
 /// How a Mapbox building stands to the outline of ours a directory row is in.
 enum MapboxBuildingMatch: Sendable {
     /// Its centre is in the row's own outline.
@@ -468,17 +482,77 @@ final class MapboxIndoorViewModel {
     /// share, the one the tapped feature names or stands in; with neither to go by, only the level.
     func whereabouts(ofFloor id: String, structureID: String? = nil, at coordinate: CLLocationCoordinate2D? = nil) -> String? {
         guard let floor = floors.first(where: { $0.id == id }) else { return nil }
-        func title(in building: MapboxIndoorStructure) -> String? {
-            MapboxIndoor.levels(of: MapboxIndoor.floors(of: building, in: floors), building: building.name)
-                .first { $0.floor.id == id }.map { IndoorFloorBanner.title(for: $0.level) }
-        }
-        if let building = building(of: floor, structureID: structureID, at: coordinate) {
-            guard !building.name.isEmpty else { return nil }
-            return [building.name, title(in: building)].compactMap { $0 }.joined(separator: ", ")
-        }
-        let holders = holders(of: floor), titles = Set(holders.map(title(in:)))
-        return !holders.isEmpty && holders.count == Set(floor.structureIDs).count && titles.count == 1 ? titles.first ?? nil : nil
+        let title = level(ofFloor: id, structureID: structureID, at: coordinate).map(IndoorFloorBanner.title(for:))
+        guard let building = building(of: floor, structureID: structureID, at: coordinate) else { return title }
+        return building.name.isEmpty ? nil : [building.name, title].compactMap { $0 }.joined(separator: ", ")
     }
+
+    /// The floor as its building's button shows it. On a shared floor whose building can't be told, only
+    /// when every building there calls it the same.
+    private func level(ofFloor id: String, structureID: String?, at coordinate: CLLocationCoordinate2D?) -> IndoorLevel? {
+        guard let floor = floors.first(where: { $0.id == id }) else { return nil }
+        func level(in building: MapboxIndoorStructure) -> IndoorLevel? {
+            MapboxIndoor.levels(of: MapboxIndoor.floors(of: building, in: floors), building: building.name).first { $0.floor.id == id }?.level
+        }
+        if let building = building(of: floor, structureID: structureID, at: coordinate) { return level(in: building) }
+        let holders = holders(of: floor), levels = holders.map(level(in:))
+        guard let first = levels.first ?? nil, holders.count == Set(floor.structureIDs).count,
+              levels.allSatisfy({ $0?.label == first.label }) else { return nil }
+        return first
+    }
+
+    // MARK: The directory's floors
+
+    /// The places on Mapbox's plan in the tiles loaded when the directory opened.
+    private(set) var labels: [MapboxIndoorLabel] = []
+    func labelsRead(_ read: [MapboxIndoorLabel]) { if read != labels { labels = read } }
+
+    /// What the directory says of its rows' floors where Mapbox draws the plan, by row: the floor the
+    /// map's button and the place's card give, not OpenStreetMap's number for it. JFK Terminal 4's gates
+    /// are level 1 there, "Level 2" counted from the street, and floor 3 on the map (#154).
+    ///
+    /// A row found among the labels (`MapboxIndoorPlaceQuery`'s names and reach) takes its label's
+    /// floor. The rest of a terminal's rows follow the ones found: where `minimumFound` of the same
+    /// mapped floor agree, but for one in five. An empty title is a row whose floor can't be told in a
+    /// terminal the map numbers differently: better unsaid than wrong. Rows left out keep their own.
+    func floorTitles(for rows: [IndoorPOI], ownTitle: (IndoorPOI) -> String?) -> [String: String] {
+        guard !labels.isEmpty else { return [:] }
+        let byName = Dictionary(grouping: labels) { $0.name.lowercased().trimmingCharacters(in: .whitespaces) }
+        var titles: [String: String] = [:]
+        var votes: [String: [Double: [String: Int]]] = [:]      // terminal → mapped floor → the map's names for it
+        var kept: [String: (same: Int, other: Int)] = [:]
+        for row in rows where row.category != .ground && row.category != .parking {
+            let here = CLLocation(latitude: row.coordinate.latitude, longitude: row.coordinate.longitude)
+            let near = MapboxIndoorPlaceQuery.names(for: row.name).flatMap { byName[$0] ?? [] }
+                .map { (label: $0, distance: Self.metres($0.coordinate, here)) }
+                .filter { $0.distance <= MapboxIndoorPlaceQuery.reach }
+                .sorted { $0.distance < $1.distance }
+            // One name as near on two floors (stacked restrooms) says nothing.
+            guard let found = near.first,
+                  !near.contains(where: { $0.label.floorID != found.label.floorID && $0.distance - found.distance < 15 }),
+                  let level = level(ofFloor: found.label.floorID, structureID: found.label.structureID, at: found.label.coordinate) else { continue }
+            let title = IndoorFloorBanner.title(for: level)
+            titles[row.id] = title
+            guard let terminal = row.terminal, !row.floorIsGuess, row.floors.count == 1 else { continue }
+            votes[terminal, default: [:]][row.floors[0], default: [:]][level.label, default: 0] += 1
+            if ownTitle(row) == title { kept[terminal, default: (0, 0)].same += 1 } else { kept[terminal, default: (0, 0)].other += 1 }
+        }
+        func settled(_ terminal: String, _ floor: Double) -> String? {
+            guard let counts = votes[terminal]?[floor], let best = counts.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }) else { return nil }
+            return best.value >= Self.minimumFound && best.value * 5 >= counts.values.reduce(0, +) * 4 ? best.key : nil
+        }
+        for row in rows where titles[row.id] == nil && !row.floorIsGuess && !row.floors.isEmpty {
+            guard let terminal = row.terminal, let agreement = kept[terminal] else { continue }
+            let names = row.floors.compactMap { settled(terminal, $0) }
+            if names.count == row.floors.count {
+                titles[row.id] = "Level " + names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: ", ")
+            } else if agreement.other >= Self.minimumFound, agreement.other > agreement.same {
+                titles[row.id] = ""
+            }
+        }
+        return titles
+    }
+    static let minimumFound = 3
 
     private func holders(of floor: MapboxIndoorFloor) -> [MapboxIndoorStructure] {
         structures.filter { floor.structureIDs.contains($0.id) }

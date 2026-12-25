@@ -610,7 +610,7 @@ web have no Apple search; use the OSM places alone or a Google Places nearby sea
   In order: the building's mapped signs (`level:ref`, `IndoorFloorNames`; two signs that count alike
   name the rest), our short table of signs and purposes (`VenueFloorSigns`: the Oculus's C1 and C2,
   Grand Central's "Dining Concourse"), then the number. OpenStreetMap's floor 0 reads 1 in the US,
-  Canada, Japan, Korea and Singapore, and 0 elsewhere (`VenueFloorSigns.groundIsOne`), unless the
+  Canada, Japan, Korea, Singapore, Finland and Estonia, and 0 elsewhere (`VenueFloorSigns.groundIsOne`), unless the
   venue's own addresses say otherwise (`StatedFloor.calibratedOffset`).
 - One look for every venue, the airports' (Apple Maps' colours, #137): units and corridors in two
   greys, only restrooms and checkpoints tinted, and the badges saying what a place is.
@@ -745,6 +745,29 @@ the CDN once `supabase/imports/publish_indoor.py` has published the cells.
   The app shows it when the phone's language is written in Latin letters
   (`OverpassIndoorResponse.Element`), as Apple Maps does. Android and web can do the same; one that
   ignores it shows the local name, as before.
+
+### More world venues (added 2026-12-25, #158)
+
+53 more airports, 87 more malls and 16 more stations, from OpenStreetMap (156 venues, 665 cells).
+What they and Apple Maps show is in [indoor-audit.md](indoor-audit.md), "Venues added for #158".
+
+- **The venue list was missing most world venues.** A venue needs cells *and* a `KnownVenue` row: the
+  row gives Browse its name, the "Look Inside" label and, at an airport, the whole directory. The 135
+  venues of #148 and #150 had cells only. `Waypoint/Models/WorldVenues.swift` lists them and the new ones;
+  `Scripts/test_venue_list.py` fails for an area in the fetch script with no row, for two rows of one
+  short name, and for a row that reaches a bigger neighbour's middle (the smallest venue wins).
+- **Opening floor** (`IndoorViewModel.openingLevel`): a mall whose fullest floor is above the street opens on
+  its lowest floor from 0 up, when that has at least a quarter as much mapped. Stations, airports and
+  malls that are mostly underground still open on the fullest floor.
+- **Signs** (`VenueFloorSigns.venues`): Yorkdale, Menlo Park Mall, The Dubai Mall, Siam Paragon, Westfield
+  Centro, Riem Arcaden and Brent Cross use Apple's names for their floors.
+- **An airport's Browse says the map's floor** (`MapboxIndoorViewModel.floorTitles`, #154): where Mapbox draws the
+  plan, a row takes the floor of the label of its name within 60 m; the rest of its terminal's rows on the same mapped
+  floor follow when at least three matches agree (four in five). Where the terminal is numbered differently
+  and a row can't be told, it says no floor.
+- **Vacant units** (`OverpassIndoorResponse.Element.isVacant`): `shop=vacant` and rooms named "Empty", "Vacant" or
+  "Leerstand" are drawn without a name and aren't listed.
+- **Closed terminals** (`CLOSED` in the fetch script): Lima's old terminal is left out.
 
 ## 8. Known gaps
 

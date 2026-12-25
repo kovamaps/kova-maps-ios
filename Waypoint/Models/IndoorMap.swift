@@ -469,11 +469,20 @@ struct OverpassIndoorResponse: Decodable {
             if let english = tags?["name:en"], !english.isEmpty, Self.readsLatinScript, Self.isInAnotherScript(tags?["name"]) {
                 tags?["name"] = english
             }
+            if Self.isVacant(tags) { tags?["name"] = nil }
             self.tags = tags
             geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
             lat = try c.decodeIfPresent(Double.self, forKey: .lat)
             lon = try c.decodeIfPresent(Double.self, forKey: .lon)
             members = try c.decodeIfPresent([Member].self, forKey: .members)
+        }
+
+        /// A unit nobody is in: tagged `shop=vacant` (a name is the last tenant's) or named "Empty", as
+        /// Chinook Centre's are. It is drawn, and is no store. "Closed" is left alone: a clothes brand.
+        /// Keep in step with `is_vacant` in Scripts/fetch_indoor_venues.py.
+        static func isVacant(_ tags: [String: String]?) -> Bool {
+            guard let tags, tags["shop"] != nil || tags["indoor"] != nil else { return false }
+            return tags["shop"] == "vacant" || ["empty", "vacant", "leerstand"].contains(tags["name"]?.lowercased() ?? "")
         }
 
         /// Tokyo Station's signs are in Japanese, and so are its names in OpenStreetMap. A phone in a

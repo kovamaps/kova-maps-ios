@@ -1349,7 +1349,7 @@ final class IndoorViewModel {
         } ?? false
         let live = pendingHere ? pendingFocus.flatMap { Date() < $0.expires ? $0.floors : nil } : nil
         let arrival = Self.floorOnArrival(pendingFloors: live, levels: values, previous: previous,
-                                          defaultLevel: Self.defaultLevel(in: venue.contents).flatMap { values.contains($0) ? $0 : nil }
+                                          defaultLevel: Self.openingLevel(in: venue.contents, isMall: venue.footprint.subtype == "mall").flatMap { values.contains($0) ? $0 : nil }
                                               ?? Self.defaultLevel(in: venue.contents + pierGates))
         if arrival.level != selectedLevel { selectedLevel = arrival.level }
         if arrival.pendingDone { pendingFocus = nil }
@@ -1699,7 +1699,21 @@ final class IndoorViewModel {
         return points.min { MKMapPoint($0).distance(to: origin) < MKMapPoint($1).distance(to: origin) } ?? mean
     }
 
-    static func defaultLevel(in features: [IndoorFeature]) -> Double? {
+    static func defaultLevel(in features: [IndoorFeature]) -> Double? { fullestLevel(in: features).level }
+
+    /// The floor a plan opens on. A mall opens on its street floor, as Apple's do, when the fullest floor
+    /// is above it: Square One, Rideau Centre, VivoCity and Riem Arcaden have a few more stores mapped
+    /// upstairs. Not when the street floor has under a quarter as much mapped, nor when the mall is
+    /// mostly underground (the Oculus, the Forum des Halles).
+    static func openingLevel(in features: [IndoorFeature], isMall: Bool) -> Double? {
+        let fullest = fullestLevel(in: features)
+        guard isMall, let main = fullest.level, main > 0, let street = fullest.counts.keys.filter({ $0 >= 0 }).min(), street < main,
+              fullest.counts[street, default: 0] * 4 >= fullest.counts[main, default: 0] else { return fullest.level }
+        return street
+    }
+
+    /// The listed floor with the most mapped, and how much each listed floor has.
+    private static func fullestLevel(in features: [IndoorFeature]) -> (level: Double?, counts: [Double: Int]) {
         // Prefer useful mapped content. Areas get extra weight, while gates, walls and
         // stairs still make a floor useful when a venue has no room polygons. A mall's car park,
         // mapped space by space (Centro Colombo, 3,100 of them), is not the floor to open on.
@@ -1710,12 +1724,13 @@ final class IndoorViewModel {
         }, uniquingKeysWith: +)
         // Only a floor the floor button lists (`floorValues`).
         let listed = Set(floorValues(in: features))
-        return counts.keys.filter(listed.contains).max { a, b in
+        let level = counts.keys.filter(listed.contains).max { a, b in
             let ca = counts[a] ?? 0, cb = counts[b] ?? 0
             if ca != cb { return ca < cb }
             if abs(a) != abs(b) { return abs(a) > abs(b) }
             return a > b
         }
+        return (level, counts.filter { listed.contains($0.key) })
     }
 
     /// The listed venue without a plan whose places are loaded, by name.

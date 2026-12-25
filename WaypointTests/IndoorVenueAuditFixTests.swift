@@ -60,6 +60,23 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(IndoorViewModel.defaultLevel(in: spaces + [shop]), 1)
     }
 
+    /// Where a mall has a little more mapped upstairs, it still opens on the street floor, as Apple's do.
+    @MainActor
+    func testAMallOpensOnItsStreetFloor() {
+        let at = CLLocationCoordinate2D(latitude: 43.59, longitude: -79.64)
+        func shops(_ count: Int, on level: Double) -> [IndoorFeature] {
+            (0..<count).map { IndoorFeature(id: Int64(1_000 * (level + 5)) + Int64($0), kind: .shop, name: "Shop", levels: [level], coordinates: [at], isArea: false) }
+        }
+        func opens(_ features: [IndoorFeature], isMall: Bool = true) -> Double? { IndoorViewModel.openingLevel(in: features, isMall: isMall) }
+        let upstairs = shops(8, on: 0) + shops(12, on: 1) + shops(3, on: 2)
+        XCTAssertEqual(opens(upstairs), 0)
+        XCTAssertEqual(opens(upstairs, isMall: false), 1, "a station's main hall can be upstairs")
+        XCTAssertEqual(opens(shops(8, on: 1) + shops(12, on: 2)), 1, "with no floor 0, the lowest above it")
+        XCTAssertEqual(opens(shops(2, on: 0) + shops(12, on: 1)), 1, "a street floor with next to nothing on it")
+        XCTAssertEqual(opens(shops(12, on: -1) + shops(8, on: 0)), -1, "a mall that is mostly underground")
+        XCTAssertNil(opens([]))
+    }
+
     // MARK: Malls
 
     func testAMallOutlineIsAVenueOutline() throws {

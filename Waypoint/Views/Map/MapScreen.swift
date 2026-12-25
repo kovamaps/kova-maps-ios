@@ -519,7 +519,7 @@ struct MapScreen: View {
         .sheet(item: Binding(get: { navigationViewModel.airportArrival }, set: { value in
             if value == nil { navigationViewModel.parking.dismissArrival() }
         })) { arrival in
-            AirportArrivalView(arrival: arrival, indoor: indoor, parking: navigationViewModel.parking) {
+            AirportArrivalView(arrival: arrival, indoor: indoor, parking: navigationViewModel.parking, mapPlan: airportIndoor) {
                 trackingMode = .off
                 if carIsShowingTheMap { phoneMapWhileCar = true }
                 indoor.cameraChanged(center: arrival.destination, distance: VenueArrival.cameraDistance)
@@ -1828,7 +1828,9 @@ struct MapScreen: View {
             indoorProbe: indoor.mapboxProbe(floorIDs: airportIndoor.visibleFloorIDs),
             onIndoorProbe: { probe, drawn in indoor.mapboxProbeAnswered(probe, drawn: drawn) },
             indoorPlace: airportIndoor.placeQuery,
-            onIndoorPlace: { query, matches in airportIndoor.placeFound(query, matches: matches) }
+            onIndoorPlace: { query, matches in airportIndoor.placeFound(query, matches: matches) },
+            readsIndoorLabels: (isShowingVenueDirectory && indoor.isAtAirport) || navigationViewModel.airportArrival != nil,
+            onIndoorLabels: { airportIndoor.labelsRead($0) }
         ) {
             mapOverlays(streetLayer: streetLayer)
         }
@@ -1895,7 +1897,8 @@ struct MapScreen: View {
                   isBusy: navigationViewModel.isActive || directionsViewModel.isActive, resume: resume) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero,
-                                currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil) { poi in
+                                currentTerminal: indoor.isAtAirport ? indoor.currentTerminal : nil,
+                                mapPlan: indoor.isAtAirport && !indoor.drawsOwnFloorPlan ? airportIndoor : nil) { poi in
                 focusDirectoryPlace(poi)
             }
             .benchAppears("directory")

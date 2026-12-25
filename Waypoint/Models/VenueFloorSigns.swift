@@ -25,6 +25,18 @@ enum VenueFloorSigns {
         // The Port Authority's campus map: L1 is the street, C1 the Oculus balcony, C2 its main floor.
         Venue(name: "Westfield World Trade Center", center: .init(latitude: 40.71141, longitude: -74.01115),
               signs: [0: "L1", -1: "C1", -2: "C2"], purposes: [0: "Street", -1: "Balcony", -2: "Main Level"]),
+        // As Apple Maps signs them (read there on 2026-12-25), matched floor by floor to OpenStreetMap's numbers by
+        // the stores on each (#158).
+        Venue(name: "Yorkdale Shopping Centre", center: .init(latitude: 43.72547, longitude: -79.45242), signs: [-1: "LL", 0: "GL", 1: "UL", 2: "D3"]),
+        Venue(name: "Menlo Park Mall", center: .init(latitude: 40.54778, longitude: -74.33548), signs: [0: "FL", 1: "SL"]),
+        Venue(name: "The Dubai Mall", center: .init(latitude: 25.19701, longitude: 55.27819),
+              signs: [-1: "LG", 0: "GF", 1: "1F", 2: "2F", 3: "3F", 4: "4F"]),
+        // The luxury floor over the food hall is M, so "1" is the third floor up and the cinema's 6 is 5F.
+        Venue(name: "Siam Paragon", center: .init(latitude: 13.74656, longitude: 100.53471),
+              signs: [-1: "BF", 0: "GF", 1: "MF", 2: "1F", 3: "2F", 4: "3F", 5: "4F", 6: "5F"]),
+        Venue(name: "Westfield Centro", center: .init(latitude: 51.49016, longitude: 6.87917), signs: [0: "EG", 1: "1 OG"]),
+        Venue(name: "Riem Arcaden", center: .init(latitude: 48.13219, longitude: 11.69096), signs: [-1: "UG", 0: "EG", 1: "1 OG"]),
+        Venue(name: "Brent Cross Shopping Centre", center: .init(latitude: 51.57660, longitude: -0.22349), signs: [0: "LM", 1: "UM", 2: "L3"]),
     ]
 
     static func venue(in outline: [CLLocationCoordinate2D]) -> Venue? {
@@ -51,7 +63,8 @@ enum VenueFloorSigns {
     ]
 
     /// Whether the floor OpenStreetMap numbers 0 is the first floor to the people in the building.
-    /// It is in the US, Canada, Japan, Korea and Singapore; in Europe, Mexico, Australia and Hong Kong the
+    /// It is in the US, Canada, Japan, Korea, Singapore, Finland and Estonia (the mapped signs there: 174 of
+    /// 182 and 11 of 15 say one more than the floor's number); in the rest of Europe, Mexico, Australia and Hong Kong the
     /// ground floor is 0 or G and the floor above it 1, as mapped.
     static func groundIsOne(at place: CLLocationCoordinate2D) -> Bool {
         if numberedAsSigned.contains(where: {
@@ -64,6 +77,8 @@ enum VenueFloorSigns {
             (24, 126.2, 46, 146),       // Japan, and Korea's east coast
             (33, 124.5, 38.7, 129.6),   // Korea
             (1.15, 103.6, 1.45, 104.1), // Singapore
+            (59.7, 20.5, 70.1, 31.6),   // Finland
+            (57.7, 23.3, 59.7, 28.2),   // Estonia (its mainland, north of Latvia)
         ]
         return countsFromOne.contains {
             ($0.south...$0.north).contains(place.latitude) && ($0.west...$0.east).contains(place.longitude)
