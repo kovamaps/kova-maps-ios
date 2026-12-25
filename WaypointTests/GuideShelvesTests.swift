@@ -45,11 +45,14 @@ final class GuideShelvesTests: XCTestCase {
         let second = Task { await guides.loadIfNeeded(around: boston) }
         try await waitForFive(service, at: boston)
 
-        await guides.loadIfNeeded(around: boston)
+        // On its own: were it to search again, waiting for it here would wait for ever.
+        let again = Task { await guides.loadIfNeeded(around: boston) }
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(service.held(at: boston), 5, "already on its way")
 
         service.answer(at: boston)
         await second.value
+        await again.value
         XCTAssertFalse(guides.isLoading)
         service.answer(at: midtown)
         await first.value
@@ -69,6 +72,7 @@ final class GuideShelvesTests: XCTestCase {
         while service.held(at: place) < 5, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
         guard service.held(at: place) == 5 else {
             service.answer(at: midtown)
+            service.answer(at: place)
             throw XCTestError(.timeoutWhileWaiting)
         }
     }

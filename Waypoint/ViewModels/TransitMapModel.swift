@@ -281,8 +281,9 @@ final class TransitMapModel {
             if let cityBuses { return show(.newYork, cityBuses.stations) }
             guard loading[.stops] == nil else { return }
             loading[.stops] = Task(priority: .userInitiated) { [weak self, reader] in
-                let result = await reader.read {
+                let result = await reader.read { () -> (TransitMapContent.Features, [BusStopPlace])? in
                     let all = MTASubwayData.busStops
+                    guard !Task.isCancelled else { return nil }
                     return (TransitMapContent.Features(stations: all.map { Self.busFeature(name: $0.name, at: $0.coordinate, routes: $0.routes) }),
                             all.map { BusStopPlace(id: $0.id, name: $0.name, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude, routes: $0.routes) })
                 }

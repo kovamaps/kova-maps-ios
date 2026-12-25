@@ -759,6 +759,7 @@ final class IndoorViewModel {
             lastCell = nil
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
+            groundCache = nil
             if !nearbyPlaces.isEmpty { nearbyPlaces = [] }
             if airport != nil { airport = nil }
             // Coming back to the same cells applies them afresh (ground places were just cleared).

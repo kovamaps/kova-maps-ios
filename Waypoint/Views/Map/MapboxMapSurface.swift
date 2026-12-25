@@ -570,6 +570,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // back over the finger's first movement.
             glideDriver.followsCamera = false
             movedSinceFit = true
+            // Moved by hand before the map had loaded: the starting camera has had its turn.
+            appliedInitialCamera = true
             onGesture()
             onMapMoveGesture()
         }))
@@ -594,7 +596,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         .onMapLoaded { _ in mapDidLoad(proxy: proxy, geometry: geometry) }
         .onMapIdle { _ in
-            if loadWatch.isWaiting {
+            if loadWatch.isWaiting, proxy.map != nil {
                 #if DEBUG
                 DebugBench.mark("loadMissed")
                 #endif
