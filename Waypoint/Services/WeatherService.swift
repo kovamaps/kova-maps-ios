@@ -12,27 +12,73 @@ final class WeatherService {
     private(set) var airQualityIndex: Int?
 
     private let weatherKitService = WeatherKit.WeatherService.shared
-    @ObservationIgnored private var schedule = WeatherSchedule()
+    @ObservationIgnored private var schedule: WeatherSchedule
+    /// Tests: stands in for asking WeatherKit and Open-Meteo.
+    private let load: (@MainActor (CLLocation) async -> Bool)?
 
-    /// Called on every fix; almost always one comparison. Asks when there is no reading yet, or
-    /// the one shown has aged or is from somewhere else (`WeatherSchedule`).
-    func refreshIfNeeded(for location: CLLocation, isConnected: Bool) {
-        guard schedule.isDue(at: Date(), location: location, isConnected: isConnected) else { return }
-        schedule.began()
-        Task {
-            let succeeded = await refresh(for: location)
-            schedule.finished(at: Date(), location: location, succeeded: succeeded)
-            // A failed refresh leaves the reading up for a while, not for the rest of the day.
-            if !succeeded, schedule.hasExpired(at: Date()) {
-                temperature = nil
-                symbolName = nil
-                airQualityIndex = nil
+    @ObservationIgnored private var location: CLLocation?
+    @ObservationIgnored private var isConnected = true
+    @ObservationIgnored private var isForeground = true
+    /// Waits for `wakesAt`, the next time there is something to do.
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private(set) var wakesAt: Date?
+
+    init(schedule: WeatherSchedule = WeatherSchedule(), load: (@MainActor (CLLocation) async -> Bool)? = nil) {
+        self.schedule = schedule
+        self.load = load
+    }
+
+    /// Called on every fix; almost always a few comparisons.
+    func locationChanged(_ location: CLLocation) {
+        self.location = location
+        advance()
+    }
+
+    func connectionChanged(_ isConnected: Bool) {
+        // The connection is back: no waiting out a delay earned while it was gone.
+        if isConnected, !self.isConnected { schedule.connectionReturned() }
+        self.isConnected = isConnected
+        advance()
+    }
+
+    /// Nothing is asked for behind the lock screen. Coming back catches up at once.
+    func foregroundChanged(_ isForeground: Bool) {
+        self.isForeground = isForeground
+        advance()
+    }
+
+    /// Does what is due and sets the timer for what isn't yet, so a phone lying still, with no
+    /// fix and no change of connection to call this, still retries, refreshes and stops showing
+    /// a reading gone old.
+    private func advance() {
+        let now = Date()
+        // Not while a request is out: a new temperature is up before its reading is recorded.
+        if temperature != nil, !schedule.isLoading, schedule.hasExpired(at: now) {
+            temperature = nil
+            symbolName = nil
+            airQualityIndex = nil
+        }
+        if isForeground, let location, schedule.isDue(at: now, location: location, isConnected: isConnected) {
+            schedule.began()
+            Task {
+                let succeeded = if let load { await load(location) } else { await refresh(for: location) }
+                schedule.finished(at: Date(), location: location, succeeded: succeeded)
+                advance()
+            }
+        }
+        let next = isForeground ? schedule.nextWake(after: now, isConnected: isConnected) : nil
+        guard next != wakesAt else { return }
+        wakesAt = next
+        timer?.cancel()
+        timer = next.map { next in
+            Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                wakesAt = nil
+                advance()
             }
         }
     }
-
-    /// The connection is back: no waiting out a delay earned while it was gone.
-    func connectionReturned() { schedule.connectionReturned() }
 
     /// False when neither source answered; whatever was showing is left as it was.
     private func refresh(for location: CLLocation) async -> Bool {
@@ -141,10 +187,30 @@ struct WeatherSchedule {
     /// How old a reading may get while refreshing it fails.
     static let expiresAfter: TimeInterval = 2 * 3600
 
-    private var isLoading = false
-    private var retryDelay = firstRetry
+    private let firstDelay: TimeInterval
+    private(set) var isLoading = false
+    private var retryDelay: TimeInterval
     private var nextAttempt = Date.distantPast
     private var reading: (at: Date, location: CLLocation)?
+
+    /// `firstRetry` is shorter only in tests.
+    init(firstRetry: TimeInterval = Self.firstRetry) {
+        firstDelay = firstRetry
+        retryDelay = firstRetry
+    }
+
+    /// The next time, after `now`, that a retry or a refresh comes due or the reading expires. Nil
+    /// with nothing to wait for: a request is out, or what's due needs a place or a connection.
+    func nextWake(after now: Date, isConnected: Bool) -> Date? {
+        guard !isLoading else { return nil }
+        var times: [Date] = []
+        if let reading { times.append(reading.at.addingTimeInterval(Self.expiresAfter)) }
+        if isConnected {
+            times.append(nextAttempt)
+            if let reading { times.append(reading.at.addingTimeInterval(Self.freshFor)) }
+        }
+        return times.filter { $0 > now }.min()
+    }
 
     func isDue(at now: Date, location: CLLocation, isConnected: Bool) -> Bool {
         guard isConnected, !isLoading, now >= nextAttempt else { return false }
@@ -172,6 +238,6 @@ struct WeatherSchedule {
 
     mutating func connectionReturned() {
         nextAttempt = .distantPast
-        retryDelay = Self.firstRetry
+        retryDelay = firstDelay
     }
 }

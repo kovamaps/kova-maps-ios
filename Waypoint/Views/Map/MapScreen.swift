@@ -537,13 +537,7 @@ struct MapScreen: View {
             }
         }
         .onChange(of: networkMonitor.isConnected) { _, isConnected in
-            if isConnected {
-                // Here as well as on the next fix: a phone lying still may not get one.
-                weatherService.connectionReturned()
-                if let location = viewModel.currentLocation {
-                    weatherService.refreshIfNeeded(for: location, isConnected: true)
-                }
-            }
+            weatherService.connectionChanged(isConnected)
             guard isConnected, needsRerouteRetry, navigationViewModel.isActive else { return }
             needsRerouteRetry = false
             recomputeActiveRoute()
@@ -863,8 +857,12 @@ struct MapScreen: View {
                     await roadwork.refreshIfNeeded(near: location.coordinate)
                     navigationViewModel.warnAbout(roadwork.events)
                 }
-                weatherService.refreshIfNeeded(for: location, isConnected: networkMonitor.isConnected)
+                weatherService.locationChanged(location)
             }
+            // What it is told of changes to, as it stands now.
+            weatherService.foregroundChanged(PhoneScreen.showsApp)
+            weatherService.connectionChanged(networkMonitor.isConnected)
+            if let location = viewModel.currentLocation { weatherService.locationChanged(location) }
             directionsViewModel.onRoutesChanged = { _, selected in
                 if let selected, !navigationViewModel.isActive {
                     releaseCamera()
@@ -1911,6 +1909,7 @@ struct MapScreen: View {
             DuoStatusBar.set(horizontal: horizontal)
         }
         .onChange(of: scenePhase) { _, phase in
+            weatherService.foregroundChanged(phase != .background)
             if phase == .active { DuoStatusBar.reassert() }
             if phase == .background { transitMap.trimForBackground() }
         }

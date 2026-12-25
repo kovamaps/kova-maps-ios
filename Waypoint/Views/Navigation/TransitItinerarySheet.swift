@@ -27,7 +27,7 @@ struct TransitItinerarySheet: View {
     @State private var busRealtime = MTABusRealtimeService()
     /// The rides `rideRealtime` is for.
     @State private var liveRideIDs: [UUID] = []
-    @State private var isForeground = true
+    @State private var isForeground = PhoneScreen.showsApp
 
     private struct LiveDataKey: Equatable {
         let rides: [UUID]
@@ -99,6 +99,7 @@ struct TransitItinerarySheet: View {
             rideRealtime[ride.id].map { (line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop, service: $0) }
         }
         var first = !refreshingFirst
+        var isReturning = refreshingFirst
         while !Task.isCancelled {
             let force = !first
             // In ride order, so the first ride's departure board, the one the rider acts on
@@ -121,9 +122,10 @@ struct TransitItinerarySheet: View {
                service.departures.isEmpty, service.status == .idle,
                let ids = MTASubwayData.stationIDs(line: ride.displayLine, from: ride.departureStop,
                                                   to: ride.arrivalStop) {
-                await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)")
+                await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)", force: isReturning)
             }
             first = false
+            isReturning = false
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
         }
     }

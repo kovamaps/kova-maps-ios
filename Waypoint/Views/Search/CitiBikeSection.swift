@@ -8,7 +8,7 @@ struct CitiBikeSection: View {
     @State private var expanded = false
     @State private var result: CitiBikeService.Result?
     @State private var refresh = 0
-    @State private var isForeground = true
+    @State private var isForeground = PhoneScreen.showsApp
 
     static func covers(_ point: CLLocationCoordinate2D) -> Bool {
         (40.5...40.95).contains(point.latitude) && (-74.15 ... -73.7).contains(point.longitude)
