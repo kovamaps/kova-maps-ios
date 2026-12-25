@@ -67,7 +67,7 @@ enum CameraAlertGroup: CaseIterable {
 
     init(_ type: SpeedCamera.CameraType) {
         switch type {
-        case .speedTrap, .redLight, .averageSpeed, .fixedRadar: self = .enforcement
+        case .speedTrap, .redLight, .redLightSpeed, .averageSpeed, .fixedRadar: self = .enforcement
         case .tollGantry, .tollBooth: self = .tolls
         case .trafficCamera: self = .trafficCameras
         }

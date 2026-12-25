@@ -1,0 +1,72 @@
+import CoreLocation
+
+/// What a venue calls its floors where OpenStreetMap doesn't say (`level:ref`): the signs of the few
+/// buildings whose own names we know, what their floors are for, and how each country counts.
+///
+/// Order of trust: the building's mapped signs, this table, then the floor's number counted the way
+/// the country does. The floor button, its banner, the directory and a place's card all read the
+/// same result (`IndoorViewModel.shownNames`), so one floor never goes by two names.
+enum VenueFloorSigns {
+    struct Venue {
+        let name: String
+        /// A point inside the building's outline.
+        let center: CLLocationCoordinate2D
+        /// The wall's name for a floor, by OpenStreetMap's number.
+        var signs: [Double: String] = [:]
+        /// What a floor is, for the banner: "Level B1 · Dining Concourse".
+        var purposes: [Double: String] = [:]
+    }
+
+    static let venues = [
+        // The names are the terminal's own; its floors carry no numbers. The passages of Grand Central
+        // North are mapped on -0.5, which would read "B0.5".
+        Venue(name: "Grand Central Terminal", center: .init(latitude: 40.75273, longitude: -73.97723),
+              signs: [-0.5: "N"], purposes: [1: "Balcony", 0: "Main Concourse", -0.5: "Grand Central North", -1: "Dining Concourse"]),
+        // The Port Authority's campus map: L1 is the street, C1 the Oculus balcony, C2 its main floor.
+        Venue(name: "Westfield World Trade Center", center: .init(latitude: 40.71141, longitude: -74.01115),
+              signs: [0: "L1", -1: "C1", -2: "C2"], purposes: [0: "Street", -1: "Balcony", -2: "Main Level"]),
+    ]
+
+    static func venue(in outline: [CLLocationCoordinate2D]) -> Venue? {
+        venues.first { IndoorViewModel.contains(outline, $0.center) }
+    }
+
+    /// `names` with the venue's own signs on the floors nobody mapped one for.
+    static func adding(to names: [Double: String], outline: [CLLocationCoordinate2D], floors: [Double]) -> [Double: String] {
+        guard let known = venue(in: outline)?.signs, !known.isEmpty else { return names }
+        let added = known.filter { floors.contains($0.key) && !names.values.contains($0.value) }
+        return names.merging(added) { mapped, _ in mapped }
+    }
+
+    // MARK: Counting
+
+    /// Airports whose OpenStreetMap floors already carry the numbers on their signs though they have a
+    /// floor 0 too: Denver's baggage claim is 5 and its tickets 6, Haneda's arrivals 2 and departures
+    /// 3, the gates at the others are on 2. Checked against each airport's mapped gates, claims and ticket halls (docs/indoor-audit.md).
+    static let numberedAsSigned: [(code: String, center: CLLocationCoordinate2D)] = [
+        ("DEN", .init(latitude: 39.8561, longitude: -104.6737)), ("IAD", .init(latitude: 38.9480, longitude: -77.4500)),
+        ("LAS", .init(latitude: 36.0840, longitude: -115.1480)), ("DCA", .init(latitude: 38.8512, longitude: -77.0402)),
+        ("PDX", .init(latitude: 45.5887, longitude: -122.5930)), ("MSP", .init(latitude: 44.8820, longitude: -93.2120)),
+        ("SDF", .init(latitude: 38.1850, longitude: -85.7410)), ("HND", .init(latitude: 35.5500, longitude: 139.7792)),
+    ]
+
+    /// Whether the floor OpenStreetMap numbers 0 is the first floor to the people in the building.
+    /// It is in the US, Canada, Japan, Korea and Singapore; in Europe, Mexico, Australia and Hong Kong the
+    /// ground floor is 0 or G and the floor above it 1, as mapped.
+    static func groundIsOne(at place: CLLocationCoordinate2D) -> Bool {
+        if numberedAsSigned.contains(where: {
+            abs($0.center.latitude - place.latitude) < 0.04 && abs($0.center.longitude - place.longitude) < 0.05
+        }) { return false }
+        let countsFromOne: [(south: Double, west: Double, north: Double, east: Double)] = [
+            (32.53, -180, 72, -52),     // the US and Canada, then the US states along Mexico's border:
+            (31.3, -114.8, 33, -52), (29.3, -104.6, 32, -52), (25.8, -99.4, 30, -52), (24.4, -97.1, 26, -79),
+            (18.8, -160.6, 22.4, -154.7), (17.6, -67.4, 18.6, -64.5), // Hawaii, Puerto Rico
+            (24, 126.2, 46, 146),       // Japan, and Korea's east coast
+            (33, 124.5, 38.7, 129.6),   // Korea
+            (1.15, 103.6, 1.45, 104.1), // Singapore
+        ]
+        return countsFromOne.contains {
+            ($0.south...$0.north).contains(place.latitude) && ($0.west...$0.east).contains(place.longitude)
+        }
+    }
+}

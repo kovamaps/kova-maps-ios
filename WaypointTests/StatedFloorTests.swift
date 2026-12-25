@@ -10,6 +10,24 @@ struct StatedFloorTests {
         #expect(StatedFloor.floor(in: "Ground Floor, 1 Penn Plaza, New York") == 1)
     }
 
+    @Test func floorZeroIsAFloorWhereTheGroundIsZero() {
+        for text in ["Level 0, Westfield London", "Floor 0, Westfield London"] {
+            #expect(StatedFloor.floor(in: text, groundIsOne: false) == 0)
+            #expect(StatedFloor.floor(in: text) == nil)
+        }
+        #expect(StatedFloor.floor(in: "Level 61, Westfield London", groundIsOne: false) == nil)
+        #expect(StatedFloor.floor(in: "Level 0, Ground Floor, 1 Penn Plaza") == 1)
+    }
+
+    @Test func aFloorsOwnSignSaysWhichItIs() {
+        let names: [Double: String] = [-2: "1", -1: "2", 0: "3", 1: "4", 2: "5"], levels = [-2.0, -1, 0, 1, 2]
+        #expect(StatedFloor.level(forStatedFloor: 5, venueLevels: levels, offset: 0, names: names) == 2)
+        #expect(StatedFloor.level(forStatedFloor: 1, venueLevels: levels, offset: -1, names: names) == -2)
+        #expect(StatedFloor.level(forStatedFloor: 6, venueLevels: levels, offset: 0, names: names) == 6, "no such sign")
+        #expect(StatedFloor.level(forStatedFloor: 2, venueLevels: [1, 2], names: [1: "2", 2: "2"]) == 2, "two floors signed alike")
+        #expect(StatedFloor.level(forStatedFloor: 2, venueLevels: [1, 2], names: [1: "G", 2: "M"]) == 2, "not numbers")
+    }
+
     @Test func aSuiteOrStreetNumberIsNotAFloor() {
         #expect(StatedFloor.floor(in: "8001 S Orange Blossom Trl, Ste 1420, Orlando, FL 32809") == nil)
         #expect(StatedFloor.floor(in: "2 Florida Ave, Orlando") == nil)   // "fl" needs a number after it

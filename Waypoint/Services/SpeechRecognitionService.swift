@@ -28,8 +28,9 @@ final class SpeechRecognitionService {
     private(set) var transcript = ""
     private(set) var errorMessage: String?
 
-    private let recognizer = SFSpeechRecognizer(locale: .current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-    private let audioEngine = AVAudioEngine()
+    /// Made for the first recording. `stop` never makes them: it only goes this far after one began.
+    @ObservationIgnored private lazy var recognizer = SFSpeechRecognizer(locale: .current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    @ObservationIgnored private lazy var audioEngine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
 

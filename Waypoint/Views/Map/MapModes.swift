@@ -83,6 +83,9 @@ struct MapModesCard: View {
                             .foregroundStyle(.secondary)
                             .frame(width: 30, height: 30)
                             .background(.quaternary, in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                            .padding(-7)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Close map modes")

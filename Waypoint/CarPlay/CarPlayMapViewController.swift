@@ -486,6 +486,24 @@ final class CarPlayMapViewController: UIViewController {
             .lineBorderColor(StyleColor(UIColor(red: 0.02, green: 0.30, blue: 0.75, alpha: 1))).lineBorderWidth(1.5)]
     }
 
+    /// The road changed under a trip being drawn: its line is swapped now, not at the next fix.
+    func reroute(_ route: MapboxLiveRoute?) {
+        guard isDriving, !isTornDown else { return }
+        setLiveRoute(route)
+    }
+
+    /// The line driven along, trimmed at the dot.
+    private func setLiveRoute(_ route: MapboxLiveRoute?) {
+        puckFeed.routeLine.set(route)
+        // Shared with the Dashboard only when the line changed. The route's geometry revision
+        // says so in one comparison; without one the line itself is compared (a route redrawn
+        // on the map's roads keeps its id and may keep its point count).
+        if let route, Self.routeLineChanged(route, sharedKey: sharedRouteKey, shared: CarScreen.shared.routeCoordinates) {
+            CarScreen.shared.routeCoordinates = route.coordinates
+        }
+        sharedRouteKey = route.flatMap { route in route.geometryRevision.map { SharedRouteKey(id: route.routeID, revision: $0) } }
+    }
+
     func clearRoute() {
         // Even with no fix to recentre on: the live line and the glide end with the trip.
         setDriving(false)
@@ -674,14 +692,7 @@ final class CarPlayMapViewController: UIViewController {
             ? Self.tripBearing(travelCourse: vehicle?.course, heading: heading)
             : Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                  speed: location.speed, heading: heading)
-        puckFeed.routeLine.set(route)
-        // Shared with the Dashboard only when the line changed. The route's geometry revision
-        // says so in one comparison; without one the line itself is compared (a route redrawn
-        // on the map's roads keeps its id and may keep its point count).
-        if let route, Self.routeLineChanged(route, sharedKey: sharedRouteKey, shared: CarScreen.shared.routeCoordinates) {
-            CarScreen.shared.routeCoordinates = route.coordinates
-        }
-        sharedRouteKey = route.flatMap { route in route.geometryRevision.map { SharedRouteKey(id: route.routeID, revision: $0) } }
+        setLiveRoute(route)
         let onRoad = vehicle?.coordinate ?? matched ?? location.coordinate
         let snapped = vehicle?.isSnapped ?? (matched != nil)
         let state = MapboxPuckState(coordinate: onRoad, bearing: bearing, isNavigating: true, isLockedUpright: true,

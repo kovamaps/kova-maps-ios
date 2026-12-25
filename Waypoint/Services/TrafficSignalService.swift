@@ -243,11 +243,17 @@ final class TrafficSignalService {
         all.filter { route.metresOff($0.coordinate) <= onRouteMetres }
     }
 
+    nonisolated static let warnedJunctionMetres = 60.0
+
     /// The few nearest the driver, so the map carries a handful of markers, not a city's worth.
+    /// `warned` is the camera a warning is up for: the lights at its junction would cover the pin
+    /// and the distance under it, so they wait until it is passed.
     nonisolated static func nearest(_ signals: [TrafficSignal], to coordinate: CLLocationCoordinate2D,
-                                    within metres: Double = 1_500, limit: Int = 12) -> [TrafficSignal] {
+                                    within metres: Double = 1_500, limit: Int = 12,
+                                    clearOf warned: CLLocationCoordinate2D? = nil) -> [TrafficSignal] {
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         return signals
+            .filter { signal in warned.map { RadarGeometry.distance(from: $0, to: signal.coordinate) > warnedJunctionMetres } ?? true }
             .map { ($0, here.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude))) }
             .filter { $0.1 <= metres }
             .sorted { $0.1 < $1.1 }

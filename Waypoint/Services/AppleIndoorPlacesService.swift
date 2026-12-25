@@ -194,6 +194,7 @@ enum AppleIndoorPlacesService {
         return items.compactMap { item in
             guard let name = item.name, !name.isEmpty else { return nil }
             let coordinate = item.location.coordinate
+            let groundIsOne = VenueFloorSigns.groundIsOne(at: coordinate)
             let key = "\(name)|\((coordinate.latitude * 20_000).rounded())|\((coordinate.longitude * 20_000).rounded())"
             return IndoorPOI(
                 id: "apple:" + key,
@@ -202,7 +203,8 @@ enum AppleIndoorPlacesService {
                 level: nil,
                 coordinate: coordinate,
                 hint: item.pointOfInterestCategory?.rawValue,
-                statedFloor: StatedFloor.floor(in: item.address?.fullAddress) ?? StatedFloor.floor(in: name))
+                statedFloor: StatedFloor.floor(in: item.address?.fullAddress, groundIsOne: groundIsOne)
+                    ?? StatedFloor.floor(in: name, groundIsOne: groundIsOne))
         }
     }
 }

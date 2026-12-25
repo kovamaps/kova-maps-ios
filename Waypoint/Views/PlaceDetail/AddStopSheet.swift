@@ -57,6 +57,11 @@ struct AddStopSheet: View {
     @State private var completerService = SearchCompleterService()
     @State private var queryText = ""
     @State private var isResolving = false
+    /// The pick being looked up. Ended with the sheet: cancelled on a slow network, the stop
+    /// still came back afterwards and was added to a drive under way.
+    @State private var resolving: Task<Void, Never>?
+    /// Which lookup the spinner is for: one let go of doesn't end the next one's.
+    @State private var lookup = 0
     /// `.searchable(isPresented:)` needs a binding it can actually write back to — passing
     /// `.constant(true)` left SwiftUI unable to drive its own presentation state and the search
     /// field never materialised, so the sheet opened onto an empty list.
@@ -68,6 +73,7 @@ struct AddStopSheet: View {
                 if queryText.trimmingCharacters(in: .whitespaces).isEmpty {
                     ForEach(suggestions) { suggestion in
                         Button {
+                            dropLookup()
                             onAdd(suggestion.mapItem)
                         } label: {
                             HStack(spacing: 12) {
@@ -87,7 +93,16 @@ struct AddStopSheet: View {
                 }
                 ForEach(completerService.suggestions, id: \.title) { suggestion in
                     Button {
-                        Task { await resolve(suggestion) }
+                        // Said here, not when the task gets going: a second tap before then
+                        // left the first lookup running with nothing to cancel it.
+                        guard !isResolving else { return }
+                        isResolving = true
+                        lookup += 1
+                        let mine = lookup
+                        resolving = Task {
+                            await resolve(suggestion)
+                            if lookup == mine { isResolving = false }
+                        }
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(suggestion.title).foregroundStyle(.primary)
@@ -102,13 +117,18 @@ struct AddStopSheet: View {
             .listStyle(.plain)
             .searchable(text: $queryText, isPresented: $isSearchPresented, prompt: "Search for a stop")
             .onChange(of: queryText) { _, newValue in
+                // Cleared for another search: the last pick is no longer wanted.
+                if newValue.isEmpty { dropLookup() }
                 completerService.updateQuery(newValue)
             }
             .navigationTitle("Add Stop")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onCancel() }
+                    Button("Cancel") {
+                        dropLookup()
+                        onCancel()
+                    }
                 }
             }
             .overlay {
@@ -117,6 +137,7 @@ struct AddStopSheet: View {
                 }
             }
         }
+        .onDisappear { dropLookup() }
         .onAppear {
             if let currentRegion {
                 completerService.updateRegion(currentRegion)
@@ -124,13 +145,17 @@ struct AddStopSheet: View {
         }
     }
 
+    private func dropLookup() {
+        resolving?.cancel()
+        lookup += 1
+        isResolving = false
+    }
+
     private func resolve(_ completion: MKLocalSearchCompletion) async {
-        isResolving = true
-        defer { isResolving = false }
         let request = MKLocalSearch.Request(completion: completion)
         do {
             let response = try await MKLocalSearch(request: request).start()
-            if let item = response.mapItems.first {
+            if !Task.isCancelled, let item = response.mapItems.first {
                 onAdd(item)
             }
         } catch {

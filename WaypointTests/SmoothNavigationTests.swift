@@ -100,15 +100,8 @@ struct SmoothNavigationTests {
     /// Reading the tables from a background task must compile and work (they are no longer
     /// main-actor bound). Whether this run builds them or finds them built depends on test order.
     @Test func newYorkTablesBuildOffTheMainThread() async {
-        let timesSquare = CLLocationCoordinate2D(latitude: 40.7580, longitude: -73.9855)
-        let counts = await Task.detached(priority: .utility) {
-            (MTASubwayData.subwayStations.count, MTASubwayData.busStops.count,
-             MTASubwayData.stationIndex.items(within: 800, of: timesSquare).count,
-             MTASubwayData.busStopIndex.items(within: 400, of: timesSquare).count)
-        }.value
+        let counts = await Task.detached(priority: .utility) { (MTASubwayData.boardingStations.count, MTASubwayData.busStops.count) }.value
         #expect(counts.0 > 400)
         #expect(counts.1 > 10_000)
-        #expect(counts.2 > 0)
-        #expect(counts.3 > 0)
     }
 }

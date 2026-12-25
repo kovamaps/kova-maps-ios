@@ -34,6 +34,49 @@ final class GuideShelvesTests: XCTestCase {
         XCTAssertTrue(guides.guides.isEmpty, "Two photographed places aren't enough for a guide")
     }
 
+    /// Panned from one city to the next before the first answered: its guides land last and are
+    /// dropped, and a second ask for the city on its way doesn't search again.
+    func testASlowCitysGuidesDontReplaceTheOneBeingLookedAt() async throws {
+        let boston = CLLocationCoordinate2D(latitude: 42.3601, longitude: -71.0589)
+        let service = HeldNearby()
+        let guides = GuidesViewModel(service: service)
+        let first = Task { await guides.loadIfNeeded(around: midtown) }
+        try await waitForFive(service, at: midtown)
+        let second = Task { await guides.loadIfNeeded(around: boston) }
+        try await waitForFive(service, at: boston)
+
+        // On its own: were it to search again, waiting for it here would wait for ever.
+        let again = Task { await guides.loadIfNeeded(around: boston) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(service.held(at: boston), 5, "already on its way")
+
+        service.answer(at: boston)
+        await second.value
+        await again.value
+        XCTAssertFalse(guides.isLoading)
+        service.answer(at: midtown)
+        await first.value
+        XCTAssertEqual(guides.guides.count, 5)
+        XCTAssertEqual(guides.guides.first?.places.first?.location?.latitude, boston.latitude)
+
+        // The city shown is the one it knows it has: New York is asked for again.
+        let back = Task { await guides.loadIfNeeded(around: midtown) }
+        try await waitForFive(service, at: midtown)
+        service.answer(at: midtown)
+        await back.value
+        XCTAssertEqual(guides.guides.first?.places.first?.location?.latitude, midtown.latitude)
+    }
+
+    private func waitForFive(_ service: HeldNearby, at place: CLLocationCoordinate2D) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while service.held(at: place) < 5, Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        guard service.held(at: place) == 5 else {
+            service.answer(at: midtown)
+            service.answer(at: place)
+            throw XCTestError(.timeoutWhileWaiting)
+        }
+    }
+
     func testCancelledCityLoadDoesNotPublishOrPreventRetry() async {
         let cities = CityGuidesViewModel(service: StubNearby { _, coordinate in
             (1...3).map { StubNearby.place("p\($0)", at: coordinate) }
@@ -75,6 +118,28 @@ final class GuideShelvesTests: XCTestCase {
         XCTAssertNil(PlacePhoto.url(for: place, maxWidthPx: 600))
     }
     #endif
+}
+
+/// Holds every search until the test answers for its city.
+private final class HeldNearby: NearbyPlaceSearching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [(latitude: Double, resume: CheckedContinuation<Void, Never>)] = []
+
+    func held(at city: CLLocationCoordinate2D) -> Int { lock.withLock { waiting.count { $0.latitude == city.latitude } } }
+
+    func answer(at city: CLLocationCoordinate2D) {
+        let ready = lock.withLock {
+            defer { waiting.removeAll { $0.latitude == city.latitude } }
+            return waiting.filter { $0.latitude == city.latitude }
+        }
+        ready.forEach { $0.resume.resume() }
+    }
+
+    func searchNearby(includedTypes: [String], coordinate: CLLocationCoordinate2D, radius: Double,
+                      maxResults: Int, primaryTypesOnly: Bool, longLived: Bool) async throws -> [DetailedPlace] {
+        await withCheckedContinuation { resume in lock.withLock { waiting.append((coordinate.latitude, resume)) } }
+        return (1...3).map { StubNearby.place("\(includedTypes[0])-\($0)", at: coordinate) }
+    }
 }
 
 /// Answers nearby searches from a closure.

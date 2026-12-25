@@ -84,7 +84,8 @@ def centre(el):
         pts = el.get("geometry") or []
     else:
         pts = [p for m in el.get("members") or [] for p in (m.get("geometry") or []) if p]
-    if not pts or "lat" not in pts[0]:
+    # Overpass writes null for a point it left out: a way with one has no known shape.
+    if not pts or None in pts or "lat" not in pts[0]:
         return None
     return sum(p["lat"] for p in pts) / len(pts), sum(p["lon"] for p in pts) / len(pts)
 

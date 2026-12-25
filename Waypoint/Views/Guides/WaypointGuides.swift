@@ -106,7 +106,7 @@ private struct GuideCoverCard: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 30))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressableCard(cornerRadius: 30))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(guide.title), \(guide.subtitle)")
         .accessibilityIdentifier("guideCard-\(guide.id)")
@@ -263,6 +263,7 @@ struct GuidePin: View {
     let number: Int
     let isFocused: Bool
     let onTap: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: onTap) {
@@ -272,9 +273,12 @@ struct GuidePin: View {
                 .frame(width: isFocused ? 44 : 32, height: isFocused ? 44 : 32)
                 .glassEffect(isFocused ? .regular.tint(.accentColor) : .regular, in: Circle())
                 .shadow(color: .black.opacity(0.25), radius: isFocused ? 8 : 3, y: 2)
+                // Drawn at 32 pt out of focus, but always a 44 pt target.
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .animation(.snappy(duration: 0.25), value: isFocused)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isFocused)
         .accessibilityLabel("Stop \(number)")
     }
 }
@@ -301,8 +305,9 @@ struct GuideMapStrip: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .scaledFont(size: 14, weight: .bold, relativeTo: .subheadline)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .glassEffect(.regular.interactive(), in: Circle())
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close guide")

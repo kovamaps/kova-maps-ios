@@ -54,7 +54,10 @@ struct WaypointSearchScreen: View {
             viewModel.loadDiscover(fallback: currentLocation?.coordinate)
             // Raise the keyboard unless a chip opened us — then the results are the point.
             guard viewModel.activeCategory == nil else { return }
+            // Nor over a suggestion tapped meanwhile: focus would call its lookup off.
+            let picks = viewModel.picks
             try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, viewModel.picks == picks else { return }
             isFieldFocused = true
         }
         // The map's own bottom sheet is never up while this page is, so this is the only sheet.
@@ -71,6 +74,9 @@ struct WaypointSearchScreen: View {
                                              includedTypes: category.types, near: currentLocation?.coordinate)
                 }
             }
+        }
+        .onChange(of: isFieldFocused) { _, focused in
+            if focused { viewModel.outdateSuggestion() }
         }
         .onChange(of: viewModel.speechService.transcript) { _, newValue in
             guard viewModel.speechService.isRecording else { return }
@@ -449,15 +455,13 @@ struct WaypointSearchScreen: View {
 
     private func select(_ suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
-        await viewModel.select(suggestion)
-        guard viewModel.selectedResult != nil else { return }
+        guard await viewModel.select(suggestion) != nil else { return }
         close()
     }
 
     private func route(_ suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
-        await viewModel.select(suggestion)
-        guard let result = viewModel.selectedResult else { return }
+        guard let result = await viewModel.select(suggestion) else { return }
         onRoute(result)
         close()
     }

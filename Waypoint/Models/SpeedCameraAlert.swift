@@ -69,6 +69,9 @@ struct ShownCameraWarning: Equatable, Sendable {
 /// street is 40m away and will never see you, and alerting on it teaches drivers to ignore the
 /// alert. Projecting the course is a straight line, so a camera just round a bend shows up a
 /// little later than on a straight road — the late side is the honest side to err on.
+///
+/// While the car is on its route, the route is the road ahead instead (`onRoute`): a camera round
+/// the bend is warned about in time, and one on the street alongside or across isn't at all.
 enum SpeedCameraAlertEvaluator {
     /// How far down the road to look: about 20 seconds of travel, but never so little that a
     /// slow crawl gets no warning, and never so much that a highway alert fires for a camera two
@@ -85,7 +88,8 @@ enum SpeedCameraAlertEvaluator {
     static func evaluate(
         location: CLLocation,
         cameras: [SpeedCamera],
-        alerting: (SpeedCamera.CameraType) -> Bool = { _ in true }
+        alerting: (SpeedCamera.CameraType) -> Bool = { _ in true },
+        onRoute: ((SpeedCamera) -> RoutePass?)? = nil
     ) -> SpeedCameraAlert? {
         let position = location.coordinate
         let speed = max(location.speed, 0)
@@ -97,6 +101,16 @@ enum SpeedCameraAlertEvaluator {
             let toPole = RadarGeometry.distance(from: position, to: camera.coordinate)
             // Nothing past the lookahead plus the cone's own reach can be entered in time.
             guard toPole <= lookahead + camera.rangeMeters else { continue }
+            // A toll is judged on the route before it gets here (`CameraAlertCenter.alertable`).
+            var pass: RoutePass?
+            if let onRoute, !camera.type.isToll {
+                pass = onRoute(camera)
+                if pass == nil { continue }
+            }
+            // The way the car will be going at the camera: the route's, else its own.
+            let course = pass?.course ?? course
+            // "NB" watches northbound cars, not the ones across the median or on the side street.
+            if let course, camera.watchesNamedTraffic, !watches(camera, course: course, within: 60) { continue }
             // A pair of cameras, one per direction (14th St NW's northbound and southbound,
             // 20 m apart, pointing opposite ways): only the one watching this direction warns.
             // Past the northbound camera the car sat in the southbound one's cone, behind it,
@@ -112,7 +126,11 @@ enum SpeedCameraAlertEvaluator {
                }) { continue }
 
             let candidate: SpeedCameraAlert?
-            if RadarGeometry.isInside(position, coverageOf: camera) {
+            if let pass {
+                let entry = pass.metres - camera.rangeMeters
+                candidate = entry > lookahead ? nil
+                    : alert(for: camera, level: entry > 0 ? .approaching : .inZone, distance: max(0, entry), speed: speed)
+            } else if RadarGeometry.isInside(position, coverageOf: camera) {
                 candidate = alert(for: camera, level: .inZone, distance: 0, speed: speed)
             } else if let course, let entry = entryDistance(from: position, course: course, lookahead: lookahead, into: camera) {
                 candidate = alert(for: camera, level: .approaching, distance: entry, speed: speed)
@@ -133,16 +151,22 @@ enum SpeedCameraAlertEvaluator {
         return best
     }
 
+    /// Where the route ahead passes a camera: how far along it, and which way it runs there.
+    struct RoutePass: Equatable {
+        let metres: Double
+        let course: CLLocationDirection
+    }
+
     /// How close the other camera of a one-per-direction pair stands.
     static let pairMetres = 40.0
 
     /// Whether a car on `course` is driving into the camera's view rather than away from it:
     /// within 90° of the way the watched traffic goes (opposite the way the camera points).
     /// Every camera watches every way when its direction isn't known.
-    static func watches(_ camera: SpeedCamera, course: Double) -> Bool {
+    static func watches(_ camera: SpeedCamera, course: Double, within degrees: Double = 90) -> Bool {
         if camera.isOmnidirectional { return true }
         let watchedTraffic = RadarGeometry.normalizedBearing(camera.headingDegrees + 180)
-        return abs(RadarGeometry.angularDifference(from: course, to: watchedTraffic)) <= 90
+        return abs(RadarGeometry.angularDifference(from: course, to: watchedTraffic)) <= degrees
     }
 
     /// Metres along `course` at which the car first crosses into the camera's coverage, or nil

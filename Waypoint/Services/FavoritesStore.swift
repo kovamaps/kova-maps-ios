@@ -152,7 +152,8 @@ final class FavoritesStore {
                     longitude: result.coordinate.longitude,
                     isAddress: result.isAddress ? true : nil,
                     address: result.isAddress ? result.addressLine : nil,
-                    isBikeStation: result.isBikeStation ? true : nil
+                    isBikeStation: result.isBikeStation ? true : nil,
+                    isFacility: result.isFacility ? true : nil
                 )
             )
         }

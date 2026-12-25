@@ -46,14 +46,10 @@ final class TransitNetworkTests: XCTestCase {
         XCTAssertTrue(lines.contains(URLQueryItem(name: "east", value: "gte.-82.0")))
     }
 
-    func testNearestKeepsTheClosestFewInReach() {
-        func stop(_ id: String, _ lat: Double) -> TransitStop {
-            TransitStop(agency: "a", agencyName: "A", stopID: id, name: id, latitude: lat, longitude: -81, mode: "bus", routes: [])
-        }
-        let center = CLLocationCoordinate2D(latitude: 28, longitude: -81)
-        let picked = TransitNetwork.nearest([stop("far", 28.5), stop("near", 28.001), stop("mid", 28.004)],
-                                            to: center, within: 1_000, limit: 5)
-        XCTAssertEqual(picked.map(\.stopID), ["near", "mid"])
-        XCTAssertEqual(TransitNetwork.nearest([stop("a", 28.001), stop("b", 28.002)], to: center, within: 1_000, limit: 1).count, 1)
+    func testAStationIsLookedUpAsOne() {
+        XCTAssertEqual(TransitNetwork.placeName(station: "Times Sq-42 St", mode: "metro"), "Times Sq-42 St Station")
+        XCTAssertEqual(TransitNetwork.placeName(station: "Penn Station", mode: "rail"), "Penn Station")
+        XCTAssertEqual(TransitNetwork.placeName(station: "St. George Terminal", mode: "rail"), "St. George Terminal")
+        XCTAssertEqual(TransitNetwork.placeName(station: "Wall St/Pier 11", mode: "ferry"), "Wall St/Pier 11")
     }
 }

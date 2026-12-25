@@ -21,8 +21,44 @@ struct MapCameraFlight: Equatable {
     /// Heading to settle at. Place flights straighten to north the way Apple does; the
     /// navigation flight turns to face down the road instead.
     let heading: CLLocationDirection
+    /// Seconds in the air. Worked out once, by whoever asks for the flight, so the map and the
+    /// screen waiting for it to land agree on when that is.
+    let duration: Double
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.token == rhs.token }
+}
+
+/// The camera on screen this frame, written as the map moves. Not observable on purpose: read
+/// from a view's `body` it would redraw the whole screen sixty times a second.
+@MainActor
+final class MovingMapCamera {
+    var camera: MapCamera?
+}
+
+/// Gestures that moved the map so far. Read only by the views that let go of something then
+/// (Look Around): in the screen's own state, each pan would redraw the whole screen.
+@Observable
+@MainActor
+final class MapPans {
+    var count = 0
+}
+
+/// How far past its limits a dragged card gives: less and less the harder it is pulled.
+enum RubberBand {
+    static let reach: CGFloat = 36
+
+    /// `height` inside `range`, or up to `reach` points past either end.
+    static func height(_ height: CGFloat, in range: ClosedRange<CGFloat>) -> CGFloat {
+        if height > range.upperBound { return range.upperBound + give(height - range.upperBound) }
+        if height < range.lowerBound { return range.lowerBound - give(range.lowerBound - height) }
+        return height
+    }
+
+    /// `pull` points of finger, as points of movement.
+    static func give(_ pull: CGFloat) -> CGFloat {
+        let size = abs(pull)
+        return (size * reach / (size + reach * 2)) * (pull < 0 ? -1 : 1)
+    }
 }
 
 /// The arithmetic behind a flight, kept out of the view so it can be tested without a map.

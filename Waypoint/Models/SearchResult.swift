@@ -11,6 +11,15 @@ struct SearchResult: Identifiable, Equatable {
     var isParkedCar = false
     /// Tapped where the map already shows it (a building, the venue): the camera stays put.
     var keepsCamera = false
+    /// Tapped on a floor plan: the map stays inside, at the zoom it's at, and only slides the
+    /// place into view above its card.
+    var isIndoors = false
+    /// Part of a building, not a business (a restroom, a lift, a gate, a checkpoint): its card is
+    /// its name and place, with no lookup. Searched for by name, a restroom at Newark came back
+    /// with NJ Transit's website.
+    var isFacility = false
+    /// Tapped inside an airport: what it is and where, for its marker and the card's second line.
+    var airportSpot: AirportSpot? = nil
     /// The subtitle a favorite or recent was saved with, for one reopened from its list: its map
     /// item is built from the saved position alone, so without this the subtitle would be empty
     /// and the star couldn't tell it is the saved place (`PlaceIdentity`).
@@ -52,5 +61,39 @@ struct SearchResult: Identifiable, Equatable {
         guard let line = mapItem.address?.fullAddress.trimmingCharacters(in: .whitespacesAndNewlines),
               !line.isEmpty else { return nil }
         return line
+    }
+}
+
+/// A place inside an airport's terminals.
+struct AirportSpot {
+    /// Its badge, and its id on the floor plan.
+    let place: IndoorPOI
+    /// "JFK Terminal 4, Level 3".
+    let whereabouts: String?
+
+    init(place: IndoorPOI, whereabouts: String?) {
+        self.place = place
+        self.whereabouts = whereabouts
+    }
+
+    /// A place of our own plan, on the floor its directory row says. Terminals go by their number here:
+    /// "JFK Terminal 4", as Mapbox's buildings are named.
+    init(place: IndoorPOI, airport: String?, directory: [IndoorPOI], countsFromZeroSettled: Bool?) {
+        let countsFromZero = IndoorDirectoryView.countsFromZero(in: directory, settled: countsFromZeroSettled)
+        self.init(place: place, whereabouts: [
+            place.terminal.map { [airport, $0].compactMap { $0 }.joined(separator: " ") },
+            IndoorDirectoryView.floorLabel(for: place, countsFromZero: countsFromZero),
+        ].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// "Gate 42" for the plate that says "42".
+    func title(_ name: String) -> String {
+        place.category == .gate && !name.localizedCaseInsensitiveContains("gate") ? "Gate \(name)" : name
+    }
+
+    /// "Shop · JFK Terminal 4, Level 3", with the place's own kind once it's looked up. "Place" is
+    /// what a lookup says of one it has no kind for, such as a restroom (`DetailedPlace`).
+    func subtitle(kind: String?) -> String {
+        [place.category == .gate ? nil : (kind == "Place" ? nil : kind) ?? place.category.singular, whereabouts].compactMap { $0 }.joined(separator: " · ")
     }
 }

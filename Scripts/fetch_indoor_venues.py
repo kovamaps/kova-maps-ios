@@ -12,6 +12,7 @@ these venues load instantly and offline.
     python3 Scripts/fetch_indoor_venues.py --refresh JFK SFO   # rebuild only these areas
     python3 Scripts/fetch_indoor_venues.py --refresh "Roosevelt Field"   # or venues (VENUES)
     python3 Scripts/fetch_indoor_venues.py --osm-api       # skip Overpass, read OpenStreetMap's own API
+    python3 Scripts/fetch_indoor_venues.py --postpass      # read Postpass instead: the same elements, in seconds
     python3 Scripts/fetch_indoor_venues.py --no-overture   # skip the Overture names (no duckdb needed)
 
 Every area it writes is then run through `indoor_enrich.py`: gates with no floor get the one
@@ -26,7 +27,7 @@ bounds touch the cell widened by MARGIN, the same box the app asks Overpass for.
 Only the tags the app reads are kept and coordinates are rounded to 6 decimals (about 10 cm),
 which roughly halves the bundle against a raw Overpass response.
 """
-import collections, json, math, pathlib, sys, time, urllib.error, urllib.parse, urllib.request
+import collections, json, math, pathlib, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
 CELL, MARGIN = 0.006, 0.002
 OUT = pathlib.Path(__file__).resolve().parent.parent / "IndoorCells"  # all cells; indoor_bundle_core.py picks what ships
@@ -118,6 +119,39 @@ AIRPORTS = {
     "BHM": (33.558, -86.758, 33.566, -86.747), "MHT": (42.924, -71.444, 42.931, -71.433), "OAK": (37.706, -122.22, 37.716, -122.207),
     "SAT": (29.522, -98.477, 29.532, -98.467), "MSY": (29.991, -90.263, 29.999, -90.251), "MKE": (42.943, -87.908, 42.954, -87.895),
     "CVG": (39.047, -84.662, 39.058, -84.649), "ONT": (34.057, -117.608, 34.064, -117.582), "BDL": (41.927, -72.694, 41.936, -72.678),
+    # Large airports outside the US whose terminals OSM maps inside (40+ named places on floors),
+    # probed 2026-12-24 (#144). Boxes: every passenger terminal outline that holds them.
+    "ZRH": (47.4490, 8.5550, 47.4545, 8.5640), "SIN": (1.3489, 103.9822, 1.3668, 103.9945),
+    "FRA": (50.0435, 8.5586, 50.0537, 8.5925), "MUC": (48.3485, 11.7770, 48.3590, 11.7960),
+    "CPH": (55.6255, 12.6420, 55.6335, 12.6600), "AMS": (52.3030, 4.7560, 52.3130, 4.7740),
+    "CDG": (49.0010, 2.5560, 49.0080, 2.5830), "ORY": (48.7255, 2.3560, 48.7320, 2.3700),
+    "LHR": (51.4680, -0.4908, 51.4741, -0.4471), "LGW": (51.1538, -0.1790, 51.1640, -0.1600),
+    "VIE": (48.1165, 16.5560, 48.1212, 16.5710), "BER": (52.3607, 13.5040, 52.3678, 13.5150),
+    "DUS": (51.2765, 6.7600, 51.2824, 6.7690), "HAM": (53.6301, 10.0033, 53.6350, 10.0064),
+    "BCN": (41.2858, 2.0695, 41.2921, 2.0828), "MAD": (40.4861, -3.5938, 40.4968, -3.5894),
+    "YVR": (49.1904, -123.1858, 49.1994, -123.1733), "HND": (35.5415, 139.7657, 35.5567, 139.7900),
+    "HKG": (22.3094, 113.9230, 22.3183, 113.9400),
+    # Sydney's domestic terminals too, since #150.
+    "SYD": (-33.9403, 151.1637, -33.9313, 151.1813),
+    # The next airports by named places on floors, counted worldwide on 2026-12-24 (#150). Boxes: the terminals.
+    "NRT": (35.7620, 140.3830, 35.7820, 140.3945), "KIX": (34.4292, 135.2374, 34.4395, 135.2525),
+    "ICN": (37.4440, 126.4440, 37.4540, 126.4570), "ICN T2": (37.4620, 126.4271, 37.4741, 126.4413),
+    "TPE": (25.0738, 121.2282, 25.0846, 121.2414), "DOH": (25.2594, 51.6039, 25.2707, 51.6181),
+    "IST": (41.2572, 28.7349, 41.2682, 28.7501), "SAW": (40.9037, 29.3082, 40.9096, 29.3195),
+    "DEL": (28.5490, 77.0786, 28.5624, 77.0903), "MNL": (14.5159, 121.0099, 14.5225, 121.0170),
+    "MEL": (-37.6757, 144.8430, -37.6660, 144.8530), "AKL": (-37.0082, 174.7763, -37.0040, 174.7937),
+    "JNB": (-26.1369, 28.2288, -26.1293, 28.2367), "PTY": (9.0603, -79.3919, 9.0679, -79.3861),
+    "SCL": (-33.4028, -70.7965, -33.3961, -70.7912), "GRU": (-23.4292, -46.4865, -23.4234, -46.4729),
+    "DUB": (53.4222, -6.2513, 53.4308, -6.2384), "STN": (51.8884, 0.2524, 51.8941, 0.2642),
+    "LTN": (51.8786, -0.3787, 51.8815, -0.3716), "HEL": (60.3128, 24.9547, 60.3200, 24.9747),
+    "OSL": (60.1900, 11.0900, 60.1975, 11.1060), "RIX": (56.9211, 23.9763, 56.9254, 23.9800),
+    "BRU": (50.8967, 4.4780, 50.9050, 4.4926), "PRG": (50.1039, 14.2619, 50.1111, 14.2700),
+    "WAW": (52.1697, 20.9679, 52.1747, 20.9733), "BUD": (47.4321, 19.2569, 47.4357, 19.2664),
+    "ATH": (37.9301, 23.9418, 37.9390, 23.9503), "FCO": (41.7930, 12.2440, 41.8010, 12.2590),
+    "MXP": (45.6240, 8.7113, 45.6315, 8.7173), "GVA": (46.2288, 6.1039, 46.2353, 6.1135),
+    "LIS": (38.7644, -9.1370, 38.7740, -9.1240), "OPO": (41.2339, -8.6729, 41.2391, -8.6701),
+    "PMI": (39.5446, 2.7268, 39.5514, 2.7386), "CGN": (50.8775, 7.1178, 50.8818, 7.1239),
+    "STR": (48.6891, 9.1912, 48.6913, 9.1978),
 }
 
 # Probed 2026-11-28 and left out, too little on floors in OSM (named shops or amenities with a
@@ -213,6 +247,38 @@ MALLS = {
     "Boise Towne Square": (43.6057, -116.2825, 43.6117, -116.2737),
     "Pheasant Lane Mall": (42.6986, -71.4397, 42.704, -71.4342),
     "Dayton Mall": (39.631, -84.226, 39.637, -84.2151),
+    # Malls outside the US with 60+ named stores on floors, probed 2026-12-24 (#144). Boxes: the outline.
+    "Forum des Halles": (48.8611, 2.3444, 48.8630, 2.3483), "Les 4 Temps": (48.8894, 2.2345, 48.8938, 2.2412),
+    "Metropolis at Metrotown": (49.2245, -123.0033, 49.2283, -122.9952), "CF Pacific Centre": (49.2815, -123.1205, 49.2851, -123.1152),
+    "The Trafford Centre": (53.4630, -2.3525, 53.4675, -2.3444), "Bullring": (52.4764, -1.8966, 52.4785, -1.8919),
+    # The next largest by named places on floors, from a count of the whole world on 2026-12-24 (#148).
+    "CF Toronto Eaton Centre": (43.6522, -79.3822, 43.6561, -79.3795), "Square One": (43.5912, -79.6450, 43.5950, -79.6390),
+    "CF Sherway Gardens": (43.6095, -79.5600, 43.6130, -79.5545), "Westfield Stratford City": (51.5420, -0.0110, 51.5455, -0.0040),
+    "Meadowhall": (53.4125, -1.4160, 53.4155, -1.4090), "Centro Colombo": (38.7530, -9.1910, 38.7560, -9.1865),
+    "Part-Dieu": (45.7600, 4.8530, 45.7625, 4.8585), "Galeria Krakowska": (50.0655, 19.9440, 50.0685, 19.9475),
+    "Złote Tarasy": (52.2290, 21.0005, 52.2312, 21.0045), "NorteShopping": (41.1795, -8.6570, 41.1825, -8.6520),
+    # The next, 150 to 840 named places each (#150). Boxes: the outline.
+    "SM Mall of Asia": (14.5330, 120.9797, 14.5373, 120.9842), "SM City Clark": (15.1664, 120.5776, 15.1707, 120.5829),
+    "Jockey Plaza": (-12.0877, -76.9784, -12.0844, -76.9741), "SM City Baguio": (16.4078, 120.5984, 16.4101, 120.5999),
+    "Westfield Belconnen": (-35.2395, 149.0630, -35.2373, 149.0672), "Paradise Center": (42.6570, 23.3131, 42.6588, 23.3162),
+    "Shopping Barra": (-13.0078, -38.5255, -13.0056, -38.5236), "Yas Mall": (24.4852, 54.6053, 24.4919, 54.6126),
+    "Silesia City Center": (50.2690, 19.0014, 50.2724, 19.0090), "Karrinyup": (-31.8783, 115.7753, -31.8753, 115.7820),
+    "Westfield London": (51.5050, -0.2243, 51.5100, -0.2183), "Sambil Margarita": (10.9942, -63.8146, 10.9997, -63.8096),
+    "Bramalea City Centre": (43.7140, -79.7249, 43.7172, -79.7203), "Sunway Carnival Mall": (5.3977, 100.3975, 5.4007, 100.3990),
+    "Bluewater": (51.4365, 0.2673, 51.4410, 0.2752), "Parkway Parade": (1.3005, 103.9043, 1.3023, 103.9062),
+    "Westfield Mall of the Netherlands": (52.0867, 4.3808, 52.0912, 4.3875), "Aeon Mall Kyoto Katsuragawa": (34.9614, 135.7059, 34.9660, 135.7100),
+    "Riviera Gdynia": (54.5021, 18.5304, 54.5068, 18.5335), "Westfield Mall of Scandinavia": (59.3690, 18.0004, 59.3719, 18.0066),
+    "AFI Cotroceni": (44.4288, 26.0498, 44.4319, 26.0542), "Vaughan Mills": (43.8241, -79.5437, 43.8269, -79.5330),
+    "Galeria Katowicka": (50.2582, 19.0156, 50.2595, 19.0182), "Westfield North Lakes": (-27.2447, 153.0126, -27.2395, 153.0202),
+    "Oshawa Centre": (43.8874, -78.8815, 43.8925, -78.8776), "Galeria Bałtycka": (54.3818, 18.5991, 54.3834, 18.6026),
+    "Ülemiste keskus": (59.4203, 24.7919, 59.4229, 24.7967), "SM Megamall": (14.5821, 121.0550, 14.5870, 121.0579),
+    "Băneasa Shopping City": (44.5054, 26.0884, 44.5087, 26.0909), "Aupark": (48.1321, 17.1056, 48.1345, 17.1108),
+    "Upper Canada Mall": (44.0550, -79.4879, 44.0576, -79.4834), "Scarborough Town Centre": (43.7746, -79.2602, 43.7776, -79.2551),
+    "Plus City": (48.2418, 14.2340, 48.2451, 14.2381), "Robina Town Centre": (-28.0793, 153.3831, -28.0756, 153.3878),
+    "Sylvia Park": (-36.9192, 174.8395, -36.9127, 174.8429), "CF Limeridge": (43.2157, -79.8628, 43.2196, -79.8596),
+    "Galeria Północna": (52.3162, 20.9649, 52.3187, 20.9689), "Bonarka City Center": (50.0268, 19.9485, 50.0291, 19.9539),
+    "Cap 3000": (43.6567, 7.1955, 43.6602, 7.1992), "Derbion": (52.9180, -1.4754, 52.9209, -1.4709),
+    "Westfield Warringah Mall": (-33.7700, 151.2632, -33.7653, 151.2692), "CF Fairview Pointe-Claire": (45.4624, -73.8338, 45.4654, -73.8291),
 }
 
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
@@ -228,6 +294,50 @@ STATIONS = {
     "South Station": (42.3479, -71.0585, 42.3536, -71.0525),
     "North Station": (42.3643, -71.0648, 42.3683, -71.0594),
     "Back Bay Station": (42.3458, -71.0777, 42.349, -71.0729),
+    # The big stations outside the US with their halls mapped inside, probed 2026-12-24 (#144).
+    # Boxes: the station building.
+    "Toronto Union Station": (43.6437, -79.3827, 43.6457, -79.3781),
+    "King's Cross St Pancras": (51.5292, -0.1286, 51.5340, -0.1225), "Paddington": (51.5158, -0.1791, 51.5188, -0.1759),
+    "Waterloo": (51.5000, -0.1156, 51.5039, -0.1111), "Liverpool Street": (51.5175, -0.0827, 51.5197, -0.0803),
+    "London Bridge": (51.5023, -0.0873, 51.5059, -0.0814), "Victoria": (51.4941, -0.1461, 51.4971, -0.1415),
+    "Gare du Nord": (48.8799, 2.3538, 48.8820, 2.3569), "Gare de l'Est": (48.8762, 2.3580, 48.8776, 2.3609),
+    "Gare de Lyon": (48.8434, 2.3711, 48.8453, 2.3767), "Gare Montparnasse": (48.8386, 2.3170, 48.8416, 2.3221),
+    "Gare Saint-Lazare": (48.8750, 2.3232, 48.8782, 2.3284),
+    "Berlin Hauptbahnhof": (52.5243, 13.3683, 52.5257, 13.3706), "Hamburg Hauptbahnhof": (53.5520, 10.0053, 53.5540, 10.0083),
+    "München Hauptbahnhof": (48.1396, 11.5540, 48.1418, 11.5629), "Frankfurt Hauptbahnhof": (50.1052, 8.6603, 50.1081, 8.6645),
+    "Leipzig Hauptbahnhof": (51.3437, 12.3791, 51.3472, 12.3848), "Köln Hauptbahnhof": (50.9422, 6.9560, 50.9440, 6.9600),
+    "Zürich Hauptbahnhof": (47.3771, 8.5364, 47.3790, 8.5414), "Bern": (46.9477, 7.4355, 46.9492, 7.4404),
+    "Basel SBB": (47.5455, 7.5877, 47.5483, 7.5918), "Wien Hauptbahnhof": (48.1840, 16.3750, 48.1861, 16.3806),
+    "Roma Termini": (41.8975, 12.5007, 41.9021, 12.5096),
+    "Amsterdam Centraal": (52.3774, 4.8979, 52.3807, 4.9033), "Utrecht Centraal": (52.0885, 5.1079, 52.0916, 5.1134),
+    "Stockholm Central": (59.3293, 18.0558, 59.3309, 18.0594),
+    "Hannover Hauptbahnhof": (52.3755, 9.7390, 52.3780, 9.7430),
+    # The next by named places on floors, Japan's first (#150). Boxes: the station and the halls joined to it.
+    "Tokyo Station": (35.6785, 139.7640, 35.6835, 139.7695), "Shinjuku": (35.6870, 139.6975, 35.6930, 139.7025),
+    "Shibuya": (35.6565, 139.6980, 35.6605, 139.7035), "Ikebukuro": (35.7280, 139.7089, 35.7315, 139.7113),
+    "Ueno": (35.7115, 139.7755, 35.7155, 139.7790),
+    "Yokohama": (35.4640, 139.6205, 35.4675, 139.6240), "Nagoya": (35.1690, 136.8800, 35.1725, 136.8835),
+    "Kyoto": (34.9841, 135.7558, 34.9863, 135.7613), "Osaka Umeda": (34.7009, 135.4934, 34.7065, 135.4992),
+    "Hakata": (33.5878, 130.4196, 33.5919, 130.4214), "Sendai": (38.2580, 140.8807, 38.2615, 140.8837),
+    "Hiroshima": (34.3963, 132.4743, 34.3993, 132.4787),
+    "Taipei Main": (25.0458, 121.5161, 25.0485, 121.5189), "Hong Kong West Kowloon": (22.3028, 114.1642, 22.3059, 114.1676),
+    "Southern Cross": (-37.8195, 144.9508, -37.8172, 144.9539), "Birmingham New Street": (52.4768, -1.9003, 52.4785, -1.8975),
+    "Glasgow Central": (55.8566, -4.2593, 55.8603, -4.2573), "Edinburgh Waverley": (55.9512, -3.1918, 55.9529, -3.1855),
+    "Lille Europe": (50.6376, 3.0727, 50.6420, 3.0772), "Freiburg Hauptbahnhof": (47.9974, 7.8415, 47.9991, 7.8430),
+    "Lille Flandres": (50.6355, 3.0698, 50.6371, 3.0748), "Marseille Saint-Charles": (43.3022, 5.3789, 43.3042, 5.3825),
+    "Bordeaux Saint-Jean": (44.8244, -0.5572, 44.8272, -0.5547), "Bruxelles-Midi": (50.8343, 4.3336, 50.8373, 4.3379),
+    "Nürnberg Hauptbahnhof": (49.4457, 11.0807, 49.4467, 11.0831), "Dresden Hauptbahnhof": (51.0393, 13.7294, 51.0415, 13.7336),
+    "Essen Hauptbahnhof": (51.4506, 7.0133, 51.4523, 7.0161), "Bremen Hauptbahnhof": (53.0824, 8.8122, 53.0844, 8.8153),
+    "Berlin Alexanderplatz": (52.5209, 13.4102, 52.5221, 13.4143), "Berlin Friedrichstraße": (52.5199, 13.3857, 52.5210, 13.3887),
+    "Berlin Ostbahnhof": (52.5093, 13.4307, 52.5118, 13.4367), "Berlin Gesundbrunnen": (52.5478, 13.3865, 52.5495, 13.3905),
+    "Wien Westbahnhof": (48.1963, 16.3372, 48.1973, 16.3394),
+    "Wien Mitte": (48.2050, 16.3835, 48.2080, 16.3865), "Salzburg Hauptbahnhof": (47.8123, 13.0444, 47.8139, 13.0457),
+    "Winterthur": (47.4991, 8.7228, 47.5008, 8.7244), "Luzern": (47.0488, 8.3096, 47.0504, 8.3113),
+    "Warszawa Centralna": (52.2279, 21.0005, 52.2294, 21.0043), "Wrocław Główny": (51.0973, 17.0352, 51.0992, 17.0379),
+    "Poznań Główny": (52.4008, 16.9099, 52.4030, 16.9134), "Praha hlavní nádraží": (50.0821, 14.4333, 50.0842, 14.4372),
+    "Oslo S": (59.9100, 10.7504, 59.9119, 10.7554), "Helsinki Central": (60.1707, 24.9403, 60.1724, 24.9425),
+    "Milano Centrale": (45.4850, 9.2029, 45.4877, 9.2067), "Torino Porta Nuova": (45.0608, 7.6768, 45.0628, 7.6795),
+    "Firenze Santa Maria Novella": (43.7759, 11.2460, 43.7776, 11.2489), "Napoli Centrale": (40.8514, 14.2714, 40.8538, 14.2728),
 }
 
 # Stadiums and arenas whose concourses OSM maps inside (named stands and eateries on floors),
@@ -239,6 +349,18 @@ STATIONS = {
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
     "Capital One Arena": (38.8969, -77.0226, 38.8993, -77.0193),
+    # Probed 2026-12-24 (#144), with some 95 other stadiums, arenas and convention centres in North
+    # America and Europe: these are the ones with enough named places on floors inside their outline.
+    "The O2": (51.5014, 0.0007, 51.5045, 0.0057), "Little Caesars Arena": (42.3400, -83.0563, 42.3420, -83.0537),
+    "Walter E. Washington Convention Center": (38.9031, -77.0238, 38.9071, -77.0221),
+}
+
+# Buildings that are a venue but carry no tag that says so (the Farley building is `commercial`):
+# the tags they get in our cells, so the app has an outline to draw the plan in. Shapes stay
+# OpenStreetMap's. (type, id) -> (a point in it, tags).
+VENUE_OUTLINES = {
+    ("way", 264667030): ((40.7515, -73.9958), {"building": "train_station", "name": "Moynihan Train Hall"}),
+    ("way", 75309461): ((40.7123, -74.0155), {"shop": "mall", "name": "Brookfield Place"}),  # 225 Liberty Street
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
@@ -282,6 +404,9 @@ def cell_box(row, col):
 def query(box, timeout=25):
     """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause is the bundle's own)."""
     b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
+    s, w, n, e = box
+    outlines = "".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
+                       if s <= lat <= n and w <= lon <= e)
     return (f"[out:json][timeout:{timeout}];("
             f"way[aeroway=jet_bridge][level]({b});"
             f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
@@ -301,7 +426,7 @@ def query(box, timeout=25):
             f"way[leisure=stadium]({b});way[building=stadium]({b});rel[leisure=stadium]({b});"
             f"way[amenity~\"^(conference_centre|exhibition_centre)$\"]({b});"
             f"nwr[amenity~\"^(parking|car_rental|taxi|bus_station)$\"]({b});nwr[aeroway=passenger_pickup]({b});"
-            f"nwr[railway=station]({b});nwr[public_transport=station]({b});"
+            f"nwr[railway=station]({b});nwr[public_transport=station]({b});{outlines}"
             f");out body geom;")
 
 
@@ -414,6 +539,11 @@ def apply_level_fixes(elements):
     return changed
 
 
+def is_latin(name):
+    """Whether somebody who reads English can read it. Where not, `name:en` comes along for the app."""
+    return all("LATIN" in unicodedata.name(c, "") for c in name if c.isalpha())
+
+
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
@@ -422,6 +552,9 @@ def compact(element):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
                 tags[key] = raw[key]
+    if raw.get("name:en") and not is_latin(raw.get("name", "")):
+        tags["name:en"] = raw["name:en"]
+    tags.update(VENUE_OUTLINES.get((element["type"], element["id"]), (None, {}))[1])
     fixed = NAME_FIXES.get((element["type"], element["id"]))
     if fixed and "name" in tags:
         tags["name"] = fixed
@@ -562,6 +695,62 @@ def fetch_osm_api(row, col):
     return elements
 
 
+POSTPASS = "https://postpass.geofabrik.de/api/interpreter"
+
+
+def fetch_postpass(box):
+    """The same elements from Postpass, Geofabrik's public database of OpenStreetMap: one quick answer
+    for a whole venue, for when the Overpass servers are busy. It holds shapes and not node lists, so
+    a gate counts as standing on a way when it is one of the way's points."""
+    s, w, n, e = box
+    parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
+             f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND (tags ?| array['indoor','level','repeat_on','aeroway','railway',"
+             f"'public_transport','amenity','leisure','room'] OR tags->>'shop' = 'mall' OR tags->>'building' IN ('train_station','transportation','stadium'))"
+             for table in ("point", "line", "polygon")]
+    body = urllib.parse.urlencode({"options[geojson]": "false", "data": " UNION ALL ".join(parts)}).encode()
+    for attempt in range(4):
+        try:
+            request = urllib.request.Request(POSTPASS, data=body, headers={"User-Agent": USER_AGENT})
+            return postpass_elements(json.loads(urllib.request.urlopen(request, timeout=120).read())["result"])
+        except (OSError, ValueError, KeyError) as error:
+            print(f"  postpass failed: {error}", file=sys.stderr)
+            time.sleep(10 * (attempt + 1))
+    return None
+
+
+def postpass_elements(rows):
+    """Postpass's rows as Overpass would give them."""
+    at = lambda p: {"lat": p[1], "lon": p[0]}
+    elements, gates = {}, {}
+    for row in rows:
+        tags, shape = json.loads(row["tags"]), json.loads(row["shape"])
+        kind, places = {"N": "node", "W": "way", "R": "relation"}[row["kind"]], shape["coordinates"]
+        out = {"type": kind, "id": row["id"], "tags": tags}
+        if kind == "node":
+            out.update(at(places))
+            if tags.get("aeroway") == "gate":
+                gates[tuple(places)] = row["id"]
+        elif kind == "way":
+            line = {"LineString": lambda c: c, "Polygon": lambda c: c[0], "MultiPolygon": lambda c: c[0][0],
+                    "MultiLineString": lambda c: [p for part in c for p in part]}.get(shape["type"])
+            if line is None:
+                continue
+            out["geometry"] = [at(p) for p in line(places)]
+        else:
+            polygons = {"Polygon": [places], "MultiPolygon": places}.get(shape["type"])
+            if polygons is None:
+                continue
+            tags.setdefault("type", "multipolygon")          # its table of polygons leaves this out
+            out["members"] = [{"type": "way", "role": "inner" if i else "outer", "geometry": [at(p) for p in ring]}
+                              for polygon in polygons for i, ring in enumerate(polygon)]
+        elements.setdefault((kind, row["id"]), out)
+    for e in elements.values():
+        if e["type"] == "way" and gate_way_kind(e["tags"]):
+            if on := [gates[p] for p in ((q["lon"], q["lat"]) for q in e["geometry"]) if p in gates]:
+                e["nodes"] = on
+    return list(elements.values())
+
+
 # Ways that say which floor a gate node on them is on: an indoor corridor, footway, room or area,
 # or the jet bridge leading off the gate. Walls and building outlines don't.
 def gate_way_kind(tags):
@@ -631,7 +820,7 @@ def needs(row, col, refresh):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    refresh, osm_api = "--refresh" in sys.argv, "--osm-api" in sys.argv
+    refresh, osm_api, postpass = "--refresh" in sys.argv, "--osm-api" in sys.argv, "--postpass" in sys.argv
     OUT.mkdir(parents=True, exist_ok=True)
     areas = {**AIRPORTS, **MALLS, **STATIONS, **HALLS}
     done, touched = set(), set()
@@ -649,7 +838,7 @@ def main():
             boxes = [cell_box(*rc) for rc in todo]
             union = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
             print(f"{name}: {len(todo)} cells", file=sys.stderr)
-            elements = overpass(query(union, timeout=170))
+            elements = fetch_postpass(union) if postpass else overpass(query(union, timeout=170))
         for row, col in todo:
             cell_elements = elements if elements is not None else fetch_osm_api(row, col)
             if cell_elements is None:
@@ -667,7 +856,7 @@ def main():
             continue
         done.add((row, col))
         touched.add(name)
-        elements = None if osm_api else overpass(query(cell_box(row, col)), timeout=60)
+        elements = None if osm_api else fetch_postpass(cell_box(row, col)) if postpass else overpass(query(cell_box(row, col)), timeout=60)
         if elements is None:
             elements = fetch_osm_api(row, col)
         if elements is None:

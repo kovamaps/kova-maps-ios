@@ -5,8 +5,9 @@ import XCTest
 
 final class IndoorAppleParityTests: XCTestCase {
     func testBannerNamesTheFloor() {
-        XCTAssertEqual(IndoorFloorBanner.title(for: 3), "Level 3")
-        XCTAssertEqual(IndoorFloorBanner.title(for: -1), "Level B1")
+        XCTAssertEqual(IndoorFloorBanner.title(for: IndoorLevel(value: 3)), "Level 3")
+        XCTAssertEqual(IndoorFloorBanner.title(for: IndoorLevel(value: -1)), "Level B1")
+        XCTAssertEqual(IndoorFloorBanner.title(for: IndoorLevel(value: 2.5, name: "M")), "Level M")
         XCTAssertEqual(IndoorFloorBanner.title(for: nil), "Level")
     }
 
@@ -25,6 +26,6 @@ final class IndoorAppleParityTests: XCTestCase {
                             coordinate: CLLocationCoordinate2D(latitude: 40.75, longitude: -73.97))
         let content = IndoorPlanLayers.content(features: [], pois: [poi], isAirport: false, isDark: false,
                                                key: "k", prefix: "p", everyFloor: true)
-        XCTAssertEqual(content.places.first?.properties?["dot"] ?? nil, .string("#F57A33"))
+        XCTAssertEqual(content.places.first?.properties?["dot"] ?? nil, .string("#E2874D"))
     }
 }

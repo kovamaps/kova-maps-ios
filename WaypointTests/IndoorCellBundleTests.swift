@@ -170,8 +170,11 @@ final class IndoorCellBundleTests: XCTestCase {
         }
         let service = makeService()
         let cell = IndoorMapService.Cell(row: 8, column: 8)
+        // The camera's load first: begun by the neighbours', it would take Pages' copy and not wait.
         async let first = service.load(cell)
-        async let second = service.loadNeighboursFromCDN([cell])
+        let asked = await Self.poll { !CDNStub.hosts.isEmpty }
+        XCTAssertTrue(asked)
+        async let second: Void = service.loadNeighboursFromCDN([cell])
         _ = await (first, second)
         let drawn = await service.cachedFeatures(in: [cell]).map(\.id)
         XCTAssertEqual(drawn, [7], "R2 wins over Pages")

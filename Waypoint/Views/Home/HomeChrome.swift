@@ -259,6 +259,14 @@ struct HomeTabView: View {
     }
     #endif
 
+    /// To the map first, the choice a turn later. Made together, the place's card came up in a tab
+    /// still arriving: its load was called off as SwiftUI swapped the tabs, and the card stayed
+    /// empty.
+    private func showOnMap(_ choose: @escaping () -> Void) {
+        tab = .explore
+        Task { @MainActor in choose() }
+    }
+
     var body: some View {
         TabView(selection: $tab) {
             Tab("Explore", systemImage: "mappin.and.ellipse", value: HomeTab.explore) {
@@ -270,11 +278,11 @@ struct HomeTabView: View {
             // Full-width pages, like the search page: on iPhone Duo's closed screen the
             // vertical status rail was sitting on top of the guide cards and the avatar.
             Tab("Discover", systemImage: "sparkles", value: HomeTab.discover) {
-                DiscoverTabView(searchViewModel: searchViewModel) { tab = .explore }
+                DiscoverTabView(searchViewModel: searchViewModel) { showOnMap($0) }
                     .horizontalStatusBarOnDuo(true)
             }
             Tab("You", systemImage: "bookmark", value: HomeTab.you) {
-                YouTabView(searchViewModel: searchViewModel) { tab = .explore }
+                YouTabView(searchViewModel: searchViewModel) { showOnMap($0) }
                     .horizontalStatusBarOnDuo(true)
             }
         }
@@ -293,7 +301,8 @@ struct HomeTabView: View {
 /// the way Google moves it. Picking one hops back to Explore with the place selected.
 struct YouTabView: View {
     let searchViewModel: SearchViewModel
-    let onShowOnMap: () -> Void
+    /// Goes to the map, then makes the choice given (`HomeTabView.showOnMap`).
+    let onShowOnMap: (@escaping () -> Void) -> Void
     @State private var isShowingProfile = false
     @State private var editingFavorite: FavoritePlace?
 
@@ -302,8 +311,7 @@ struct YouTabView: View {
             List {
                 Section {
                     CollectionsButton { place in
-                        searchViewModel.selectFavorite(place)
-                        onShowOnMap()
+                        onShowOnMap { searchViewModel.selectFavorite(place) }
                     }
                 }
                 Section("Saved") {
@@ -316,8 +324,7 @@ struct YouTabView: View {
                     }
                     ForEach(searchViewModel.favoritesStore.favorites) { favorite in
                         Button {
-                            searchViewModel.selectFavorite(favorite)
-                            onShowOnMap()
+                            onShowOnMap { searchViewModel.selectFavorite(favorite) }
                         } label: {
                             row(title: favorite.displayTitle, subtitle: favorite.subtitle, symbol: favorite.defaultSymbol, tint: favorite.tint, emoji: favorite.emoji)
                         }
@@ -335,8 +342,7 @@ struct YouTabView: View {
                     Section("Recents") {
                         ForEach(searchViewModel.recentsStore.recents) { recent in
                             Button {
-                                searchViewModel.selectRecent(recent)
-                                onShowOnMap()
+                                onShowOnMap { searchViewModel.selectRecent(recent) }
                             } label: {
                                 row(title: recent.title, subtitle: recent.subtitle, symbol: "clock", tint: .secondary)
                             }
@@ -394,7 +400,8 @@ struct YouTabView: View {
 /// in sync; picking a place hops back to Explore with it selected.
 struct DiscoverTabView: View {
     let searchViewModel: SearchViewModel
-    let onShowOnMap: () -> Void
+    /// Goes to the map, then makes the choice given (`HomeTabView.showOnMap`).
+    let onShowOnMap: (@escaping () -> Void) -> Void
     @State private var openGuide: ActiveGuide?
 
     private var guides: [ActiveGuide] {
@@ -435,8 +442,7 @@ struct DiscoverTabView: View {
                 if let center = searchViewModel.lastRegionCenter ?? currentLocation?.coordinate,
                    CitiBikeSection.covers(center) {
                     CitiBikeSection(center: center) { item in
-                        searchViewModel.selectBikeStation(item)
-                        onShowOnMap()
+                        onShowOnMap { searchViewModel.selectBikeStation(item) }
                     }
                 }
                 if isEmpty {
@@ -485,13 +491,15 @@ struct DiscoverTabView: View {
                     currentLocation: currentLocation,
                     onShowOnMap: {
                         openGuide = nil
-                        searchViewModel.showGuide(guide)
-                        onShowOnMap()
+                        onShowOnMap { searchViewModel.showGuide(guide) }
                     },
                     onSelectPlace: { place in
                         openGuide = nil
-                        searchViewModel.showGuide(guide, focusing: place)
-                        show(place)
+                        // Together: a guide alone for a moment framed itself first.
+                        onShowOnMap {
+                            searchViewModel.showGuide(guide, focusing: place)
+                            searchViewModel.selectDiscover(place)
+                        }
                     },
                     onClose: { openGuide = nil }
                 )
@@ -502,7 +510,6 @@ struct DiscoverTabView: View {
     }
 
     private func show(_ place: DetailedPlace) {
-        searchViewModel.selectDiscover(place)
-        onShowOnMap()
+        onShowOnMap { searchViewModel.selectDiscover(place) }
     }
 }

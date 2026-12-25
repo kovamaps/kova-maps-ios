@@ -139,6 +139,7 @@ private struct RecentsGlassRow: View {
 
 /// Full-width photo cards that page sideways, each with a floating glass plate over the photo.
 private struct NearYouCarousel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let places: [DetailedPlace]
     let photoURL: (DetailedPlace) -> URL?
     let distance: (DetailedPlace) -> String?
@@ -172,7 +173,7 @@ private struct NearYouCarousel: View {
                             .frame(width: place.id == (current ?? places.first?.id) ? 16 : 6, height: 6)
                     }
                 }
-                .animation(.snappy, value: current)
+                .animation(reduceMotion ? nil : .snappy, value: current)
                 .accessibilityHidden(true)
             }
         }

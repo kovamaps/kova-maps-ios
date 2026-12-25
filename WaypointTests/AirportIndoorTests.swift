@@ -633,7 +633,7 @@ final class BundledAirportCoverageTests: XCTestCase {
     func testJFKTerminalsEachTakeTheirOwnMapboxBuilding() throws {
         let all = try features("JFK")
         let buildings = all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
-        let t4 = try XCTUnwrap(buildings.first { $0.id == 284907688 }, "Terminal 4's outline")
+        let t4 = try XCTUnwrap(buildings.first { $0.id == 2276480700 }, "Terminal 4's outline")
         let t5 = try XCTUnwrap(buildings.first { $0.id == 284907689 }, "Terminal 5's outline")
         XCTAssertFalse(IndoorViewModel.contains(t4.coordinates, t4.centroid), "the case this guards: centre outside the walls")
         XCTAssertEqual(IndoorViewModel.outline(coveredByStructureAt: t4.centroid, among: buildings), t4.id)
@@ -943,7 +943,7 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         model.cameraChanged(center: .init(latitude: 40.6580, longitude: -73.7850), distance: 600)
         let deadline = Date().addingTimeInterval(5)
         while model.groundPlaces.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(model.groundPlaces.contains { $0.name == "Terminal 7 Pick-Up A" }, "the neighbour's ground places")
+        XCTAssertTrue(model.groundPlaces.contains { $0.name == "Orange Parking Garage" }, "the neighbour's ground places")
         XCTAssertFalse(model.nearbyGates.isEmpty, "and its gates")
         // End the load (its retries would otherwise keep calling the shared stub).
         model.cameraChanged(center: .init(latitude: 40.6580, longitude: -73.7850), distance: 5_000)
@@ -1328,6 +1328,41 @@ final class AirportPlanOwnershipTests: XCTestCase {
         // Back over the headhouse later: its own default, not the floor the tap gave it.
         leaving.update(floors: floors1 + floorsE, structures: [first, own], center: first.center)
         XCTAssertEqual(leaving.selectedLevel, 1)
+
+        // Another row picked before the first settles: the headhouse gets its floor back too.
+        let replaced = MapboxIndoorViewModel()
+        replaced.update(floors: floors1, structures: [first], center: row)
+        replaced.focus(at: row, floors: [2], match: match)
+        XCTAssertEqual(replaced.visibleFloorIDs, ["p1-2"])
+        replaced.focus(at: .init(latitude: 40.7800, longitude: -73.8600), floors: [1], match: { _ in nil })
+        XCTAssertEqual(replaced.visibleFloorIDs, ["p1-1"])
+
+        // A floor picked by hand for another building: the headhouse still gets its own back.
+        // Stopped 80 m short of the row, so the camera never arrives: leaving gives nothing back
+        // by itself, and only the pick does.
+        let elsewhere = MapboxIndoorViewModel()
+        let nearRow = CLLocationCoordinate2D(latitude: row.latitude + 80 / 111_320, longitude: row.longitude)
+        elsewhere.update(floors: floors1, structures: [first], center: nearRow)
+        elsewhere.focus(at: row, floors: [2], match: { $0.id == "p1" ? .part : nil })
+        XCTAssertEqual(elsewhere.selectedLevel, 2, "lent the row's floor")
+        elsewhere.update(floors: floors1 + floorsE, structures: [first, own], center: .init(latitude: 40.7746, longitude: -73.8689))
+        elsewhere.pickedLevel = 2
+        XCTAssertEqual(elsewhere.visibleFloorIDs, ["e-2", "p1-1"])
+        // A building the camera isn't over draws its default whatever was chosen for it, so only
+        // going back over the headhouse shows whether the lent floor was given back.
+        elsewhere.update(floors: floors1 + floorsE, structures: [first, own], center: first.center)
+        XCTAssertEqual(elsewhere.selectedLevel, 1)
+
+        // The flight stopped 80 m short and the wait ran out: given back on panning away.
+        let interrupted = MapboxIndoorViewModel()
+        interrupted.patience = 0
+        let short = CLLocationCoordinate2D(latitude: row.latitude + 80 / 111_320, longitude: row.longitude)
+        interrupted.update(floors: floors1, structures: [first], center: short)
+        interrupted.focus(at: row, floors: [2], match: match)
+        interrupted.update(floors: floors1, structures: [first], center: short)
+        XCTAssertEqual(interrupted.visibleFloorIDs, ["p1-2"], "not switched under the camera")
+        interrupted.update(floors: floors1, structures: [first], center: .init(latitude: 40.7800, longitude: -73.8600))
+        XCTAssertEqual(interrupted.visibleFloorIDs, ["p1-1"])
     }
 
     /// A whole airport is often one chain of touching outlines: a part stops at two steps and is
@@ -1481,7 +1516,7 @@ final class AirportPlanOwnershipTests: XCTestCase {
         let cell = IndoorMapService.Cell(t4)
         for each in [cell] + IndoorMapService.neighbours(of: cell) { await service.loadStoredOnly(each) }
         let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
-        let ring = try XCTUnwrap(hood.buildings.first { $0.id == 284907688 })
+        let ring = try XCTUnwrap(hood.buildings.first { $0.id == 2276480700 })
         model.mapboxStructureCenters = [ring.centroid]
         XCTAssertTrue(model.mapboxDrawsPlan)
         XCTAssertFalse(model.drawsOwnFloorPlan, "Mapbox draws Terminal 4: ours steps aside")
@@ -1654,7 +1689,7 @@ final class AirportPlanOwnershipTests: XCTestCase {
         let t4Centre = CLLocationCoordinate2D(latitude: 40.64164, longitude: -73.78087)
         let model = try await loadedModel(at: t4Centre, venue: "Terminal 4")
         let hood = await neighbourhood(around: t4Centre)
-        let t4 = try XCTUnwrap(hood.buildings.first { $0.id == 284907688 })
+        let t4 = try XCTUnwrap(hood.buildings.first { $0.id == 2276480700 })
         let t5 = try XCTUnwrap(hood.buildings.first { $0.id == 284907689 })
         let here = CLLocation(latitude: t4.centroid.latitude, longitude: t4.centroid.longitude)
         let far = try XCTUnwrap(hood.features.first { gate in

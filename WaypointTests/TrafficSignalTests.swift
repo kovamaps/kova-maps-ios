@@ -21,5 +21,8 @@ struct TrafficSignalTests {
         #expect(kept.map(\.id) == [1, 3])
         let here = CLLocationCoordinate2D(latitude: 28.50, longitude: -81.40)
         #expect(TrafficSignalService.nearest(kept, to: here).map(\.id) == [1])
+        // The light at a camera being warned about gives way to it; one further on doesn't.
+        #expect(TrafficSignalService.nearest(kept, to: here, clearOf: on.coordinate).isEmpty)
+        #expect(TrafficSignalService.nearest(kept, to: here, clearOf: far.coordinate).map(\.id) == [1])
     }
 }

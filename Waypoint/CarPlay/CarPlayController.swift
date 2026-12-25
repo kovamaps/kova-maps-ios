@@ -463,6 +463,9 @@ final class CarPlayController: NSObject {
             shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
             maneuvers = [:]
             mapViewController.draw(route: navigation.remainingCoordinates)
+            // The driving line too, now: it used to wait for the next fix, so for a second (or
+            // for as long as a tunnel lasted) the car was guided along one road and shown another.
+            mapViewController.reroute(liveRoute)
             refreshGuidance()
         case .restart:
             // Another trip took over (started on the phone, perhaps while this one's arrival
@@ -606,9 +609,10 @@ final class CarPlayController: NSObject {
         if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value; mapViewController.refreshSpeedBadge() }
     }
 
-    private func follow(_ location: CLLocation) {
+    /// The trip's line as the car's map draws it.
+    private var liveRoute: MapboxLiveRoute? {
         let revision = navigation.geometryRevision
-        let live = navigation.route.map {
+        return navigation.route.map {
             MapboxLiveRoute(routeID: $0.id, coordinates: $0.coordinates,
                             // Traffic off in Settings → Map, or switched off from Kova Tower: plain.
                             spans: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring)
@@ -616,9 +620,12 @@ final class CarPlayController: NSObject {
                                 : [],
                             geometryRevision: revision)
         }
+    }
+
+    private func follow(_ location: CLLocation) {
         mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
                                  heading: locationManager.currentHeading,
-                                 route: live, matched: navigation.matchedCoordinate,
+                                 route: liveRoute, matched: navigation.matchedCoordinate,
                                  path: Self.pathAhead(navigation),
                                  followsCamera: !isShowingOverview,
                                  distanceToTurn: navigation.distanceToNextManeuver,
@@ -883,20 +890,35 @@ final class CarPlayController: NSObject {
         push(list: items, title: "Add Stop", emptyMessage: "Nothing to add")
     }
 
+    /// Which Add Stop search is the latest: a second category tapped while the first was still
+    /// loading had that one's empty answer open in front of its own.
+    private var stopSearch = 0
+
     private func presentStops(of category: SearchAlongRouteViewModel.Category) async {
+        // The search takes seconds. By then the trip may have ended, another begun, or the driver
+        // gone back to the map: its results are for the trip and the list it was asked from.
+        let trip = navigation.tripGeneration
+        let askedFrom = interfaceController.topTemplate
+        stopSearch += 1
+        let search = stopSearch
         let found = await alongRoute.search(category, along: navigation.remainingCoordinates)
+        guard search == stopSearch, isStillOn(trip: trip), interfaceController.topTemplate === askedFrom else { return }
         let items = found.prefix(12).map { result -> CPListItem in
             var detail = AlongRoute.text(for: result.position)
             if let rating = result.place.rating { detail += String(format: " · %.1f★", rating) }
             let item = CPListItem(text: result.place.displayName?.text ?? category.label, detailText: detail,
                                   image: UIImage(systemName: category.symbol))
             item.handler = { [weak self] _, completion in
-                if let coordinate = result.place.coordinate { self?.addStop(at: coordinate) }
+                if let self, self.isStillOn(trip: trip), let coordinate = result.place.coordinate { self.addStop(at: coordinate) }
                 completion()
             }
             return item
         }
         push(list: Array(items), title: category.label, emptyMessage: "No \(category.label.lowercased()) found ahead")
+    }
+
+    private func isStillOn(trip generation: Int) -> Bool {
+        !isTornDown && navigation.isActive && navigation.tripGeneration == generation
     }
 
     /// Adds the stop to the shared trip, which routes through it (or takes it off again and

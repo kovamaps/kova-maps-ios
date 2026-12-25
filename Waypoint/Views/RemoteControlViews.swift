@@ -5,6 +5,7 @@ import SwiftUI
 struct RemoteControlsModifier: ViewModifier {
     @State private var remote = RemoteConfigService.shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -57,7 +58,7 @@ struct RemoteControlsModifier: ViewModifier {
                     .presentationDetents([.medium])
                     .interactiveDismissDisabled()
             }
-            .animation(.snappy, value: remote.liveAnnouncement?.dismissalKey)
+            .animation(reduceMotion ? nil : .snappy, value: remote.liveAnnouncement?.dismissalKey)
             .task { await remote.refresh(force: true) }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await remote.refresh() } }

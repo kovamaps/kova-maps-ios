@@ -41,8 +41,9 @@ struct FasterRouteCard: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .padding(-4)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Keep current route")

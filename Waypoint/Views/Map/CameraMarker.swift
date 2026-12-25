@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// A camera on the driving map, drawn as one small road sign: a white plaque with the camera on
-/// it and the limit it enforces underneath (or "TOLL" under a dollar sign at a toll point), a
-/// dark signal housing for a red-light camera, a blue tile for a traffic feed that fines nobody.
+/// A camera on the driving map: an enforcement camera's pin (`CameraPin`), a white plaque with
+/// "TOLL" under a dollar sign at a toll point, a blue tile for a traffic feed that fines nobody.
 ///
 /// It is also the warning. The camera `CameraAlertCenter` is warning about right now is drawn
 /// larger, ringed amber (red once the car is over its limit), with the distance to it counting
@@ -32,9 +31,9 @@ struct CameraMarker: View {
 
     var body: some View {
         sign
-            .padding(isAhead ? 2.5 : 0)
+            .padding(isAhead && !isPin ? 2.5 : 0)
             .background {
-                if isAhead {
+                if isAhead, !isPin {
                     RoundedRectangle(cornerRadius: corner + 2.5, style: .continuous).fill(ringColor)
                 }
             }
@@ -52,7 +51,7 @@ struct CameraMarker: View {
                         .padding(.vertical, 2)
                         .background(Color.black.opacity(0.78), in: Capsule())
                         .overlay { Capsule().stroke(ringColor, lineWidth: 1) }
-                        .padding(.top, 3)
+                        .padding(.top, isPin && limitNumber != nil ? side * 0.2 + 5 : 4)
                         // A zero-height shelf at the sign's foot that the label hangs down from.
                         .frame(height: 0, alignment: .top)
                 }
@@ -65,83 +64,44 @@ struct CameraMarker: View {
     }
 
     private var corner: CGFloat { side * 0.24 }
+    /// Drawn as a `CameraPin`, which carries its own ring.
+    private var isPin: Bool { CameraAlertGroup(camera.type) == .enforcement }
 
     @ViewBuilder private var sign: some View {
         switch camera.type {
-        case .redLight:
-            redLightSign
+        case .fixedRadar, .averageSpeed, .speedTrap, .redLight, .redLightSpeed:
+            CameraPin(type: camera.type, limit: limitNumber.flatMap(Int.init), diameter: side * 1.08,
+                      alert: isAhead ? ringColor : nil)
         case .trafficCamera:
-            Image(systemName: glyph)
+            Image(systemName: "video.fill")
                 .font(.system(size: side * 0.5, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: side, height: side)
                 .background(camera.type.tint.gradient, in: RoundedRectangle(cornerRadius: corner, style: .continuous))
                 .overlay { RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(.white, lineWidth: 1.5) }
-        case .fixedRadar, .averageSpeed, .speedTrap, .tollGantry, .tollBooth:
+        case .tollGantry, .tollBooth:
             plaque
         }
     }
 
-    /// White with a dark edge, like the limit sign it sits beside: the camera, then the limit.
+    /// White with a dark edge, like the limit sign it sits beside.
     private var plaque: some View {
         VStack(spacing: 0) {
-            Image(systemName: glyph)
+            Image(systemName: "dollarsign")
                 .font(.system(size: side * 0.46, weight: .bold))
-                .foregroundStyle(glyphColor)
+                .foregroundStyle(Color(red: 0.25, green: 0.2, blue: 0.75))
                 .frame(width: side, height: side)
-            if let caption = limitNumber ?? (camera.type.isToll ? "TOLL" : nil) {
-                Rectangle().fill(.black.opacity(0.85)).frame(width: side * 0.72, height: 1)
-                Text(caption)
-                    .font(.system(size: side * (camera.type.isToll ? 0.3 : 0.5), weight: .heavy, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.black)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .frame(width: side, height: side * 0.62)
-            }
+            Rectangle().fill(.black.opacity(0.85)).frame(width: side * 0.72, height: 1)
+            Text("TOLL")
+                .font(.system(size: side * 0.3, weight: .heavy, design: .rounded))
+                .foregroundStyle(.black)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(width: side, height: side * 0.62)
         }
         .frame(width: side)
         .background(.white, in: RoundedRectangle(cornerRadius: corner, style: .continuous))
         .overlay { RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(.black, lineWidth: 1.5) }
-    }
-
-    /// A signal housing with its red lamp lit and a camera beside it: one shape, read at once
-    /// as "red-light camera", nothing like the speed plaque.
-    private var redLightSign: some View {
-        HStack(spacing: side * 0.1) {
-            VStack(spacing: side * 0.07) {
-                Circle().fill(Color(red: 1, green: 0.23, blue: 0.19))
-                Circle().fill(.white.opacity(0.22))
-                Circle().fill(.white.opacity(0.22))
-            }
-            .frame(width: side * 0.2)
-            Image(systemName: "camera.fill")
-                .font(.system(size: side * 0.42, weight: .bold))
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, side * 0.17)
-        .frame(height: side)
-        .fixedSize()
-        .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: corner, style: .continuous))
-        .overlay { RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(.white, lineWidth: 1.5) }
-    }
-
-    private var glyphColor: Color {
-        switch camera.type {
-        case .speedTrap: Color(red: 0.85, green: 0.1, blue: 0.1)
-        case .tollGantry, .tollBooth: Color(red: 0.25, green: 0.2, blue: 0.75)
-        default: .black
-        }
-    }
-
-    private var glyph: String {
-        switch camera.type {
-        case .speedTrap: "light.beacon.max.fill"
-        case .averageSpeed: "timer"
-        case .tollGantry, .tollBooth: "dollarsign"
-        case .trafficCamera: "video.fill"
-        case .fixedRadar, .redLight: "camera.fill"
-        }
     }
 
     /// No limit on a red-light camera's sign even where the data has one: it fines the light.

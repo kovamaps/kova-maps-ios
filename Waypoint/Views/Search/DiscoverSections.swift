@@ -240,7 +240,7 @@ private struct TrendingCard: View {
             }
             .frame(width: 240, height: 155)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressableCard)
         .accessibilityIdentifier("trending-\(rank)")
     }
 

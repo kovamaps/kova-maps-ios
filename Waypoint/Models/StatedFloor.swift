@@ -5,7 +5,9 @@ import Foundation
 /// carry the floor in words, and that is the only floor information there is for a store no one
 /// has mapped indoors. Counted the way the building's own signs count: 1 is the ground floor.
 enum StatedFloor {
-    static func floor(in text: String?) -> Int? {
+    /// `groundIsOne` is false where the ground floor is 0 (`VenueFloorSigns.groundIsOne`): "Ground
+    /// Floor" is 0 there and "First Floor" the one above it.
+    static func floor(in text: String?, groundIsOne: Bool = true) -> Int? {
         guard let text, !text.isEmpty else { return nil }
         let lower = text.lowercased()
         // "level 2", "floor 3", "fl 2", "lvl. 1"; then "2nd floor", "3rd level".
@@ -16,11 +18,14 @@ enum StatedFloor {
         for pattern in patterns {
             if let match = lower.range(of: pattern, options: .regularExpression),
                let digits = lower[match].range(of: #"\d{1,2}"#, options: .regularExpression),
-               let number = Int(lower[match][digits]), (1...60).contains(number) {
+               let number = Int(lower[match][digits]), ((groundIsOne ? 1 : 0)...60).contains(number) {
                 return number
             }
         }
-        let words: [(String, Int)] = [
+        let words: [(String, Int)] = !groundIsOne ? [
+            ("ground floor", 0), ("ground level", 0), ("street level", 0), ("first floor", 1),
+            ("second floor", 2), ("third floor", 3),
+        ] : [
             ("ground floor", 1), ("ground level", 1), ("street level", 1), ("first floor", 1),
             ("lower level", 1), ("second floor", 2), ("upper level", 2), ("third floor", 3),
         ]
@@ -34,7 +39,13 @@ enum StatedFloor {
     /// `offset`, when the venue's own places have settled it (`calibratedOffset`), wins over that
     /// rule: the Apple Maps audit found O'Hare mapped with a floor 0 *and* its level numbers
     /// matching the addresses' floor numbers.
-    static func level(forStatedFloor floor: Int, venueLevels: [Double], offset: Double? = nil) -> Double {
+    ///
+    /// `names` are the floors' own signs (`IndoorFloorNames`), which an address repeats: "Level 5" is
+    /// the floor signed 5, whatever number it's mapped as (Hong Kong's is 2). They win when exactly
+    /// one floor has that number on its sign.
+    static func level(forStatedFloor floor: Int, venueLevels: [Double], offset: Double? = nil, names: [Double: String] = [:]) -> Double {
+        let signed = venueLevels.filter { names[$0].flatMap { Int($0) } == floor }
+        if signed.count == 1 { return signed[0] }
         if let offset { return Double(floor) + offset }
         return venueLevels.contains(0) ? Double(floor - 1) : Double(floor)
     }
@@ -64,14 +75,16 @@ enum StatedFloor {
     /// Worded as Apple Maps and the malls' own signs word it: "Level 1" is the ground floor.
     /// `countsFromZero` says the venue's mapped places call the ground floor 0, in which case
     /// every number is one lower than the sign on the wall and is put right here.
-    static func label(for floors: [Double], countsFromZero: Bool) -> String? {
+    /// `names` are the floors its signs name themselves (`IndoorFloorNames`): those are shown as they are.
+    static func label(for floors: [Double], countsFromZero: Bool, names: [Double: String] = [:]) -> String? {
         guard !floors.isEmpty else { return nil }
-        let names = floors.map { floor -> String in
+        let labels = floors.map { floor -> String in
+            if let name = names[floor] { return name }
             if floor < 0 { return IndoorLevel(value: floor).label }          // "B1"
             let shown = countsFromZero ? floor + 1 : floor
-            return shown == shown.rounded() ? "\(Int(shown))" : String(format: "%g", shown)
+            return Int(exactly: shown).map(String.init) ?? String(format: "%g", shown)
         }
-        return "Level " + names.joined(separator: ", ")
+        return "Level " + labels.joined(separator: ", ")
     }
 
     /// Whether a venue's mapped floors start at 0. One place on floor 0 settles it.

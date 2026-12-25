@@ -80,16 +80,14 @@ extension LocationButtonCameraTests {
 
     private func insetViewModel() -> MapViewModel {
         let viewModel = MapViewModel()
-        // A sheet over the bottom 47% of a 956pt screen at 2 ground-metres per point.
+        // A sheet over the bottom 47% of the screen.
         viewModel.bottomInsetFraction = 0.47
-        viewModel.viewportHeightPoints = 956
-        viewModel.metresPerPoint = 2
         return viewModel
     }
 
     /// Half the covered height, because moving the camera centre down by h moves the user up by h:
-    /// 0.47 * 956 / 2 * 2 ≈ 449m.
-    private var expectedOffsetMetres: Double { 0.47 * 956 / 2 * 2 }
+    /// the window shows 2 tan(22.5°) of the camera's distance, top to bottom.
+    private var expectedOffsetMetres: Double { 0.47 / 2 * 2 * tan(Double.pi / 8) * tiltedCamera().distance }
 
     func testRecentringPutsTheUserAboveTheCameraCentreSoTheSheetDoesNotCoverThem() {
         let viewModel = insetViewModel()
@@ -98,10 +96,22 @@ extension LocationButtonCameraTests {
         let centre = try! XCTUnwrap(viewModel.cameraPosition.camera).centerCoordinate
         let metresSouth = CLLocation(latitude: centre.latitude, longitude: centre.longitude)
             .distance(from: here)
-        XCTAssertEqual(metresSouth, expectedOffsetMetres, accuracy: 25,
+        XCTAssertEqual(metresSouth, expectedOffsetMetres, accuracy: expectedOffsetMetres * 0.02,
                        "Camera centre should sit below the user by half the covered height")
         XCTAssertLessThan(centre.latitude, here.coordinate.latitude,
                           "Below on a north-up map means south")
+    }
+
+    /// A trip ended over a long route's framing (81 km out) keeps its zoom out of the centring:
+    /// the dot is a street or two up the screen, not 20 km north of it.
+    func testCentringUsesTheZoomBeingAskedFor() {
+        let viewModel = insetViewModel()
+        let wide = MapCamera(centerCoordinate: here.coordinate, distance: 81_336, heading: 0, pitch: 0)
+        viewModel.recenterOnUser(camera: wide, location: here)
+        let camera = try! XCTUnwrap(viewModel.cameraPosition.camera)
+        XCTAssertEqual(camera.distance, 1_200)
+        XCTAssertLessThan(CLLocation(latitude: camera.centerCoordinate.latitude, longitude: camera.centerCoordinate.longitude)
+            .distance(from: here), 300)
     }
 
     /// With no sheet in the way — during navigation — there's nothing to compensate for, and the

@@ -8,7 +8,10 @@ final class SearchViewModel {
     var queryText: String = "" {
         didSet {
             completerService.updateQuery(queryText)
-            if queryText != oldValue { updateOfflinePlaces() }
+            if queryText != oldValue {
+                updateOfflinePlaces()
+                if queryText.isEmpty { outdateSuggestion() }
+            }
             // Typing a search outdates a building's address still on its way: landing, it would
             // open over the search and replace what was typed. (A card's own title, set as it
             // opens, comes after its lookup has finished.)
@@ -42,6 +45,8 @@ final class SearchViewModel {
         didSet {
             // Any selection or dismiss outdates a building's address still being looked up.
             cancelBuildingLookup()
+            suggestionToken += 1
+            if selectedResult != nil { selections += 1 }
             if let selectedResult, !selectedResult.isParkedCar {
                 carHandoff.post(name: selectedResult.title, coordinate: selectedResult.coordinate)
             }
@@ -53,6 +58,36 @@ final class SearchViewModel {
     /// Bumped by every newer selection, dismiss or map teardown, so an address that lands after
     /// one is dropped instead of opening a card over it.
     private var buildingToken = 0
+    /// The same for a suggestion being resolved (`select(_:)`): on a slow network the first pick
+    /// came back after the second, or after search had been closed, and opened over it.
+    private var suggestionToken = 0
+    /// Back in the field for another search (or it was cleared): a suggestion still being looked
+    /// up no longer opens over it. Not on any change of the text: picking one ends the typing,
+    /// which can still correct a word or add a spoken one.
+    func outdateSuggestion() { suggestionToken += 1 }
+    /// Something newer was asked for (by Siri, or a route began): no pick still being looked up
+    /// opens over it.
+    func dropPendingPicks() {
+        outdateSuggestion()
+        cancelBuildingLookup()
+    }
+    /// Things picked by hand that `selectedResult` doesn't show, or not until a lookup answers (a
+    /// suggestion, a building, a category, a guide), counted as they are picked: something slower asked for before, like Siri's, mustn't land over one.
+    private(set) var picks = 0
+    /// Places opened so far. One opened and closed again leaves `selectedResult` as it was and,
+    /// picked straight from a list, isn't in `picks`; it was still a choice (`MapScreen.IntentContext`).
+    private(set) var selections = 0
+    /// A choice made on the map itself (a directory place, another stop of the guide).
+    func pickedOnMap() {
+        dropPendingPicks()
+        picks += 1
+    }
+    /// Lookups begun, so only the latest one's end turns the spinner off.
+    private var suggestionLookups = 0
+    /// Resolves a suggestion to its place. Swapped in tests.
+    var resolveSuggestion: @MainActor (MKLocalSearchCompletion) async throws -> MKMapItem? = {
+        try await MKLocalSearch(request: MKLocalSearch.Request(completion: $0)).start().mapItems.first
+    }
     private(set) var isSearching = false
     private(set) var errorMessage: String?
     
@@ -61,7 +96,9 @@ final class SearchViewModel {
     var showSearchHereButton = false
     /// The guide currently laid out on the map, and which of its stops is in focus.
     var activeGuide: ActiveGuide?
-    var guideFocusID: String?
+    var guideFocusID: String? {
+        didSet { if guideFocusID != nil, guideFocusID != oldValue { pickedOnMap() } }
+    }
 
     /// Apple's completer hands back the same place more than once for a landmark (the building,
     /// its business listing, its observation deck), so the list showed "Empire State Building"
@@ -74,7 +111,6 @@ final class SearchViewModel {
     let recentsStore = RecentSearchesStore()
     let favoritesStore = FavoritesStore()
     let speechService = SpeechRecognitionService()
-    let nearbyService = NearbyPlacesService()
     let discover = DiscoverViewModel()
     let guides = GuidesViewModel()
     let cityGuides = CityGuidesViewModel()
@@ -140,7 +176,8 @@ final class SearchViewModel {
         }
         categoryTask?.cancel()
         // A building's address still on its way would replace this search when it lands.
-        cancelBuildingLookup()
+        dropPendingPicks()
+        picks += 1
         activeCategory = title
         activeCategoryTypes = includedTypes
         categorySymbol = symbol
@@ -189,6 +226,7 @@ final class SearchViewModel {
 
     func clearCategory(clearingQuery: Bool = false) {
         categoryTask?.cancel()
+        suggestionToken += 1
         if clearingQuery, queryText == activeCategory {
             queryText = ""
         }
@@ -253,16 +291,13 @@ final class SearchViewModel {
         }
         lastRegionCenter = newCenter
 
-        // Settle for a beat before asking for nearby points of interest. A pan fires this
-        // continuously, and every intermediate region was starting its own `MKLocalSearch` only to
-        // be thrown away by the next one. Nothing billed is saved here — that lookup is Apple's,
-        // not Google's — but it stops a drag across the city from queueing dozens of searches.
+        // What is typed is looked up again for the new area, once the map has settled for a beat.
         regionUpdateTask?.cancel()
+        guard !queryText.isEmpty, selectedResult == nil else { return }
         regionUpdateTask = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
             if !queryText.isEmpty, selectedResult == nil { updateOfflinePlaces() }
-            await nearbyService.refresh(around: region)
         }
     }
     
@@ -328,23 +363,34 @@ final class SearchViewModel {
         }
     }
 
-    func select(_ completion: MKLocalSearchCompletion) async {
+    /// The place it opened, or nil: not found, or outdated by a newer pick or a dismiss while it
+    /// was being looked up. Callers go on with what is returned, never with `selectedResult`,
+    /// which after a failure is still the place chosen before.
+    @discardableResult
+    func select(_ completion: MKLocalSearchCompletion) async -> SearchResult? {
         cancelBuildingLookup()
+        suggestionToken += 1
+        let token = suggestionToken
+        suggestionLookups += 1
+        picks += 1
+        let lookup = suggestionLookups
         isSearching = true
         errorMessage = nil
-        defer { isSearching = false }
+        defer { if lookup == suggestionLookups { isSearching = false } }
 
-        let request = MKLocalSearch.Request(completion: completion)
-        let search = MKLocalSearch(request: request)
         do {
-            let response = try await search.start()
-            if let item = response.mapItems.first {
-                selectResult(SearchResult(mapItem: item))
-            } else {
+            let item = try await resolveSuggestion(completion)
+            guard token == suggestionToken else { return nil }
+            guard let item else {
                 errorMessage = "No results found."
+                return nil
             }
+            let result = SearchResult(mapItem: item)
+            selectResult(result)
+            return result
         } catch {
-            errorMessage = "Couldn't find that place. Try again."
+            if token == suggestionToken { errorMessage = "Couldn't find that place. Try again." }
+            return nil
         }
     }
 
@@ -394,6 +440,7 @@ final class SearchViewModel {
                                                 coordinate: favorite.coordinate))
         result.savedSubtitle = favorite.subtitle
         result.isBikeStation = favorite.isBikeStation == true
+        result.isFacility = favorite.isFacility == true
         return result
     }
 
@@ -417,6 +464,8 @@ final class SearchViewModel {
 
     /// Lays a guide out on the map; `place` is the stop to start on (the first by default).
     func showGuide(_ guide: ActiveGuide, focusing place: DetailedPlace? = nil) {
+        dropPendingPicks()
+        picks += 1
         activeGuide = guide
         guideFocusID = (place ?? guide.stops.first?.place)?.id
     }
@@ -443,15 +492,18 @@ final class SearchViewModel {
     ///
     /// The map hands back the `MKMapItem` the marker was built from, which already carries the
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
-    func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false) {
+    func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false, isIndoors: Bool = false, isFacility: Bool = false,
+                       airportSpot: AirportSpot? = nil) {
         guard !justClosedACard else { return }
         // The pin of the card already up: selected again as what it is (raising a minimised
         // card), so a building's address card doesn't turn into a billed Google lookup.
         if let current = selectedResult, current.mapItem === item {
-            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true, isBikeStation: current.isBikeStation))
+            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true, isFacility: current.isFacility,
+                              airportSpot: current.airportSpot,
+                              isBikeStation: current.isBikeStation))
             return
         }
-        show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
+        show(SearchResult(mapItem: item, keepsCamera: keepsCamera, isIndoors: isIndoors, isFacility: isFacility, airportSpot: airportSpot))
     }
 
     /// Nothing to call it: no card, rather than "Unknown Place" in the card, Recents and the
@@ -472,8 +524,8 @@ final class SearchViewModel {
         selectedResult = result
         lastSearchCenter = result.coordinate
         showSearchHereButton = false
-        // Recents cannot preserve the local-only card type for addresses or bike stations.
-        if !result.isAddress && !result.isBikeStation { recentsStore.add(result) }
+        // Recents cannot preserve the local-only card type for addresses, bike stations or facilities.
+        if !result.isAddress && !result.isBikeStation && !result.isFacility { recentsStore.add(result) }
         queryText = result.title
     }
 
@@ -484,7 +536,8 @@ final class SearchViewModel {
     func selectBuilding(at coordinate: CLLocationCoordinate2D) {
         // At tap time: the touch that closed a card can land on the building under its X.
         guard !justClosedACard, allowsBuildingSelection() else { return }
-        cancelBuildingLookup()
+        dropPendingPicks()
+        picks += 1
         let token = buildingToken
         let geocoder = buildingGeocoder
         let deadline = buildingLookupDeadline
@@ -551,7 +604,7 @@ final class SearchViewModel {
 
     /// A route preview or a trip began: a building's card shouldn't open over it.
     func routeDidStart() {
-        cancelBuildingLookup()
+        dropPendingPicks()
     }
 
     /// When the last card was closed. The same touch that closes a card can also land on a

@@ -83,19 +83,39 @@ Source layers used from `mapbox.indoor-v3`:
   retail, restaurants, services, venue_services, ticketing) and `shape_type` (area, carousel,
   gate, others).
 - `indoor_label`: named places. Has `name`, `class`, `type`, `shape_type`, `floor_id`. Shown
-  when `shape_type` is poi, occupant, room or carousel, the class is not a corridor/vacant
-  kind, and the name is not empty. Lifts, stairs and escalators keep a dot but no name.
+  when `shape_type` is poi, occupant, room, carousel or area (a checkpoint, a baggage claim hall),
+  the class is not a corridor/vacant/`navigation` kind or a security exit, and the name is not empty (restrooms, lifts, stairs and escalators need no name: they draw
+  as a badge, and a tap on an unnamed one opens "Restroom", "Elevator" and so on).
 - `indoor_floor_metadata`: one feature per floor: `id`, `name` ("1"), `description`
   ("Gates Level"), `structure_ids`, `z_index`, `is_default`, `connected_floor_ids`,
   `conflicted_floor_ids`. The three list fields are `;`-separated strings.
 - `indoor_structure_metadata`: one per building: `id`, `name`, `center_lat`, `center_lon`.
+
+How places and floors draw (`MapboxIndoorLayers`): the plan fades in over zoom 15.6 to 16.4, as
+our own does, and gates come in with it as black-on-yellow plates that win every collision.
+Places are badges with our own plan's glyphs. What a place is comes from `class`, `type` and name
+together (`MapboxIndoorLayers.Kind`; the class alone calls check-in desks, lounges, baggage offices
+and hotels all "travel"), and that decides its badge, colours and tier. One symbol layer per tier:
+wayfinding (checkpoints, check-in, baggage claim, trains, shuttles, taxis) from 15.9, food, shops
+and lounges from 16.3, restrooms from 16.8, other named places from 17.2, lifts and stairs from
+17.5. The "Look Inside" label fades out over 15.9 to 16.4, as the plan comes in.
+Restrooms, lifts and stairs are a badge with no name. A place whose badge has no room keeps a
+small dot. A floor change cross-fades between two sets of plan layers over 0.22 s
+(`MapboxIndoorPhase`), but only when a building swaps one of its floors for another: a building
+arriving with its tiles joins the set showing. The venue probe asks both sets and counts only
+rooms whose `floor_id` is one of the floors it asked about.
 
 How it is read: on every map idle, at zoom 14 or closer, query the loaded source features of
 the two metadata layers and de-duplicate by `id`. Below zoom 14, report nothing (no tiles).
 
 Which floors draw (`MapboxIndoor.visibleFloorIDs`):
 
-1. No floor chosen: every floor with `is_default`.
+1. No floor chosen: every floor with `is_default`, except that a building with a floor described
+   as its gates' ("Gates Level") opens there, as Apple Maps does (`MapboxIndoor.openingAtGates`).
+   Mapbox's own default at JFK, LaGuardia and Newark is baggage claim or the street entrance.
+   "Gates Level" comes before "Check-In & Gates Level", and "Baggage Claim & Gates Level" last
+   (LaGuardia Terminal B has no other); arrival gates do not count. Of two alike, the upper opens
+   (JFK Terminal 4's third floor).
 2. A floor chosen: that floor, plus its `connected_floor_ids`, plus the default floors of any
    building those do not cover and that are not in their `conflicted_floor_ids`.
 
@@ -103,11 +123,33 @@ Which building the floor button is for: the structure whose centre is nearest th
 within 700 m, ignoring structures with "parking" in the name unless nothing else is near.
 The chosen floor is remembered per building, so panning to the next terminal and back keeps it.
 
-Floor button value: the floor's `name` if it parses as a number, otherwise its `z_index`.
+Floor button value (`MapboxIndoor.levels(of:)`): the floor's `name` if it parses as a number. A
+floor named otherwise ("M", where the gates are at Newark's Terminals B and C; "3A" at LaGuardia's
+B) shows its name, and takes a value between its neighbours' (2.5): its `z_index` when that lies
+between them. Never the bare `z_index`: Newark's "M" is 2, floor 2's number, and was unreachable.
+
+A directory row's floor: OpenStreetMap's level is a first guess only (Terminal 4's upstairs gates
+are level 1 there and floor 3 in Mapbox; most of Newark's and LaGuardia's have none). Once the tiles
+at the row have loaded, the `indoor_label` features with the row's name are asked for, and the
+nearest within 60 m says the building and floor (`MapboxIndoorPlaceQuery`, `placeFound`). With the
+name as near on two floors (stacked restrooms) the row's own level stands.
 
 Tapping an indoor label opens the normal place card using the label's own coordinate and name.
+The camera keeps its zoom, turn and tilt and slides the place into the map its card leaves,
+above it or beside it on a wide window (`MapViewModel.centre(showing:camera:bottom:left:)`); so does a tap on our own plan. A place
+that is part of the building (`SearchResult.isFacility`: restroom, gate, lift, checkpoint, check-in,
+baggage claim, ATM) gets a card with no Google or Apple lookup and no Look Around, and isn't kept in Recents.
+
+In 3D the terminal blocks fade out over zoom 15.9 to 16.6, leaving the floor plan and the chosen
+floor's low room walls.
 
 ## 5. Our own plan: cells
+
+At JFK, LGA and EWR the cells also carry places with no mapped floor, marked
+`within:terminal=<terminal outline's name>` and with no `level`, and terminal bus stops
+(`highway=bus_stop`, routes in `route_ref`); stations carry `network`
+(`Scripts/nyc_airport_sync.py`, `docs/OPEN_MAP_DATA.md`). A `within:terminal` place belongs in the
+directory only: never draw it on a floor, and never count it when picking a building or its floors.
 
 The world is cut into cells of 0.006 degrees (about 660 m):
 `row = floor(latitude / 0.006)`, `column = floor(longitude / 0.006)`.
@@ -486,7 +528,7 @@ follower doesn't count), or leaving the place after arriving ends the wait.
 Which outlines touch which is worked out with the neighbourhood (boxes first), off the main
 actor. A Mapbox building's centre also covers, for drawing, the outlines that are the same building as
 the one it goes to (`mapboxCoveredOutlines`). The floor chosen is the one whose button
-number (`MapboxIndoor.levelValue`) equals one of the place's floors; if the building's floors
+number (`MapboxIndoor.levels(of:)`) equals one of the place's floors; if the building's floors
 aren't loaded yet the request waits up to 15 s (a neighbouring building's arriving first doesn't
 use it up), and if no floor matches the building is left as it is (OSM levels and Mapbox floor
 names are matched by number only; there is no verified mapping between them). The building
@@ -501,9 +543,9 @@ settled before a waiting tap is tried on each report. The tapped row is marked o
 more than 400 m from it, so a gate mapped without a floor (JFK's B30) is still found on arrival.
 While airport ground places draw, the style's own transit labels are off
 (`hidesStyleTransitLabels`), so each stop is named once, by us (JFK's Terminal 4 AirTrain stop was
-printed twice, ours over the style's). At an airport-wide zoom Mapbox's indoor dots and names fade out (from zoom 15.75 down to 15):
-every terminal's carousels and restrooms were a speckle there. Mapbox's indoor names sit left or right of their
-dot, whichever has room (`textVariableAnchor`). A tap settles only once the row's floor is in its
+printed twice, ours over the style's). At an airport-wide zoom no indoor place or gate draws (section 4's
+tiers): every terminal's carousels and restrooms were a speckle there. Mapbox's indoor names sit on
+whichever side of their badge has room (`textVariableAnchor`). A tap settles only once the row's floor is in its
 building's loaded floors (they can arrive over two reports); a part chain stops at any outline
 named for another terminal before stepping through it. A terminal named without a number ("Tom Bradley
 International Terminal") takes no numbered terminal as a part; a concourse or bridge may reach
@@ -513,7 +555,7 @@ the same kind of building merges (EWR's "Terminal A" AirTrain station isn't Term
 gives a part back the floor it had. The directory's pick isn't also drawn as its own badge or gate
 tag in our plan. The pick's marker goes when tapped, when another place is picked, when directions
 or a trip start, or when the camera pans 400 m away or zooms out past the floor plans; Mapbox's
-indoor dots and names are removed below zoom 15 (not only faded) so a hidden one can't take a tap.
+indoor places are removed below their tier's zoom (not only faded) so a hidden one can't take a tap.
 
 Camera settles: what doesn't depend on the camera (every feature once, the outlines that can be a
 venue, every terminal and station outline with its convex hull, each venue's pier gates, the gate
@@ -553,8 +595,8 @@ the camera distance the second is a dot.
 ### Places and labels
 
 Places come from OpenStreetMap (with floors) merged with Apple's place search (better names, no
-floors; iOS only, `AppleIndoorPlacesService`). An Apple place takes the floor of an OSM place
-with the same name within 60 m, else the floor its address states, else the smallest room
+floors; iOS only, `AppleIndoorPlacesService`). An Apple place takes the floor of the nearest OSM
+place with the same name within 60 m (`IndoorViewModel.mappedTwin`), else the floor its address states, else the smallest room
 containing it, else the nearest place within 25 m, else the venue's main floor
 (`IndoorViewModel.resolvedFloors`, which says which of these it was: `FloorSource`). Android and
 web have no Apple search; use the OSM places alone or a Google Places nearby search in its place.
@@ -564,6 +606,14 @@ web have no Apple search; use the OSM places alone or a Google Places nearby sea
   floor sends people up the wrong escalator; Hudson Yards drew every Apple store on floor 1) and
   doesn't tint a unit; the directory lists it with no floor, and picking it doesn't switch floors
   (ours or Mapbox's).
+- Floor names: one name per floor, in the floor button, its banner, the directory and a place's card.
+  In order: the building's mapped signs (`level:ref`, `IndoorFloorNames`; two signs that count alike
+  name the rest), our short table of signs and purposes (`VenueFloorSigns`: the Oculus's C1 and C2,
+  Grand Central's "Dining Concourse"), then the number. OpenStreetMap's floor 0 reads 1 in the US,
+  Canada, Japan, Korea and Singapore, and 0 elsewhere (`VenueFloorSigns.groundIsOne`), unless the
+  venue's own addresses say otherwise (`StatedFloor.calibratedOffset`).
+- One look for every venue, the airports' (Apple Maps' colours, #137): units and corridors in two
+  greys, only restrooms and checkpoints tinted, and the badges saying what a place is.
 - Bundled store points: malls and stations also carry Overture shops and eateries as points on a
   floor something real states (`indoor_enrich.py` pass 4, tags `level:source=address|unit`), so
   their names draw with the plan instead of waiting for Apple's search. They are ordinary floored
@@ -587,9 +637,8 @@ or `"*"` for every floor: the venue outline and a gate with no floor; other shap
 with no floor are left off) and the floor shown is a layer
 filter (`["in", ",1,", ["get", "floors"]]`). So a floor change uploads nothing. Two sets of
 fill and outline layers take turns (`IndoorPlanLayers.Phase`): the floor left fades out as the
-new one fades in (0.22 s opacity transitions). Rooms are tinted by what they are (food orange,
-shops gold, restrooms blue, security red, lounges violet, check-in steel, baggage tan; plain
-rooms grey, corridors near white), each with a darker outline of its tint; the footprint has a
+new one fades in (0.22 s opacity transitions). Units are plain grey and corridors near
+white, parted by thin pale walls, with only restrooms (purple) and checkpoints (rose) tinted; the footprint has a
 heavier edge. Light and dark palettes are `IndoorPlanPalette`.
 
 Places are one symbol layer per zoom tier, so Mapbox places and collides them on the GPU:
@@ -641,13 +690,23 @@ and the web has none; treat floor following as optional there.
 
 ## 7. Controls
 
-- Floor button: shown when the building on screen has more than one floor. Mapbox's floors take
+- Floor button: shown when the building on screen has more than one floor and the plan is visibly
+  drawn (`IndoorViewModel.isPlanShown`, for Mapbox's plans as for ours). Zooming out past the plan
+  takes it away, with its open list. The banner over the open list adds the floor's purpose where
+  Mapbox gives one ("Level 4 · Gates Level"). Mapbox's floors take
   priority over our own. Labels read "B1" below ground, otherwise the number. Listed highest
   floor first.
 - Browse button ("Browse JFK"): shown when a listed or detected venue is under the camera, the
   map is not navigating, and at least 300 pt of map is visible. Opens the directory.
 - Directory: every place in the venue, grouped by category; tapping one switches to its floor
-  and flies to it at 220 m.
+  and flies to it at 220 m. At a listed or detected airport it covers the
+  whole airport, the terminal on screen first: every cell on hand within the venue's radius plus
+  700 m (`IndoorMapService.airportNeighbourhood`, never the network), since the camera's own nine
+  cells reach only about 600 m. Two mapped shops of one name are one only within 15 m; an Apple row
+  stands for the nearest mapped one within 60 m. A stop, curb or car park named for a terminal
+  ("Terminal C Bus Stop", "Terminals 5 6") is listed under it (`IndoorPOI.serves`). A row's second line is its terminal,
+  or what a stop is on ("AirTrain JFK", "M60 SBS, Q70 SBS"). Kinds narrow it by a row of chips and
+  terminals by a menu; search takes a terminal too ("coffee t4", "coffee terminal 4").
 - 3D buildings are flattened while either plan is showing.
 
 ## 7a. Florida (added 2026-11-11)
@@ -671,7 +730,28 @@ as Mapbox's, as before. Their cells are bundled in `Waypoint/Resources/IndoorVen
 with `Scripts/fetch_indoor_venues.py --osm-api`, which reads OpenStreetMap's own API and
 reshapes it to the Overpass format when the Overpass servers are down.
 
+### World venues (added 2026-12-24, #150)
+
+35 more airports, 47 more stations and 42 more malls, from OpenStreetMap, plus Sydney's domestic
+terminals. They were picked by counting named places on floors, Japan's stations first; one with
+fewer than 15 and no gates, or with no building outline, was left out (Sapporo, Leeds, Stuttgart,
+Shinagawa, Hamburg-Altona). As with every venue outside New York and Orlando, the plans load from
+the CDN once `supabase/imports/publish_indoor.py` has published the cells.
+
+- **`--postpass`** reads [Postpass](https://github.com/woodpeck/postpass-ops), Geofabrik's public
+  database of OpenStreetMap, instead of Overpass. Checked on four venues fetched from both the same
+  day: the same elements and tags. A venue takes seconds, where Overpass was refusing or timing out.
+- **`name:en`** (cell format, additive): kept beside a `name` that isn't written in Latin letters.
+  The app shows it when the phone's language is written in Latin letters
+  (`OverpassIndoorResponse.Element`), as Apple Maps does. Android and web can do the same; one that
+  ignores it shows the local name, as before.
+
 ## 8. Known gaps
+
+- Shops in Japan's stations are mapped mostly as points, and the halls between them hardly at all,
+  so Tokyo and Osaka are labels on a plain floor. Shinjuku and Shibuya draw only the buildings that
+  have an outline.
+- "Browse" names the nearest listed venue, so at Birmingham New Street it says Bullring.
 
 - A directory row shows no floor when none can be worked out (it used to say "Floor not
   mapped"). Floors come from, in order: an OpenStreetMap twin, the address's own words

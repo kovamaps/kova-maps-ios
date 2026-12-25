@@ -37,9 +37,11 @@ final class CameraAlertCenter {
     /// stopping in its zone, or GPS wobbling the car in and out of its cone, used to clear a
     /// single remembered id and say it again.
     @ObservationIgnored private var announced: Set<UUID> = []
-    /// Where tolls were spoken, so a toll whose representative changes as areas load (one
-    /// gantry straddling two areas) is still said once.
-    @ObservationIgnored private var announcedTolls: [(point: CLLocationCoordinate2D, type: SpeedCamera.CameraType)] = []
+    /// Where cameras and tolls were spoken: a toll whose representative changes as areas load
+    /// (one gantry straddling two areas), or a junction with a camera on every approach, is said once.
+    @ObservationIgnored private var announcedPlaces: [(point: CLLocationCoordinate2D, type: SpeedCamera.CameraType)] = []
+    /// Cameras of one kind this close are one warning: the poles of one junction.
+    nonisolated static let sameJunctionMetres = 60.0
     @ObservationIgnored private var overLimitAnnounced: Set<UUID> = []
     @ObservationIgnored private var lastFix: Date?
     @ObservationIgnored private var trip = -1
@@ -122,7 +124,7 @@ final class CameraAlertCenter {
             // A new trip hears its cameras afresh.
             trip = navigation.tripGeneration
             announced = []
-            announcedTolls = []
+            announcedPlaces = []
             overLimitAnnounced = []
         }
         cameras.refresh(around: location.coordinate)
@@ -139,7 +141,8 @@ final class CameraAlertCenter {
                                 speed: vehicle.map { $0.speed } ?? location.speed, timestamp: location.timestamp)
         let alert = SpeedCameraAlertEvaluator.evaluate(location: judged, cameras: Self.alertable(cameras.cameras, navigation: navigation,
                                                                                                    speed: max(judged.speed, 0)),
-                                                       alerting: { Preferences.alerts(for: $0) })
+                                                       alerting: { Preferences.alerts(for: $0) },
+                                                       onRoute: Self.routePasses(navigation, speed: max(judged.speed, 0)))
         // A previously announced toll can replace an enforcement camera without posting
         // a new notification. Don't leave the camera's notification attached to that toll.
         if alert?.camera.id != current?.camera.id { endNotification() }
@@ -149,13 +152,14 @@ final class CameraAlertCenter {
         let points = alert.camera.points
         // The same rule as the merge: the same kind of toll (a plaza and a gantry beside it
         // are two warnings), with a point within the merge distance.
-        let sameTollSaid = alert.camera.type.isToll && announcedTolls.contains { said in
+        let reach = alert.camera.type.isToll ? SpeedCameraService.tollMergeMeters : Self.sameJunctionMetres
+        let sameSaid = announcedPlaces.contains { said in
             said.type == alert.camera.type
-                && points.contains { RadarGeometry.distance(from: said.point, to: $0) <= SpeedCameraService.tollMergeMeters }
+                && points.contains { RadarGeometry.distance(from: said.point, to: $0) <= reach }
         }
-        if !announced.contains(id), !sameTollSaid {
+        if !announced.contains(id), !sameSaid {
             announced.insert(id)
-            if alert.camera.type.isToll { announcedTolls += points.map { ($0, alert.camera.type) } }
+            announcedPlaces += points.map { ($0, alert.camera.type) }
             announce(Self.spokenWarning(for: alert), type: alert.camera.type)
             Haptics.tap()
             for handler in onNewAlert.values { handler(alert) }
@@ -175,6 +179,23 @@ final class CameraAlertCenter {
     /// 25-30 m from I-95's free lanes, so the distance alone said "Toll plaza ahead" on one
     /// phone and nothing on another, by a few metres of route line.
     nonisolated static let tollOnRouteMetres = 15.0
+
+    /// How far from the route's line a camera may stand and still watch it: a pole beside a wide
+    /// avenue, not the street a block over.
+    nonisolated static let cameraOnRouteMetres = 35.0
+
+    /// Where the trip's route passes a camera, for `SpeedCameraAlertEvaluator`. Nil (judge by the
+    /// car's own direction) with no trip, and while the car isn't on its route: the line isn't the
+    /// road it is on.
+    static func routePasses(_ navigation: NavigationViewModel, speed: Double) -> ((SpeedCamera) -> SpeedCameraAlertEvaluator.RoutePass?)? {
+        guard navigation.isOnRouteForGuidance else { return nil }
+        let lookahead = SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: speed)
+        return { camera in
+            navigation.pointAheadOnRoute(to: camera.coordinate, within: cameraOnRouteMetres, lookahead: lookahead + camera.rangeMeters,
+                                         heading: camera.watchesNamedTraffic ? RadarGeometry.normalizedBearing(camera.headingDegrees + 180) : nil)
+                .map { .init(metres: $0.metres, course: $0.course) }
+        }
+    }
 
     static func alertable(_ cameras: [SpeedCamera], navigation: NavigationViewModel, speed: Double) -> [SpeedCamera] {
         let tollsOn = RemoteFlags.allows(.tollTrafficCameras)
@@ -205,7 +226,7 @@ final class CameraAlertCenter {
         endNotification()
         current = nil
         announced = []
-        announcedTolls = []
+        announcedPlaces = []
         overLimitAnnounced = []
         lastFix = nil
     }

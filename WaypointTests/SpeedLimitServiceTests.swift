@@ -55,6 +55,23 @@ final class SpeedLimitServiceTests: XCTestCase {
         XCTAssertNil(service.display)
     }
 
+    /// A road with a point off the globe is left out of the live lookup, not measured against (#135).
+    @MainActor
+    func testARoadOffTheGlobeIsLeftOutOfTheLiveLookup() async {
+        func road(_ limit: Int, _ points: String) -> String { #"{"tags":{"maxspeed":"\#(limit)","highway":"primary"},"geometry":[\#(points)]}"# }
+        let broken = road(100, #"{"lat":38.7200,"lon":-9.1400},{"lat":38.7200,"lon":1e20}"#)
+        let good = road(50, #"{"lat":38.7201,"lon":-9.1410},{"lat":38.7201,"lon":-9.1390}"#)
+        for (roads, limit) in [([broken, good], 50), ([broken], nil)] as [([String], Int?)] {
+            CDNStub.reset()
+            CDNStub.respond = { _ in .init(body: #"{"elements":[\#(roads.joined(separator: ","))]}"#) }
+            let service = SpeedLimitService(session: CDNStub.session())
+            await service.refreshIfNeeded(at: CLLocation(latitude: 38.7200, longitude: -9.1400))
+            XCTAssertEqual(CDNStub.hosts, ["overpass-api.de"])
+            XCTAssertEqual(service.speedLimitKph, limit)
+        }
+        CDNStub.reset()
+    }
+
     func testParsesTheMaxspeedTagFormsOSMActuallyUses() {
         XCTAssertEqual(SpeedLimitService.parseMaxspeed("25 mph"), 40)
         XCTAssertEqual(SpeedLimitService.parseMaxspeed("50"), 50)

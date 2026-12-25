@@ -142,16 +142,21 @@ struct SearchSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             if directionsViewModel.isActive, isAddingStop {
+                // A stop still being looked up belongs to the route it was picked for.
+                let preview = directionsViewModel.ridePreviewID
                 AddStopSheet(
                     currentRegion: originRegionForAddStop,
                     suggestions: AddStopSheet.Suggestion.list(favorites: viewModel.favoritesStore.orderedFavorites,
                                                               recents: viewModel.recentsStore.recents),
                     onCancel: { isAddingStop = false }
                 ) { item in
+                    guard directionsViewModel.ridePreviewID == preview else { return }
                     directionsViewModel.addStop(item)
                     isAddingStop = false
                 }
                 .frame(maxHeight: .infinity)
+                // Replaced by another route ("Take Me Home"): that one's card, not this picker.
+                .onChange(of: preview) { isAddingStop = false }
             } else if directionsViewModel.isActive {
                 DirectionsCard(
                     viewModel: directionsViewModel,
@@ -182,6 +187,7 @@ struct SearchSheet: View {
                 ) {
                     viewModel.clearSelection()
                 }
+                .benchAppears("place")
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else {
                 // The sheet's own background is the outer container (same as Apple Maps), so the
@@ -332,6 +338,7 @@ struct SearchSheet: View {
             }
         }
         .onChange(of: isFieldFocused) { _, focused in
+            if focused { viewModel.outdateSuggestion() }
             // Gaining focus enters search mode; losing it (e.g. from scrolling) does not leave it.
             guard focused else { return }
             isSearching = true
@@ -826,7 +833,7 @@ struct SearchSheet: View {
                                 in: Capsule()
                             )
                         }
-                        .buttonStyle(.pressableRow)
+                        .buttonStyle(.pressableRow(cornerRadius: 100))
                     }
                     // Only through Kova's server (not without Supabase, not on the direct route):
                     // otherwise Ask Kova could never answer.
@@ -942,7 +949,7 @@ struct SearchSheet: View {
     private func select(suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
         isSearching = false
-        await viewModel.select(suggestion)
+        guard await viewModel.select(suggestion) != nil else { return }
         handleSelectionForFavorites()
     }
 
@@ -951,8 +958,7 @@ struct SearchSheet: View {
     private func selectAndRouteToDirections(suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
         isSearching = false
-        await viewModel.select(suggestion)
-        guard let result = viewModel.selectedResult else { return }
+        guard let result = await viewModel.select(suggestion) else { return }
         directionsViewModel.start(destination: result.mapItem, from: currentLocation)
     }
 

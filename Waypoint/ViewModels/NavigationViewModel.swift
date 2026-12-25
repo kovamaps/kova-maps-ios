@@ -1197,11 +1197,19 @@ final class NavigationViewModel {
     /// warnings that only apply on the road the trip actually takes (a toll on the bridge, not
     /// on the expressway underneath it).
     func metresAheadOnRoute(to coordinate: CLLocationCoordinate2D, within lateral: Double, lookahead: Double) -> Double? {
+        pointAheadOnRoute(to: coordinate, within: lateral, lookahead: lookahead)?.metres
+    }
+
+    /// The same, with the way the route runs where it passes the point. `heading` picks between
+    /// the two streets of a corner the route turns at: the one that runs that way.
+    func pointAheadOnRoute(to coordinate: CLLocationCoordinate2D, within lateral: Double,
+                           lookahead: Double, heading: CLLocationDirection? = nil) -> (metres: Double, course: CLLocationDirection)? {
         guard isActive, !geometry.isEmpty else { return nil }
         let from = isSnapped ? displayAlong : trustedAlong
-        let window = max(0, from - 10)...min(geometry.total, from + lookahead)
-        guard let candidate = geometry.bestCandidate(for: coordinate, within: window), candidate.offset <= lateral else { return nil }
-        return max(0, candidate.along - from)
+        let window = max(0, from - 10)...max(0, min(geometry.total, from + lookahead))
+        guard let candidate = geometry.bestCandidate(for: coordinate, within: window, context: .init(course: heading)),
+              candidate.offset <= lateral else { return nil }
+        return (max(0, candidate.along - from), candidate.course)
     }
 
     /// Where a new route should start from, and which way the car is facing. The fix itself when
