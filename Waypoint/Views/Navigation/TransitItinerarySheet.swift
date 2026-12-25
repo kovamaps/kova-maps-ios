@@ -25,6 +25,14 @@ struct TransitItinerarySheet: View {
     /// first ride's on every leg.
     @State private var rideRealtime: [UUID: MTARealtimeService] = [:]
     @State private var busRealtime = MTABusRealtimeService()
+    /// The rides `rideRealtime` is for.
+    @State private var liveRideIDs: [UUID] = []
+    @State private var isForeground = true
+
+    private struct LiveDataKey: Equatable {
+        let rides: [UUID]
+        let isForeground: Bool
+    }
 
     @ScaledMetric(relativeTo: .subheadline) private var connectorHeight: CGFloat = 24
     @ScaledMetric(relativeTo: .subheadline) private var stopConnectorHeight: CGFloat = 26
@@ -59,10 +67,20 @@ struct TransitItinerarySheet: View {
         .presentationDetents([.medium, .large])
         // Keyed by the rides: a reroute while the sheet is open brings new steps (new ids), and
         // the feeds start over for them instead of leaving the new rides with no live data.
-        .task(id: route.transitSteps.map(\.id)) {
-            rideRealtime = [:]
-            busRealtime = MTABusRealtimeService()
-            await keepLiveDataCurrent()
+        // And by being on screen: a trip keeps the app running with the phone locked, and the
+        // feeds went on being fetched for nobody. Coming back keeps the last board and
+        // refreshes it at once.
+        .tracksForeground($isForeground)
+        .task(id: LiveDataKey(rides: route.transitSteps.map(\.id), isForeground: isForeground)) {
+            guard isForeground else { return }
+            let rides = route.transitSteps.map(\.id)
+            let isResuming = rides == liveRideIDs
+            if !isResuming {
+                rideRealtime = [:]
+                busRealtime = MTABusRealtimeService()
+                liveRideIDs = rides
+            }
+            await keepLiveDataCurrent(refreshingFirst: isResuming)
         }
     }
 
@@ -70,7 +88,7 @@ struct TransitItinerarySheet: View {
 
     /// Keeps the board and alerts current while the sheet is open: a prediction from five
     /// minutes ago is how riders miss trains. Cancelled automatically when the sheet closes.
-    private func keepLiveDataCurrent() async {
+    private func keepLiveDataCurrent(refreshingFirst: Bool) async {
         // The live feeds are the MTA's; a ride anywhere else has none, and shows scheduled times.
         let rides = route.transitSteps.filter(\.usesMTAData)
         guard !rides.isEmpty else { return }
@@ -80,7 +98,7 @@ struct TransitItinerarySheet: View {
         let feeds = rides.compactMap { ride in
             rideRealtime[ride.id].map { (line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop, service: $0) }
         }
-        var first = true
+        var first = !refreshingFirst
         while !Task.isCancelled {
             let force = !first
             // In ride order, so the first ride's departure board, the one the rider acts on
@@ -95,6 +113,7 @@ struct TransitItinerarySheet: View {
                 ) {
                     alertsSource = .shared(payload)
                 }
+                guard !Task.isCancelled else { return }
             }
             // Buses aren't on GTFS-RT, so when the subway feeds have nothing for the first ride
             // try Bus Time with the boarding stop's GTFS id.
@@ -105,7 +124,7 @@ struct TransitItinerarySheet: View {
                 await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)")
             }
             first = false
-            try? await Task.sleep(for: .seconds(30))
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
         }
     }
 

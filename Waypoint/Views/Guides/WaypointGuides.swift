@@ -286,6 +286,10 @@ struct GuidePin: View {
 /// The glass strip over the map: a title bar with a close button, and place cards that page
 /// sideways. Swiping changes `focus`, which the map answers by flying to that place.
 struct GuideMapStrip: View {
+    /// Two lines of name and one of details, at the text size in use.
+    @ScaledMetric(relativeTo: .subheadline) private var cardTextHeight: CGFloat = 64
+    private var cardHeight: CGFloat { max(92, cardTextHeight + 16) }
+
     let guide: ActiveGuide
     @Binding var focus: String?
     let currentLocation: CLLocation?
@@ -331,7 +335,7 @@ struct GuideMapStrip: View {
                                 Spacer(minLength: 0)
                             }
                             .padding(8)
-                            .frame(width: 300)
+                            .frame(width: 300, height: cardHeight)
                             .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -345,8 +349,8 @@ struct GuideMapStrip: View {
             .safeAreaPadding(.horizontal, 16)
             .scrollClipDisabled()
             // A horizontal ScrollView is happy to take all the height it's offered, which put the
-            // strip mid-screen; the cards are one fixed height.
-            .frame(height: 96)
+            // strip mid-screen; the cards are one height, which only the text size changes.
+            .frame(height: cardHeight + 4)
         }
     }
 }

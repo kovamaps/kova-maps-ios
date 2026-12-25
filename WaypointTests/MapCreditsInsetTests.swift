@@ -69,11 +69,23 @@ final class MapCreditsInsetTests: XCTestCase {
     // MARK: Trip credits
 
     func testTransitCardKeepsTheCreditsAboveIt() {
-        // The card spans the bottom on every window, wide or not (an iPhone on its side too).
-        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: 951, tripBarWidth: 520,
+        // The card spans the bottom of a phone, and nearly all of a wide window with no room
+        // left beside it.
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: 640, tripBarWidth: 520,
                                                            transitCardTop: 170), 178)
         XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: false, windowWidth: 956, tripBarWidth: 520,
                                                            transitCardTop: 170), 178)
+    }
+
+    func testWideTransitTripUsesTheEmptyCornerToo() {
+        // The transit card is the trip bar's width there, open Duo on its side and upright.
+        for width: CGFloat in [951, 669] {
+            XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: width, tripBarWidth: 520,
+                                                               transitCardTop: 170), 8)
+            XCTAssertTrue(MapOrnamentLayout.tripCreditsBesideBar(isWide: true, windowWidth: width, tripBarWidth: 520))
+        }
+        XCTAssertFalse(MapOrnamentLayout.tripCreditsBesideBar(isWide: true, windowWidth: 640, tripBarWidth: 520))
+        XCTAssertFalse(MapOrnamentLayout.tripCreditsBesideBar(isWide: false, windowWidth: 956, tripBarWidth: 520))
     }
 
     func testWideDrivingTripUsesTheEmptyCorner() {

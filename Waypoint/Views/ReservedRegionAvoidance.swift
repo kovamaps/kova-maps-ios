@@ -194,12 +194,19 @@ enum DuoStatusBar {
         install()
         // Twice: once the layout pass is over, and again after the fold's window transition,
         // which otherwise lands after the first request and puts the rail back.
-        Task { @MainActor in
+        // One pair at a time: a fold reports its width, its inset and the app coming forward
+        // one after another, and each used to walk every controller twice. The newest request
+        // replaces the one waiting, so the last walk still comes 600 ms after the last of them.
+        pendingReassert?.cancel()
+        pendingReassert = Task { @MainActor in
+            guard !Task.isCancelled else { return }
             visitAll()
-            try? await Task.sleep(for: .milliseconds(600))
+            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
             visitAll()
         }
     }
+
+    private static var pendingReassert: Task<Void, Never>?
 
     @available(iOS 27.1, *)
     private static func visitAll() {

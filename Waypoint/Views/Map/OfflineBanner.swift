@@ -9,6 +9,8 @@ import SwiftUI
 /// what stops working is finding a new one.
 struct OfflineBanner: View {
     var message = "No Internet Connection"
+    /// Clear space either side; less where the map itself is narrow (beside a docked card).
+    var sideInset: CGFloat = 40
 
     var body: some View {
         HStack(spacing: 8) {
@@ -23,6 +25,6 @@ struct OfflineBanner: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
         .background(.black.opacity(0.75), in: Capsule())
-        .padding(.horizontal, 40)
+        .padding(.horizontal, sideInset)
     }
 }

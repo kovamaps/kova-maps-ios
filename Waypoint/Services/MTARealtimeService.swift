@@ -125,6 +125,9 @@ final class MTARealtimeService {
             return await Self.fetch(Self.alertsURL)
         }()
         let (trips, alertsPayload) = await (tripData, alertData)
+        // Called off (the sheet closed, the phone locked), not unreachable: the board stays.
+        // Nor does the next load take what's here as this ride's.
+        guard !Task.isCancelled else { lastKey = nil; return nil }
         let now = Date()
 
         if !wantsDepartures {

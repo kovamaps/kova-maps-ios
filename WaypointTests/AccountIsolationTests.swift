@@ -1161,6 +1161,19 @@ final class AccountIsolationTests: XCTestCase {
         XCTAssertNil(NavigationWidgetDataStore.owner(in: defaults))
     }
 
+    /// The widget is redrawn only when it would look different: the minutes, the arrival minute,
+    /// or whose trip it is.
+    func testTheWidgetLooksTheSameUntilAMinuteChanges() {
+        typealias Trip = NavigationWidgetDataStore.TripSnapshot
+        let noon = Date(timeIntervalSinceReferenceDate: 60_000)
+        let shown = Trip(arrivalDate: noon.addingTimeInterval(5), remainingMinutes: 10, owner: "a")
+        func same(_ other: Trip) -> Bool { NavigationWidgetDataStore.looksTheSame(shown, other) }
+        XCTAssertTrue(same(Trip(arrivalDate: noon.addingTimeInterval(50), remainingMinutes: 10, owner: "a")))
+        XCTAssertFalse(same(Trip(arrivalDate: noon.addingTimeInterval(61), remainingMinutes: 10, owner: "a")))
+        XCTAssertFalse(same(Trip(arrivalDate: noon.addingTimeInterval(5), remainingMinutes: 9, owner: "a")))
+        XCTAssertFalse(same(Trip(arrivalDate: noon.addingTimeInterval(5), remainingMinutes: 10, owner: "b")))
+    }
+
     // MARK: - CarPlay
 
     /// A Favorites or Recents list left open on the car across an account change: its rows stop

@@ -48,6 +48,8 @@ struct MapScreen: View {
     @State private var routesToNextSelection = false
     @State private var homeSheet: HomeSheet?
     @State private var homeChromeHeight: CGFloat = 120
+    /// The measured height of `topNotice`.
+    @State private var topNoticeHeight: CGFloat = 40
 
     /// Sheets the bare home screen presents. Only ever shown while the search sheet isn't, which
     /// is what keeps this sibling `.sheet` from fighting it.
@@ -62,7 +64,6 @@ struct MapScreen: View {
     @State private var directionsViewModel = DirectionsViewModel()
     @State private var navigationViewModel = NavigationViewModel.shared
     @State private var weatherService = WeatherService()
-    @State private var lastWeatherAttempt: Date = .distantPast
     @State private var searchDetent: PresentationDetent = .home
     @State private var collapsedHeight: CGFloat = 90
     /// Measured live from DirectionsCard's actual content so the sheet hugs it exactly instead
@@ -160,7 +161,6 @@ struct MapScreen: View {
     @State private var lastHeadingAnimation: Date = .distantPast
     /// Ground metres covered by one screen point at the current zoom, refreshed whenever the
     /// camera settles. Only used to size the blue dot's accuracy halo.
-    @State private var metresPerPoint: Double = 1
     @State private var navBarHeight: CGFloat = 120
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
@@ -417,28 +417,12 @@ struct MapScreen: View {
             }
             #endif
 
-            // While navigating, the nav overlay carries its own offline line under the maneuver
-            // banner — a second strip over the top of it would cover the turn.
-            if !networkMonitor.isConnected, !navigationViewModel.isActive {
-                VStack {
-                    OfflineBanner()
-                        .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 8)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            if isImageryUnavailable, mapMode == .satellite, !navigationViewModel.isActive, !isShowingSearchScreen {
-                VStack {
-                    ImageryUnavailableBanner {
-                        mapMode = .explore
-                    }
-                    .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 76)
-                    Spacer()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .zIndex(3)
+            // While navigating, the nav overlay carries its own offline line: a second strip over
+            // the top of it would cover the turn.
+            if showsTopNotice {
+                topNotice
+                    // Under the search page on a phone, over the map's controls otherwise.
+                    .zIndex(isShowingSearchScreen ? 0 : 3)
             }
 
             if let guide = searchViewModel.activeGuide, !navigationViewModel.isActive,
@@ -453,6 +437,7 @@ struct MapScreen: View {
                         onClose: { searchViewModel.closeGuide() }
                     )
                     .padding(.bottom, 4)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { guideStripHeight = $0 + 2 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -552,6 +537,13 @@ struct MapScreen: View {
             }
         }
         .onChange(of: networkMonitor.isConnected) { _, isConnected in
+            if isConnected {
+                // Here as well as on the next fix: a phone lying still may not get one.
+                weatherService.connectionReturned()
+                if let location = viewModel.currentLocation {
+                    weatherService.refreshIfNeeded(for: location, isConnected: true)
+                }
+            }
             guard isConnected, needsRerouteRetry, navigationViewModel.isActive else { return }
             needsRerouteRetry = false
             recomputeActiveRoute()
@@ -871,13 +863,7 @@ struct MapScreen: View {
                     await roadwork.refreshIfNeeded(near: location.coordinate)
                     navigationViewModel.warnAbout(roadwork.events)
                 }
-                // Marking this fetched *before* awaiting meant a single failure — no network yet
-                // on launch, WeatherKit not warmed up — permanently suppressed the widget for the
-                // rest of the session. Retry until it actually succeeds.
-                guard !weatherService.hasCurrentConditions else { return }
-                guard Date().timeIntervalSince(lastWeatherAttempt) > 20 else { return }
-                lastWeatherAttempt = Date()
-                Task { await weatherService.refresh(for: location) }
+                weatherService.refreshIfNeeded(for: location, isConnected: networkMonitor.isConnected)
             }
             directionsViewModel.onRoutesChanged = { _, selected in
                 if let selected, !navigationViewModel.isActive {
@@ -1114,7 +1100,6 @@ struct MapScreen: View {
             case .mapModes:
                 MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
                     .benchAppears("layers")
-                    .presentationDetents([.height(300)])
                     .presentationDragIndicator(.hidden)
                     .presentationBackground(.regularMaterial)
                     .presentationCornerRadius(28)
@@ -1435,6 +1420,8 @@ struct MapScreen: View {
 
     /// The location and map-mode pair's width (and the compass's above it).
     private static let browseColumnWidth: CGFloat = 48
+    /// The home screen's column: as wide as its Directions button.
+    private static let homeColumnWidth: CGFloat = 58
 
     /// Mid-trip, the trip buttons stand in the status column under its clock: closed beside the
     /// rail (`usesRailColumn`), and open too, where the column runs down the trailing edge of
@@ -1517,7 +1504,8 @@ struct MapScreen: View {
     private static let wideNavigationWidth: CGFloat = 520
 
     /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
-    private static let guideStripHeight: CGFloat = 154
+    /// Measured: larger text makes the cards taller.
+    @State private var guideStripHeight: CGFloat = 154
 
     /// Room the bottom-left controls leave above the tab bar for Mapbox's wordmark/(i) and the
     /// scale bar, so 3D, Look Around, the floor picker and "Browse" never sit on top of them.
@@ -1663,6 +1651,53 @@ struct MapScreen: View {
         CarScreen.shared.isConnected && navigationViewModel.isActive && navigationViewModel.isDrivingTrip
     }
 
+    /// Satellite can't draw. Not over the search page.
+    private var showsImageryNotice: Bool {
+        isImageryUnavailable && mapMode == .satellite && !navigationViewModel.isActive && !isShowingSearchScreen
+    }
+
+    private var showsTopNotice: Bool {
+        showsImageryNotice || (!networkMonitor.isConnected && !navigationViewModel.isActive)
+    }
+
+    /// The one notice at the top of the browsing map. Offline with Satellite on is both notices
+    /// at once, and they covered each other: the satellite one then says why as well, and keeps
+    /// its way out (Use Explore).
+    private var topNotice: some View {
+        VStack(spacing: 0) {
+            Group {
+                if showsImageryNotice {
+                    ImageryUnavailableBanner(isOffline: !networkMonitor.isConnected) {
+                        mapMode = .explore
+                    }
+                } else {
+                    OfflineBanner(sideInset: topNoticeLeading > 0 || topNoticeTrailing > 0 ? 12 : 40)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topNoticeHeight = $0 }
+            .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 8)
+            // Beside a card docked down the leading edge, not under it.
+            .padding(.leading, topNoticeLeading)
+            .padding(.trailing, topNoticeTrailing)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private var topNoticeLeading: CGFloat {
+        isSheetDockedLeading && isSearchSheetPresented ? searchSheetReach ?? dockedCardFallbackEdge : 0
+    }
+
+    /// Over the short map a card leaves (closed iPhone Duo) the location and map-mode pair can't
+    /// step down for the notice, so the notice stops short of them.
+    private var topNoticeTrailing: CGFloat {
+        isSearchSheetPresented && !mapShowsAboveSheet ? Self.browseColumnWidth + 8 : 0
+    }
+
+    /// How far everything under the search pill steps down for the notice: its height and a gap.
+    private var topNoticeClearance: CGFloat { showsTopNotice ? topNoticeHeight + 8 : 0 }
+
     private var mapSurface: some View {
         // Read the fill-ins during SwiftUI's view update: Mapbox evaluates its content later,
         // outside observation, so fill-ins that changed alone never reached the map.
@@ -1711,7 +1746,7 @@ struct MapScreen: View {
             refitsFramedRoute: directionsViewModel.isActive && !navigationViewModel.isActive,
             ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
-                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8)),
+                : (searchViewModel.activeGuide != nil ? 8 + guideStripHeight : 8)),
             ornamentLeadingInset: ornamentLeadingInset,
             // Measured from the map's safe area (Mapbox pins ornaments to its layout guide), so
             // 8 already clears the home indicator on an iPhone on its side. Above the transit
@@ -1726,7 +1761,9 @@ struct MapScreen: View {
                 buttonColumnTop: !buttonsOnStatusColumn && navigationControlsFit
                     ? bottomControlClearance + navSideButtonsHeight : nil),
             navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
-                onTransitCard: isTransitTrip, buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
+                onTransitCard: isTransitTrip && !MapOrnamentLayout.tripCreditsBesideBar(
+                    isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth),
+                buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
                 buttonColumnWidth: Self.navSideButtonSize),
             // The credits line up with the trip buttons mid-trip, else the location and
             // map-mode column beside a card.
@@ -2405,10 +2442,6 @@ struct MapScreen: View {
                 treeCover.clear()
             }
         }
-        // 111_320m is a degree of latitude; longitude varies with latitude but the halo
-        // is a circle either way, so the vertical scale is the one that matters.
-        let visibleMetres = context.region.span.latitudeDelta * 111_320
-        metresPerPoint = max(visibleMetres / max(screenHeight, 1), 0.0001)
         var camera = context.camera
         // A tilt that was just asked for (the 2D/3D button, the Settings choice) wins over
         // whatever the map reports while it is still getting there. Following the dot, a
@@ -2661,7 +2694,6 @@ struct MapScreen: View {
             )
         .sheet(isPresented: $isShowingMapModes) {
             MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
-            .presentationDetents([.height(300)])
             .presentationDragIndicator(.hidden)
             .presentationBackground(.regularMaterial)
             .presentationCornerRadius(28)
@@ -3593,6 +3625,8 @@ struct MapScreen: View {
                     homeSheet = .mapModes
                 }
                 .accessibilityIdentifier("mapModesButton")
+                // Centred over the wider Directions button at the foot of the same edge.
+                .frame(width: Self.homeColumnWidth)
             }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.top, isWideLayout ? Self.wideCornerInset : 12)
@@ -3603,6 +3637,7 @@ struct MapScreen: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
+            .padding(.top, topNoticeClearance)
 
             Spacer()
 
@@ -3652,7 +3687,7 @@ struct MapScreen: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom) { browsePill(hidden: false) }
+            .overlay(alignment: .bottom) { browsePill(hidden: false, besideColumn: Self.homeColumnWidth) }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
             floorBanner
@@ -3667,7 +3702,9 @@ struct MapScreen: View {
             if searchViewModel.showSearchHereButton && !directionsViewModel.isActive {
                 searchHereOverlay
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .padding(.top, 54)
+                    // A short map keeps its whole height for the controls (below), so there only
+                    // this button steps clear of the notice.
+                    .padding(.top, mapShowsAboveSheet ? 54 : max(54, topNoticeClearance + 8))
             }
             Spacer()
             HStack(alignment: .bottom) {
@@ -3747,7 +3784,7 @@ struct MapScreen: View {
                 // Room for the credits in the corner beneath.
                 .padding(.bottom, browsingCreditsInCorner ? MapOrnamentLayout.cornerCreditsLift : 0)
             }
-            .overlay(alignment: .bottom) { browsePill(hidden: navigationViewModel.isActive) }
+            .overlay(alignment: .bottom) { browsePill(hidden: navigationViewModel.isActive, besideColumn: Self.browseColumnWidth) }
             // The unfolded panel's corners are deeply rounded and its edge sits right at the
             // bezel; controls at the usual 12 pt hug the corner.
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
@@ -3756,7 +3793,7 @@ struct MapScreen: View {
             })
             // Below the weather chip in the top-left corner: an open floor list on a short map
             // (a place card up) grew up under it. The list shrinks and scrolls instead.
-            .padding(.top, showsWeatherChip ? Self.weatherChipClearance : 0)
+            .padding(.top, (showsWeatherChip ? Self.weatherChipClearance : 0) + (mapShowsAboveSheet ? topNoticeClearance : 0))
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
@@ -3798,15 +3835,21 @@ struct MapScreen: View {
         }
     }
 
-    /// Apple's "Browse <Venue>", centred along the bottom between the control columns.
+    /// Apple's "Browse <Venue>", centred along the bottom of the map that shows, past a card
+    /// docked beside it. The same room is kept on both sides, for the wider of the control
+    /// columns, so it stays in the middle whichever of them is up.
     @ViewBuilder
-    private func browsePill(hidden: Bool) -> some View {
+    private func browsePill(hidden: Bool, besideColumn columnWidth: CGFloat) -> some View {
         if let venue = indoor.browseTitle, !hidden, mapShowsAboveSheet {
             IndoorBrowseButton(venueName: venue) {
                 Haptics.tap()
                 isShowingVenueDirectory = true
             }
             .padding(.bottom, Self.creditsClearance)
+            .padding(.leading, max(0, topNoticeLeading - 4) + columnWidth + 8)
+            // The location and map-mode pair stands in the status column beside a card, outside
+            // this row: nothing to keep clear of there.
+            .padding(.trailing, topNoticeLeading > 0 && browseColumnOnStatusColumn ? 0 : columnWidth + 8)
             .transition(.scale.combined(with: .opacity))
         }
     }
@@ -4010,12 +4053,6 @@ struct MapScreen: View {
     private func puckCoordinate(for location: CLLocation) -> CLLocationCoordinate2D {
         guard navigationViewModel.isActive else { return location.coordinate }
         return navigationViewModel.matchedCoordinate ?? location.coordinate
-    }
-
-    private var accuracyRadiusInPoints: Double {
-        let accuracy = viewModel.horizontalAccuracy
-        guard accuracy >= 25 else { return 0 }
-        return min(accuracy / metresPerPoint, 260)
     }
 
     /// Which way the map is facing right now, -180...180. `currentCamera` only updates when the
@@ -4374,6 +4411,15 @@ struct MapScreen: View {
 
                 if let route = navigationViewModel.route, !route.transitSteps.isEmpty {
                     VStack {
+                        // No turn banner on a transit trip, so the offline line stands in its place.
+                        if !networkMonitor.isConnected {
+                            OfflineBanner(message: "Offline · Live times may be out of date")
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6 + bannerTopGap)
+                                .padding(.trailing, usesRailColumn ? Self.railBannerTrailing : 0)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
                         Spacer()
                         TransitNavigationCardView(
                             route: route,
@@ -4396,6 +4442,9 @@ struct MapScreen: View {
                             guard abs(quantized - transitCardHeight) >= 8 else { return }
                             transitCardHeight = quantized
                         }
+                        // The trip bar's width and side on a wide window, not the whole of it.
+                        .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
                     VStack {
@@ -4441,6 +4490,7 @@ struct MapScreen: View {
                                                                      step: navigationViewModel.currentStepIndex + 1) {
                             LaneGuidanceBar(lanes: stepLanes)
                                 .padding(.top, 6)
+                                .padding(.horizontal, 12)
                                 // Under the banner and no wider than it on a wide window; the
                                 // row was stretched across the whole unfolded Duo.
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
@@ -4518,6 +4568,8 @@ struct MapScreen: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.bottom, 16)
+                            .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         // The road being driven, under the car. Gone while the map is being
@@ -4726,7 +4778,8 @@ struct MapScreen: View {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)
                         .padding(.leading, isWideLayout ? Self.wideCornerInset : 12)
-                        .padding(.top, isSearchSheetPresented ? (isWideLayout ? Self.wideCornerInset : 8) : homeChromeHeight + 20)
+                        .padding(.top, (isSearchSheetPresented ? (isWideLayout ? Self.wideCornerInset : 8) : homeChromeHeight + 20)
+                                 + topNoticeClearance)
                     Spacer()
                 }
                 Spacer()
@@ -5342,25 +5395,51 @@ private struct TransitNavigationCardView: View {
 /// Shown when Satellite can't fetch imagery, so a blank base with labels doesn't pass for a
 /// working satellite map.
 private struct ImageryUnavailableBanner: View {
+    /// No connection either, which is why: said here, as this stands in for the offline banner.
+    var isOffline = false
     let onUseExplore: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "globe.badge.chevron.backward")
-                .foregroundStyle(.orange)
-            Text("Satellite imagery isn't loading right now.")
-                .font(.subheadline.weight(.medium))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button("Use Explore", action: onUseExplore)
-                .font(.subheadline.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
+        // One row where the words get a readable width; else the button goes under them (beside
+        // a docked card on the open Duo, or at large text sizes).
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                icon
+                message.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading)
+                button.fixedSize()
+            }
+            HStack(alignment: .top, spacing: 10) {
+                icon
+                VStack(alignment: .leading, spacing: 8) {
+                    message
+                    button
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 12)
+    }
+
+    private var icon: some View {
+        Image(systemName: isOffline ? "wifi.slash" : "globe.badge.chevron.backward")
+            .foregroundStyle(.orange)
+    }
+
+    private var message: some View {
+        Text(isOffline ? "No internet connection. Satellite imagery can't load."
+                       : "Satellite imagery isn't loading right now.")
+            .font(.subheadline.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var button: some View {
+        Button("Use Explore", action: onUseExplore)
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
     }
 }
 

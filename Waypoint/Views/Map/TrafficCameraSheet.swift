@@ -7,6 +7,7 @@ struct TrafficCameraSheet: View {
     /// Changing it makes a new URL, so neither URLSession nor AsyncImage hands back the old frame.
     @State private var stamp = Int(Date().timeIntervalSince1970)
     @State private var lastImage: Image?
+    @State private var isForeground = true
     @Environment(\.dismiss) private var dismiss
 
     private static let refreshSeconds: Double = 4
@@ -47,9 +48,12 @@ struct TrafficCameraSheet: View {
             Spacer(minLength: 0)
         }
         .padding(20)
-        .task {
+        // Not behind the lock screen, where a trip keeps the app running.
+        .tracksForeground($isForeground)
+        .task(id: isForeground) {
+            guard isForeground else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(Self.refreshSeconds))
+                do { try await Task.sleep(for: .seconds(Self.refreshSeconds)) } catch { return }
                 stamp = Int(Date().timeIntervalSince1970)
             }
         }

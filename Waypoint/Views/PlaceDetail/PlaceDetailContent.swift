@@ -429,8 +429,10 @@ struct PlaceDetailContent: View {
                     Label(stopAction == nil ? "Directions" : "Add Stop", systemImage: stopAction == nil ? "car.fill" : "plus")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .padding(.horizontal, 18)
-                        .frame(height: 44)
+                        .frame(minHeight: 44)
                         .background(Color.accentColor, in: Capsule())
                 }
                 .buttonStyle(.plain)
