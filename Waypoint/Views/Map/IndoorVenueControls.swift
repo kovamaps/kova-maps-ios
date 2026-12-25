@@ -737,15 +737,35 @@ struct IndoorDirectoryView: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .onChange(of: MapFloorInputs(labels: mapPlan?.labels ?? [], rows: pois.map(\.id)), initial: true) { _, _ in
+        .onChange(of: MapFloorInputs(plan: mapPlan, pois: pois, countsFromZero: countsFromZero), initial: true) { _, _ in
             let countsFromZero = countsFromZero
             mapFloors = mapPlan?.floorTitles(for: pois) { Self.floorLabel(for: $0, countsFromZero: countsFromZero) } ?? [:]
         }
     }
 
+    /// Everything `floorTitles` reads: the map's floors and buildings can arrive after its labels, and a
+    /// row can gain its floor or terminal while the directory is open.
     private struct MapFloorInputs: Equatable {
+        struct Row: Equatable {
+            let id: String, name: String, latitude: Double, longitude: Double
+            let floors: [Double], floorNames: [Double: String], floorIsGuess: Bool, terminal: String?
+        }
         let labels: [MapboxIndoorLabel]
-        let rows: [String]
+        let planRevision: Int
+        let rows: [Row]
+        let countsFromZero: Bool
+
+        @MainActor
+        init(plan: MapboxIndoorViewModel?, pois: [IndoorPOI], countsFromZero: Bool) {
+            labels = plan?.labels ?? []
+            planRevision = plan?.planRevision ?? 0
+            // Nothing to work out with no plan of the map's.
+            rows = plan == nil ? [] : pois.map {
+                Row(id: $0.id, name: $0.name, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
+                    floors: $0.floors, floorNames: $0.floorNames, floorIsGuess: $0.floorIsGuess, terminal: $0.terminal)
+            }
+            self.countsFromZero = countsFromZero
+        }
     }
 
     private func floorLabel(for poi: IndoorPOI) -> String? {

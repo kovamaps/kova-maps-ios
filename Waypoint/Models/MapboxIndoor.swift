@@ -39,6 +39,13 @@ struct MapboxIndoorStructure: Equatable, Identifiable, Sendable {
 
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 
+    /// The same building read the same way, not only the same id.
+    func hasSameContent(as other: Self) -> Bool {
+        func same(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Bool { a.latitude == b.latitude && a.longitude == b.longitude }
+        return id == other.id && name == other.name && same(center, other.center) && sharedFeatureIDs == other.sharedFeatureIDs
+            && outline.elementsEqual(other.outline) { $0.elementsEqual($1) { $0.elementsEqual($1, by: same) } }
+    }
+
     /// Whether a point is inside its walls. Never, when they weren't read.
     func holds(_ point: CLLocationCoordinate2D) -> Bool {
         outline.contains { rings in
@@ -505,6 +512,9 @@ final class MapboxIndoorViewModel {
 
     /// The places on Mapbox's plan in the tiles loaded when the directory opened.
     private(set) var labels: [MapboxIndoorLabel] = []
+    /// Bumped when the floors or buildings change. The labels can be read before them, when no label's
+    /// floor can be told yet, and the same labels again say nothing new: the directory watches this too.
+    private(set) var planRevision = 0
     func labelsRead(_ read: [MapboxIndoorLabel]) { if read != labels { labels = read } }
 
     /// What the directory says of its rows' floors where Mapbox draws the plan, by row: the floor the
@@ -603,6 +613,8 @@ final class MapboxIndoorViewModel {
     func update(floors: [MapboxIndoorFloor], structures: [MapboxIndoorStructure], center: CLLocationCoordinate2D?) {
         defer { refreshPhase() }
         let floors = MapboxIndoor.openingAtGates(floors)
+        // Structures are equal by id alone; their names, walls and shared rooms decide a label's floor too.
+        if floors != self.floors || !self.structures.elementsEqual(structures, by: { $0.hasSameContent(as: $1) }) { planRevision += 1 }
         if floors != self.floors { self.floors = floors }
         self.structures = structures
         lastCenter = center

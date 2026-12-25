@@ -706,6 +706,65 @@ final class BundledAirportCoverageTests: XCTestCase {
     }
 }
 
+/// Lima's old terminal, shut in June 2025, is still in OpenStreetMap: a live answer drops it as the built cells do.
+@MainActor
+final class ClosedTerminalTests: XCTestCase {
+    private var cacheFolder: URL!
+    private static let live = #"""
+    {"elements":[
+    {"type":"node","id":17,"lat":-12.0241,"lon":-77.1086,"tags":{"aeroway":"gate","ref":"17","level":"1"}},
+    {"type":"node","id":15,"lat":-12.0232,"lon":-77.1091,"tags":{"aeroway":"gate","ref":"15"}},
+    {"type":"node","id":5,"lat":-12.0297,"lon":-77.1187,"tags":{"aeroway":"gate","ref":"D5","level":"2"}},
+    {"type":"node","id":9,"lat":-12.0241,"lon":-77.1086,"tags":{"highway":"bus_stop","name":"Aeropuerto"}}]}
+    """#
+
+    override func setUp() {
+        super.setUp()
+        cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
+        IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
+        IndoorMapService.bundledFromAppOnly = true
+        StubURLProtocol.reset()
+    }
+
+    override func tearDown() {
+        IndoorMapService.cacheDirectoryOverride = nil
+        IndoorMapService.bundledFromAppOnly = false
+        StubURLProtocol.reset()
+        try? FileManager.default.removeItem(at: cacheFolder)
+        super.tearDown()
+    }
+
+    func testALiveAnswerDropsTheClosedTerminalsGates() throws {
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(Self.live.utf8)).features
+        XCTAssertEqual(Set(features.map(\.id)), [5, 9], "old gates 17 and 15 (no floor) go; the new gate and the bus stop stay")
+        let hood = IndoorViewModel.makeNeighbourhood(from: features, revision: 0)
+        XCTAssertEqual(hood.gates.map(\.gate.name), ["D5"])
+    }
+
+    /// The venue's data isn't on the CDN: straight from Overpass to the directory.
+    func testLimasDirectoryFromOverpassHasOnlyTheNewTerminal() async throws {
+        StubURLProtocol.respond = { $0.url?.absoluteString.contains("interpreter") == true ? Self.live : nil }
+        let lima = try XCTUnwrap(KnownVenue.bundled.first { $0.shortName == "LIM" })
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        model.cameraChanged(center: lima.center, distance: 500)
+        let deadline = Date().addingTimeInterval(8)
+        while model.directoryPOIs.count < 2, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(StubURLProtocol.requests.contains { $0.url?.absoluteString.contains("interpreter") == true })
+        XCTAssertEqual(model.directoryPOIs.filter { $0.category == .gate }.map(\.name), ["D5"])
+        XCTAssertTrue(model.directoryPOIs.contains { $0.name.contains("Aeropuerto") }, "\(model.directoryPOIs.map(\.name))")
+    }
+
+    func testTheClosedTerminalsMatchTheScripts() throws {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts/fetch_indoor_venues.py")
+        let source = try String(contentsOf: script, encoding: .utf8)
+        let line = try XCTUnwrap(source.split(separator: "\n").first { $0.hasPrefix("CLOSED = ") })
+        let numbers = line.matches(of: /-?\d+\.\d+/).compactMap { Double($0.output) }
+        XCTAssertEqual(numbers, OverpassIndoorResponse.closedTerminals.flatMap { $0 })
+    }
+}
+
 /// How the service decides a cell is complete for an airport, and upgrades one that isn't.
 final class IndoorLandsideLoadingTests: XCTestCase {
     private var cacheFolder: URL!

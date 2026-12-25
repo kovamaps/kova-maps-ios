@@ -1,4 +1,6 @@
 import CoreLocation
+import SwiftUI
+import Vision
 import XCTest
 @testable import Waypoint
 
@@ -215,6 +217,60 @@ final class MapboxIndoorTests: XCTestCase {
         XCTAssertEqual(titles([row("A3", floors: [1]), row("Restroom", floors: [1])], labels: [("A3", "f3", 1)]), ["A3": "Level 3"])
         // A row of no known floor gains the one the map draws it on.
         XCTAssertEqual(titles([row("Hudson", floors: [], category: .shop)], labels: [("Hudson", "f2", 1)]), ["Hudson": "Level 2"])
+    }
+
+    /// Opening Browse asks for the labels at once; the floors and buildings can come after, with the same
+    /// labels. The open directory must then say Level 3, not keep the Level 2 it began with.
+    @MainActor
+    func testAnOpenDirectoryTakesTheMapsFloorsWhenTheyArriveAfterTheLabels() async throws {
+        let model = MapboxIndoorViewModel()
+        let labels = [MapboxIndoorLabel(name: "A3", floorID: "f3", structureID: nil, coordinate: match("f3", metresNorth: 5).coordinate)]
+        model.labelsRead(labels)
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.windowLevel = .alert + 1
+        window.rootViewController = UIHostingController(rootView: IndoorDirectoryView(
+            venueName: "JFK", pois: [row("A3", floors: [1])], countsFromZeroSettled: true, mapPlan: model, onSelect: { _ in }))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await waitToRead("Level 2", in: window)
+        // The next idle: the plan, then the same labels again.
+        model.update(floors: t4Floors, structures: [t4], center: t4.center)
+        model.labelsRead(labels)
+        try await waitToRead("Level 3", in: window)
+    }
+
+    /// Waits until the window shows `text`, read off its picture: SwiftUI gives a test no other way in to a row.
+    @MainActor
+    private func waitToRead(_ text: String, in window: UIWindow, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        var seen: [String] = [], last: UIImage?
+        repeat {
+            try await Task.sleep(for: .milliseconds(100))
+            let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+            let request = VNRecognizeTextRequest()
+            try VNImageRequestHandler(cgImage: XCTUnwrap(picture.cgImage)).perform([request])
+            seen = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            last = picture
+            if seen.contains(where: { $0.contains(text) }) { return }
+        } while Date() < deadline
+        if let last {
+            let shot = XCTAttachment(image: last)
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        XCTFail("\(text) isn't in \(seen)", line: line)
+    }
+
+    @MainActor
+    func testThePlanRevisionFollowsWhatALabelsFloorDependsOn() {
+        let model = MapboxIndoorViewModel()
+        model.update(floors: t4Floors, structures: [t4], center: t4.center)
+        let first = model.planRevision
+        model.update(floors: t4Floors, structures: [t4], center: t4.center)
+        XCTAssertEqual(model.planRevision, first, "nothing new: the directory isn't worked out again")
+        let renamed = MapboxIndoorStructure(id: t4.id, name: "Another name", center: t4.center)
+        model.update(floors: t4Floors, structures: [renamed], center: t4.center)
+        XCTAssertGreaterThan(model.planRevision, first, "the same id, read more fully")
     }
 
     // MARK: A floor two terminals share
