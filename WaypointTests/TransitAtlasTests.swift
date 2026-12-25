@@ -1,4 +1,5 @@
 import CoreLocation
+import MapboxMaps
 import SwiftUI
 import Testing
 import UIKit
@@ -240,6 +241,59 @@ struct TransitMapModelTests {
         #expect(model.content.busRouteRevision == revision)
         model.update(center: midtown, distance: 60_000, directory: directory, readsAloud: false)
         #expect(model.content.busRoutes.isEmpty)
+    }
+
+    /// A city's streets whole took some 50 MB on the map: only those around the view go on it.
+    @Test func onlyTheBusStreetsAroundTheViewAreDrawn() async throws {
+        let atlas = TransitAtlas.buses
+        let entry = try #require(atlas.entry(at: midtown)), city = try #require(atlas.busCity(entry))
+        let need = TransitMapModel.busNeed(center: midtown, distance: 2_000, view: nil)
+        let window = TransitMapModel.busWindow(for: need, distance: 2_000)
+        #expect(window.contains(need))
+        let drawn = TransitMapModel.BusStreets(city).features(in: window)
+        #expect(!drawn.isEmpty && drawn.count < city.lines.count / 2)
+        // Every street that reaches into the window, whole.
+        let expected = city.lines.filter { CameraBox(line: $0.path, margin: 0)?.overlaps(window) == true }
+        #expect(drawn.count == expected.count)
+        guard case .lineString(let first) = drawn[0].geometry else { Issue.record("not a line"); return }
+        #expect(first.coordinates.count == expected[0].path.count)
+        #expect(TransitMapModel.BusStreets(nil).features(in: window).isEmpty)
+    }
+
+    @Test func busStreetsFollowALongPanAcrossTheCity() async throws {
+        let model = TransitMapModel(), directory = TransitDirectory()
+        let coney = CLLocationCoordinate2D(latitude: 40.5755, longitude: -73.9707)
+        func reaches(_ place: CLLocationCoordinate2D, _ streets: [Feature]) -> Bool {
+            let box = CameraBox(around: place, metres: 800)
+            return streets.contains { street in
+                guard case .lineString(let line) = street.geometry else { return false }
+                return line.coordinates.contains(where: box.contains)
+            }
+        }
+        model.setOn(true, isDark: false)
+        model.update(center: midtown, distance: 2_000, directory: directory, readsAloud: false)
+        try await wait(model) { reaches(midtown, $0.busRoutes) }
+        #expect(!reaches(coney, model.content.busRoutes))
+        model.update(center: coney, distance: 2_000, directory: directory, readsAloud: false)
+        #expect(model.content.busRoutes.isEmpty, "far out of view: let go before the next are made")
+        try await wait(model) { reaches(coney, $0.busRoutes) }
+        #expect(!reaches(midtown, model.content.busRoutes))
+        // Straight back, then off, while the streets are still being made: none of them turn up.
+        model.update(center: midtown, distance: 2_000, directory: directory, readsAloud: false)
+        let making = Array(model.loading.values)
+        model.setOn(false, isDark: false)
+        for load in making { await load.value }
+        #expect(model.content.busRoutes.isEmpty)
+    }
+
+    /// Tilted, the map sees much farther ahead than its distance says, but not without end.
+    @Test func aTiltedViewAsksForTheStreetsAhead() {
+        let flat = TransitMapModel.busNeed(center: midtown, distance: 2_000, view: nil)
+        let ahead = CameraBox(south: 40.75, west: -73.99, north: 40.785, east: -73.98)
+        #expect(TransitMapModel.busNeed(center: midtown, distance: 2_000, view: ahead).contains(ahead))
+        let horizon = CameraBox(south: 40.75, west: -80, north: 60, east: -60)
+        let capped = TransitMapModel.busNeed(center: midtown, distance: 2_000, view: horizon)
+        #expect(capped.contains(flat) && capped.north < 41)
     }
 
     /// Lost when bus stops moved from views to a map layer, which VoiceOver cannot see.

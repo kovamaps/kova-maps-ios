@@ -9,6 +9,32 @@ struct CameraBox: Equatable, Sendable {
         (south...north).contains(coordinate.latitude) && (west...east).contains(coordinate.longitude)
     }
 
+    func contains(_ other: CameraBox) -> Bool {
+        south <= other.south && north >= other.north && west <= other.west && east >= other.east
+    }
+
+    func overlaps(_ other: CameraBox) -> Bool {
+        south <= other.north && north >= other.south && west <= other.east && east >= other.west
+    }
+
+    func union(_ other: CameraBox) -> CameraBox {
+        CameraBox(south: min(south, other.south), west: min(west, other.west),
+                  north: max(north, other.north), east: max(east, other.east))
+    }
+
+    /// The part of it inside `other`, or nil when they don't meet.
+    func intersection(_ other: CameraBox) -> CameraBox? {
+        guard overlaps(other) else { return nil }
+        return CameraBox(south: max(south, other.south), west: max(west, other.west),
+                         north: min(north, other.north), east: min(east, other.east))
+    }
+
+    /// `metres` more on every side.
+    func grown(by metres: Double) -> CameraBox {
+        let lat = metres / 111_195, lon = lat / max(cos(max(abs(south), abs(north)) * .pi / 180), 0.01)
+        return CameraBox(south: south - lat, west: west - lon, north: north + lat, east: east + lon)
+    }
+
     init(south: Double, west: Double, north: Double, east: Double) {
         self.south = min(south, north); self.north = max(south, north)
         self.west = min(west, east); self.east = max(west, east)

@@ -137,7 +137,10 @@ private struct ClearsReservedRegions: ViewModifier {
                                 } else {
                                     smallerReadings = 0
                                 }
-                                try? await Task.sleep(for: .seconds(emptyReadings >= 3 && trailingInset == 0 ? 2 : 1))
+                                // A dozen of these can be up at once: with some slack iOS wakes the
+                                // phone once for several of them.
+                                try? await Task.sleep(for: .seconds(emptyReadings >= 3 && trailingInset == 0 ? 2 : 1),
+                                                      tolerance: .milliseconds(250))
                             }
                         }
                 }

@@ -46,7 +46,7 @@ struct MapScreen: View {
     /// The home directions button with nothing selected: search first, then route straight to
     /// whatever gets picked.
     @State private var routesToNextSelection = false
-    @State private var homeSheet: HomeSheet?
+    @State private var homeSheet = HomeSheetState()
     @State private var homeChromeHeight: CGFloat = 120
 
     /// Sheets the bare home screen presents. Only ever shown while the search sheet isn't, which
@@ -230,6 +230,8 @@ struct MapScreen: View {
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
+    /// Not view state: read and set while the map is worked out (`mapSurface`).
+    @State private var planMounts = IndoorPlanMounts()
     /// The venues' own tap targets, from zoom 14 (`VenueTapTargets`).
     @State private var venueTargets = VenueTapTargets()
     @State private var transit = TransitDirectory()
@@ -586,11 +588,11 @@ struct MapScreen: View {
             DebugBench.mark("mapScreen")
             guard DebugBench.scenario != nil else { return }
             DebugBench.shared.actions = .init(
-                search: { isShowingSearchScreen = $0 }, layers: { homeSheet = $0 ? .mapModes : nil },
+                search: { isShowingSearchScreen = $0 }, layers: { homeSheet.sheet = $0 ? .mapModes : nil },
                 directory: { isShowingVenueDirectory = $0 },
                 place: { if let item = $0 { searchViewModel.selectMapItem(item, keepsCamera: true) } else { searchViewModel.clearSelection() } },
                 floor: { NotificationCenter.default.post(name: DebugPerfSweep.stepFloor, object: $0) },
-                state: { "search \(isShowingSearchScreen), sheet \(homeSheet != nil), directory \(isShowingVenueDirectory), card \(searchViewModel.selectedResult?.title ?? "none"), floors \(indoor.levels.count)" })
+                state: { "search \(isShowingSearchScreen), sheet \(homeSheet.sheet != nil), directory \(isShowingVenueDirectory), card \(searchViewModel.selectedResult?.title ?? "none"), floors \(indoor.levels.count)" })
         }
         #endif
         // Signing out (or into another account) ends the trip in progress: its destination is
@@ -1107,12 +1109,12 @@ struct MapScreen: View {
             // Chained here for the same reason as the steps sheet below: the search sheet is
             // already presented, so a sibling `.sheet` on MapScreen's root would never show.
         }
-        .sheet(item: $homeSheet) { sheet in
+        .homeSheet(homeSheet) { sheet in
             switch sheet {
             case .profile:
                 ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             case .mapModes:
-                MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
+                MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet.sheet = nil })
                     .benchAppears("layers")
                     .presentationDetents([.height(300)])
                     .presentationDragIndicator(.hidden)
@@ -1668,6 +1670,10 @@ struct MapScreen: View {
         // outside observation, so fill-ins that changed alone never reached the map.
         let streetLayer: StreetPlaceLayers.Content? = allowsStreetPlaces
             ? streetPlaces.layerContent(dark: mapLook.drawsDark(in: colorScheme)) : nil
+        // Read here for the same reason. Our own plan's layers go up with the venue, before its
+        // floors have been fetched, so the first floor finds them there.
+        let plans = planMounts.update(plan: indoor.knownVenue != nil || indoor.drawsOwnFloorPlan,
+                                      venue: drawsVenuePlaces, ground: drawsAirportGround)
         return MapboxMapSurface(
             position: viewModel.cameraPosition,
             fitRevision: viewModel.fitRevision,
@@ -1830,7 +1836,7 @@ struct MapScreen: View {
             indoorPlace: airportIndoor.placeQuery,
             onIndoorPlace: { query, matches in airportIndoor.placeFound(query, matches: matches) }
         ) {
-            mapOverlays(streetLayer: streetLayer)
+            mapOverlays(streetLayer: streetLayer, plans: plans)
         }
         #if DEBUG
         // UI audits on iPhone Duo: the map's accessibility tree is big enough that XCTest's
@@ -1932,7 +1938,7 @@ struct MapScreen: View {
     }
 
     @MapboxMaps.MapContentBuilder
-    private func mapOverlays(streetLayer: StreetPlaceLayers.Content?) -> some MapboxMaps.MapContent {
+    private func mapOverlays(streetLayer: StreetPlaceLayers.Content?, plans: IndoorPlanMounts.Mounted) -> some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
         // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
@@ -1947,26 +1953,32 @@ struct MapScreen: View {
         // a trip or a route preview, as building taps are.
         VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
                                        ? .empty : venueTargets.content)
-        // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
-        // not drawn): adding and removing layers re-lays every label, and the venue now comes and
-        // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
-        // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
-        // marker, not a second time by its own tag.
+        // Our floor plan, a mall's places and an airport's ground places go up with the first venue
+        // that needs them (`IndoorPlanMounts`) and stay mounted (empty when not drawn): adding and
+        // removing layers re-lays every label, and the venue now comes and goes mid-pinch.
+        // `MapboxIndoorLayers` above is there from the start: airports are found by reading it.
+        // Every floor is in the plan's source; the floor shown is a filter, so a floor change only
+        // cross-fades (`IndoorPlanLayers`). The directory's pick is named by its marker, not a
+        // second time by its own tag.
         // Not on a trip: the drive's camera never reaches the model, so a plan left up would stay.
-        IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
-                                      ? indoor.planContent(isDark: dark)
-                                      : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
-                         onSelect: { id in selectIndoorPlace(id) },
-                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        if plans.plan {
+            IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
+                                          ? indoor.planContent(isDark: dark)
+                                          : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
+                             phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
+                             onSelect: { id in selectIndoorPlace(id) },
+                             onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        }
         // Over both plans, so the names round a marked place make way for its marker's.
         AirportPlaceClearing(marked: markedAirportPlace)
         // A mall, a district, a park: no floor plan, so its places are named on the map.
-        IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
-                                                   : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0),
-                         onSelect: { id in selectIndoorPlace(id) },
-                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        if plans.venue {
+            IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
+                                                       : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
+                             phase: IndoorPlanLayers.Phase(current: 0),
+                             onSelect: { id in selectIndoorPlace(id) },
+                             onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        }
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
             // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
@@ -1987,11 +1999,13 @@ struct MapScreen: View {
         }
         // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars, named the
         // way Apple Maps names them around an airport.
-        IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
-                                                     : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
-                         phase: IndoorPlanLayers.Phase(current: 0),
-                         onSelect: { id in selectIndoorPlace(id) },
-                         onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        if plans.ground {
+            IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
+                                                         : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
+                             phase: IndoorPlanLayers.Phase(current: 0),
+                             onSelect: { id in selectIndoorPlace(id) },
+                             onEmptyTap: { searchViewModel.cancelBuildingLookup() })
+        }
         if !navigationViewModel.isActive, !directionsViewModel.isActive {
             // Added after the plan layers so it draws, and is hit, above a venue's outline:
             // a tap on the badge steps inside rather than opening the venue's card.
@@ -2381,7 +2395,8 @@ struct MapScreen: View {
                                    enabled: !navigationViewModel.isActive && !directionsViewModel.isActive) {
             await indoorModel.storedOutline(for: $0)
         }
-        updateTransit(center: context.region.center, distance: context.camera.distance)
+        updateTransit(center: context.region.center, distance: context.camera.distance,
+                      view: context.visibleBounds.map { CameraBox(south: $0.south, west: $0.west, north: $0.north, east: $0.east) })
         streetPlaces.cameraChanged(center: context.region.center, distance: context.camera.distance,
                                    enabled: allowsStreetPlaces)
         // On a drive the map never settles, so the trees follow the car instead (see the
@@ -2443,11 +2458,11 @@ struct MapScreen: View {
         }
     }
 
-    private func updateTransit(center: CLLocationCoordinate2D?, distance: CLLocationDistance?) {
+    private func updateTransit(center: CLLocationCoordinate2D?, distance: CLLocationDistance?, view: CameraBox? = nil) {
         transitMap.setOn(drawsSystemwideTransit, isDark: mapLook.drawsDark(in: colorScheme))
         guard let center, let distance else { return }
         transit.cameraChanged(center: center, distance: distance, enabled: drawsSystemwideTransit)
-        transitMap.update(center: center, distance: distance, directory: transit, readsAloud: isVoiceOverOn)
+        transitMap.update(center: center, distance: distance, view: view, directory: transit, readsAloud: isVoiceOverOn)
     }
 
     /// What the Transit map depends on besides the camera: the mode, the light, VoiceOver, and the
@@ -3558,7 +3573,7 @@ struct MapScreen: View {
                         openSearch(focus: false)
                         searchViewModel.toggleVoiceSearch()
                     },
-                    onProfile: { homeSheet = .profile }
+                    onProfile: { homeSheet.sheet = .profile }
                 )
                 .padding(.horizontal, 12)
                 // A pill stretched across a wide window reads as a toolbar; keep it phone-sized
@@ -3590,7 +3605,7 @@ struct MapScreen: View {
                 Spacer()
                 HomeGlassCircleButton(systemName: "square.3.layers.3d", accessibilityLabel: "Map modes") {
                     Haptics.tap()
-                    homeSheet = .mapModes
+                    homeSheet.sheet = .mapModes
                 }
                 .accessibilityIdentifier("mapModesButton")
             }
