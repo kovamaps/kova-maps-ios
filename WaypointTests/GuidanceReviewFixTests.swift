@@ -298,6 +298,43 @@ final class LaneVerificationTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testExitSplit23MetresBeforeApplePivotUsesOnlyVerifiedRightLane() throws {
+        let junction = at(0, 300)
+        let route = (0...30).map { at(Double(max(0, $0 - 15)) * 3, Double($0) * 20) }
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(route, pivot: 15, around: junction))
+        let lanes = #"[{"valid":false,"indications":["straight"]},{"valid":false,"indications":["straight"]},{"valid":true,"active":true,"indications":["straight","slight right"]}]"#
+        func split(_ east: Double, _ north: Double, entry: [Bool] = [true, true, false]) -> String {
+            node(at(east, north), bearings: [0, 9, 180], into: 2, out: 1, lanes: lanes, entry: entry)
+        }
+        func row(_ nodes: [String]) throws -> String? {
+            try LaneGuidanceService.mapboxRaw(from: response(trace: trace, nodes), at: junction, trace: trace)
+        }
+        let raw = try XCTUnwrap(row([split(0, 277)]))
+        XCTAssertEqual(LaneGuidanceService.parse(raw, for: nil).map(\.isRecommended), [false, false, true])
+        XCTAssertThrowsError(try row([split(0, 269)]))
+        XCTAssertThrowsError(try row([split(10, 277)]))
+        XCTAssertThrowsError(try row([split(0, 277, entry: [false, true, false])]))
+        XCTAssertThrowsError(try row([split(0, 277), split(0, 274)]))
+        XCTAssertThrowsError(try row([node(at(0, 277), bearings: [0, 90, 180], into: 2, out: 0,
+                                           lanes: lanes, entry: [true, true, false])]))
+    }
+
+    @MainActor
+    func testCityAndHighwayVisibilityRequiresCurrentOnRouteStep() {
+        let service = LaneGuidanceService(session: OfflineURLProtocol.session)
+        let trip = UUID()
+        for (step, speed, distance) in [(1, 10.0, 400.0), (2, 22.0, 800.0)] {
+            service.updateVisibility(tripID: trip, step: step, distance: distance + 1, speed: speed, suppressed: false)
+            XCTAssertNil(service.shownKey)
+            service.updateVisibility(tripID: trip, step: step, distance: distance, speed: speed, suppressed: false)
+            XCTAssertEqual(service.shownKey, .init(trip: trip, step: step))
+            XCTAssertNil(service.visibleLanes(forTrip: trip, step: step), "No placeholder before lane data arrives")
+            service.updateVisibility(tripID: trip, step: step, distance: 100, speed: speed, suppressed: true)
+            XCTAssertNil(service.shownKey)
+        }
+    }
+
     /// A gentle maneuver whose own node is missing from Mapbox's list: a signal 15 m on along
     /// the same road passes every bearing check, but is not this junction. Inconclusive.
     func testGentleManeuverNodeDisplacedAlongTheRoadIsNotTaken() throws {

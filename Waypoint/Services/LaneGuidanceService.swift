@@ -506,7 +506,7 @@ final class LaneGuidanceService {
     private func warm(_ junction: Junction, token: UUID) async {
         let generation = AccountSession.generation
         if let cached = await Self.laneCache.cached(forKey: junction.cacheKey), cached.isFresh { return }
-        if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
+        if await Self.notMatchedCache.cached(forKey: junction.unmatchedKey)?.isFresh == true { return }
         if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
         // Let go (a new step, route or line) during the disk reads: no Mapbox request is
         // bought for the old junction. One still ahead is queued afresh.
@@ -586,6 +586,9 @@ final class LaneGuidanceService {
         let maneuver: String?
         let bearing: CLLocationDirection?
         let cacheKey: String
+        // Retry old misses under the wider split check without discarding successful rows.
+        var unmatchedKey: String { "split-v2:" + cacheKey }
+
         /// Degrees the route bends at the junction: negative left, positive right. The larger of
         /// the bend 60 m on and 200 m on, so a tapered exit (a few degrees at first) reads as
         /// the turn it becomes.
@@ -652,7 +655,7 @@ final class LaneGuidanceService {
         var mapboxUnmatched = false
         var mapboxRowWrong = false
         var unmatchedFromCache = false
-        if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true {
+        if await Self.notMatchedCache.cached(forKey: junction.unmatchedKey)?.isFresh == true {
             mapboxUnmatched = true
             unmatchedFromCache = true
         } else if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true {
@@ -723,7 +726,7 @@ final class LaneGuidanceService {
             if case .answered(.some, _) = lookup {} else {
                 // Written only when Mapbox itself said so: re-writing it from the cached entry
                 // pushed the week's retry back on every commute, for ever.
-                if !unmatchedFromCache { await Self.notMatchedCache.store(true, forKey: junction.cacheKey, since: generation) }
+                if !unmatchedFromCache { await Self.notMatchedCache.store(true, forKey: junction.unmatchedKey, since: generation) }
                 return .failed
             }
         }
@@ -1279,6 +1282,17 @@ final class LaneGuidanceService {
         let k: Int?
         if let pivot = trace?.pivotAlong, near.contains(where: { all[$0].along != nil }) {
             k = near.filter { all[$0].along != nil }.min { abs(all[$0].along! - pivot) < abs(all[$1].along! - pivot) }
+        } else if near.isEmpty, let trace, angleDifference(trace.inBearing, trace.exitBearing) <= 45 {
+            // Belt Parkway exit 7: Apple's pivot is 23 m beyond Mapbox's split. Only
+            // extend the search along this road, with a single unambiguous candidate.
+            let candidates = all.indices.filter { all[$0].distance <= 30 }
+            guard candidates.count == 1, let index = candidates.first,
+                  let position = pathGeometry?.bestCandidate(for: all[index].location.coordinate),
+                  position.offset <= 6, abs(position.along - trace.pivotAlong) <= 30,
+                  let entry = all[index].intersection.entry,
+                  let outgoing = all[index].intersection.outgoing,
+                  entry.indices.contains(outgoing), entry[outgoing] else { throw MapboxLaneError.notMatched }
+            k = index
         } else {
             k = near.min { all[$0].distance < all[$1].distance }
         }
@@ -1287,10 +1301,10 @@ final class LaneGuidanceService {
         // signal 15 m on along the same road. A node displaced more than 12 m along the route
         // from the maneuver point (the junction itself missing from Mapbox's list) is not
         // taken, unless it is itself a split: a second way out within 45 degrees of straight on
-        // (a fork or exit node, whose gore two maps often place 12-20 m apart). A signal's other
+        // (a fork or exit node, whose gore two maps often place 12-30 m apart). A signal's other
         // ways are at right angles. Remembered for ten minutes, not asked again on each fix.
         if let trace, let along = all[k].along, angleDifference(trace.inBearing, trace.exitBearing) <= 45,
-           abs(along - trace.pivotAlong) > 12 {
+           all[k].distance > 20 || abs(along - trace.pivotAlong) > 12 {
             let node = all[k].intersection
             var isSplit = false
             if let bearings = node.bearings, let incoming = node.incoming, bearings.indices.contains(incoming) {
@@ -1408,7 +1422,7 @@ final class LaneGuidanceService {
             }
         }
         var chosen = k
-        if node.lanes == nil {
+        if node.lanes == nil, all[k].distance <= 20 {
             // Only from the junction's own matching: a node at the end of the matching before a
             // split is a different stretch of the drive, whatever its bearings say.
             let same = all.indices.filter { all[$0].matching == all[k].matching }

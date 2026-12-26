@@ -697,6 +697,7 @@ struct MapScreen: View {
                     venues: KnownVenue.bundled) { navigationViewModel.parking.capture(arrival) }
             }
             if let stage = DebugTrips.Transit.launch { debugTransitTrip(stage) }
+            if let drive = UserDefaults.standard.string(forKey: "WaypointDebugLaneDrive") { debugLaneDrive(highway: drive == "belt") }
             if let stopShort = DebugTrips.CameraDrive.stopShort { debugCameraDrive(stopShort: stopShort) }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
@@ -3111,6 +3112,37 @@ struct MapScreen: View {
         navigationViewModel.start(route: route, destinationName: DebugTrips.Transit.destinationName, destinationCoordinate: end, mode: .transit)
         takeTripCamera()
         debugFixes { DebugTrips.Transit.fix(stage, second: $0, on: route) }
+    }
+
+    /// -WaypointDebugLaneDrive city|belt uses the live driving route and its matched line.
+    private func debugLaneDrive(highway: Bool) {
+        Task {
+            let origin = highway ? CLLocationCoordinate2D(latitude: 40.582808, longitude: -73.979983)
+                                 : CLLocationCoordinate2D(latitude: 40.587201, longitude: -73.966028)
+            let end = highway ? CLLocation(latitude: 40.5900, longitude: -73.9654)
+                              : CLLocation(latitude: 40.59174, longitude: -73.959398)
+            let item = MKMapItem(location: end, address: nil)
+            guard let apple = try? await AppleRoutesService().computeRoutes(
+                from: origin, to: item, transportType: .automobile).first else { return }
+            let route = await RouteRoadMatcher.matched(apple, budget: RouteRoadMatcher.timeout)
+            let line = RouteGeometry(route.coordinates)
+            guard !line.isEmpty, let pivot = route.steps.dropFirst().first?.startCoordinate,
+                  let turn = line.bestCandidate(for: pivot)?.along else { return }
+            hasAppliedInitialTracking = true
+            viewModel.skipInitialCentering()
+            viewModel.navigationUsesRoadCamera = true
+            directionsViewModel.mode = .automobile
+            navigationViewModel.start(route: route, destinationName: highway ? "Ocean Parkway" : "Avenue X",
+                                      destinationCoordinate: end.coordinate)
+            takeTripCamera()
+            let speed = highway ? 22.0 : 10.0
+            debugFixes { second in
+                let remaining = max(highway ? 195.0 : 85.0, (highway ? 375.0 : 165.0) - Double(second) * speed)
+                let fix = line.position(atAlong: max(0, turn - remaining))!
+                return CLLocation(coordinate: fix.point.coordinate, altitude: 0, horizontalAccuracy: 4,
+                                  verticalAccuracy: 4, course: fix.course, speed: speed, timestamp: Date())
+            }
+        }
     }
 
     private func debugCameraDrive(stopShort: Double) {
