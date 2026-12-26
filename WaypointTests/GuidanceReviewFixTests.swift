@@ -312,12 +312,35 @@ final class LaneVerificationTests: XCTestCase {
         }
         let raw = try XCTUnwrap(row([split(0, 277)]))
         XCTAssertEqual(LaneGuidanceService.parse(raw, for: nil).map(\.isRecommended), [false, false, true])
+        let straight = split(0, 277).replacingOccurrences(of: #""active":true"#,
+                                                          with: #""active":true,"valid_indication":"straight""#)
+        XCTAssertThrowsError(try row([straight]))
         XCTAssertThrowsError(try row([split(0, 269)]))
         XCTAssertThrowsError(try row([split(10, 277)]))
         XCTAssertThrowsError(try row([split(0, 277, entry: [false, true, false])]))
         XCTAssertThrowsError(try row([split(0, 277), split(0, 274)]))
         XCTAssertThrowsError(try row([node(at(0, 277), bearings: [0, 90, 180], into: 2, out: 0,
                                            lanes: lanes, entry: [true, true, false])]))
+    }
+
+    func testEarlierForkCannotSupplyStraightLanesForUpcomingSlightRight() throws {
+        let junction = at(0, 300)
+        let route = (0...30).map { at(Double(max(0, $0 - 15)) * 3, Double($0) * 20) }
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(route, pivot: 15, around: junction))
+        XCTAssertEqual(LaneGuidanceService.effectiveManeuver(nil, trace: trace), "SLIGHT_RIGHT")
+        let lanes = #"[{"valid":true,"active":true,"indications":["straight"]},{"valid":false,"indications":["slight right"]}]"#
+        func row(_ bearings: [Int], out: Int, entry: [Bool]? = [true, true, false]) throws -> String? {
+            let earlier = node(at(0, 277), bearings: bearings, into: 2, out: out, lanes: lanes, entry: entry)
+            return try LaneGuidanceService.mapboxRaw(from: response(trace: trace, [earlier]), at: junction, trace: trace)
+        }
+        XCTAssertThrowsError(try row([0, 35, 180], out: 0)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
+        }
+        XCTAssertThrowsError(try row([0, 9, 180], out: 1)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
+        XCTAssertThrowsError(try row([0, 9, 180], out: 1, entry: nil))
+        XCTAssertThrowsError(try row([0, 9, 180], out: 1, entry: [true, true]))
     }
 
     @MainActor
@@ -351,7 +374,7 @@ final class LaneVerificationTests: XCTestCase {
         }
         // A split node (two shallow ways out) 15 m on: the fork's own gore, placed differently
         // by the two maps. Taken.
-        let split = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes)])
+        let split = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes, entry: [true, false, true])])
         XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: split, at: junction, trace: trace))
         // Two shallow legs, but the second is a one-way feeder coming in: no split. Refused.
         let feeder = response(trace: trace, [node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes, entry: [true, false, false])])

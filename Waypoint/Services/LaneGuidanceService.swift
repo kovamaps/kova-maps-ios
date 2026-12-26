@@ -294,7 +294,9 @@ final class LaneGuidanceService {
     /// way out is 150 m on, and the turn as worked out — so two turns there never share one.
     nonisolated static func storeKey(at coordinate: CLLocationCoordinate2D, bearing: CLLocationDirection?,
                                      maneuver: String?, trace: Trace?) -> String {
-        cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
+        // Recheck gentle turns whose cached rows may belong to an earlier fork.
+        let split = trace.map { angleDifference($0.inBearing, $0.exitBearing) <= 45 } ?? false
+        return (split ? "branch-v2:" : "") + cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
             + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
             + "|near:" + (trace.map { String(Int(($0.sideBearing / 10).rounded()) * 10 % 360) } ?? "-")
             + "|arm:" + (trace?.armSignature ?? "-")
@@ -1195,6 +1197,11 @@ final class LaneGuidanceService {
             let valid: Bool
             let active: Bool?
             let indications: [String]
+            let validIndication: String?
+            enum CodingKeys: String, CodingKey {
+                case valid, active, indications
+                case validIndication = "valid_indication"
+            }
         }
         struct Tracepoint: Decodable {
             let location: [Double]
@@ -1236,6 +1243,26 @@ final class LaneGuidanceService {
 
     nonisolated static func mapboxRaw(from data: Data, at coordinate: CLLocationCoordinate2D) throws -> String? {
         try mapboxRaw(from: data, at: coordinate, trace: nil)
+    }
+
+    /// At a displaced split, following the right road past an earlier fork can
+    /// still pass the trace checks. Require the selected branch to actually turn
+    /// toward the route's bend and fit it better than the other way out.
+    nonisolated private static func matchesExitBranch(_ node: MapboxMatching.Intersection, trace: Trace) -> Bool {
+        guard let bearings = node.bearings, let entry = node.entry, entry.count == bearings.count,
+              let incoming = node.incoming, bearings.indices.contains(incoming),
+              let outgoing = node.outgoing, bearings.indices.contains(outgoing), entry[outgoing] else { return false }
+        let ahead = (bearings[incoming] + 180).truncatingRemainder(dividingBy: 360)
+        let branches = bearings.indices.filter { $0 != incoming && entry[$0] && angleDifference(ahead, bearings[$0]) <= 45 }
+        guard branches.count == 2, branches.contains(outgoing),
+              let other = branches.first(where: { $0 != outgoing }) else { return false }
+        let bend = Junction.signedBend(from: trace.inBearing, to: trace.sideBearing)
+        let turn = Junction.signedBend(from: ahead, to: bearings[outgoing])
+        let alternative = Junction.signedBend(from: ahead, to: bearings[other])
+        // Same four-degree dead band as effectiveManeuver. A tie gives no evidence.
+        return abs(bend) > 4 && abs(turn) > 4 && bend.sign == turn.sign
+            && (bend > 0 ? turn > alternative : turn < alternative)
+            && abs(turn - bend) < abs(alternative - bend)
     }
 
     /// With a trace, the node is the one at the junction's place in the trace (so a node on a
@@ -1289,9 +1316,9 @@ final class LaneGuidanceService {
             guard candidates.count == 1, let index = candidates.first,
                   let position = pathGeometry?.bestCandidate(for: all[index].location.coordinate),
                   position.offset <= 6, abs(position.along - trace.pivotAlong) <= 30,
-                  let entry = all[index].intersection.entry,
-                  let outgoing = all[index].intersection.outgoing,
-                  entry.indices.contains(outgoing), entry[outgoing] else { throw MapboxLaneError.notMatched }
+                  matchesExitBranch(all[index].intersection, trace: trace) else {
+                throw MapboxLaneError.notMatched
+            }
             k = index
         } else {
             k = near.min { all[$0].distance < all[$1].distance }
@@ -1311,7 +1338,7 @@ final class LaneGuidanceService {
                 let ahead = (bearings[incoming] + 180).truncatingRemainder(dividingBy: 360)
                 // Only ways the car may take (a one-way feeder coming in is no way out).
                 isSplit = bearings.indices.filter { i in
-                    let enterable = node.entry.map { e in e.indices.contains(i) ? e[i] : true } ?? true
+                    let enterable = node.entry.map { $0.indices.contains(i) && $0[i] } ?? false
                     return i != incoming && angleDifference(bearings[i], ahead) <= 45 && enterable
                 }.count >= 2
             }
@@ -1444,6 +1471,16 @@ final class LaneGuidanceService {
         let lit = lanes.map { preferred ? ($0.active == true) : $0.valid }
         // No lane lit is no answer: it goes to the fallback instead of being cached as blank.
         guard lit.contains(true) else { throw MapboxLaneError.inconclusive }
+        if all[k].distance > 20, let trace {
+            let right = Junction.signedBend(from: trace.inBearing, to: trace.sideBearing) > 0
+            let allowed: Set<String> = right ? ["slight right", "right"] : ["slight left", "left"]
+            guard !lit.allSatisfy({ $0 }), lanes.indices.filter({ lit[$0] }).allSatisfy({ index in
+                let lane = lanes[index]
+                // A shared arrow may be active for straight travel only.
+                if let movement = lane.validIndication { return allowed.contains(movement) }
+                return !allowed.isDisjoint(with: lane.indications)
+            }) else { throw MapboxLaneError.inconclusive }
+        }
         return mapboxPrefix + zip(lanes, lit).map { lane, on in
             lane.indications.joined(separator: ";") + (on ? "*" : "")
         }.joined(separator: "|")
