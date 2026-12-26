@@ -1,7 +1,32 @@
+import CoreLocation
 import XCTest
 @testable import Waypoint
 
 final class NavigationCameraLayoutTests: XCTestCase {
+    func testCameraCommandsBypassSleepingGlideUntilFirstFix() {
+        for hasFix in [false, true] {
+            XCTAssertEqual(MapboxGlideLifecycle.canFollow(hasFix: hasFix, tracking: true, userControlled: false,
+                                                         reduceMotion: false, transit: false), hasFix)
+        }
+    }
+
+    #if DEBUG
+    @MainActor func testCameraCanFollowBeforeFirstFixWithoutInventingProgress() throws {
+        let nav = NavigationViewModel()
+        let route = DebugNavigationFixture.route
+        nav.start(route: route, destinationName: "Bike", destinationCoordinate: route.coordinates.last!, mode: .cycling)
+        let start = try XCTUnwrap(nav.cameraLocation(device: nil))
+        XCTAssertEqual(start.coordinate.latitude, route.coordinates[0].latitude)
+        XCTAssertEqual(start.coordinate.longitude, route.coordinates[0].longitude)
+        XCTAssertNil(nav.currentLocation)
+        XCTAssertFalse(nav.hasFreshFix(at: Date()))
+        let fix = CLLocation(latitude: 40, longitude: -73)
+        XCTAssertTrue(nav.cameraLocation(device: fix) === fix)
+        nav.end()
+        XCTAssertNil(nav.cameraLocation(device: nil))
+    }
+    #endif
+
     func testPuckIsCenteredAndClearOfCardsAcrossScreenSizes() {
         for height in [667.0, 852, 956, 1024] {
             for card in [120.0, 300] {

@@ -95,7 +95,10 @@ final class DirectionsViewModel {
     private var selectedMode: Mode {
         didSet {
             let mode = selectedMode
-            if mode != oldValue { ridePreviewID &+= 1 }
+            if mode != oldValue {
+                ridePreviewID &+= 1
+                stopOrderNotice = nil
+            }
             // Off Ride, nothing needs a country: what's queued or waiting to retry goes (answers
             // so far are kept for coming back).
             if oldValue == .ride, mode != .ride { cancelRideCountryLookups() }
@@ -593,9 +596,9 @@ final class DirectionsViewModel {
     /// driver's choice of roads: none of the card's stops, times or avoidances reach the provider,
     /// so they don't shape the time and distance shown either.
     private var routesForRide: Bool { mode == .ride }
-    /// The stops the drawn route goes through, and so the ones the map pins: none in Ride.
+    /// Transit and Ride both plan directly to the destination.
     /// `stops` itself is kept, so switching back to Drive brings them straight back.
-    var routedStops: [RouteStop] { routesForRide ? [] : stops }
+    var routedStops: [RouteStop] { routesForRide || mode == .transit ? [] : stops }
     private var routedDeparture: Date? { routesForRide ? nil : departureDate }
     private var routedArrival: Date? { routesForRide ? nil : arrivalDate }
 
@@ -779,6 +782,8 @@ final class DirectionsViewModel {
     /// `-WaypointDebugTransitTrip`: the card and map for a fixed route, with nothing asked for.
     func debugShow(_ route: RouteOption, to destination: MKMapItem, from origin: CLLocation?) {
         start(destination: destination, from: origin)
+        let previous = calculatesRoutes
+        defer { calculatesRoutes = previous }
         calculatesRoutes = false
         mode = .transit
         calcTask?.cancel()
@@ -835,6 +840,8 @@ final class DirectionsViewModel {
         trafficTask?.cancel()
         isCalculating = false
         destination = nil
+        departureDate = nil
+        arrivalDate = nil
         origin = nil
         stops = []
         showsStopEditor = false
@@ -889,6 +896,7 @@ final class DirectionsViewModel {
         stopOrderNotice = nil
         defer { isOptimizingStops = false }
 
+        let requestedChoices = choices
         let asked = stops
         let order: [Int]?
         #if DEBUG
@@ -908,7 +916,7 @@ final class DirectionsViewModel {
         // The order is for the stops as they were asked about. One moved, added or removed
         // meanwhile (or the trip closed or changed) and it no longer fits: applied anyway it
         // scrambled the new list, or indexed past its end. The rider's newer change wins.
-        guard stops.map(\.id) == asked.map(\.id), self.destination === destination else { return }
+        guard !Task.isCancelled, choices == requestedChoices, self.destination === destination else { return }
         guard let order, order.count == asked.count, Set(order) == Set(asked.indices) else {
             stopOrderNotice = "This is already the quickest order."
             return
@@ -974,7 +982,12 @@ final class DirectionsViewModel {
         return end.latitude == coordinate.latitude && end.longitude == coordinate.longitude
     }
 
+    func containsRoute(_ option: RouteOption) -> Bool {
+        routeOptions.contains { $0.id == option.id }
+    }
+
     func select(_ option: RouteOption) {
+        guard containsRoute(option) else { return }
         routePicks += 1
         selectedRouteID = option.id
         onRoutesChanged?(routeOptions, selectedRoute)
