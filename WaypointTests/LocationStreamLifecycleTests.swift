@@ -6,6 +6,55 @@ import XCTest
 /// and a glide that comes back when the Explore tab does.
 @MainActor
 final class LocationStreamLifecycleTests: XCTestCase {
+    #if DEBUG
+    func testEndAndReplacementCancelDriveWork() async throws {
+        let nav = NavigationViewModel()
+        let route = DebugNavigationFixture.route
+        for replace in [false, true] {
+            nav.start(route: route, destinationName: "Drive", destinationCoordinate: route.coordinates.last!)
+            var started = 0
+            var cancelled = 0
+            for kind in [NavigationViewModel.DriveWork.traffic, .matching, .fasterRoute] {
+                nav.runDriveWork(kind) {
+                    started += 1
+                    do { try await Task.sleep(for: .seconds(30)) }
+                    catch { cancelled += 1 }
+                }
+            }
+            try await waitUntil { started == 3 }
+            if replace {
+                nav.start(route: route, destinationName: "Bike", destinationCoordinate: route.coordinates.last!, mode: .cycling)
+            } else {
+                nav.end()
+            }
+            try await waitUntil { cancelled == 3 }
+            nav.end()
+        }
+    }
+
+    func testReplayRestoresLocationAndCannotFeedAReplacementTrip() async throws {
+        let (manager, _) = scripted()
+        let map = MapViewModel(locationManager: manager)
+        map.startLocationUpdates()
+        defer { map.stopLocationUpdates() }
+        try await waitUntil { manager.liveStreamCount == 1 }
+        let nav = NavigationViewModel()
+        let route = DebugNavigationFixture.route
+        nav.start(route: route, destinationName: "Replay", destinationCoordinate: route.coordinates.last!)
+        let generation = nav.tripGeneration
+        map.onLocationUpdate = { _ in nav.end() }
+        await DebugTrips.replay(on: map, navigation: nav, trip: generation) { _ in CLLocation() }
+        try await waitUntil { manager.liveStreamCount == 1 }
+        nav.start(route: route, destinationName: "Next", destinationCoordinate: route.coordinates.last!)
+        await DebugTrips.replay(on: map, navigation: nav, trip: generation) { _ in
+            XCTFail("A previous replay reached the next trip")
+            return CLLocation()
+        }
+        XCTAssertTrue(nav.isActive)
+        nav.end()
+    }
+    #endif
+
     // MARK: - LocationManager
 
     /// A start while a stream runs replaces it: never two at once.

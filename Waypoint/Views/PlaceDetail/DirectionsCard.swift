@@ -349,6 +349,11 @@ struct DirectionsCard: View {
             modePicker
                 .padding(.trailing, isExpanded && !isWideLayout ? safeAreaInsets.trailing : 0)
             tripRow
+            if viewModel.mode == .transit, !viewModel.stops.isEmpty {
+                Label("Transit directions skip your intermediate stops.", systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             // Ride has no editor: a ride link takes only the drop-off, which the trip row above
             // already names, and the editor would push both rows below the resting height (it
             // used to, once a stop had opened it).
@@ -425,7 +430,7 @@ struct DirectionsCard: View {
                 Image(systemName: "arrow.right")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
-                if !viewModel.stops.isEmpty, viewModel.mode != .ride {
+                if !viewModel.routedStops.isEmpty {
                     Text("\(viewModel.stops.count) stop\(viewModel.stops.count == 1 ? "" : "s")")
                         .foregroundStyle(.orange)
                         .lineLimit(1)
@@ -462,7 +467,7 @@ struct DirectionsCard: View {
     /// What the trip row says, stops included: the row shows "2 stops" between the ends, and
     /// VoiceOver read only the ends.
     private var tripRowAccessibilityLabel: String {
-        let stops = viewModel.stops.count
+        let stops = viewModel.routedStops.count
         guard stops > 0, viewModel.mode != .ride else {
             return "Trip from My Location to \(viewModel.destinationTitle)"
         }

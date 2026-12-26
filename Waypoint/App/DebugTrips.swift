@@ -12,6 +12,21 @@ import CoreLocation
 /// `-WaypointDebugCameraSpeed 14` sets the speed in metres a second; the limit there is 25 mph.
 enum DebugTrips {
     @MainActor
+    static func replay(on map: MapViewModel, navigation: NavigationViewModel, trip: Int,
+                       fix: (Int) -> CLLocation) async {
+        guard !Task.isCancelled, navigation.isActive, navigation.tripGeneration == trip else { return }
+        let wasTracking = map.isTrackingLocation
+        if wasTracking { map.stopLocationUpdates() }
+        defer { if wasTracking { map.startLocationUpdates() } }
+        var second = 0
+        while !Task.isCancelled, navigation.isActive, navigation.tripGeneration == trip {
+            map.onLocationUpdate?(fix(second))
+            second += 1
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    @MainActor
     enum Transit {
         static let destinationName = "390 Troutman St"
         static var launch: String? { UserDefaults.standard.string(forKey: "WaypointDebugTransitTrip") }

@@ -169,6 +169,66 @@ struct StopReorderTests {
         #expect(recalculations() == 0)
     }
 
+    @Test func transitSkipsDriveStopsWithoutLosingThem() {
+        let (directions, _) = makeTrip(["A", "B"])
+        directions.mode = .transit
+        #expect(directions.routedStops.isEmpty)
+        directions.mode = .automobile
+        #expect(directions.routedStops.map(\.title) == ["A", "B"])
+    }
+
+    @Test func oldOptimizationCannotReorderAnotherMode() async {
+        let (directions, _) = makeTrip(["A", "B"])
+        directions.debugStopOrder = { _ in
+            directions.mode = .walking
+            return [1, 0]
+        }
+        await directions.optimizeStopOrder()
+        #expect(directions.stops.map(\.title) == ["A", "B"])
+    }
+
+    @Test func cancelledPreviewClearsScheduleAndRejectsLateTaps() {
+        let (directions, _) = makeTrip([])
+        let route = DebugTrips.Transit.route()
+        directions.calculatesRoutes = true
+        directions.debugShow(route, to: place("End", 40.71), from: CLLocation(latitude: 40.72, longitude: -73.98))
+        #expect(directions.calculatesRoutes)
+        #expect(directions.containsRoute(route))
+        directions.mode = .cycling
+        directions.select(route)
+        #expect(!directions.containsRoute(route))
+        #expect(directions.selectedRouteID == nil)
+        directions.departureDate = Date().addingTimeInterval(3600)
+        directions.stop()
+        #expect(directions.departureDate == nil)
+        directions.start(destination: place("Next", 40.74), from: nil)
+        directions.arrivalDate = Date().addingTimeInterval(7200)
+        directions.stop()
+        #expect(directions.arrivalDate == nil)
+    }
+
+    @Test func replacingAndEndingTripsClearsFixesInEveryMode() {
+        let nav = NavigationViewModel()
+        let route = DebugNavigationFixture.route
+        for mode in DirectionsViewModel.Mode.preferable {
+            nav.isWalking = mode == .walking
+            nav.start(route: route, destinationName: "Next", destinationCoordinate: route.coordinates.last!, mode: mode)
+            #expect(nav.currentSpeed == nil)
+            #expect(nav.currentLocation == nil)
+            nav.update(with: CLLocation(coordinate: route.coordinates[0], altitude: 0, horizontalAccuracy: 5,
+                                        verticalAccuracy: 5, course: 90, speed: 12, timestamp: Date()))
+            #expect(nav.currentSpeed != nil)
+            #expect(nav.hasFreshFix(at: Date()))
+        }
+        nav.end()
+        #expect(!nav.hasFreshFix(at: Date()))
+        #expect(nav.currentLocation == nil)
+        #expect(nav.currentSpeed == nil)
+        #expect(nav.drawableSegments.isEmpty)
+        #expect(nav.remainingTime == 0)
+        #expect(nav.distanceToNextManeuver == nil)
+    }
+
     @Test func optimizedOrderAppliesToUnchangedStops() async {
         let (directions, recalculations) = makeTrip(["A", "B", "C"])
         directions.debugStopOrder = { _ in [2, 0, 1] }
