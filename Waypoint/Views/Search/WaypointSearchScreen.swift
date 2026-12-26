@@ -23,6 +23,8 @@ struct WaypointSearchScreen: View {
     var duoSearchTopInset: CGFloat = 0
 
     @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
+    /// The search-area chip has room beside the clock. True until measured, so it isn't shown twice.
+    @State private var searchAreaChipFits = true
     @FocusState private var isFieldFocused: Bool
     /// The one sheet this page presents: SwiftUI only reliably honours one `.sheet` per view
     /// (see `SearchSheet.ActiveSheet`), so Departures and Ask Kova share it.
@@ -36,6 +38,9 @@ struct WaypointSearchScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+                // Over the keyboard at large text there is less room than all of it wants: the
+                // results give way, not the search field and chips, which ran into each other.
+                .fixedSize(horizontal: false, vertical: true)
             content
         }
         .measuresHorizontalSafeArea()
@@ -96,52 +101,73 @@ struct WaypointSearchScreen: View {
     /// this proxy's coordinates, so the status pill above the page has a negative y origin.
     private var searchAreaChip: some View {
         GeometryReader { proxy in
-            if #available(iOS 27.1, *), !isWideLayout, duoSearchTopInset >= contextChipHeight + 12 {
-                let cluster = proxy.reservedRegions(kind: .occlusion)
-                    .map(\.frame)
-                    .filter { $0.minY < 0 && $0.minX > proxy.size.width / 2 }
-                    .min { $0.minX < $1.minX }
-                // The horizontal status bar may report only its hardware occlusion.
-                // Reserve the right half for the clock and signal in that case.
-                let width = min(240, (cluster?.minX ?? proxy.size.width / 2) - 28)
-                if width >= 180 {
-                    let nearMe = viewModel.searchesNearMe
-                    Button {
-                        viewModel.setSearchesNearMe(!nearMe, location: currentLocation?.coordinate)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: nearMe ? "location.fill" : "map")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.teal)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("SEARCH AREA")
-                                    .font(.caption2.weight(.semibold))
-                                    .tracking(1)
-                                    .foregroundStyle(.secondary)
-                                Text(nearMe ? "Near you" : "Around this map")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .lineLimit(1)
-                            .layoutPriority(1)
-                            Spacer(minLength: 0)
-                            Image(systemName: "arrow.left.arrow.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 12)
+            let width = searchAreaChipWidth(proxy)
+            ZStack {
+                if let width {
+                    searchAreaButton
                         .frame(width: width, height: contextChipHeight)
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .disabled(currentLocation == nil && !nearMe)
-                    .accessibilityLabel(nearMe ? "Search area: near you" : "Search area: around this map")
-                    .accessibilityHint(nearMe ? "Switches to searching around the map" : "Switches to searching near you")
-                    .accessibilityIdentifier("searchAreaChip")
-                    .position(x: 16 + width / 2, y: -duoSearchTopInset / 2)
+                        .position(x: 16 + width / 2, y: -duoSearchTopInset / 2)
                 }
             }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .onChange(of: width != nil, initial: true) { _, fits in searchAreaChipFits = fits }
         }
+    }
+
+    /// The room beside the status pill, or nil when the chip doesn't go there.
+    private func searchAreaChipWidth(_ proxy: GeometryProxy) -> CGFloat? {
+        guard #available(iOS 27.1, *), !isWideLayout, duoSearchTopInset >= contextChipHeight + 12 else { return nil }
+        let cluster = proxy.reservedRegions(kind: .occlusion)
+            .map(\.frame)
+            .filter { $0.minY < 0 && $0.minX > proxy.size.width / 2 }
+            .min { $0.minX < $1.minX }
+        // The horizontal status bar may report only its hardware occlusion.
+        // Reserve the right half for the clock and signal in that case.
+        let width = min(240, (cluster?.minX ?? proxy.size.width / 2) - 28)
+        return width >= 180 ? width : nil
+    }
+
+    /// In the page instead, where the chip has no room beside the clock (large text) on closed
+    /// iPhone Duo, or the phone was opened with Near you on: that left no way to turn it off.
+    private var showsSearchAreaInPage: Bool {
+        !searchAreaChipFits && (viewModel.searchesNearMe || (!isWideLayout && duoSearchTopInset > 0))
+    }
+
+    private var searchAreaButton: some View {
+        let nearMe = viewModel.searchesNearMe
+        return Button {
+            viewModel.setSearchesNearMe(!nearMe, location: currentLocation?.coordinate)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: nearMe ? "location.fill" : "map")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("SEARCH AREA")
+                        .font(.caption2.weight(.semibold))
+                        .tracking(1)
+                        .foregroundStyle(.secondary)
+                    Text(nearMe ? "Near you" : "Around this map")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.left.arrow.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: contextChipHeight)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .disabled(currentLocation == nil && !nearMe)
+        .accessibilityLabel(nearMe ? "Search area: near you" : "Search area: around this map")
+        .accessibilityHint(nearMe ? "Switches to searching around the map" : "Switches to searching near you")
+        .accessibilityIdentifier("searchAreaChip")
     }
 
     private var header: some View {
@@ -224,6 +250,13 @@ struct WaypointSearchScreen: View {
                     pageSheet = .askKova
                 } : nil
             )
+
+            if showsSearchAreaInPage {
+                searchAreaButton
+                    .frame(maxWidth: 360)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+            }
         }
         .padding(.top, 8)
         .padding(.bottom, 6)

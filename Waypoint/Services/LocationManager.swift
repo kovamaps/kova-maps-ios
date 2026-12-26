@@ -141,7 +141,20 @@ final class LocationManager: NSObject {
         isRestartingForConfiguration = false
         streamTask?.cancel()
         streamTask = nil
+        endHeading()
+    }
+
+    /// Whether compass readings are wanted: from a stream starting until it ends for good.
+    @ObservationIgnored private(set) var acceptsHeadings = false
+
+    /// The compass off, and nothing kept of where it last pointed: the next stream would blend
+    /// its first reading into a direction from before the gap.
+    private func endHeading() {
+        acceptsHeadings = false
         manager.stopUpdatingHeading()
+        smoothedHeading = nil
+        if currentHeading != nil { currentHeading = nil }
+        if currentHeadingAccuracy != nil { currentHeadingAccuracy = nil }
     }
 
     /// Streams location updates until permission is revoked, `stop()` is called, a newer call
@@ -176,6 +189,7 @@ final class LocationManager: NSObject {
     }
 
     private func runUpdates(generation: Int, onLocation: @escaping (CLLocation) -> Void) async {
+        acceptsHeadings = true
         if CLLocationManager.headingAvailable() {
             // Default is `kCLHeadingFilterNone`, i.e. every single magnetometer sample. That
             // fires tens of times a second and each one used to schedule a camera animation.
@@ -215,6 +229,9 @@ final class LocationManager: NSObject {
             guard isRestartingForConfiguration, !Task.isCancelled else { break }
             isRestartingForConfiguration = false
         }
+        // The stream ended by itself (permission taken away): `stop()` never runs then, and the
+        // compass went on without it. A later call that replaced this one still wants it.
+        if generation == streamGeneration { endHeading() }
     }
 
     /// Whether a `liveUpdates` stream is running. For tests.
@@ -283,13 +300,18 @@ extension LocationManager: CLLocationManagerDelegate {
         guard newHeading.headingAccuracy >= 0 else { return }
         let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
         let accuracy = newHeading.headingAccuracy
-        Task { @MainActor in
-            // Only real changes are written: an `@Observable` property notifies on every set,
-            // equal or not, and the accuracy is the same reading sample after sample.
-            let smoothed = self.smooth(heading)
-            if self.currentHeading != smoothed { self.currentHeading = smoothed }
-            if self.currentHeadingAccuracy != accuracy { self.currentHeadingAccuracy = accuracy }
-        }
+        Task { @MainActor in self.receiveHeading(heading, accuracy: accuracy) }
+    }
+
+    /// One compass reading. One still on its way here when the stream ended is dropped.
+    @MainActor
+    func receiveHeading(_ heading: CLLocationDirection, accuracy: CLLocationDirection) {
+        guard acceptsHeadings else { return }
+        // Only real changes are written: an `@Observable` property notifies on every set,
+        // equal or not, and the accuracy is the same reading sample after sample.
+        let smoothed = smooth(heading)
+        if currentHeading != smoothed { currentHeading = smoothed }
+        if currentHeadingAccuracy != accuracy { currentHeadingAccuracy = accuracy }
     }
 
     /// Circular exponential moving average. Plain averaging breaks across the 359°/0° seam, so

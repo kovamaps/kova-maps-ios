@@ -10,6 +10,14 @@ struct TransitGuidanceCard: View {
     let onMore: () -> Void
 
     @State private var realtime = MTARealtimeService()
+    /// The ride `realtime` is for.
+    @State private var liveRideID: UUID?
+    @State private var isForeground = PhoneScreen.showsApp
+
+    private struct LiveDataKey: Equatable {
+        let ride: UUID?
+        let isForeground: Bool
+    }
     @ScaledMetric(relativeTo: .title2) private var iconSize: CGFloat = 40
 
     var body: some View {
@@ -81,7 +89,13 @@ struct TransitGuidanceCard: View {
         // The card sits over the map being followed: past this size it would leave none of it.
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: guidance)
-        .task(id: boarding?.id) { await keepDeparturesCurrent(for: boarding) }
+        // Not behind the lock screen, where a trip keeps the app running; back on screen, the last
+        // board stays and is asked for again at once.
+        .tracksForeground($isForeground)
+        .task(id: LiveDataKey(ride: boarding?.id, isForeground: isForeground)) {
+            guard isForeground else { return }
+            await keepDeparturesCurrent(for: boarding)
+        }
     }
 
     // MARK: Parts
@@ -146,12 +160,15 @@ struct TransitGuidanceCard: View {
     /// The MTA's own predictions for the train ahead, refreshed while the card shows it. Anywhere
     /// else, and on a bus, the card gives the timetable.
     private func keepDeparturesCurrent(for ride: TransitStep?) async {
-        realtime = MTARealtimeService()
+        if ride?.id != liveRideID {
+            realtime = MTARealtimeService()
+            liveRideID = ride?.id
+        }
         guard let ride, ride.usesMTAData, ride.isSubway else { return }
         let service = realtime
         while !Task.isCancelled {
             await service.load(line: ride.displayLine, boardingStop: ride.departureStop, exitStop: ride.arrivalStop, force: true)
-            try? await Task.sleep(for: .seconds(30))
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
         }
     }
 }

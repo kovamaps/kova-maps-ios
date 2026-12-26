@@ -2815,9 +2815,10 @@ enum MapOrnamentLayout {
     }
 
     /// Where the bottom-right trip credits sit, measured up from the map's bottom safe area,
-    /// or nil to ride just above the driving bar. A transit card spans the bottom of every
-    /// window, so the wordmark and the 44pt (i) button clear its top (`transitCardTop`, in the
-    /// same safe-area space); otherwise a wide window's empty bottom-right corner.
+    /// or nil to ride just above the driving bar. A wide window has an empty bottom-right corner
+    /// beside the trip bar or the transit card, which share a width; elsewhere a transit card
+    /// spans the bottom, so the wordmark and the 44pt (i) button clear its top (`transitCardTop`,
+    /// in the same safe-area space).
     /// On a wide window the trip bar is `tripBarWidth` wide in the bottom-leading corner, so the
     /// corner credits only fit beside it with room for the wordmark and (i) (about 140pt from
     /// the trailing edge) and a gap; on a narrower wide window they ride above the bar.
@@ -2826,9 +2827,14 @@ enum MapOrnamentLayout {
     /// bar (`buttonColumnTop`, the top of the column in the same space) they sit on top of it.
     static func tripCreditsBottom(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat,
                                   transitCardTop: CGFloat?, buttonColumnTop: CGFloat? = nil) -> CGFloat? {
+        if tripCreditsBesideBar(isWide: isWide, windowWidth: windowWidth, tripBarWidth: tripBarWidth) { return 8 }
         if let transitCardTop { return transitCardTop + 8 }
-        if isWide && windowWidth >= tripBarWidth + 8 + cornerCreditsFootprint { return 8 }
         return buttonColumnTop.map { $0 + 8 }
+    }
+
+    /// Whether the trip credits fit in the corner beside the trip bar or transit card.
+    static func tripCreditsBesideBar(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat) -> Bool {
+        isWide && windowWidth >= tripBarWidth + 8 + cornerCreditsFootprint
     }
 
     /// On a transit trip the credits stand on the card at the same height as the trip

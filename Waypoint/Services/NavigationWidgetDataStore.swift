@@ -61,8 +61,20 @@ enum NavigationWidgetDataStore {
         var owned = snapshot
         owned.owner = owner
         guard let data = try? JSONEncoder().encode(owned) else { return }
+        // A trip publishes every 20 s or so, mostly with the same minute to show. What is stored
+        // is always the latest; WidgetKit is only asked to draw when the widget would differ.
+        // (Another session's trip, or a stale one, reads as none, so this one is drawn.)
+        let shown = currentSnapshot(defaults: defaults)
         defaults.set(data, forKey: storageKey)
+        guard shown.map({ looksTheSame($0, owned) }) != true else { return }
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+    }
+
+    /// Whether the widget would draw two trips alike: the arrival to the minute, and the minutes.
+    static func looksTheSame(_ a: TripSnapshot, _ b: TripSnapshot) -> Bool {
+        func minute(_ date: Date) -> Double { (date.timeIntervalSinceReferenceDate / 60).rounded(.down) }
+        return a.owner == b.owner && a.remainingMinutes == b.remainingMinutes
+            && minute(a.arrivalDate) == minute(b.arrivalDate)
     }
 
     static func clear() {

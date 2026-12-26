@@ -46,7 +46,9 @@ final class RoadworkService {
                 if let filtered = snapshot?.near(coordinate) { nearby.append(filtered) }
             }
             guard RemoteFlags.allows(.incidentFeeds) else { snapshots = []; return }
-            snapshots = nearby
+            // Only a real change is published: `MapScreen` draws `events`, so assigning the same
+            // list every 30 s redrew the screen and its pins for nothing.
+            if !Self.isSameList(nearby, snapshots) { snapshots = nearby }
             Logger.roadwork.info("Roadwork: \(self.events.count) nearby events from \(feeds.count) feeds")
         }
         inFlight = task
@@ -65,6 +67,14 @@ final class RoadworkService {
             $0.url == $1.url && $0.fetchedAt == $1.fetchedAt && $0.events.count == $1.events.count
         }
         return unchanged ? nil : kept
+    }
+
+    /// Whether two lists hold the same events of the same downloads. By id, not by count: driving
+    /// on can bring one closure into range as another leaves it.
+    nonisolated static func isSameList(_ a: [RoadworkSnapshot], _ b: [RoadworkSnapshot]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy {
+            $0.url == $1.url && $0.fetchedAt == $1.fetchedAt && $0.events.map(\.id) == $1.events.map(\.id)
+        }
     }
 
     /// Tests: the snapshots a refresh would have left.
@@ -96,17 +106,48 @@ struct RoadworkSnapshot: Sendable {
     }
 }
 
+/// The feeds already parsed, each for one stored download, so asking again within a download's
+/// ten minutes doesn't parse the whole state again. Bounded: few feeds cover any one place.
+struct RoadworkParsedFeeds: Sendable {
+    static let maximumFeeds = 4
+    static let maximumEvents = 20_000
+    /// Oldest use first.
+    private(set) var feeds: [RoadworkSnapshot] = []
+
+    /// The parsed feed, if it is of the download stored at `storedAt`.
+    mutating func feed(_ url: String, storedAt: Date) -> RoadworkSnapshot? {
+        guard let index = feeds.firstIndex(where: { $0.url == url }) else { return nil }
+        let found = feeds.remove(at: index)
+        guard found.fetchedAt == storedAt else { return nil }
+        feeds.append(found)
+        return found
+    }
+
+    mutating func keep(_ feed: RoadworkSnapshot) {
+        feeds.removeAll { $0.url == feed.url }
+        feeds.append(feed)
+        while feeds.count > Self.maximumFeeds || feeds.reduce(0, { $0 + $1.events.count }) > Self.maximumEvents {
+            feeds.removeFirst()
+        }
+    }
+}
+
 /// Cache raw snapshots, not filtered points, so moving into another part of a state costs no download.
 private actor RoadworkFeedWorker {
     private let cache = DiskCache<Data>(name: "roadwork-wzdx", ttl: 600, retention: RoadworkSnapshot.retention)
     private var retries: [String: RoadworkRetry] = [:]
+    private var parsedFeeds = RoadworkParsedFeeds()
 
     func events(for feed: RoadworkFeedDirectory.Feed) async -> RoadworkSnapshot? {
         let cached = await cache.cached(forKey: feed.url)
         func fallback() -> RoadworkSnapshot? {
-            guard let cached, let parsed = try? RoadworkEvent.parse(cached.value, source: feed.name, sourceID: feed.url)
+            guard let cached else { return nil }
+            if let kept = parsedFeeds.feed(feed.url, storedAt: cached.cachedAt) { return kept }
+            guard let parsed = try? RoadworkEvent.parse(cached.value, source: feed.name, sourceID: feed.url)
             else { return nil }
-            return RoadworkSnapshot(url: feed.url, fetchedAt: cached.cachedAt, events: parsed)
+            let snapshot = RoadworkSnapshot(url: feed.url, fetchedAt: cached.cachedAt, events: parsed)
+            parsedFeeds.keep(snapshot)
+            return snapshot
         }
         let throttled = Date() < (retries[feed.url]?.nextAttempt ?? .distantPast)
         if cached?.isFresh == true || throttled {
@@ -122,7 +163,12 @@ private actor RoadworkFeedWorker {
             retries[feed.url] = nil
             await cache.store(data, forKey: feed.url)
             Logger.roadwork.info("\(feed.name, privacy: .public): parsed \(parsed.count) events")
-            return RoadworkSnapshot(url: feed.url, fetchedAt: Date(), events: parsed)
+            // Under the time it was stored at, which is what the next ask compares. Not kept if
+            // the store refused it (too big): there would be nothing to compare with.
+            let storedAt = await cache.cached(forKey: feed.url).flatMap { $0.isFresh ? $0.cachedAt : nil }
+            let snapshot = RoadworkSnapshot(url: feed.url, fetchedAt: storedAt ?? Date(), events: parsed)
+            if storedAt != nil { parsedFeeds.keep(snapshot) }
+            return snapshot
         } catch {
             retries[feed.url, default: RoadworkRetry()].failed(at: Date())
             Logger.roadwork.error("\(feed.name, privacy: .public) failed: \(error.localizedDescription)")

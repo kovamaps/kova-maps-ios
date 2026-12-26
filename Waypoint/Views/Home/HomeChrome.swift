@@ -118,6 +118,7 @@ struct HomeCategoryChips: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
                                 .glassEffect(.regular.interactive(), in: Capsule())
+                                .chipHitArea()
                         }
                         .buttonStyle(.plain)
                         .accessibilityHint("Shows live subway and bus departures nearby")
@@ -134,6 +135,7 @@ struct HomeCategoryChips: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
                                 .glassEffect(.regular.interactive(), in: Capsule())
+                                .chipHitArea()
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("askKova")
@@ -153,6 +155,7 @@ struct HomeCategoryChips: View {
                                     isActive ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
                                     in: Capsule()
                                 )
+                                .chipHitArea()
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isActive ? .isSelected : [])
@@ -160,7 +163,8 @@ struct HomeCategoryChips: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 4)
+                // With the chips' 44pt hit height, the row's height is what it was.
+                .padding(.vertical, 1)
             }
         }
         .scrollClipDisabled()
@@ -511,5 +515,12 @@ struct DiscoverTabView: View {
 
     private func show(_ place: DetailedPlace) {
         onShowOnMap { searchViewModel.selectDiscover(place) }
+    }
+}
+
+private extension View {
+    /// A finger's 44pt to tap, around a capsule drawn the height its text needs.
+    func chipHitArea() -> some View {
+        frame(minHeight: 44).contentShape(Rectangle())
     }
 }

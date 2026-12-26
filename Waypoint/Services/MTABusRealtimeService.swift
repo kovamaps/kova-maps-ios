@@ -77,11 +77,12 @@ final class MTABusRealtimeService {
         return URLSession(configuration: configuration)
     }
 
-    func load(line: String, boardingStopID: String) async {
+    /// `force` asks even where the last answer is recent, for a board coming back on screen.
+    func load(line: String, boardingStopID: String, force: Bool = false) async {
         guard let proxy, isConfigured else { return }
 
         let key = "\(line)|\(boardingStopID)"
-        if key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
+        if !force, key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
         let request = beginRequest(key: key)
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
