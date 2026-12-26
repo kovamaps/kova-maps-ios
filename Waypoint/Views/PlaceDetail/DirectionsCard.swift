@@ -32,6 +32,7 @@ struct DirectionsCard: View {
     /// the foreground rather than on every redraw.
     @State private var installedRideApps: Set<RideProvider> = []
     @Bindable var viewModel: DirectionsViewModel
+    @State private var listAtTop = true
     @Binding var detent: PresentationDetent
     @Binding var contentHeight: CGFloat
     /// The sheet is a docked panel on iPhone Duo's open display; the deck uses the room.
@@ -108,6 +109,10 @@ struct DirectionsCard: View {
                     ScrollView {
                         deck
                     }
+                    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top <= 1 } action: { _, top in
+                        listAtTop = top
+                    }
+                    .preference(key: RouteListAtTop.self, value: listAtTop)
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize)
                 } else {
@@ -1534,5 +1539,21 @@ extension EnvironmentValues {
     var routeSwipeRegion: RouteSwipeRegion? {
         get { self[RouteSwipeRegionKey.self] }
         set { self[RouteSwipeRegionKey.self] = newValue }
+    }
+}
+
+struct RouteListAtTop: PreferenceKey {
+    static let defaultValue = true
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = nextValue() }
+}
+
+enum DirectionsPull {
+    static func distance(_ delta: CGSize, atTop: Bool) -> CGFloat {
+        atTop && delta.height > abs(delta.width) ? delta.height : 0
+    }
+
+    static func target(_ delta: CGSize, predicted: CGSize, atTop: Bool) -> PresentationDetent {
+        let pull = distance(delta, atTop: atTop)
+        return pull > 50 || (pull > 0 && predicted.height - pull > 120) ? .directionsRest : .large
     }
 }

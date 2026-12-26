@@ -335,34 +335,46 @@ final class CameraPinsTests: XCTestCase {
         XCTAssertEqual(CameraPinsModel.merged([next, average, again, light, speed]), pins, "whatever order they came in")
     }
 
-    /// A light watched from every approach is one place on a browsing map; on a route each camera stands where it is.
-    func testAJunctionsLightsAreOnePinWhenBrowsing() {
-        let lights = [camera(corner, .redLight), camera(at(45, 90), .redLight)], speed = camera(at(45, 180), .fixedRadar)
-        let around = CameraPinsModel.Scope.around(CameraBox(around: corner, metres: 1_000)), none = SpeedCameraBundle(world: nil, cities: [])
-        let pins = CameraPinsModel.pins(around, line: [], held: lights + [speed], heldAreas: [], bundle: none)
-        XCTAssertEqual(pins.map(\.ids.count).sorted(), [1, 2])
-        XCTAssertEqual(CameraPinsModel.merged(lights).count, 2)
-    }
-
     /// Where the drive has a live answer, the bundle's copy (perhaps of a camera since removed) is not drawn.
     func testLiveAreasReplaceTheBundle() {
         let site = Data(#"[{"id":"a","kind":"speed","lat":40.7,"lon":-73.9}]"#.utf8)
         let bundle = SpeedCameraBundle(world: nil, cities: [site])
-        let box = CameraPinsModel.Scope.around(CameraBox(around: corner, metres: 1_000))
-        XCTAssertEqual(CameraPinsModel.pins(box, line: [], held: [], heldAreas: [], bundle: bundle).count, 1)
-        XCTAssertEqual(CameraPinsModel.pins(box, line: [], held: [], heldAreas: [SpeedCameraService.tileKey(for: corner)], bundle: bundle).count, 0)
+        let route = CameraPinsModel.Scope.route(id: UUID(), revision: nil)
+        let line = [at(100, 180), corner, at(100, 0)]
+        XCTAssertEqual(CameraPinsModel.pins(route, line: line, held: [], heldAreas: [], bundle: bundle).count, 1)
+        XCTAssertEqual(CameraPinsModel.pins(route, line: line, held: [], heldAreas: [SpeedCameraService.tileKey(for: corner)], bundle: bundle).count, 0)
     }
 
-    func testBrowsingOnlyMarksUpClose() {
-        typealias Model = CameraPinsModel
-        XCTAssertEqual(Model.browseScope(center: corner, distance: 5_000, mode: .explore, current: .off), .off)
-        XCTAssertEqual(Model.browseScope(center: corner, distance: 500, mode: .transit, current: .off), .off)
-        XCTAssertEqual(Model.browseScope(center: nil, distance: 500, mode: .driving, current: .off), .off)
-        let scope = Model.browseScope(center: corner, distance: 2_000, mode: .driving, current: .off)
-        XCTAssertNotEqual(scope, .off)
-        // A short pan stays inside the box already marked; a long one asks again.
-        XCTAssertEqual(Model.browseScope(center: at(500, 90), distance: 2_000, mode: .driving, current: scope), scope)
-        XCTAssertNotEqual(Model.browseScope(center: at(5_000, 90), distance: 2_000, mode: .driving, current: scope), scope)
+    @MainActor
+    func testLeavingDriveClearsPinsAndCancelsPendingRefresh() async {
+        let site = Data(#"[{"id":"a","kind":"speed","lat":40.7,"lon":-73.9}]"#.utf8)
+        let model = CameraPinsModel { SpeedCameraBundle(world: nil, cities: [site]) }
+        let service = SpeedCameraService()
+        let line = [at(100, 180), corner, at(100, 0)]
+        let id = UUID()
+        model.show(.route(id: id, revision: nil), line: line, held: service)
+        await model.work?.value
+        XCTAssertEqual(model.pins.count, 1)
+        model.show(.route(id: id, revision: 1), line: line, held: service)
+        let pending = model.work
+        model.show(.off, held: service)
+        XCTAssertTrue(model.pins.isEmpty)
+        await pending?.value
+        XCTAssertTrue(model.pins.isEmpty)
+    }
+
+    @MainActor
+    func testOnlyDrivingRoutesShowPins() {
+        let id = UUID()
+        for revision: Int? in [nil, 3] {
+            XCTAssertEqual(CameraPinsModel.routeScope(mode: .automobile, id: id, revision: revision),
+                           .route(id: id, revision: revision))
+            for mode in DirectionsViewModel.Mode.allCases where mode != .automobile {
+                XCTAssertEqual(CameraPinsModel.routeScope(mode: mode, id: id, revision: revision), .off)
+            }
+        }
+        XCTAssertEqual(CameraPinsModel.routeScope(mode: nil, id: id, revision: nil), .off, "Explore with a stale selection")
+        XCTAssertEqual(CameraPinsModel.routeScope(mode: .automobile, id: nil, revision: nil), .off)
     }
 
     @MainActor

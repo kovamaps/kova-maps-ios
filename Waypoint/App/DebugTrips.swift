@@ -91,6 +91,9 @@ enum DebugTrips {
     }
 
     enum CameraDrive {
+        /// `-WaypointDebugCameraDrive preview` exercises the full route list and camera pins.
+        static var preview: Bool { UserDefaults.standard.string(forKey: "WaypointDebugCameraDrive") == "preview" }
+
         static let cameras = CLLocationCoordinate2D(latitude: 40.588927, longitude: -73.965361)
         /// From the arguments themselves: user defaults take "-60" for another argument's name.
         static var stopShort: Double? {

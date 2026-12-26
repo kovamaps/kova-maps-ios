@@ -114,6 +114,8 @@ struct MapScreen: View {
     @State private var inlineDrag = LiveLength()
     /// A finger is on the inline card. Goes false however the pull ends, cancelled included.
     @GestureState private var isPullingInlineCard = false
+    @State private var routeListAtTop = true
+    @State private var pullStartedAtTop: Bool?
     /// Where the directions hero sits in the inline card, so a sideways pull from it switches
     /// routes (see `RouteSwipeRegion`). Unobserved: nothing here redraws when it changes.
     @State private var routeSwipeRegion = RouteSwipeRegion()
@@ -696,7 +698,9 @@ struct MapScreen: View {
                     destination: terminal.coordinate, fix: terminal, session: AccountSession.generation,
                     venues: KnownVenue.bundled) { navigationViewModel.parking.capture(arrival) }
             }
-            if let stage = DebugTrips.Transit.launch { debugTransitTrip(stage) }
+            if DebugTrips.CameraDrive.preview {
+                debugPreview(DebugTrips.CameraDrive.route, name: "Avenue X", mode: .automobile)
+            } else if let stage = DebugTrips.Transit.launch { debugTransitTrip(stage) }
             if let stopShort = DebugTrips.CameraDrive.stopShort { debugCameraDrive(stopShort: stopShort) }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
@@ -1075,6 +1079,7 @@ struct MapScreen: View {
                 }
             }
             .presentationDetents(sheetDetents, selection: $searchDetent)
+            .presentationContentInteraction(directionsViewModel.isActive ? .resizes : .automatic)
             .presentationDragIndicator(.visible)
             .horizontalStatusBarOnDuo(true)
             // Unfolded, the card docks down the leading edge beside the map instead of
@@ -2439,7 +2444,6 @@ struct MapScreen: View {
             || context.camera.distance > IndoorZoomGate.exitDistance {
             directoryPick = nil
         }
-        updateCameraPins(center: context.region.center, distance: context.camera.distance)
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         let indoorModel = indoor
         venueTargets.cameraChanged(region: context.region, venues: VenueDirectory.shared.venues,
@@ -2799,10 +2803,10 @@ struct MapScreen: View {
     /// It takes priority over every button in the card, so a pull that starts on one never taps it
     /// when the finger lifts. The card follows only vertical motion; a sideways pull that starts
     /// on the directions hero switches routes instead (`RouteSwipeRegion`).
-    private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named(RouteSwipeRegion.coordinateSpace))
+    private func inlineDrag(grabber: Bool = false, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: grabber ? .global : .named(RouteSwipeRegion.coordinateSpace))
             .onChanged { value in
-                if stopGripRegion.pullChanged(start: value.startLocation, location: value.location) { return }
+                if !grabber, stopGripRegion.pullChanged(start: value.startLocation, location: value.location) { return }
                 let delta = value.translation
                 // Tracked, so the spring that settles the card leaves at the speed of the finger.
                 var tracking = Transaction()
@@ -2813,9 +2817,10 @@ struct MapScreen: View {
             }
             .updating($isPullingInlineCard) { _, pulling, _ in pulling = true }
             .onEnded { value in
-                if stopGripRegion.pullEnded(start: value.startLocation, location: value.location) { return }
+                if !grabber, stopGripRegion.pullEnded(start: value.startLocation, location: value.location) { return }
                 guard abs(value.translation.height) > abs(value.translation.width) else {
                     inlineDrag.value = 0
+                    guard !grabber else { return }
                     routeSwipeRegion.handleDragEnd(start: value.startLocation, translation: value.translation)
                     return
                 }
@@ -2835,6 +2840,25 @@ struct MapScreen: View {
             }
     }
 
+    // Measure in the window: the card itself moves under the finger.
+    private var expandedDirectionsDrag: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .updating($isPullingInlineCard) { _, pulling, _ in pulling = true }
+            .onChanged { value in
+                // A scroll that reaches the top must not apply its entire travel to the card.
+                if pullStartedAtTop == nil { pullStartedAtTop = routeListAtTop }
+                inlineDrag.value = DirectionsPull.distance(value.translation, atTop: pullStartedAtTop == true)
+            }
+            .onEnded { value in
+                let target = DirectionsPull.target(value.translation, predicted: value.predictedEndTranslation,
+                                                   atTop: pullStartedAtTop == true)
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
+                    inlineDrag.value = 0
+                    searchDetent = target
+                }
+            }
+    }
+
     private func inlineCard(window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let heightOf: (PresentationDetent) -> CGFloat = { inlineHeight(for: $0, window: window, topInset: topInset, bottomInset: bottomInset) }
         let resting = heightOf(searchDetent)
@@ -2847,27 +2871,30 @@ struct MapScreen: View {
                     .environment(\.backgroundMaterial, nil)
                     // Apple's card: below full height a pull anywhere raises the card and the
                     // content doesn't scroll under the buttons; at full height the content
-                    // scrolls and the grabber is the handle.
+                    // scrolls. Directions also accepts a pull from the top of the list.
                     .scrollDisabled(!isFull)
+                    .onPreferenceChange(RouteListAtTop.self) { routeListAtTop = $0 }
+                    .simultaneousGesture(expandedDirectionsDrag, isEnabled: isFull && directionsViewModel.isActive
+                                         && !isAddingDirectionsStop && !directionsViewModel.showsStopEditor)
                     .environment(\.routeSwipeRegion, routeSwipeRegion)
                     .environment(\.stopGripRegion, stopGripRegion)
                     // High priority, so a pull cancels the button under the finger (a photo, a
                     // ride row, a mode) rather than firing it.
-                    .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
+                    .highPriorityGesture(inlineDrag(heightOf: heightOf), including: isFull ? .subviews : .all)
                 // The grabber floats over the content, as on a system sheet, so the photo runs
                 // right up to the card's top edge instead of stopping under a strip.
                 Capsule()
                     .fill(.white.opacity(0.7))
                     .frame(width: 36, height: 5)
                     .padding(.top, 8)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, isFull && directionsViewModel.isActive ? 31 : 12)
                     // A full-width hit area intercepts the top half of the share,
                     // favorite and close controls in the corners of the place card.
                     .frame(width: 120)
                     .contentShape(Rectangle())
                     .accessibilityLabel("Sheet Grabber")
                     .accessibilityAddTraits(.isButton)
-                    .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
+                    .highPriorityGesture(inlineDrag(grabber: true, heightOf: heightOf))
             }
             .frame(maxWidth: .infinity)
             .coordinateSpace(.named(RouteSwipeRegion.coordinateSpace))
@@ -2881,7 +2908,9 @@ struct MapScreen: View {
         // A pull the system takes away (a call, Control Center, a second finger) never reports an
         // end, and the card stayed where it was let go, between two heights.
         .onChange(of: isPullingInlineCard) { _, pulling in
-            guard !pulling, inlineDrag.value != 0 else { return }
+            guard !pulling else { return }
+            pullStartedAtTop = nil
+            guard inlineDrag.value != 0 else { return }
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) { inlineDrag.value = 0 }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
@@ -3091,23 +3120,28 @@ struct MapScreen: View {
         }
     }
 
+    private func debugPreview(_ route: RouteOption, name: String, mode: DirectionsViewModel.Mode) {
+        hasAppliedInitialTracking = true
+        viewModel.skipInitialCentering()
+        let end = route.coordinates.last!
+        let item = MKMapItem(location: CLLocation(latitude: end.latitude, longitude: end.longitude), address: nil)
+        item.name = name
+        searchViewModel.selectResult(SearchResult(mapItem: item))
+        let start = route.coordinates[0]
+        // Once the screen listens for routes, so it frames this one like any other.
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            directionsViewModel.debugShow(route, to: item, from: CLLocation(latitude: start.latitude, longitude: start.longitude),
+                                         mode: mode)
+        }
+    }
+
     private func debugTransitTrip(_ stage: String) {
         let route = DebugTrips.Transit.route()
+        if stage == "preview" { return debugPreview(route, name: DebugTrips.Transit.destinationName, mode: .transit) }
         let end = route.coordinates.last!
         hasAppliedInitialTracking = true
         viewModel.skipInitialCentering()
-        guard stage != "preview" else {
-            let item = MKMapItem(location: CLLocation(latitude: end.latitude, longitude: end.longitude), address: nil)
-            item.name = DebugTrips.Transit.destinationName
-            searchViewModel.selectResult(SearchResult(mapItem: item))
-            let start = route.coordinates[0]
-            // Once the screen listens for routes, so it frames this one like any other.
-            Task {
-                try? await Task.sleep(for: .seconds(3))
-                directionsViewModel.debugShow(route, to: item, from: CLLocation(latitude: start.latitude, longitude: start.longitude))
-            }
-            return
-        }
         viewModel.navigationUsesRoadCamera = false
         navigationViewModel.start(route: route, destinationName: DebugTrips.Transit.destinationName, destinationCoordinate: end, mode: .transit)
         takeTripCamera()
@@ -4185,46 +4219,35 @@ struct MapScreen: View {
         // Another route, a trip begun or ended, the drive's cameras arriving, or warnings being
         // turned off or not allowed here: mark the cameras again.
         ObservedChange<CameraPinsTrigger>(value: { cameraPinsTrigger }, initial: true) { _, _ in
-            updateCameraPins(center: mapCenter, distance: currentCamera?.distance)
+            cameraPins.show(cameraPinsTrigger.scope,
+                            line: (navigationViewModel.isActive ? navigationViewModel.route : directionsViewModel.selectedRoute)?.coordinates ?? [],
+                            held: speedCameras)
         }
     }
 
     private struct CameraPinsTrigger: Equatable {
-        let isAllowed: Bool
-        let scope: CameraPinsModel.Scope?
+        let scope: CameraPinsModel.Scope
         let held: Int
-        let mode: MapMode
     }
 
     private var cameraPinsTrigger: CameraPinsTrigger {
-        CameraPinsTrigger(isAllowed: marksCameras, scope: cameraRouteScope, held: speedCameras.revision, mode: mapMode)
+        CameraPinsTrigger(scope: marksCameras ? cameraRouteScope : .off, held: speedCameras.revision)
     }
 
     /// The Speed Cameras switch, in a country where marking them is legal (`CameraWarningLaw`).
     private var marksCameras: Bool { observedSpeedCameraAlerts && cameraWarningRegion.allowsEnforcementWarnings }
 
-    /// The route whose cameras are marked: the trip's, else the one previewed. Nil while
-    /// browsing, `.off` on a trip or a preview that isn't a drive.
-    private var cameraRouteScope: CameraPinsModel.Scope? {
+    private var cameraRouteScope: CameraPinsModel.Scope {
         if navigationViewModel.isActive {
-            guard tripMode == .automobile, let route = navigationViewModel.route else { return .off }
-            return .route(id: route.id, revision: navigationViewModel.geometryRevision)
+            return CameraPinsModel.routeScope(mode: tripMode, id: navigationViewModel.route?.id,
+                                              revision: navigationViewModel.geometryRevision)
         }
-        guard directionsViewModel.isActive else { return nil }
-        guard directionsViewModel.mode == .automobile, let route = directionsViewModel.selectedRoute else { return .off }
-        return .route(id: route.id, revision: nil)
-    }
-
-    private func updateCameraPins(center: CLLocationCoordinate2D?, distance: CLLocationDistance?) {
-        guard marksCameras else { return cameraPins.show(.off, held: speedCameras) }
-        let scope = cameraRouteScope ?? CameraPinsModel.browseScope(center: center, distance: distance, mode: mapMode, current: cameraPins.scope)
-        cameraPins.show(scope, line: (navigationViewModel.isActive ? navigationViewModel.route : directionsViewModel.selectedRoute)?.coordinates ?? [],
-                        held: speedCameras)
+        return CameraPinsModel.routeScope(mode: directionsViewModel.isActive ? directionsViewModel.mode : nil,
+                                          id: directionsViewModel.selectedRoute?.id, revision: nil)
     }
 
     private var cameraPinsContent: CameraPinsContent {
         var content = CameraPinsContent(pins: cameraPins.pins, revision: cameraPins.revision, usesMiles: Preferences.usesMiles())
-        if case .route = cameraPins.scope { content.isRoute = true }
         if navigationViewModel.isActive { content.hidden = cameraAlerts.shown?.cameraID }
         return content
     }
