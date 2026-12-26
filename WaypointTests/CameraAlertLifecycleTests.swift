@@ -1,5 +1,4 @@
 import CoreLocation
-import SwiftUI
 import XCTest
 @testable import Waypoint
 
@@ -49,19 +48,19 @@ final class CameraAlertLifecycleTests: XCTestCase {
                                        course: 0, speed: speed, timestamp: time))
     }
 
-    /// Warned, then the next fix loses the camera short of it: only the card is up.
+    /// Warned, then the next fix loses the camera short of it: retain approach state without a stale pin.
     private func hold() {
         fix(220)
         fix(210, seesCamera: false)
         XCTAssertNil(center.current)
-        XCTAssertNotNil(center.card, "held through one lost fix")
+        XCTAssertNil(center.enforcementPin)
         XCTAssertTrue(center.isWarning)
     }
 
     private func assertGone(_ message: String = "", line: UInt = #line) {
         XCTAssertNil(center.current, message, line: line)
-        XCTAssertNil(center.card, message, line: line)
-        XCTAssertFalse(center.showsCard, message, line: line)
+        XCTAssertNil(center.shown, message, line: line)
+        XCTAssertNil(center.enforcementPin, message, line: line)
         XCTAssertNil(center.shownDistance, message, line: line)
         XCTAssertNil(center.bannerText, message, line: line)
         XCTAssertFalse(center.isWarning, message, line: line)
@@ -76,7 +75,7 @@ final class CameraAlertLifecycleTests: XCTestCase {
 
     func testSwitchedOffWithNoFixToFollow() {
         fix(200)
-        XCTAssertNotNil(center.card)
+        XCTAssertNotNil(center.shown)
         UserDefaults.standard.set(false, forKey: Preferences.speedCameraAlertsKey)
         assertGone("live")
         UserDefaults.standard.set(true, forKey: Preferences.speedCameraAlertsKey)
@@ -85,7 +84,7 @@ final class CameraAlertLifecycleTests: XCTestCase {
         assertGone("held")
     }
 
-    func testTheCountrysGateClosingTakesDownAHeldCard() {
+    func testTheCountrysGateClosingTakesDownAHeldWarning() {
         let region = CameraWarningRegion.shared, geocoder = region.lookUpCountry
         region.lookUpCountry = { _ in nil }
         defer {
@@ -94,7 +93,7 @@ final class CameraAlertLifecycleTests: XCTestCase {
         }
         hold()
         center.dropWarningsNoLongerAllowed()
-        XCTAssertNotNil(center.card, "still allowed: nothing to end")
+        XCTAssertTrue(center.isWarning, "still allowed: nothing to end")
         // Only the region hears of the crossing: no fix reaches the alerts.
         region.update(with: CLLocation(latitude: 48.8566, longitude: 2.3522))
         XCTAssertFalse(CameraWarningRegion.enforcementWarningsAllowedNow)
@@ -114,7 +113,7 @@ final class CameraAlertLifecycleTests: XCTestCase {
         assertGone("held")
     }
 
-    func testTheTripEndingTakesDownAHeldCard() {
+    func testTheTripEndingTakesDownAHeldWarning() {
         hold()
         center.clear()
         assertGone()
@@ -122,7 +121,7 @@ final class CameraAlertLifecycleTests: XCTestCase {
 
     // MARK: Fixes stopping
 
-    func testAHeldCardRunsOutWithNoFurtherFix() async throws {
+    func testAHeldWarningRunsOutWithNoFurtherFix() async throws {
         make(.init(held: 0.15, live: 30, stopped: 30))
         hold()
         try await wait { !center.isWarning }
@@ -135,8 +134,8 @@ final class CameraAlertLifecycleTests: XCTestCase {
         try await wait { !center.isWarning }
         assertGone()
         fix(150)
-        XCTAssertNotNil(center.card)
-        XCTAssertNotNil(center.bannerText)
+        XCTAssertNotNil(center.shown)
+        XCTAssertNil(center.bannerText)
     }
 
     func testStoppedAtALightTheWarningStaysLongerButNotForever() async throws {
@@ -156,7 +155,7 @@ final class CameraAlertLifecycleTests: XCTestCase {
         fix(190)
         try await Task.sleep(for: .milliseconds(700))
         XCTAssertNotNil(center.current)
-        XCTAssertNotNil(center.card)
+        XCTAssertNotNil(center.shown)
     }
 
     // MARK: The whole approach
@@ -165,64 +164,29 @@ final class CameraAlertLifecycleTests: XCTestCase {
         var spoken = 0
         center.onNewAlert[UUID()] = { _ in spoken += 1 }
         for metres in stride(from: 240.0, through: 5, by: -15) { fix(metres) }
-        XCTAssertNotNil(center.card)
+        XCTAssertNotNil(center.shown)
         for metres in stride(from: -15.0, through: -75, by: -15) { fix(metres) }
         assertGone("behind the car")
         fix(-300, seesCamera: false)
         fix(230)
-        XCTAssertEqual(center.card?.cameraID, radar.id, "round the block and at it again")
-        XCTAssertEqual(center.card?.distance, center.shownDistance)
+        XCTAssertEqual(center.shown?.cameraID, radar.id, "round the block and at it again")
+        XCTAssertNotNil(center.shownDistance)
         XCTAssertEqual(spoken, 1, "said once a trip")
     }
 
-    /// The car's banner says what the phone's card says at every fix, and hears of the end.
-    func testTheCarsBannerCountsDownWithThePhonesCard() {
-        var heard: [String?] = []
-        center.onWarningChange[UUID()] = { [unowned self] in heard.append(center.bannerText?.subtitle) }
-        var shown: [String] = []
-        // 118 after 100 is GPS noise: neither screen climbs back.
-        for metres in [240.0, 100, 118, 60, 5] {
-            fix(metres)
-            let distance = center.card?.distance ?? "Now"
-            XCTAssertEqual(center.bannerText?.title, "Speed camera ahead")
-            XCTAssertEqual(center.bannerText?.subtitle.hasPrefix(distance), true, "\(metres) m")
-            shown.append(distance)
-        }
-        XCTAssertEqual(shown[1], shown[2])
-        XCTAssertEqual(shown.last, "Now")
-        XCTAssertEqual(heard.count, 4, "told when it changes, not at every fix")
-        // The driver closing the phone's card leaves the car's banner counting.
-        center.dismissCard()
-        XCTAssertNotNil(center.bannerText)
-        center.hideCurrent()
-        XCTAssertEqual(heard.last, .some(nil))
-        XCTAssertFalse(center.isWarning)
-    }
-
-    // MARK: The card's room
-
-    /// What the map screen keeps free is the slot's own height, gap included, at every text size.
-    func testTheReservedHeightIsTheCardsAtEveryTextSize() throws {
-        fix(200)
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        var heights: [CGFloat] = []
-        for size in [DynamicTypeSize.large, .xxxLarge, .accessibility1, .accessibility5] {
-            for isShown in [true, false] {
-                var reserved: CGFloat = 0
-                let window = UIWindow(windowScene: scene)
-                let slot = CameraAlertCardSlot(center: center, isShown: isShown, isCompact: false, onHeight: { reserved = $0 })
-                window.rootViewController = UIHostingController(rootView: slot.frame(width: 382).dynamicTypeSize(size))
-                window.isHidden = false
-                window.layoutIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-                window.isHidden = true
-                let card = UIHostingController(rootView: CameraAlertCard(card: try XCTUnwrap(center.card), onDismiss: {}).dynamicTypeSize(size))
-                let needed = card.sizeThatFits(in: CGSize(width: 382, height: 1_000)).height
-                XCTAssertEqual(reserved, needed + CameraAlertCardSlot.gap, accuracy: 1, "\(size), shown: \(isShown)")
-                if isShown { heights.append(reserved) }
+    func testEnforcementWarningsUseMapEmblemsWithoutCountdownBanners() {
+        for type in [SpeedCamera.CameraType.fixedRadar, .redLight, .redLightSpeed] {
+            center.clear()
+            radar = SpeedCamera(id: UUID(), coordinate: pole, headingDegrees: 180, beamAngle: 60,
+                                rangeMeters: 120, type: type, maxSpeedKph: 40)
+            for metres in [220.0, 100, 5] {
+                fix(metres)
+                XCTAssertEqual(center.shown?.cameraID, radar.id)
+                XCTAssertEqual(center.enforcementPin?.type, type)
+                XCTAssertNil(center.bannerText)
             }
+            center.hideCurrent()
+            XCTAssertNil(center.enforcementPin)
         }
-        XCTAssertGreaterThan(heights[2], heights[0] + 8, "grows with the text: \(heights)")
-        XCTAssertEqual(heights[2], heights[3], accuracy: 1, "up to the size the card stops at")
     }
 }

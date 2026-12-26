@@ -4,8 +4,7 @@ import SwiftUI
 /// "TOLL" under a dollar sign at a toll point, a blue tile for a traffic feed that fines nobody.
 ///
 /// It is also the warning. The camera `CameraAlertCenter` is warning about right now is drawn
-/// larger, ringed (red once the car is over its limit), with the distance to it counting down
-/// under it unless the alert card is up and counting (`CameraAlertCard`).
+/// larger and ringed in red over the limit. Enforcement distances remain available to VoiceOver.
 struct CameraMarker: View {
     let camera: SpeedCamera
     var usesMiles = true
@@ -39,7 +38,7 @@ struct CameraMarker: View {
             // Hung under the sign rather than stacked with it, so the annotation's centre (the
             // camera's spot) stays the sign's centre and the sign doesn't jump when it appears.
             .overlay(alignment: .bottom) {
-                if let distance, distanceText != nil || !CameraAlertCenter.shared.isCardOnScreen {
+                if !isPin, let distance {
                     Text(distance)
                         .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
                         .monospacedDigit()
@@ -50,7 +49,7 @@ struct CameraMarker: View {
                         .padding(.vertical, 2)
                         .background(Color.black.opacity(0.78), in: Capsule())
                         .overlay { Capsule().stroke(ringColor, lineWidth: 1) }
-                        .padding(.top, isPin && limitNumber != nil ? side * 0.2 + 5 : 4)
+                        .padding(.top, 4)
                         // A zero-height shelf at the sign's foot that the label hangs down from.
                         .frame(height: 0, alignment: .top)
                 }

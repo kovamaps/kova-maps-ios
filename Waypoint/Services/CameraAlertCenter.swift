@@ -23,19 +23,7 @@ final class CameraAlertCenter {
             if distance != shownDistance { shownDistance = distance }
         }
     }
-    /// The run-in to the camera ahead: its countdown and whether its card is up.
     @ObservationIgnored private var approach = CameraApproach()
-    /// The alert card under the turn banner, for the enforcement camera ahead (`CameraAlertCard`).
-    private(set) var card: CameraApproach.Card?
-    /// Whether a card is up, apart from `card` so the screen isn't redrawn by the countdown.
-    private(set) var showsCard = false
-
-    /// Whether the screen has the card up (`CameraAlertCardSlot`): the pin then leaves the
-    /// countdown to it. Without room for the card, the pin shows the distance itself.
-    private(set) var isCardOnScreen = false
-    func setCardOnScreen(_ isOnScreen: Bool) {
-        if isOnScreen != isCardOnScreen { isCardOnScreen = isOnScreen }
-    }
 
     /// What `onWarningChange` last told of.
     private struct PublishedWarning: Equatable {
@@ -46,29 +34,27 @@ final class CameraAlertCenter {
     @ObservationIgnored private var published = PublishedWarning()
 
     /// After `current` and `approach` have both moved on.
-    private func publishCard() {
-        if approach.card != card { card = approach.card }
-        if (card != nil) != showsCard { showsCard = card != nil }
+    private func publishWarning() {
         let state = PublishedWarning(shown: shown, distance: shownDistance, isUp: isWarning)
         guard state != published else { return }
         published = state
         onWarningChange.values.forEach { $0() }
     }
 
-    /// Whether a warning is up, on the map or only on its card (held through one lost fix).
+    /// Whether a warning is up, live or held through one lost fix.
     var isWarning: Bool { current != nil || approach.warnedType != nil }
 
-    /// Pin, countdown and card together, with no wait: switched off, or not allowed here.
+    /// End the warning, with no wait: switched off, or not allowed here.
     private func endWarning() {
         expiry?.cancel()
         expiry = nil
         approach.clear()
         if current != nil { current = nil }
-        publishCard()
+        publishWarning()
     }
 
     /// How long a warning stands without another fix. A countdown that has stopped counting is
-    /// wrong within seconds on a moving car (a tunnel, location switched off); a card held over
+    /// wrong within seconds on a moving car (a tunnel, location switched off); a warning held over
     /// a lost fix goes sooner. The next fix near the camera puts it back, without saying it again.
     struct Expiry {
         var held = CameraApproach.holdSeconds
@@ -92,11 +78,6 @@ final class CameraAlertCenter {
         }
     }
 
-    /// The driver closed the card. The pin on the map keeps counting down.
-    func dismissCard() {
-        approach.dismiss()
-        publishCard()
-    }
     /// The warning as the map draws it (the marker ahead, the speed-limit sign's tint).
     private(set) var shown: ShownCameraWarning?
     /// "0.2 mi" under the warned marker; nil at the camera. Its own property, ticking every
@@ -106,15 +87,18 @@ final class CameraAlertCenter {
     /// Called once when a camera first comes up, keyed by owner, so the car screen can show
     /// its own banner.
     @ObservationIgnored var onNewAlert: [UUID: (SpeedCameraAlert) -> Void] = [:]
-    /// Called when the warning, its distance or its end changes, so the car's banner counts the
-    /// same distance as the phone's card and comes down with it.
+    /// Refresh the car map and any toll alert when the warning changes.
     @ObservationIgnored var onWarningChange: [UUID: () -> Void] = [:]
 
-    /// The car's banner for the warning up now: "Speed camera ahead" over "0.2 mi · 25 mph".
-    /// The distance is the phone's, noise filter and "Now" included.
+    var enforcementPin: CameraPinSpot? {
+        guard let camera = current?.camera, CameraAlertGroup(camera.type) == .enforcement else { return nil }
+        return CameraPinsModel.merged([camera]).first
+    }
+
+    /// Only tolls use a CarPlay navigation alert.
     var bannerText: (title: String, subtitle: String)? {
-        guard let camera = current?.camera else { return nil }
-        let distance = shownDistance ?? (camera.type.isToll ? camera.name : nil) ?? "Now"
+        guard let camera = current?.camera, camera.type.isToll else { return nil }
+        let distance = shownDistance ?? camera.name ?? "Now"
         let limit = camera.formattedLimit(usesMiles: Preferences.usesMiles())
         return (Self.spokenWarning(for: camera.type), [distance, limit].compactMap { $0 }.joined(separator: " · "))
     }
@@ -188,7 +172,7 @@ final class CameraAlertCenter {
         endWarningIfDisallowed()
     }
 
-    /// The live warning and the card alike: a card held over a lost fix has no `current`.
+    /// A warning held over a lost fix has no `current`.
     private func endWarningIfDisallowed() {
         let types = [current?.camera.type, approach.warnedType].compactMap { $0 }
         if types.contains(where: { !Preferences.alerts(for: $0) }) { hideCurrent() }
@@ -233,7 +217,7 @@ final class CameraAlertCenter {
             announcedPlaces = []
             overLimitAnnounced = []
             approach = CameraApproach()
-            publishCard()
+            publishWarning()
         }
         cameras.refresh(around: location.coordinate)
         // Tower's switch off: a toll warning up from before goes now, the same fix included.
@@ -258,7 +242,7 @@ final class CameraAlertCenter {
         // Before `current`, which publishes it.
         approach.update(alert, at: location.timestamp, usesMiles: Preferences.usesMiles())
         if alert != current { current = alert }
-        publishCard()
+        publishWarning()
         scheduleExpiry(isStopped: (0..<1).contains(judged.speed))
         guard let alert else { return }
         let id = alert.camera.id
@@ -342,7 +326,7 @@ final class CameraAlertCenter {
         announcedPlaces = []
         overLimitAnnounced = []
         approach = CameraApproach()
-        publishCard()
+        publishWarning()
         lastFix = nil
     }
 

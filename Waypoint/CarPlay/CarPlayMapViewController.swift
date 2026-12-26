@@ -162,6 +162,7 @@ final class CarPlayMapViewController: UIViewController {
         // Its own blue whatever the light. Left to Standard's lighting, the night map shaded
         // the route to a navy that could not be told from the dark ground.
         routeManager?.lineEmissiveStrength = 1
+        cameraPins.install(on: mapView.mapboxMap)
         view.addSubview(mapView)
         // A new style drops every layer added by hand; put them back. (Day to night is not a
         // new style to Mapbox, only a setting of the same one: see `applyInterfaceStyle`.)
@@ -386,7 +387,19 @@ final class CarPlayMapViewController: UIViewController {
                                        car: true, night: appliedInterfaceStyle == .dark)
     }
 
+    private let cameraPins = MapboxCameraPins()
+    private var cameraContent = CameraPinsContent()
+
+    func showCameraPin(_ pin: CameraPinSpot?) {
+        let pins = pin.map { [$0] } ?? []
+        let miles = Preferences.usesMiles()
+        guard pins != cameraContent.pins || miles != cameraContent.usesMiles else { return }
+        cameraContent = CameraPinsContent(pins: pins, revision: cameraContent.revision + 1, usesMiles: miles)
+        cameraPins.set(cameraContent)
+    }
+
     private func syncOverlays() {
+        cameraPins.styleReloaded()
         syncBuildings()
         puckFeed.routeLine.styleReloaded()
         // Gliding or not: a glide at rest has paused, and would leave the map without a dot
@@ -505,6 +518,7 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     func clearRoute() {
+        showCameraPin(nil)
         // Even with no fix to recentre on: the live line and the glide end with the trip.
         setDriving(false)
         draw(route: [])

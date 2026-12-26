@@ -199,7 +199,7 @@ final class CarPlayController: NSObject {
             guard failure.stopsRemoved > 0 else { return }
             self?.presentAlert("Couldn't add that stop right now.")
         }
-        // Speed, red-light and toll cameras, as a banner on the car's map. The voice comes
+        // Enforcement pins and toll banners on the car map. The voice comes
         // from `CameraAlertCenter` through whoever owns the trip's voice.
         gateObserver = NotificationCenter.default.addObserver(forName: CameraWarningRegion.gateDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.dismissCameraBannerIfDisallowed() }
@@ -518,6 +518,7 @@ final class CarPlayController: NSObject {
         if let location = locationManager.currentLocation { follow(location) }
         refreshGuidance()
         // A camera already being warned about on the phone: its banner, not its voice again.
+        refreshCameraBanner()
         if let alert = CameraAlertCenter.shared.current { showCameraBanner(alert) }
     }
 
@@ -1044,12 +1045,10 @@ final class CarPlayController: NSObject {
             for: trip)
     }
 
-    /// "Speed camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
-    /// dialog to dismiss at 60 mph. While it is up it counts down with the phone's card
-    /// (`refreshCameraBanner`), and it never outlasts the warning.
+    /// Toll alerts stay up for six seconds or until the warning ends.
     private func showCameraBanner(_ alert: SpeedCameraAlert) {
         let type = alert.camera.type
-        guard !isTornDown, navigationSession != nil, NavigationAlert.camera(type).isAllowed else { return }
+        guard type.isToll, !isTornDown, navigationSession != nil, NavigationAlert.camera(type).isAllowed else { return }
         guard let text = CameraAlertCenter.shared.bannerText else { return }
         let banner = CPNavigationAlert(
             titleVariants: [text.title],
@@ -1078,14 +1077,15 @@ final class CarPlayController: NSObject {
         }
     }
 
-    /// The banner up counts down with the phone's card, and goes when the warning does: the
-    /// camera passed, or its alerts no longer allowed. Held over a lost fix, it stays as it is.
     private func refreshCameraBanner() {
-        guard !isTornDown, let shown = presentedCameraBanner else { return }
+        guard !isTornDown else { return }
+        let center = CameraAlertCenter.shared
+        mapViewController.showCameraPin(navigationSession == nil ? nil : center.enforcementPin)
+        guard let shown = presentedCameraBanner else { return }
         if let text = CameraAlertCenter.shared.bannerText {
             guard mapTemplate.currentNavigationAlert === shown.banner else { return }
             shown.banner.updateTitleVariants([text.title], subtitleVariants: [text.subtitle])
-        } else if !CameraAlertCenter.shared.isWarning {
+        } else {
             dismissCameraBanner(shown.banner)
         }
     }
