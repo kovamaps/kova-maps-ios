@@ -1,0 +1,181 @@
+import CoreLocation
+import XCTest
+
+/// Pulls on the full-height Directions card: one that moves the card never fires the button it
+/// began on, and a list that isn't at its top scrolls back instead of taking the card down. Each
+/// runs on the closed iPhone Duo's own card and on an ordinary iPhone's system sheet.
+final class DirectionsPullUITests: XCTestCase {
+
+    private var app: XCUIApplication!
+    /// Screen points per point of the app: below 1 when the app is laid out as a larger phone.
+    private var scale: CGFloat = 1
+
+    private var go: XCUIElement { app.buttons["goButton"] }
+    private var close: XCUIElement { app.buttons["closeDirectionsButton"] }
+
+    private var guidance: XCUIElement { app.descendants(matching: .any)["currentNavigationInstruction"].firstMatch }
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 40.588927, longitude: -73.965361))
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+    }
+
+    // MARK: Pulls that begin on a button
+
+    func testPullFromGoNeverStartsNavigationOnDuo() { pullFromGo(phone: false) }
+    func testPullFromGoNeverStartsNavigationOnPhone() { pullFromGo(phone: true) }
+
+    /// One route fits the card, so there is no scroll to take the touch from the button.
+    private func pullFromGo(phone: Bool) {
+        for press in [0.05, 0.15] {
+            openExpanded(routes: 1, phone: phone)
+            pull(go, by: phone ? 300 : 120, press: press)
+            assertStillPlanning()
+            XCTAssertTrue(waitForCard(expanded: false), "The pull should bring the card down")
+            app.terminate()
+        }
+    }
+
+    func testPullFromModeNeverSwitchesModeOnDuo() { pullFromMode(phone: false) }
+    func testPullFromModeNeverSwitchesModeOnPhone() { pullFromMode(phone: true) }
+
+    private func pullFromMode(phone: Bool) {
+        openExpanded(routes: 0, phone: phone)
+        XCTAssertTrue(app.buttons["Drive"].waitForSelected())
+        if !phone {
+            // Too short to bring the card down, with the finger resting at both ends.
+            pull(app.buttons["Walk"], by: 30, press: 0.15)
+            XCTAssertTrue(waitForCard(expanded: true))
+            XCTAssertTrue(app.buttons["Drive"].isSelected, "A short pull from Walk must leave the mode alone")
+        }
+        pull(app.buttons["Walk"], by: phone ? 300 : 120)
+        XCTAssertTrue(waitForCard(expanded: false), "The pull should bring the card down")
+        XCTAssertTrue(app.buttons["Drive"].isSelected, "A pull from Walk must leave the mode alone")
+        XCTAssertFalse(app.buttons["Walk"].isSelected)
+    }
+
+    // MARK: Scrolled lists
+
+    func testScrolledListScrollsBackOnDuo() { scrolledListScrollsBack(phone: false, scroll: 83) }
+    func testScrolledListScrollsBackOnPhone() { scrolledListScrollsBack(phone: true, scroll: 83) }
+    func testBarelyScrolledListScrollsBackOnDuo() { scrolledListScrollsBack(phone: false, scroll: 6) }
+
+    private func scrolledListScrollsBack(phone: Bool, scroll: CGFloat) {
+        openExpanded(routes: 8, phone: phone)
+        let top = go.frame.minY
+        scrollList(by: scroll)
+        let scrolled = go.frame.minY
+        XCTAssertLessThan(scrolled, top - 2, "The list should have scrolled")
+        if scroll < 10 { XCTAssertGreaterThan(scrolled, top - 15, "The list should have scrolled only a little") }
+        pull(go, by: 65)
+        assertStillPlanning()
+        XCTAssertTrue(waitForCard(expanded: true), "A scrolled list goes back up before the card comes down")
+        XCTAssertGreaterThan(go.frame.minY, scrolled + 2, "The list should have scrolled back")
+        if scroll < 10 {
+            // At its top again: the next pull is the card's.
+            pull(go, by: phone ? 300 : 120)
+            assertStillPlanning()
+            XCTAssertTrue(waitForCard(expanded: false), "The next pull should bring the card down")
+        }
+    }
+
+    func testShortPullFromGoOnScrolledListOnDuo() { shortPullOnScrolledList(phone: false) }
+    func testShortPullFromGoOnScrolledListOnPhone() { shortPullOnScrolledList(phone: true) }
+
+    private func shortPullOnScrolledList(phone: Bool) {
+        openExpanded(routes: 8, phone: phone)
+        // The finger rests on Go long enough to press it, then pulls the list, down and up.
+        for distance in [50.0, 50, -50] {
+            if distance > 0 {
+                let top = go.frame.minY
+                scrollList(by: 60)
+                XCTAssertLessThan(go.frame.minY, top - 10, "The list should have scrolled")
+                XCTAssertTrue(go.isHittable)
+            }
+            pull(go, by: distance, press: 0.15, speed: 500, rest: 0)
+            assertStillPlanning()
+            XCTAssertTrue(waitForCard(expanded: true))
+        }
+        // And the guard lets the next tap through.
+        go.tap()
+        XCTAssertTrue(guidance.waitForExistence(timeout: 10), "A tap after a pull starts navigation")
+    }
+
+    // MARK: What must keep working
+
+    func testTapsStillWorkOnDuo() { tapsStillWork(phone: false) }
+    func testTapsStillWorkOnPhone() { tapsStillWork(phone: true) }
+
+    private func tapsStillWork(phone: Bool) {
+        openExpanded(routes: 0, phone: phone)
+        app.buttons["Walk"].tap()
+        XCTAssertTrue(app.buttons["Walk"].waitForSelected(), "A tap switches the mode")
+        app.terminate()
+        openExpanded(routes: 1, phone: phone)
+        go.tap()
+        XCTAssertTrue(guidance.waitForExistence(timeout: 10), "A tap on Go starts navigation")
+    }
+
+    func testPullFromTopOfListCollapsesOnDuo() { pullFromTopCollapses(phone: false) }
+    func testPullFromTopOfListCollapsesOnPhone() { pullFromTopCollapses(phone: true) }
+
+    private func pullFromTopCollapses(phone: Bool) {
+        openExpanded(routes: 8, phone: phone)
+        pull(go, by: phone ? 300 : 120)
+        assertStillPlanning()
+        XCTAssertTrue(waitForCard(expanded: false))
+    }
+
+    // MARK: Helpers
+
+    /// The debug driving preview, voice off, with its card pulled up to full height.
+    private func openExpanded(routes: Int, phone: Bool) {
+        app = XCUIApplication.underTest()
+        app.launchArguments += ["-WaypointDebugCameraDrive", "preview", "-WaypointDebugCameraRoutes", "\(routes)",
+                                "-waypoint.voiceMuted", "YES", "-waypoint.turnNotifications", "NO"]
+        if phone { app.launchArguments += ["-WaypointDebugDeviceSize", "402x874"] }
+        LocationPrompt.watch(in: self)
+        app.launch()
+        LocationPrompt.answer()
+        // Just after an install, the first launch can be iOS bringing back the last run without
+        // these arguments: launched again, it has them.
+        if !close.waitForExistence(timeout: 12) { app.launch() }
+        XCTAssertTrue(close.waitForExistence(timeout: 20), "The preview should open")
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard").frame
+        scale = phone ? min(screen.width / 402, screen.height / 874, 1) : 1
+        settle()
+        pull(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'To '")).firstMatch, by: -300)
+        XCTAssertTrue(waitForCard(expanded: true), "The card should reach full height")
+        settle()
+    }
+
+    private func settle() { Thread.sleep(forTimeInterval: 0.8) }
+
+    /// A slow pull that rests before it lifts, so no flick is added to its length.
+    /// `press` is how long the finger rests first: from about 0.15 s the button has the press.
+    private func pull(_ element: XCUIElement, by distance: CGFloat, press: TimeInterval = 0.05,
+                      speed: XCUIGestureVelocity = 200, rest: TimeInterval = 0.2) {
+        XCTAssertTrue(element.waitForExistence(timeout: 5))
+        let start = element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: press, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance * scale)),
+                    withVelocity: speed, thenHoldForDuration: rest)
+        settle()
+    }
+
+    /// Scrolls by about `distance`, allowing for the few points a pan takes to begin.
+    private func scrollList(by distance: CGFloat) { pull(go, by: -(distance + 10)) }
+
+    private func waitForCard(expanded: Bool) -> Bool {
+        let limit = app.frame.minY + app.frame.height * 0.3
+        let inPlace = NSPredicate { [close] _, _ in close.exists && (close.frame.minY < limit) == expanded }
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: inPlace, object: nil)], timeout: 4) == .completed
+    }
+
+    private func assertStillPlanning(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(close.exists && go.exists, "A pull from Go must not start navigation", file: file, line: line)
+    }
+}

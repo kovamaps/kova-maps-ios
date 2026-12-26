@@ -246,7 +246,7 @@ final class SmoothnessAndCrashTests: XCTestCase {
         }
         let first = route(600)
         let second = route(900)
-        model.debugShow(first, alternates: [second], to: MKMapItem(location: end, address: nil), from: start)
+        model.debugShow(first, alternates: [second], to: MKMapItem(location: end, address: nil), from: start, mode: .transit)
 
         func card(_ detent: PresentationDetent) -> some View {
             DirectionsCard(viewModel: model, detent: .constant(detent), contentHeight: .constant(0),
