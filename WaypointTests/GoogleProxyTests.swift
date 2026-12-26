@@ -595,6 +595,25 @@ final class GoogleProxyTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
     }
 
+    @MainActor
+    func testEarlyScrollKeepsFullStopDetails() async throws {
+        let id = "ChIJstop" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let seen = Seen()
+        StubbedURLProtocol.handler = { request in
+            seen.append(request.url?.path() ?? "")
+            return (200, Data(#"{"id":"\#(id)","rating":4.8,"googleMapsUri":"https://example.org","reviews":[]}"#.utf8))
+        }
+        let service = GooglePlacesService(proxy: .test, session: stubbedSession(), gated: false)
+        let model = PlaceDetailViewModel(googleService: service)
+        let nearby = try JSONDecoder().decode(DetailedPlace.self, from: Data(#"{"id":"\#(id)","userRatingCount":10}"#.utf8))
+        model.adopt(nearby)
+        let pending = try XCTUnwrap(model.loadReviews())
+        await pending.value
+        XCTAssertEqual(seen.values.count, 1)
+        XCTAssertEqual(model.place?.rating, 4.8)
+        XCTAssertEqual(model.place?.reviews?.count, 0)
+    }
+
     private func stubbedSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubbedURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }

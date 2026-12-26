@@ -18,7 +18,11 @@ final class PlaceDetailViewModel {
     }
     #endif
 
-    private let googleService = GooglePlacesService()
+    private let googleService: GooglePlacesService
+
+    init(googleService: GooglePlacesService = GooglePlacesService()) {
+        self.googleService = googleService
+    }
     private let appleService = ApplePlacesService()
 
     /// Google is the only source that returns photos, ratings, reviews and hours, so the card
@@ -32,6 +36,9 @@ final class PlaceDetailViewModel {
         loadGeneration &+= 1
         reviewsTask?.cancel()
         reviewsTask = nil
+        detailsTask?.cancel()
+        detailsTask = nil
+        signInForMore = false
         errorMessage = nil
         isLoading = false
         place = known
@@ -39,7 +46,6 @@ final class PlaceDetailViewModel {
         // rating, hours, phone or Maps link (the proxy's Pro-tier Nearby mask). Show it at
         // once, then fill those in with the same single Details call a searched card makes.
         guard known.isFromGoogle, known.googleMapsUri == nil else { return }
-        detailsTask?.cancel()
         detailsTask = Task { [googleService] in
             guard let full = try? await googleService.details(placeID: known.id),
                   !Task.isCancelled, self.place?.id == full.id else { return }
@@ -144,16 +150,23 @@ final class PlaceDetailViewModel {
 
     /// Called when the card is scrolled near the reviews. One request per place, ever: the
     /// merged result goes back into the details cache.
-    func loadReviews() {
-        guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return }
-        reviewsTask = Task { [googleService] in
+    @discardableResult
+    func loadReviews() -> Task<Void, Never>? {
+        guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return reviewsTask }
+        reviewsTask = Task { [googleService, detailsTask] in
+            // Add Stop's details already include reviews. Never cache a sparse nearby
+            // record over the full response, even if the user scrolls immediately.
+            await detailsTask?.value
+            guard !Task.isCancelled else { return }
+            defer { reviewsTask = nil }
+            guard let place = self.place, place.reviews == nil else { return }
             let merged = try? await googleService.reviews(for: place)
             guard !Task.isCancelled else { return }
             if let merged, self.place?.id == merged.id {
                 self.place = merged
             }
-            reviewsTask = nil
         }
+        return reviewsTask
     }
 
     /// One retry after a short pause: a single dropped request (radio waking up, a 5xx) used to
