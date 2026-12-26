@@ -59,6 +59,15 @@ final class MTARealtimeService {
     /// the guard, so a failure can be retried straight away.
     private var lastSuccess: Date = .distantPast
     private var lastKey: String?
+    /// Counts loads, so one called off or overtaken doesn't clean up after the one that took its
+    /// place.
+    private var generation = 0
+    private let fetchFeed: @Sendable (URL) async -> Data?
+
+    /// `fetch` is something else only in tests.
+    init(fetch: @escaping @Sendable (URL) async -> Data? = MTARealtimeService.fetch) {
+        fetchFeed = fetch
+    }
 
     /// One feed per line group, the way the MTA splits them. Express variants (6X, 7X, FX) ride
     /// in their base line's feed.
@@ -103,6 +112,9 @@ final class MTARealtimeService {
         guard let routeID = MTASubwayData.routeID(for: line),
               let stations = MTASubwayData.stationIDs(line: line, from: boardingStop, to: exitStop),
               let url = Self.feedURL(routeID: routeID) else {
+            generation += 1
+            isLoading = false
+            lastKey = nil
             departures = []
             alerts = []
             status = .idle
@@ -114,17 +126,23 @@ final class MTARealtimeService {
             if case .shared(let payload) = source { return payload }
             return nil
         }
+        // Another ride's recent answer says nothing of this one.
+        if key != lastKey { lastSuccess = .distantPast }
         lastKey = key
+        generation += 1
+        let request = generation
 
         isLoading = true
-        defer { isLoading = false }
+        defer { if request == generation { isLoading = false } }
 
-        async let tripData: Data? = wantsDepartures ? Self.fetch(url) : nil
+        let fetchFeed = fetchFeed
+        async let tripData: Data? = wantsDepartures ? fetchFeed(url) : nil
         async let alertData: Data? = {
             if case .shared(let payload) = source { return payload }
-            return await Self.fetch(Self.alertsURL)
+            return await fetchFeed(Self.alertsURL)
         }()
         let (trips, alertsPayload) = await (tripData, alertData)
+        guard request == generation else { return nil }
         // Called off (the sheet closed, the phone locked), not unreachable: the board stays.
         // Nor does the next load take what's here as this ride's.
         guard !Task.isCancelled else { lastKey = nil; return nil }

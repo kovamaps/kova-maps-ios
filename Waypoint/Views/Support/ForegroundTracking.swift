@@ -7,11 +7,12 @@ import UIKit
 @MainActor
 enum PhoneScreen {
     static var showsApp: Bool {
-        shows(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.activationState })
+        shows(UIApplication.shared.connectedScenes.map { ($0 is UIWindowScene, $0.activationState) })
     }
 
-    nonisolated static func shows(_ windows: [UIScene.ActivationState]) -> Bool {
-        windows.contains { $0 == .foregroundActive || $0 == .foregroundInactive }
+    /// The car's scene is not a window scene.
+    nonisolated static func shows(_ scenes: [(isWindow: Bool, state: UIScene.ActivationState)]) -> Bool {
+        scenes.contains { $0.isWindow && ($0.state == .foregroundActive || $0.state == .foregroundInactive) }
     }
 }
 
