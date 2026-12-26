@@ -32,6 +32,9 @@ struct DirectionsCard: View {
     /// the foreground rather than on every redraw.
     @State private var installedRideApps: Set<RideProvider> = []
     @Bindable var viewModel: DirectionsViewModel
+    @State private var listAtTop = true
+    /// Whether the finger on the card has pulled it, so the button it began on stays unpressed.
+    @State private var touchTravel = TouchTravel()
     @Binding var detent: PresentationDetent
     @Binding var contentHeight: CGFloat
     /// The sheet is a docked panel on iPhone Duo's open display; the deck uses the room.
@@ -108,6 +111,10 @@ struct DirectionsCard: View {
                     ScrollView {
                         deck
                     }
+                    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top <= 1 } action: { _, top in
+                        listAtTop = top
+                    }
+                    .preference(key: RouteListAtTop.self, value: listAtTop)
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize)
                 } else {
@@ -115,6 +122,7 @@ struct DirectionsCard: View {
                 }
             }
         }
+        .gesture(TouchTravelReader(travel: touchTravel))
         .fixedSize(horizontal: false, vertical: isCollapsed || (!isExpanded && !dynamicTypeSize.isAccessibilitySize))
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
@@ -195,6 +203,13 @@ struct DirectionsCard: View {
         }
     }
 
+    /// A button's action, dropped when the finger that pressed it went on to pull the list or the
+    /// card. A press held for a moment is SwiftUI's before the scroll or the sheet takes the
+    /// touch, and the button moves along under the finger, so it still fired on the way up.
+    private func unlessPulled(_ action: @escaping () -> Void) -> () -> Void {
+        { [touchTravel] in if !touchTravel.isPull { action() } }
+    }
+
     // MARK: Header
 
     private var header: some View {
@@ -216,7 +231,7 @@ struct DirectionsCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
 
-            Button(action: onClose) {
+            Button(action: unlessPulled(onClose)) {
                 headerCircleIcon("xmark")
             }
             .buttonStyle(.plain)
@@ -398,11 +413,11 @@ struct DirectionsCard: View {
     private var modePicker: some View {
         HStack(spacing: 2) {
             ForEach(viewModel.availableModes, id: \.self) { mode in
-                ModeButton(mode: mode, isSelected: viewModel.mode == mode, namespace: modeNamespace) {
+                ModeButton(mode: mode, isSelected: viewModel.mode == mode, namespace: modeNamespace, action: unlessPulled {
                     guard viewModel.mode != mode else { return }
                     Haptics.select()
                     viewModel.mode = mode
-                }
+                })
             }
         }
         .padding(3)
@@ -413,13 +428,13 @@ struct DirectionsCard: View {
     /// "My Location → Empire State Building", with the stop count when there are stops. Tapping
     /// opens the editor below; on the open display the editor is always out.
     private var tripRow: some View {
-        Button {
+        Button(action: unlessPulled {
             Haptics.tap()
             viewModel.showsStopEditor.toggle()
             // The resting card has no room for the editor; pull the sheet up with it, and let
             // it back down when the editor closes.
             if !isWideLayout { detent = viewModel.showsStopEditor ? .large : .directionsRest }
-        } label: {
+        }) {
             HStack(spacing: 8) {
                 Image(systemName: "location.fill")
                     .font(.caption.weight(.bold))
@@ -680,10 +695,10 @@ struct DirectionsCard: View {
         // Captured as the row is drawn, so a tap acts on the preview the rider was looking at.
         let trip = currentRideRequest
         let preview = viewModel.ridePreviewID
-        return Button {
+        return Button(action: unlessPulled {
             Haptics.tap()
             if let trip { openRide(link, for: trip, preview: preview) }
-        } label: {
+        }) {
             HStack(spacing: 12) {
                 Text(String(link.provider.name.prefix(1)))
                     .scaledFont(size: 17, weight: .bold, design: .rounded, relativeTo: .body)
@@ -774,7 +789,7 @@ struct DirectionsCard: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            JourneyShapeStrip(option: option, compact: false, onTransfer: onShowConnectionLab)
+            JourneyShapeStrip(option: option, compact: false, onTransfer: unlessPulled(onShowConnectionLab))
             HStack(spacing: 8) {
                 if let fare = option.fare { chip(fare, systemImage: "creditcard") }
                 if let walk = MapboxTransitTradeoffs.walkingMinutes(option) { chip("\(walk) min walk", systemImage: "figure.walk") }
@@ -782,7 +797,7 @@ struct DirectionsCard: View {
                     chip("\(transfers) transfer\(transfers == 1 ? "" : "s")", systemImage: "arrow.triangle.branch")
                 }
                 Spacer(minLength: 0)
-                Button("Details") { onShowSteps(option) }
+                Button("Details", action: unlessPulled { onShowSteps(option) })
                     .font(.caption.weight(.semibold))
                     .tint(.teal)
             }
@@ -790,7 +805,7 @@ struct DirectionsCard: View {
             primaryButton(title: "Start journey", systemImage: "arrow.up.right") { onStartNavigation(option) }
             if isExpanded {
                 ForEach(MapboxConnectionLab.connections(for: option)) { connection in
-                    Button { onShowConnectionLab() } label: {
+                    Button(action: unlessPulled(onShowConnectionLab)) {
                         HStack(spacing: 8) {
                             Image(systemName: "arrow.triangle.branch").foregroundStyle(.teal)
                             VStack(alignment: .leading, spacing: 2) {
@@ -860,10 +875,10 @@ struct DirectionsCard: View {
     }
 
     private func primaryButton(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button {
+        Button(action: unlessPulled {
             Haptics.commit()
             action()
-        } label: {
+        }) {
             Label(title, systemImage: systemImage)
                 .font(.headline)
                 .foregroundStyle(.white)
@@ -917,10 +932,10 @@ struct DirectionsCard: View {
 
     private func alternateChip(_ option: RouteOption) -> some View {
         let isSelected = option.id == viewModel.selectedRoute?.id
-        return Button {
+        return Button(action: unlessPulled {
             Haptics.select()
             viewModel.select(option)
-        } label: {
+        }) {
             HStack(spacing: 6) {
                 if viewModel.mode == .transit {
                     ForEach(Array(option.transitSteps.prefix(3).enumerated()), id: \.offset) { _, step in
@@ -952,10 +967,10 @@ struct DirectionsCard: View {
 
     private func alternateRow(_ option: RouteOption) -> some View {
         let isSelected = option.id == viewModel.selectedRoute?.id
-        return Button {
+        return Button(action: unlessPulled {
             Haptics.select()
             viewModel.select(option)
-        } label: {
+        }) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(option.shortDuration)
@@ -1087,7 +1102,7 @@ struct DirectionsCard: View {
                         isPlaceholder: false,
                         reorder: grip
                     ) {
-                        viewModel.removeStop(stop)
+                        unlessPulled { viewModel.removeStop(stop) }()
                     }
                 }
                 
@@ -1099,9 +1114,9 @@ struct DirectionsCard: View {
                 // title.
                 if viewModel.mode == .automobile {
                     Divider().padding(.leading, 44)
-                    Button {
+                    Button(action: unlessPulled {
                         onAddStop()
-                    } label: {
+                    }) {
                         endpointRow(
                             symbol: "plus.circle.fill",
                             symbolColor: .blue,
@@ -1126,10 +1141,10 @@ struct DirectionsCard: View {
     private var optimizeStopsRow: some View {
         if viewModel.mode == .automobile, viewModel.stops.count > 1 {
             VStack(spacing: 6) {
-                Button {
+                Button(action: unlessPulled {
                     Haptics.tap()
                     Task { await viewModel.optimizeStopOrder() }
-                } label: {
+                }) {
                     HStack(spacing: 6) {
                         if viewModel.isOptimizingStops {
                             ProgressView().controlSize(.mini)
@@ -1539,5 +1554,191 @@ extension EnvironmentValues {
     var routeSwipeRegion: RouteSwipeRegion? {
         get { self[RouteSwipeRegionKey.self] }
         set { self[RouteSwipeRegionKey.self] = newValue }
+    }
+}
+
+// MARK: - Taps and pulls
+
+/// How far the finger on the card has gone, measured in the window: against the card or the list,
+/// which follow it, it hasn't moved at all. Not observed: only a button's action asks.
+@MainActor
+final class TouchTravel {
+    /// As far as a scroll view lets a finger wander before it scrolls.
+    static let slop: CGFloat = 10
+
+    /// Where each finger still down began.
+    private var starts: [ObjectIdentifier: CGPoint] = [:]
+    private var pulled = false
+    private var ended: ContinuousClock.Instant?
+
+    /// A second finger beside the first is no tap either, whichever lifts first.
+    func began(_ finger: ObjectIdentifier, at point: CGPoint) {
+        pulled = !starts.isEmpty
+        starts[finger] = point
+        ended = nil
+    }
+
+    func moved(_ finger: ObjectIdentifier, to point: CGPoint) {
+        guard let start = starts[finger] else { return }
+        if hypot(point.x - start.x, point.y - start.y) > Self.slop { pulled = true }
+    }
+
+    func lifted(_ finger: ObjectIdentifier, at now: ContinuousClock.Instant = .now) {
+        guard starts.removeValue(forKey: finger) != nil, starts.isEmpty else { return }
+        ended = now
+    }
+
+    /// The system took every touch away, or the card did.
+    func reset() {
+        guard !starts.isEmpty else { return }
+        starts = [:]
+        ended = .now
+    }
+
+    /// True from the moment a touch becomes a pull until just after it lifts, when the button it
+    /// began on would fire. Later activations (VoiceOver, a keyboard) have no touch and pass.
+    var isPull: Bool { isPull(at: .now) }
+
+    func isPull(at now: ContinuousClock.Instant) -> Bool {
+        guard pulled else { return false }
+        guard let ended else { return true }
+        return ended.duration(to: now) < .milliseconds(300)
+    }
+}
+
+/// Watches the touch without ever taking it: every tap, scroll and pull goes on as before.
+private struct TouchTravelReader: UIGestureRecognizerRepresentable {
+    let travel: TouchTravel
+
+    func makeUIGestureRecognizer(context: Context) -> TouchTravelRecognizer {
+        let recognizer = TouchTravelRecognizer()
+        recognizer.travel = travel
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: TouchTravelRecognizer, context: Context) {
+        recognizer.travel = travel
+    }
+}
+
+private final class TouchTravelRecognizer: UIGestureRecognizer {
+    var travel: TouchTravel?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        for touch in touches { travel?.began(ObjectIdentifier(touch), at: touch.location(in: nil)) }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        for touch in touches { travel?.moved(ObjectIdentifier(touch), to: touch.location(in: nil)) }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, event) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { lift(touches, event) }
+
+    private func lift(_ touches: Set<UITouch>, _ event: UIEvent) {
+        for touch in touches {
+            travel?.moved(ObjectIdentifier(touch), to: touch.location(in: nil))
+            travel?.lifted(ObjectIdentifier(touch))
+        }
+        // Until the last finger is up, so none goes unwatched.
+        let left = event.touches(for: self)?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false
+        if !left { state = .failed }
+    }
+
+    override func reset() {
+        super.reset()
+        travel?.reset()
+    }
+}
+
+// MARK: - Pull from the top of the list
+
+/// Whether every list in the card is at its top. The card's other views report the default, so
+/// one scrolled list has to be enough to say no.
+struct RouteListAtTop: PreferenceKey {
+    static let defaultValue = true
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        // Read first: `&&` alone would skip it.
+        let next = nextValue()
+        value = value && next
+    }
+}
+
+enum DirectionsPull {
+    /// Whether a drag setting off with this velocity takes the card rather than the list.
+    static func begins(velocity: CGPoint, atTop: Bool) -> Bool {
+        atTop && velocity.y > abs(velocity.x)
+    }
+
+    static func distance(_ delta: CGSize) -> CGFloat { max(0, delta.height) }
+
+    static func target(_ delta: CGSize, predicted: CGSize) -> PresentationDetent {
+        let pull = distance(delta)
+        return pull > 50 || (pull > 0 && predicted.height - pull > 120) ? .directionsRest : .large
+    }
+}
+
+struct ListTopPull: UIGestureRecognizerRepresentable {
+    enum Phase {
+        case moved(CGSize)
+        case ended(CGSize, predicted: CGSize)
+        case cancelled
+    }
+
+    let isEnabled: Bool
+    let atTop: () -> Bool
+    let pulled: (Phase) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> ListTopPullRecognizer { ListTopPullRecognizer() }
+
+    func updateUIGestureRecognizer(_ recognizer: ListTopPullRecognizer, context: Context) {
+        recognizer.atTop = atTop
+        recognizer.isEnabled = isEnabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: ListTopPullRecognizer, context: Context) {
+        // In the window: the card itself moves under the finger.
+        let moved = recognizer.translation(in: nil), velocity = recognizer.velocity(in: nil)
+        let translation = CGSize(width: moved.x, height: moved.y)
+        switch recognizer.state {
+        case .began, .changed:
+            pulled(.moved(translation))
+        case .ended:
+            // How far a scroll at the normal rate would coast, as `predictedEndTranslation` has it.
+            pulled(.ended(translation, predicted: CGSize(width: moved.x + velocity.x / 4, height: moved.y + velocity.y / 4)))
+        case .cancelled:
+            pulled(.cancelled)
+        default:
+            break
+        }
+    }
+}
+
+/// Holds the list's own pan until it has seen which way the finger goes, then either takes the
+/// touch for itself (the list and the buttons lose it) or lets go of it for good.
+final class ListTopPullRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    var atTop: () -> Bool = { true }
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delegate = self
+        maximumNumberOfTouches = 1
+    }
+
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+        DirectionsPull.begins(velocity: velocity(in: nil), atTop: atTop())
+    }
+
+    override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool {
+        (other.view as? UIScrollView)?.panGestureRecognizer === other || super.shouldBeRequiredToFail(by: other)
     }
 }
