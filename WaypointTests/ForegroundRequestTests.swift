@@ -18,9 +18,12 @@ final class ForegroundRequestTests: XCTestCase {
     @MainActor private final class Source<Answer: Sendable> {
         private(set) var asked = 0
         private var waiting: [CheckedContinuation<Result<Answer, Unreachable>, Never>] = []
+        /// Set, everything asked from then on is answered at once.
+        var standingAnswer: Answer?
 
         func ask() async -> Result<Answer, Unreachable> {
             asked += 1
+            if let standingAnswer { return .success(standingAnswer) }
             return await withCheckedContinuation { waiting.append($0) }
         }
 
@@ -36,14 +39,18 @@ final class ForegroundRequestTests: XCTestCase {
 
     @MainActor private final class Clock {
         private(set) var now = Date(timeIntervalSince1970: 1_000_000)
-        private var sleepers: [(until: Date, end: AsyncStream<Void>.Continuation)] = []
+        private var sleepers: [(id: UUID, until: Date, end: AsyncStream<Void>.Continuation)] = []
+        /// The earliest anyone is asleep until: once it is what's expected, time can be moved.
+        var nextWake: Date? { sleepers.map(\.until).min() }
 
         func sleep(_ seconds: TimeInterval) async throws {
             let until = now.addingTimeInterval(seconds)
             guard until > now else { return }
             let (stream, end) = AsyncStream<Void>.makeStream()
-            sleepers.append((until, end))
+            let id = UUID()
+            sleepers.append((id, until, end))
             for await _ in stream {}
+            sleepers.removeAll { $0.id == id }
             try Task.checkCancellation()
         }
 
@@ -83,11 +90,6 @@ final class ForegroundRequestTests: XCTestCase {
         XCTAssertTrue(isTrue(), what, file: file, line: line)
     }
 
-    /// Time for something that shouldn't happen to happen.
-    private func settle() async {
-        for _ in 0..<20 { try? await Task.sleep(for: .milliseconds(1)) }
-    }
-
     /// A service with a reading up, air quality and all.
     private func showingWeather() async -> Weather {
         let weather = Weather()
@@ -105,8 +107,10 @@ final class ForegroundRequestTests: XCTestCase {
     func testLockingBeforeTheRequestStartsAsksNothing() async {
         let weather = Weather()
         weather.service.locationChanged(here)
+        let request = weather.service.request
+        XCTAssertNotNil(request)
         weather.service.foregroundChanged(false)
-        await settle()
+        await request?.value
         XCTAssertEqual(weather.asked, [0, 0, 0])
         XCTAssertNil(weather.service.wakesAt)
     }
@@ -115,9 +119,10 @@ final class ForegroundRequestTests: XCTestCase {
         let weather = Weather()
         weather.service.locationChanged(here)
         await wait("first request") { weather.primary.asked == 1 }
+        let request = weather.service.request
         weather.service.foregroundChanged(false)
         weather.primary.fail()
-        await settle()
+        await request?.value
         XCTAssertEqual(weather.asked, [1, 0, 0])
         XCTAssertNil(weather.service.errorMessage)
 
@@ -135,9 +140,10 @@ final class ForegroundRequestTests: XCTestCase {
         let weather = Weather()
         weather.service.locationChanged(here)
         await wait("first request") { weather.primary.asked == 1 }
+        let request = weather.service.request
         weather.service.foregroundChanged(false)
         weather.primary.answer(sunny)
-        await settle()
+        await request?.value
         XCTAssertEqual(weather.asked, [1, 0, 0])
     }
 
@@ -147,9 +153,10 @@ final class ForegroundRequestTests: XCTestCase {
         await wait("first request") { weather.primary.asked == 1 }
         weather.primary.fail()
         await wait("fallback") { weather.fallback.asked == 1 }
+        let request = weather.service.request
         weather.service.foregroundChanged(false)
         weather.fallback.answer(rainy)
-        await settle()
+        await request?.value
         XCTAssertEqual(weather.asked, [1, 1, 0])
         XCTAssertNil(weather.service.temperature)
     }
@@ -158,9 +165,10 @@ final class ForegroundRequestTests: XCTestCase {
         let weather = Weather()
         weather.service.locationChanged(here)
         await wait("first request") { weather.primary.asked == 1 }
+        let request = weather.service.request
         weather.service.connectionChanged(false)
         weather.primary.fail()
-        await settle()
+        await request?.value
         XCTAssertEqual(weather.asked, [1, 0, 0])
         weather.service.connectionChanged(true)
         await wait("asked again") { weather.primary.asked == 2 }
@@ -174,15 +182,18 @@ final class ForegroundRequestTests: XCTestCase {
         let weather = Weather()
         weather.service.locationChanged(here)
         await wait("first request") { weather.primary.asked == 1 }
+        let overtaken = weather.service.request
         weather.service.foregroundChanged(false)
         weather.service.foregroundChanged(true)
+        let replacement = weather.service.request
+        XCTAssertNotEqual(replacement, overtaken)
         await wait("its replacement") { weather.primary.asked == 2 }
         weather.primary.answer(sunny)
-        await settle()
+        await overtaken?.value
         XCTAssertNil(weather.service.temperature)
         weather.service.locationChanged(here)
-        await settle()
-        XCTAssertEqual(weather.asked, [2, 0, 0], "The replacement is still the one request out")
+        XCTAssertEqual(weather.service.request, replacement, "Still the one request out")
+        XCTAssertEqual(weather.asked, [2, 0, 0])
         weather.primary.answer(rainy)
         await wait("air quality") { weather.airQuality.asked == 1 }
         weather.airQuality.answer(12)
@@ -196,9 +207,10 @@ final class ForegroundRequestTests: XCTestCase {
         await wait("first request") { weather.primary.asked == 1 }
         weather.primary.answer(sunny)
         await wait("air quality") { weather.airQuality.asked == 1 }
+        let request = weather.service.request
         weather.service.foregroundChanged(false)
         weather.airQuality.answer(40)
-        await settle()
+        await request?.value
         XCTAssertNil(weather.service.airQualityIndex)
         weather.service.foregroundChanged(true)
         XCTAssertEqual(weather.service.temperature, "70°")
@@ -217,18 +229,18 @@ final class ForegroundRequestTests: XCTestCase {
         weather.primary.fail()
         await wait("fallback") { weather.fallback.asked == 1 }
         weather.fallback.answer(nil)
-        await wait("retry set") { weather.service.wakesAt == weather.clock.now.addingTimeInterval(20) }
-        await settle()
+        let retry = weather.clock.now.addingTimeInterval(20)
+        await wait("retry set") { weather.clock.nextWake == retry }
         weather.clock.advance(19)
-        await settle()
-        XCTAssertEqual(weather.primary.asked, 1)
+        XCTAssertEqual(weather.clock.nextWake, retry, "Still asleep")
+        XCTAssertNil(weather.service.request)
         weather.clock.advance(1)
         await wait("retry") { weather.primary.asked == 2 }
         weather.primary.answer(sunny)
         await wait("air quality") { weather.airQuality.asked == 1 }
         weather.airQuality.answer(40)
-        await wait("refresh set") { weather.service.wakesAt == weather.clock.now.addingTimeInterval(1_800) }
-        await settle()
+        let refresh = weather.clock.now.addingTimeInterval(1_800)
+        await wait("refresh set") { weather.clock.nextWake == refresh }
         weather.clock.advance(1_800)
         await wait("refresh") { weather.primary.asked == 3 }
         weather.primary.answer(rainy)
@@ -238,12 +250,13 @@ final class ForegroundRequestTests: XCTestCase {
 
     func testAnOldReadingGoesEvenWhileARefreshIsOut() async {
         let weather = await showingWeather()
-        await settle()
+        let shown = weather.clock.now
+        await wait("refresh set") { weather.clock.nextWake == shown.addingTimeInterval(1_800) }
         weather.clock.advance(1_800)
         await wait("refresh") { weather.primary.asked == 2 }
-        await settle()
+        await wait("expiry set") { weather.clock.nextWake == shown.addingTimeInterval(7_200) }
         weather.clock.advance(5_399)
-        await settle()
+        XCTAssertEqual(weather.clock.nextWake, shown.addingTimeInterval(7_200), "Still asleep")
         XCTAssertEqual(weather.service.temperature, "70°")
         weather.clock.advance(1)
         await wait("expired at two hours") { weather.service.temperature == nil }
@@ -255,14 +268,55 @@ final class ForegroundRequestTests: XCTestCase {
         weather.airQuality.answer(nil)
     }
 
+    /// An hour for the air quality: the temperature still goes two hours after it came, not three.
+    func testASlowAirQualityKeepsTheTemperatureUpNoLonger() async {
+        let weather = Weather()
+        weather.service.locationChanged(here)
+        await wait("first request") { weather.primary.asked == 1 }
+        weather.primary.answer(sunny)
+        await wait("air quality") { weather.airQuality.asked == 1 }
+        let expiry = weather.clock.now.addingTimeInterval(7_200)
+        weather.clock.advance(3_600)
+        weather.airQuality.answer(40)
+        await wait("the slow answer") { weather.service.airQualityIndex == 40 }
+        await wait("a refresh at once, the temperature being an hour old") { weather.primary.asked == 2 }
+        await wait("expiry set") { weather.clock.nextWake == expiry }
+        weather.clock.advance(3_599)
+        XCTAssertEqual(weather.service.temperature, "70°")
+        weather.clock.advance(1)
+        await wait("expired at two hours") { weather.service.temperature == nil }
+        XCTAssertNil(weather.service.airQualityIndex)
+        weather.primary.answer(rainy)
+        await wait("air quality again") { weather.airQuality.asked == 2 }
+        weather.airQuality.answer(nil)
+    }
+
+    /// Longer than the temperature lasts: it doesn't come up by itself.
+    func testAnAirQualityLaterThanTheExpiryIsLeftOut() async {
+        let weather = Weather()
+        weather.service.locationChanged(here)
+        await wait("first request") { weather.primary.asked == 1 }
+        weather.primary.answer(sunny)
+        await wait("air quality") { weather.airQuality.asked == 1 }
+        let expiry = weather.clock.now.addingTimeInterval(7_200)
+        await wait("expiry set") { weather.clock.nextWake == expiry }
+        weather.clock.advance(7_200)
+        await wait("expired") { weather.service.temperature == nil }
+        weather.airQuality.answer(40)
+        await wait("asked again") { weather.primary.asked == 2 }
+        XCTAssertNil(weather.service.airQualityIndex)
+        weather.primary.answer(rainy)
+        await wait("air quality again") { weather.airQuality.asked == 2 }
+        weather.airQuality.answer(nil)
+    }
+
     func testNothingIsAskedOfflineOrInTheBackground() async {
         let weather = Weather()
         weather.service.connectionChanged(false)
         weather.service.foregroundChanged(false)
         weather.service.locationChanged(here)
         weather.service.connectionChanged(true)
-        await settle()
-        XCTAssertEqual(weather.asked, [0, 0, 0])
+        XCTAssertNil(weather.service.request)
         XCTAssertNil(weather.service.wakesAt)
         weather.service.foregroundChanged(true)
         await wait("caught up on coming back, with no new fix") { weather.primary.asked == 1 }
@@ -343,10 +397,8 @@ final class ForegroundRequestTests: XCTestCase {
         XCTAssertFalse(service.isLoading)
         XCTAssertTrue(service.alertsChecked)
         // The replacement's answer still counts as this ride's, so it isn't asked for again.
-        let third = load(force: false)
-        await settle()
+        feed.standingAnswer = .some(nil)
+        _ = await load(force: false).value
         XCTAssertEqual(feed.asked, 2)
-        if feed.asked > 2 { feed.answer(nil) }
-        _ = await third.value
     }
 }

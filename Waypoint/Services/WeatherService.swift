@@ -40,7 +40,7 @@ final class WeatherService {
     @ObservationIgnored private var isConnected = true
     @ObservationIgnored private var isForeground = true
     /// The one request out, from the first source to the air quality.
-    @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private(set) var request: Task<Void, Never>?
     /// Waits for `wakesAt`, the next time there is something to do.
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private(set) var wakesAt: Date?
@@ -131,11 +131,14 @@ final class WeatherService {
             symbolName = conditions.symbolName
             errorMessage = nil
             schedule.showed(at: now())
+            // The expiry counts from here, not from when the air quality has come too.
+            advance()
             // WeatherKit doesn't expose air quality, and this used to be dropped entirely to
             // avoid Google's billed API. Open-Meteo publishes US AQI free and keyless.
             let index = await sources.airQuality(location)
             guard !Task.isCancelled else { return }
-            airQualityIndex = index
+            // Unless it took so long that the temperature it goes with has gone.
+            if temperature != nil { airQualityIndex = index }
         } else {
             errorMessage = "Weather unavailable"
         }
@@ -231,9 +234,9 @@ struct WeatherSchedule {
     private(set) var isLoading = false
     private var retryDelay = Self.firstRetry
     private var nextAttempt = Date.distantPast
+    /// The last whole answer, dated by its temperature: a slow air quality doesn't make it newer.
     private var reading: (at: Date, location: CLLocation)?
-    /// How old what's on screen is. Apart from `reading`, which waits for the whole request: a new
-    /// temperature is up while its air quality is still being asked for.
+    /// When the temperature on screen came, which is before its air quality has.
     private var shownAt: Date?
 
     /// The next time, after `now`, that a retry or a refresh comes due or the reading expires. Nil
@@ -268,11 +271,11 @@ struct WeatherSchedule {
     /// A new temperature is on screen.
     mutating func showed(at now: Date) { shownAt = now }
 
+    /// The request is over. One that succeeded has `showed` its temperature by now.
     mutating func finished(at now: Date, location: CLLocation, succeeded: Bool) {
         isLoading = false
         if succeeded {
-            reading = (now, location)
-            shownAt = now
+            reading = (shownAt ?? now, location)
             connectionReturned()
         } else {
             nextAttempt = now.addingTimeInterval(retryDelay)

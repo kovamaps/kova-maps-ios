@@ -37,6 +37,7 @@ final class WeatherScheduleTests: XCTestCase {
     func testAReadingLastsHalfAnHourOrTenKilometres() {
         var schedule = WeatherSchedule()
         schedule.began()
+        schedule.showed(at: start)
         schedule.finished(at: start, location: here, succeeded: true)
         XCTAssertFalse(schedule.isDue(at: start.addingTimeInterval(1_799), location: here, isConnected: true))
         XCTAssertTrue(schedule.isDue(at: start.addingTimeInterval(1_800), location: here, isConnected: true))
@@ -54,6 +55,7 @@ final class WeatherScheduleTests: XCTestCase {
         XCTAssertEqual(schedule.nextWake(after: start, isConnected: true), start.addingTimeInterval(20))
         XCTAssertNil(schedule.nextWake(after: start, isConnected: false), "No retries offline")
         schedule.began()
+        schedule.showed(at: start)
         schedule.finished(at: start, location: here, succeeded: true)
         XCTAssertEqual(schedule.nextWake(after: start, isConnected: true), start.addingTimeInterval(1_800))
         XCTAssertEqual(schedule.nextWake(after: start, isConnected: false), start.addingTimeInterval(7_200),
@@ -68,10 +70,23 @@ final class WeatherScheduleTests: XCTestCase {
         var schedule = WeatherSchedule()
         XCTAssertTrue(schedule.hasExpired(at: start))
         schedule.began()
+        schedule.showed(at: start)
         schedule.finished(at: start, location: here, succeeded: true)
         schedule.began()
         schedule.finished(at: start.addingTimeInterval(1_800), location: here, succeeded: false)
         XCTAssertFalse(schedule.hasExpired(at: start.addingTimeInterval(1_800)))
+        XCTAssertTrue(schedule.hasExpired(at: start.addingTimeInterval(7_200)))
+    }
+
+    /// The air quality comes after the temperature, and says nothing of how old that is.
+    func testASlowAirQualityMakesTheReadingNoNewer() {
+        var schedule = WeatherSchedule()
+        schedule.began()
+        schedule.showed(at: start)
+        schedule.finished(at: start.addingTimeInterval(600), location: here, succeeded: true)
+        XCTAssertFalse(schedule.isDue(at: start.addingTimeInterval(1_799), location: here, isConnected: true))
+        XCTAssertTrue(schedule.isDue(at: start.addingTimeInterval(1_800), location: here, isConnected: true))
+        XCTAssertFalse(schedule.hasExpired(at: start.addingTimeInterval(7_199)))
         XCTAssertTrue(schedule.hasExpired(at: start.addingTimeInterval(7_200)))
     }
 }

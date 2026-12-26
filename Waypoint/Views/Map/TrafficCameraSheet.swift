@@ -38,11 +38,10 @@ struct TrafficCameraFrames {
 /// sheet reloads it on the same beat while it's open.
 struct TrafficCameraSheet: View {
     let camera: SpeedCamera
+    var refreshSeconds: Double = 4
     @State private var frames = TrafficCameraFrames(isShowing: PhoneScreen.showsApp, at: Date())
     @State private var lastImage: Image?
     @Environment(\.dismiss) private var dismiss
-
-    private static let refreshSeconds: Double = 4
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -87,7 +86,7 @@ struct TrafficCameraSheet: View {
         .task(id: frames.isShowing) {
             guard frames.isShowing else { return }
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(Self.refreshSeconds)) } catch { return }
+                do { try await Task.sleep(for: .seconds(refreshSeconds)) } catch { return }
                 frames.next(at: Date())
             }
         }

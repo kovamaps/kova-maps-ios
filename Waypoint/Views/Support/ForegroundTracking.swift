@@ -6,8 +6,11 @@ import UIKit
 /// never gets the app-wide background notification.
 @MainActor
 enum PhoneScreen {
-    static var showsApp: Bool {
-        shows(UIApplication.shared.connectedScenes.map { ($0 is UIWindowScene, $0.activationState) })
+    static var showsApp: Bool { shows(scenes()) }
+
+    /// The app's scenes, the car's included. Something else only in tests.
+    static var scenes: () -> [(isWindow: Bool, state: UIScene.ActivationState)] = {
+        UIApplication.shared.connectedScenes.map { ($0 is UIWindowScene, $0.activationState) }
     }
 
     /// The car's scene is not a window scene.
