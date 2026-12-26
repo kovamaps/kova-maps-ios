@@ -9,6 +9,7 @@ enum TransitBadge {
     private static let busPrefix = "kova-transit-bus|"
     private static let kindPrefix = "kova-transit-kind|"
     private static let entrancePrefix = "kova-transit-entrance|"
+    private static let transferPrefix = "kova-transit-transfer|"
     private static let platePrefix = "kova-transit-plate|"
 
     // MARK: Names
@@ -18,6 +19,13 @@ enum TransitBadge {
         let kept = badges.filter { $0.count == 2 }.prefix(12)
         guard !kept.isEmpty else { return "" }
         return rowPrefix + kept.map { "\(safe($0[0]))~\($0[1])" }.joined(separator: "|")
+    }
+
+    /// "Q ▸ L" for a change of trains, from two [text, "RRGGBB"] pairs. The arrow
+    /// stands on the map itself, so it is dark by day and pale by night.
+    static func transfer(from: [String], to: [String], isDark: Bool) -> String {
+        guard from.count == 2, to.count == 2 else { return "" }
+        return transferPrefix + (isDark ? "1|" : "0|") + [from, to].map { "\(safe($0[0]))~\($0[1])" }.joined(separator: "|")
     }
 
     /// A bus stop's sign with up to three of its routes, New York's rush-hour expresses last.
@@ -92,6 +100,13 @@ enum TransitBadge {
         let view: AnyView
         if let badges = parts(rowPrefix) {
             view = AnyView(Row(badges: badges.map { $0.split(separator: "~", omittingEmptySubsequences: false).map(String.init) }.filter { $0.count == 2 }))
+        } else if let pieces = parts(transferPrefix), case let ends = pieces.dropFirst().map({ $0.split(separator: "~", omittingEmptySubsequences: false).map(String.init) }),
+                  ends.count == 2, ends.allSatisfy({ $0.count == 2 }) {
+            view = AnyView(HStack(spacing: 3) {
+                LineBadge(text: ends[0][0], hex: ends[0][1])
+                Image(systemName: "arrowtriangle.right.fill").font(.system(size: 6.5)).foregroundStyle(Color(hex: pieces.first == "1" ? "E6E9F2" : "3F4C66") ?? .gray)
+                LineBadge(text: ends[1][0], hex: ends[1][1])
+            })
         } else if let routes = parts(busPrefix) {
             view = AnyView(BusSign(routes: routes.filter { !$0.isEmpty }))
         } else if let kind = parts(kindPrefix)?.first, let symbol = symbols[kind] {

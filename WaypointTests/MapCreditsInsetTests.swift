@@ -69,11 +69,23 @@ final class MapCreditsInsetTests: XCTestCase {
     // MARK: Trip credits
 
     func testTransitCardKeepsTheCreditsAboveIt() {
-        // The card spans the bottom on every window, wide or not (an iPhone on its side too).
-        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: 951, tripBarWidth: 520,
+        // The card spans the bottom of a phone, and nearly all of a wide window with no room
+        // left beside it.
+        XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: 640, tripBarWidth: 520,
                                                            transitCardTop: 170), 178)
         XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: false, windowWidth: 956, tripBarWidth: 520,
                                                            transitCardTop: 170), 178)
+    }
+
+    func testWideTransitTripUsesTheEmptyCornerToo() {
+        // The transit card is the trip bar's width there, open Duo on its side and upright.
+        for width: CGFloat in [951, 669] {
+            XCTAssertEqual(MapOrnamentLayout.tripCreditsBottom(isWide: true, windowWidth: width, tripBarWidth: 520,
+                                                               transitCardTop: 170), 8)
+            XCTAssertTrue(MapOrnamentLayout.tripCreditsBesideBar(isWide: true, windowWidth: width, tripBarWidth: 520))
+        }
+        XCTAssertFalse(MapOrnamentLayout.tripCreditsBesideBar(isWide: true, windowWidth: 640, tripBarWidth: 520))
+        XCTAssertFalse(MapOrnamentLayout.tripCreditsBesideBar(isWide: false, windowWidth: 956, tripBarWidth: 520))
     }
 
     func testWideDrivingTripUsesTheEmptyCorner() {
@@ -367,6 +379,17 @@ final class MapCreditsInsetTests: XCTestCase {
         let rtl = MapOrnamentLayout.fitPadding(top: 80, bottom: 30, side: 40, leading: 652, rightToLeft: true, size: size)
         XCTAssertEqual(rtl.left, 40)
         XCTAssertEqual(rtl.right, 692)
+    }
+
+    /// The buttons beside a route framed on a phone, over the map's trailing side only.
+    func testFitPaddingKeepsARouteClearOfTheButtonColumn() {
+        let size = CGSize(width: 402, height: 874)
+        let ltr = MapOrnamentLayout.fitPadding(top: 80, bottom: 400, side: 40, leading: 0, trailing: 48, rightToLeft: false, size: size)
+        XCTAssertEqual(ltr.left, 40)
+        XCTAssertEqual(ltr.right, 88)
+        let rtl = MapOrnamentLayout.fitPadding(top: 80, bottom: 400, side: 40, leading: 0, trailing: 48, rightToLeft: true, size: size)
+        XCTAssertEqual(rtl.left, 88)
+        XCTAssertEqual(rtl.right, 40)
     }
 
     func testFitPaddingLeavesABandUnderAFullHeightSheet() {

@@ -17,6 +17,15 @@ struct SpeedCameraAlert: Equatable, Sendable {
     let distanceMeters: Double
     /// Only true when the camera's limit is actually known and the car is over it.
     let isOverLimit: Bool
+    /// Metres until the camera itself, along the route while the car is on it. What the driver is
+    /// shown counting down; `distanceMeters` decides when to warn.
+    var metresToCamera: Double?
+
+    /// The countdown in words, nil at the camera: "0.2 mi", "450 ft".
+    func countdownText(usesMiles: Bool) -> String? {
+        guard let metresToCamera else { return formattedDistance(usesMiles: usesMiles) }
+        return metresToCamera <= CameraApproach.nowMetres ? nil : Self.formatted(metres: metresToCamera, usesMiles: usesMiles)
+    }
 
     /// "0.2 mi", "450 ft", "300 m": the run-in to the coverage, rounded so it ticks down
     /// calmly rather than every fix. Nil once the car is inside.
@@ -129,21 +138,18 @@ enum SpeedCameraAlertEvaluator {
             if let pass {
                 let entry = pass.metres - camera.rangeMeters
                 candidate = entry > lookahead ? nil
-                    : alert(for: camera, level: entry > 0 ? .approaching : .inZone, distance: max(0, entry), speed: speed)
+                    : alert(for: camera, level: entry > 0 ? .approaching : .inZone, distance: max(0, entry), toCamera: pass.metres, speed: speed)
             } else if RadarGeometry.isInside(position, coverageOf: camera) {
-                candidate = alert(for: camera, level: .inZone, distance: 0, speed: speed)
+                candidate = alert(for: camera, level: .inZone, distance: 0, toCamera: toPole, speed: speed)
             } else if let course, let entry = entryDistance(from: position, course: course, lookahead: lookahead, into: camera) {
-                candidate = alert(for: camera, level: .approaching, distance: entry, speed: speed)
+                candidate = alert(for: camera, level: .approaching, distance: entry, toCamera: toPole, speed: speed)
             } else {
                 candidate = nil
             }
 
             guard let candidate else { continue }
             if let current = best {
-                if candidate.level > current.level
-                    || (candidate.level == current.level && candidate.distanceMeters < current.distanceMeters) {
-                    best = candidate
-                }
+                if isMorePressing(candidate, than: current) { best = candidate }
             } else {
                 best = candidate
             }
@@ -186,13 +192,25 @@ enum SpeedCameraAlertEvaluator {
         return nil
     }
 
+    /// Inside two zones at once, the camera that comes first; of a speed and a red-light camera
+    /// on one pole, the one that sees further, so the warning up doesn't change its mind halfway.
+    private static func isMorePressing(_ a: SpeedCameraAlert, than b: SpeedCameraAlert) -> Bool {
+        if a.level != b.level { return a.level > b.level }
+        if a.distanceMeters != b.distanceMeters { return a.distanceMeters < b.distanceMeters }
+        let ahead = (a.metresToCamera ?? 0) - (b.metresToCamera ?? 0)
+        if abs(ahead) > 5 { return ahead < 0 }
+        return a.camera.rangeMeters > b.camera.rangeMeters
+    }
+
     private static func alert(
         for camera: SpeedCamera,
         level: SpeedCameraAlert.Level,
         distance: Double,
+        toCamera: Double,
         speed: Double
     ) -> SpeedCameraAlert {
         let overLimit = camera.maxSpeedKph.map { speed * 3.6 > Double($0) } ?? false
-        return SpeedCameraAlert(camera: camera, level: level, distanceMeters: distance, isOverLimit: overLimit)
+        return SpeedCameraAlert(camera: camera, level: level, distanceMeters: distance, isOverLimit: overLimit,
+                                metresToCamera: toCamera)
     }
 }

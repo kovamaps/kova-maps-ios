@@ -776,6 +776,16 @@ final class DirectionsViewModel {
     @ObservationIgnored private var endedForCarTrip = false
 
     #if DEBUG
+    /// `-WaypointDebugTransitTrip`: the card and map for a fixed route, with nothing asked for.
+    func debugShow(_ route: RouteOption, to destination: MKMapItem, from origin: CLLocation?) {
+        start(destination: destination, from: origin)
+        calculatesRoutes = false
+        mode = .transit
+        calcTask?.cancel()
+        isCalculating = false
+        applyOptions([route], emptyMessage: "")
+    }
+
     /// UI tests (`-WaypointDebugRideDestination`): the trip's country (both ends) is known up
     /// front, so Ride never asks the geocoder, and no route is asked for either.
     func debugSetRideCountry(_ code: String) {

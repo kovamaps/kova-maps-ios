@@ -299,6 +299,23 @@ struct TransitStep: Identifiable {
             || vehicle.uppercased().contains("RAIL") || vehicle.uppercased().contains("TRAIN")
     }
 
+    /// "Subway line 2", "Bus line M42", or "Line 2" when the provider didn't name the vehicle.
+    var spokenLine: String {
+        let vehicle = vehicleName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let vehicle, !vehicle.isEmpty else { return "Line \(displayLine)" }
+        return "\(vehicle) line \(displayLine)"
+    }
+
+    /// What a rider calls the thing they board: "train", "bus", "ferry". Nil when the provider's
+    /// word is none of these (a gondola is not a train), so the wording goes without.
+    var vehicleNoun: String? {
+        let kind = vehicle.uppercased()
+        if kind.contains("BUS") || kind.contains("COACH") { return "bus" }
+        if kind.contains("FERRY") || kind.contains("BOAT") { return "ferry" }
+        if kind == "TRAM" || kind.contains("LIGHT_RAIL") { return "tram" }
+        return isSubway ? "train" : nil
+    }
+
     /// Real clock times from Google's transit stop details, locale-formatted — nil (not a
     /// fabricated placeholder) when Google didn't return one for this leg.
     var formattedDepartureTime: String? { Self.formattedClockTime(departureISO) }
@@ -327,6 +344,12 @@ struct TransitStep: Identifiable {
             return official
         }
         return Color(hex: color) ?? (isSubway ? .blue : .orange)
+    }
+
+    /// The letters on this line's badge: dark on a light colour, as the MTA prints the N, Q and R.
+    @MainActor
+    var badgeInk: Color {
+        TransitBadge.usesDarkText(on: UIColor(tintColor).hexString.replacingOccurrences(of: "#", with: "")) ? .black : .white
     }
 }
 

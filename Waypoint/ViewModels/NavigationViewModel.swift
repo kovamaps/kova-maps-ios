@@ -637,7 +637,7 @@ final class NavigationViewModel {
     private func timetableSegmentPosition(at now: Date) -> Int? {
         guard isActive, !hasAnnouncedArrival, let route, !hasFreshFix(at: now) else { return nil }
         let segments = route.transitSegments
-        let progressPosition = segments.firstIndex { $0.range.contains(progressIndex) } ?? 0
+        let progressPosition = measuredSegmentPosition ?? 0
         var placement: Int?
         for position in segments.indices where position >= progressPosition {
             guard let rideIndex = segments[position].rideIndex else { continue }
@@ -660,7 +660,25 @@ final class NavigationViewModel {
         // Read so a view showing the leg redraws when the timer moves it.
         _ = timetablePlacement
         if let position = timetableSegmentPosition(at: clock()) { return segments[position] }
-        return segments.first { $0.range.contains(progressIndex) }
+        return measuredSegmentPosition.map { segments[$0] }
+    }
+
+    /// This far past the point two legs meet at, the rider is on the second: more than GPS noise
+    /// on a platform, less than a block.
+    nonisolated static let pastLegEndMetres = 15.0
+
+    /// The segment route progress puts the rider on. Progress is the last point passed, and a
+    /// segment begins at the point after the one it shares with the segment before, so past the
+    /// joint it is the distance that tells: a first walking step off the train is one straight
+    /// line, and the rider was still "on the train" for the whole block.
+    private var measuredSegmentPosition: Int? {
+        guard let segments = route?.transitSegments, let position = segments.firstIndex(where: { $0.range.contains(progressIndex) }) else { return nil }
+        // Read so the leg redraws with it: `trustedAlong` itself is not observed.
+        _ = remainingDistance
+        let joint = segments[position].range.upperBound - 1
+        guard progressIndex == joint, segments.indices.contains(position + 1), geometry.along.indices.contains(joint),
+              trustedAlong - geometry.along[joint] > Self.pastLegEndMetres else { return position }
+        return position + 1
     }
 
     /// The train or bus you're actually on, or nil while you're walking.
@@ -679,6 +697,52 @@ final class NavigationViewModel {
             .first { $0.range.lowerBound > from && $0.rideIndex != nil }
         guard let index = next?.rideIndex, route.transitSteps.indices.contains(index) else { return nil }
         return route.transitSteps[index]
+    }
+
+    /// The leg under way as a rider counts legs: a ride, or a whole walk. Providers send one
+    /// segment per walking instruction ("turn left", "cross the street"), so a walk is every
+    /// segment on foot in a row, up to the next ride or the destination.
+    private var legUnderWay: (segments: ArraySlice<TransitSegment>, points: ClosedRange<Int>)? {
+        guard let route, let current = currentTransitSegment,
+              let index = route.transitSegments.firstIndex(where: { $0.id == current.id }) else { return nil }
+        let segments = route.transitSegments
+        var first = index, last = index
+        if current.rideIndex == nil {
+            while first > 0, segments[first - 1].rideIndex == nil { first -= 1 }
+            while last + 1 < segments.count, segments[last + 1].rideIndex == nil { last += 1 }
+        }
+        // A leg after the first starts on the last point of the one before it.
+        let start = max(0, segments[first].range.lowerBound - 1), end = segments[last].range.upperBound - 1
+        guard start <= end, geometry.along.indices.contains(end) else { return nil }
+        return (segments[first...last], start...end)
+    }
+
+    /// The points of the leg the rider is on that are still ahead, from where they are on the
+    /// route. The whole leg when the timetable put them on it without a fix.
+    var currentLegAhead: [CLLocationCoordinate2D] {
+        guard let route, let leg = legUnderWay else { return [] }
+        guard leg.points.contains(progressIndex) else { return Array(route.coordinates[leg.points]) }
+        let here = matchedCoordinate ?? route.coordinates[progressIndex]
+        return [here] + route.coordinates[(progressIndex + 1)..<max(progressIndex + 1, leg.points.upperBound + 1)]
+    }
+
+    /// Where the rider is on their leg, for the transit card. Measured along the route from the
+    /// matched position, not from the last point passed: on a straight walk the points are far apart.
+    var transitGuidanceLeg: TransitGuidance.Leg {
+        guard let leg = legUnderWay else { return .init(ride: currentRide, upcoming: upcomingRide) }
+        let total = geometry.along[leg.points.upperBound] - geometry.along[leg.points.lowerBound]
+        // Read so the card redraws as the rider moves: `trustedAlong` itself is not observed.
+        _ = remainingDistance
+        let left = leg.points.contains(progressIndex)
+            ? min(max(0, geometry.along[leg.points.upperBound] - trustedAlong), total) : total
+        let seconds = leg.segments.reduce(Double?.some(0)) { sum, segment in sum.flatMap { sum in segment.seconds.map { sum + $0 } } }
+        let departure = leg.segments.first?.rideIndex.flatMap { rideTimes[$0]?.departure }, now = clock()
+        return .init(ride: currentRide, upcoming: upcomingRide, metresLeft: left,
+                     secondsLeft: seconds.map { total > 0 ? $0 * left / total : $0 },
+                     // Seen at the first stop by a fresh fix the train is still to come, late or not.
+                     isBeforeDeparture: total - left < TransitGuidance.atStopMetres
+                         && (hasFreshFix(at: now) || departure.map { $0 > now } ?? false),
+                     stopsUntilExit: stopsUntilExit, nextStop: nextStopName)
     }
 
     private var currentRideStops: [RideStop] {

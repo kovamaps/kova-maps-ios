@@ -80,6 +80,54 @@ final class LocationStreamLifecycleTests: XCTestCase {
         XCTAssertEqual(manager.startedProfiles, [.navigating])
     }
 
+    // MARK: - Compass
+
+    /// The leak: CoreLocation ending the stream (permission taken away) left the compass on, as
+    /// only `stop()` turned it off.
+    func testAStreamThatEndsOnItsOwnTurnsTheCompassOff() async throws {
+        let (manager, script) = scripted()
+        script.endsAtOnce = true
+        await manager.startUpdating { _ in }
+        XCTAssertFalse(manager.acceptsHeadings)
+        manager.receiveHeading(90, accuracy: 5)
+        XCTAssertNil(manager.currentHeading, "A reading still on its way is dropped")
+    }
+
+    func testStopForgetsTheHeadingSoTheNextStreamStartsFresh() async throws {
+        let (manager, _) = scripted()
+        let first = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.liveStreamCount == 1 }
+        manager.receiveHeading(10, accuracy: 5)
+        XCTAssertNotNil(manager.currentHeading)
+        manager.stop()
+        await first.value
+        XCTAssertNil(manager.currentHeading)
+        XCTAssertNil(manager.currentHeadingAccuracy)
+        let second = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.liveStreamCount == 1 }
+        manager.receiveHeading(200, accuracy: 5)
+        XCTAssertEqual(try XCTUnwrap(manager.currentHeading), 200, accuracy: 0.001, "Not blended with the 10° from before")
+        second.cancel()
+        await second.value
+    }
+
+    /// Neither a trip's profile change nor a second start may turn the compass off.
+    func testTheCompassStaysOnThroughARestartAndAReplacement() async throws {
+        let (manager, _) = scripted()
+        let first = Task { @MainActor in await manager.startUpdating { _ in } }
+        try await waitUntil { manager.liveStreamCount == 1 }
+        manager.setProfile(.driving)
+        try await waitUntil { manager.startedProfiles.count == 2 && manager.liveStreamCount == 1 }
+        XCTAssertTrue(manager.acceptsHeadings)
+        let second = Task { @MainActor in await manager.startUpdating { _ in } }
+        await first.value
+        try await settle()
+        XCTAssertTrue(manager.acceptsHeadings, "The first call ending leaves its successor's compass on")
+        manager.stop()
+        await second.value
+        XCTAssertFalse(manager.acceptsHeadings)
+    }
+
     // MARK: - MapViewModel owns the stream
 
     /// The map's task runs again every time Explore comes back; only the first start counts.

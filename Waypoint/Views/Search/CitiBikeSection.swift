@@ -8,7 +8,7 @@ struct CitiBikeSection: View {
     @State private var expanded = false
     @State private var result: CitiBikeService.Result?
     @State private var refresh = 0
-    @Environment(\.scenePhase) private var phase
+    @State private var isForeground = PhoneScreen.showsApp
 
     static func covers(_ point: CLLocationCoordinate2D) -> Bool {
         (40.5...40.95).contains(point.latitude) && (-74.15 ... -73.7).contains(point.longitude)
@@ -52,30 +52,29 @@ struct CitiBikeSection: View {
                     .font(.caption)
             }
         }
-        .onChange(of: phase) { _, phase in
-            if phase == .active { refresh += 1 }
-        }
+        // Not `scenePhase`, which content in the search sheet doesn't reliably see change.
+        .tracksForeground($isForeground)
         .task(id: refreshID) {
-            guard expanded, phase == .active else { return }
+            guard expanded, isForeground else { return }
             let next = await service.nearby(center)
             guard !Task.isCancelled else { return }
             result = next
         }
-        .task(id: expanded) {
-            guard expanded else { return }
+        .task(id: expanded && isForeground) {
+            guard expanded, isForeground else { return }
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(CitiBikeService.pollInterval))
-                guard !Task.isCancelled else { return }
+                do { try await Task.sleep(for: .seconds(CitiBikeService.pollInterval)) } catch { return }
                 refresh += 1
             }
         }
     }
 
     // Ignore small camera movements. Ranking still uses the actual map center.
+    // Being on screen is part of it: leaving calls a request off, and coming back asks again.
     private var refreshID: String {
         let lat = (center.latitude * 1_000).rounded()
         let lon = (center.longitude * 1_000).rounded()
-        return "\(expanded)-\(refresh)-\(lat)-\(lon)"
+        return "\(expanded)-\(isForeground)-\(refresh)-\(lat)-\(lon)"
     }
 
     private func stationRow(_ station: CitiBikeStation) -> some View {

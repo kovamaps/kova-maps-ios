@@ -207,6 +207,7 @@ final class CarPlayController: NSObject {
         CameraAlertCenter.shared.onNewAlert[ownerToken] = { [weak self] alert in
             self?.showCameraBanner(alert)
         }
+        CameraAlertCenter.shared.onWarningChange[ownerToken] = { [weak self] in self?.refreshCameraBanner() }
         // Dead reckoning (a tunnel): the car's map and turn card keep moving without fixes.
         navigation.estimateHandlers[ownerToken] = { [weak self] in
             guard let self, !self.isTornDown, self.navigationSession != nil,
@@ -680,6 +681,7 @@ final class CarPlayController: NSObject {
         navigation.estimateHandlers[ownerToken] = nil
         speedLimits.onExpire = nil
         CameraAlertCenter.shared.onNewAlert[ownerToken] = nil
+        CameraAlertCenter.shared.onWarningChange[ownerToken] = nil
         arrivalTask?.cancel()
         search.cancel()
     }
@@ -1043,24 +1045,15 @@ final class CarPlayController: NSObject {
     }
 
     /// "Speed camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
-    /// dialog to dismiss at 60 mph.
+    /// dialog to dismiss at 60 mph. While it is up it counts down with the phone's card
+    /// (`refreshCameraBanner`), and it never outlasts the warning.
     private func showCameraBanner(_ alert: SpeedCameraAlert) {
         let type = alert.camera.type
         guard !isTornDown, navigationSession != nil, NavigationAlert.camera(type).isAllowed else { return }
-        let usesMiles = Preferences.usesMiles()
-        let metres = alert.distanceMeters
-        let distance: String
-        if alert.level == .inZone {
-            distance = alert.camera.type.isToll ? (alert.camera.name ?? "Now") : "Now"
-        } else {
-            distance = SpeedCameraAlert.formatted(metres: metres, usesMiles: usesMiles)
-        }
-        let title = CameraAlertCenter.spokenWarning(for: alert)
-        var subtitle = [distance]
-        if let limit = alert.camera.formattedLimit(usesMiles: usesMiles) { subtitle.append(limit) }
+        guard let text = CameraAlertCenter.shared.bannerText else { return }
         let banner = CPNavigationAlert(
-            titleVariants: [title],
-            subtitleVariants: [subtitle.joined(separator: " · ")],
+            titleVariants: [text.title],
+            subtitleVariants: [text.subtitle],
             image: UIImage(systemName: alert.camera.type.symbol),
             primaryAction: CPAlertAction(title: "OK", style: .cancel) { _ in },
             secondaryAction: nil,
@@ -1071,7 +1064,10 @@ final class CarPlayController: NSObject {
         let present: @MainActor @Sendable () -> Void = { [weak self] in
             // The country or Tower switch may have changed during the dismissal.
             guard let self, !self.isTornDown, self.navigationSession != nil,
-                  NavigationAlert.camera(type).isAllowed else { return }
+                  NavigationAlert.camera(type).isAllowed,
+                  let text = CameraAlertCenter.shared.bannerText else { return }
+            // The car drove on during the dismissal.
+            banner.updateTitleVariants([text.title], subtitleVariants: [text.subtitle])
             self.mapTemplate.present(navigationAlert: banner, animated: true)
             self.presentedCameraBanner = (banner, type)
         }
@@ -1082,11 +1078,27 @@ final class CarPlayController: NSObject {
         }
     }
 
+    /// The banner up counts down with the phone's card, and goes when the warning does: the
+    /// camera passed, or its alerts no longer allowed. Held over a lost fix, it stays as it is.
+    private func refreshCameraBanner() {
+        guard !isTornDown, let shown = presentedCameraBanner else { return }
+        if let text = CameraAlertCenter.shared.bannerText {
+            guard mapTemplate.currentNavigationAlert === shown.banner else { return }
+            shown.banner.updateTitleVariants([text.title], subtitleVariants: [text.subtitle])
+        } else if !CameraAlertCenter.shared.isWarning {
+            dismissCameraBanner(shown.banner)
+        }
+    }
+
     private func dismissCameraBannerIfDisallowed() {
         guard !isTornDown, let shown = presentedCameraBanner,
               !NavigationAlert.camera(shown.type).isAllowed else { return }
+        dismissCameraBanner(shown.banner)
+    }
+
+    private func dismissCameraBanner(_ banner: CPNavigationAlert) {
         presentedCameraBanner = nil
-        guard mapTemplate.currentNavigationAlert === shown.banner else { return }
+        guard mapTemplate.currentNavigationAlert === banner else { return }
         mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss())
     }
 

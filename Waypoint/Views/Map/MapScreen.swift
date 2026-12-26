@@ -48,6 +48,8 @@ struct MapScreen: View {
     @State private var routesToNextSelection = false
     @State private var homeSheet: HomeSheet?
     @State private var homeChromeHeight: CGFloat = 120
+    /// The measured height of `topNotice`.
+    @State private var topNoticeHeight: CGFloat = 40
 
     /// Sheets the bare home screen presents. Only ever shown while the search sheet isn't, which
     /// is what keeps this sibling `.sheet` from fighting it.
@@ -62,7 +64,6 @@ struct MapScreen: View {
     @State private var directionsViewModel = DirectionsViewModel()
     @State private var navigationViewModel = NavigationViewModel.shared
     @State private var weatherService = WeatherService()
-    @State private var lastWeatherAttempt: Date = .distantPast
     @State private var searchDetent: PresentationDetent = .home
     @State private var collapsedHeight: CGFloat = 90
     /// Measured live from DirectionsCard's actual content so the sheet hugs it exactly instead
@@ -160,7 +161,6 @@ struct MapScreen: View {
     @State private var lastHeadingAnimation: Date = .distantPast
     /// Ground metres covered by one screen point at the current zoom, refreshed whenever the
     /// camera settles. Only used to size the blue dot's accuracy halo.
-    @State private var metresPerPoint: Double = 1
     @State private var navBarHeight: CGFloat = 120
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
@@ -182,10 +182,15 @@ struct MapScreen: View {
     /// Speed and red-light cameras from OpenStreetMap around the drive, plus the driver's own
     /// speed-trap reports; the alert is what's worth saying right now.
     @State private var markerCache = CameraMarkerCache()
+    @State private var transitRouteCache = TransitRouteContentCache()
     @State private var speedCameras = SpeedCameraService.shared
     /// The enforcement cameras marked on the map: along the route, or around it while browsing.
     @State private var cameraPins = CameraPinsModel()
     @State private var cameraAlerts = CameraAlertCenter.shared
+    /// The camera's alert card with its gap under the banner, as measured at the text size in use.
+    @State private var cameraCardHeight: CGFloat = 72
+    /// The speed-limit sign with its margins, as last measured at the text size in use.
+    @State private var speedSignHeight: CGFloat = 96
     /// Whether speed-camera and speed-trap warnings are legal where the phone is.
     @State private var cameraWarningRegion = CameraWarningRegion.shared
     /// The traffic camera whose live picture is open.
@@ -417,28 +422,12 @@ struct MapScreen: View {
             }
             #endif
 
-            // While navigating, the nav overlay carries its own offline line under the maneuver
-            // banner — a second strip over the top of it would cover the turn.
-            if !networkMonitor.isConnected, !navigationViewModel.isActive {
-                VStack {
-                    OfflineBanner()
-                        .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 8)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .transition(.move(edge: .top).combined(with: .opacity))
-            }
-
-            if isImageryUnavailable, mapMode == .satellite, !navigationViewModel.isActive, !isShowingSearchScreen {
-                VStack {
-                    ImageryUnavailableBanner {
-                        mapMode = .explore
-                    }
-                    .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 76)
-                    Spacer()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .zIndex(3)
+            // While navigating, the nav overlay carries its own offline line: a second strip over
+            // the top of it would cover the turn.
+            if showsTopNotice {
+                topNotice
+                    // Under the search page on a phone, over the map's controls otherwise.
+                    .zIndex(isShowingSearchScreen ? 0 : 3)
             }
 
             if let guide = searchViewModel.activeGuide, !navigationViewModel.isActive,
@@ -453,6 +442,7 @@ struct MapScreen: View {
                         onClose: { searchViewModel.closeGuide() }
                     )
                     .padding(.bottom, 4)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { guideStripHeight = $0 + 2 }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -552,6 +542,7 @@ struct MapScreen: View {
             }
         }
         .onChange(of: networkMonitor.isConnected) { _, isConnected in
+            weatherService.connectionChanged(isConnected)
             guard isConnected, needsRerouteRetry, navigationViewModel.isActive else { return }
             needsRerouteRetry = false
             recomputeActiveRoute()
@@ -705,6 +696,8 @@ struct MapScreen: View {
                     destination: terminal.coordinate, fix: terminal, session: AccountSession.generation,
                     venues: KnownVenue.bundled) { navigationViewModel.parking.capture(arrival) }
             }
+            if let stage = DebugTrips.Transit.launch { debugTransitTrip(stage) }
+            if let stopShort = DebugTrips.CameraDrive.stopShort { debugCameraDrive(stopShort: stopShort) }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
                 let route = DebugNavigationFixture.route
@@ -777,7 +770,7 @@ struct MapScreen: View {
                     }
                     if navigationViewModel.travelMode == .automobile, Preferences.anyCameraAlerts() {
                         cameraAlerts.update(with: location)
-                    } else if cameraAlerts.current != nil {
+                    } else if cameraAlerts.isWarning {
                         cameraAlerts.hideCurrent()
                     }
                     // Traffic webcams are drawn on their own terms (Tower's switch), not the
@@ -871,14 +864,12 @@ struct MapScreen: View {
                     await roadwork.refreshIfNeeded(near: location.coordinate)
                     navigationViewModel.warnAbout(roadwork.events)
                 }
-                // Marking this fetched *before* awaiting meant a single failure — no network yet
-                // on launch, WeatherKit not warmed up — permanently suppressed the widget for the
-                // rest of the session. Retry until it actually succeeds.
-                guard !weatherService.hasCurrentConditions else { return }
-                guard Date().timeIntervalSince(lastWeatherAttempt) > 20 else { return }
-                lastWeatherAttempt = Date()
-                Task { await weatherService.refresh(for: location) }
+                weatherService.locationChanged(location)
             }
+            // What it is told of changes to, as it stands now.
+            weatherService.foregroundChanged(PhoneScreen.showsApp)
+            weatherService.connectionChanged(networkMonitor.isConnected)
+            if let location = viewModel.currentLocation { weatherService.locationChanged(location) }
             directionsViewModel.onRoutesChanged = { _, selected in
                 if let selected, !navigationViewModel.isActive {
                     releaseCamera()
@@ -990,6 +981,8 @@ struct MapScreen: View {
             guard navigationViewModel.isActive, !(navigationViewModel.route?.transitSteps.isEmpty ?? true) else { return }
             while !Task.isCancelled {
                 navigationViewModel.refreshTimetablePlacement()
+                // The map moves on to the new leg with it.
+                if !isCameraUserControlled { frameTransitLeg() }
                 await liveActivity.refreshReminder(navigationViewModel.exitSchedule,
                                                    lastFix: navigationViewModel.lastUsableFix)
                 guard !Task.isCancelled, navigationViewModel.isActive else { return }
@@ -1114,7 +1107,6 @@ struct MapScreen: View {
             case .mapModes:
                 MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
                     .benchAppears("layers")
-                    .presentationDetents([.height(300)])
                     .presentationDragIndicator(.hidden)
                     .presentationBackground(.regularMaterial)
                     .presentationCornerRadius(28)
@@ -1399,7 +1391,8 @@ struct MapScreen: View {
     /// turn banner and the trip card. With the card pulled up on a short screen they don't.
     private var navigationControlsFit: Bool {
         // With the trip buttons in the rail's column only the location button is left here.
-        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
+        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4)
+            >= navigationBannerBottom + (cameraAlerts.isCardOnScreen ? cameraCardHeight : 0) + 6
     }
 
     /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
@@ -1435,6 +1428,8 @@ struct MapScreen: View {
 
     /// The location and map-mode pair's width (and the compass's above it).
     private static let browseColumnWidth: CGFloat = 48
+    /// The home screen's column: as wide as its Directions button.
+    private static let homeColumnWidth: CGFloat = 58
 
     /// Mid-trip, the trip buttons stand in the status column under its clock: closed beside the
     /// rail (`usesRailColumn`), and open too, where the column runs down the trailing edge of
@@ -1495,7 +1490,11 @@ struct MapScreen: View {
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
     /// hidden behind the card's top edge.
     private var speedLimitSignFits: Bool {
-        navigationBannerBottom + 96 <= screenHeight - bottomControlClearance
+        navigationBannerBottom + (cameraAlerts.isCardOnScreen ? cameraCardHeight : 0) + speedSignHeight <= screenHeight - bottomControlClearance
+    }
+
+    private var cameraCardFits: Bool {
+        navigationBannerBottom + cameraCardHeight + 8 <= screenHeight - bottomControlClearance
     }
 
     /// Wide enough for the search page to sit beside the map rather than over it.
@@ -1517,7 +1516,8 @@ struct MapScreen: View {
     private static let wideNavigationWidth: CGFloat = 520
 
     /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
-    private static let guideStripHeight: CGFloat = 154
+    /// Measured: larger text makes the cards taller.
+    @State private var guideStripHeight: CGFloat = 154
 
     /// Room the bottom-left controls leave above the tab bar for Mapbox's wordmark/(i) and the
     /// scale bar, so 3D, Look Around, the floor picker and "Browse" never sit on top of them.
@@ -1663,6 +1663,79 @@ struct MapScreen: View {
         CarScreen.shared.isConnected && navigationViewModel.isActive && navigationViewModel.isDrivingTrip
     }
 
+    /// The style under the trip or the card. A transit itinerary, previewed or under way, lies on
+    /// the muted Transit base as in Apple Maps; Satellite stays Satellite until the trip starts.
+    private var surfaceMode: MapMode {
+        if navigationViewModel.isActive { return tripMode == .automobile ? .driving : (isTransitTrip ? .transit : .explore) }
+        return mapMode == .explore && drawsTransitItinerary ? .transit : mapMode
+    }
+
+    private var drawsTransitItinerary: Bool {
+        directionsViewModel.isActive && directionsViewModel.mode == .transit
+            && directionsViewModel.selectedRoute?.transitSegments.isEmpty == false
+    }
+
+    private var spokenItineraryStops: [TransitStationDot] {
+        let route = navigationViewModel.isActive ? navigationViewModel.route : (drawsTransitItinerary ? directionsViewModel.selectedRoute : nil)
+        return route?.transitStationDots.filter(\.isMajor) ?? []
+    }
+
+    /// The trip's itinerary, dimmed behind the rider, else the one the card has selected.
+    private var transitRouteContent: TransitRouteContent {
+        let isDark = mapLook.drawsDark(in: colorScheme)
+        if navigationViewModel.isActive {
+            return transitRouteCache.content(for: navigationViewModel.route, progress: navigationViewModel.progressIndex, isDark: isDark)
+        }
+        return transitRouteCache.content(for: drawsTransitItinerary ? directionsViewModel.selectedRoute : nil, progress: nil, isDark: isDark)
+    }
+
+    /// Satellite can't draw. Not over the search page.
+    private var showsImageryNotice: Bool {
+        isImageryUnavailable && mapMode == .satellite && !navigationViewModel.isActive && !isShowingSearchScreen
+    }
+
+    private var showsTopNotice: Bool {
+        showsImageryNotice || (!networkMonitor.isConnected && !navigationViewModel.isActive)
+    }
+
+    /// The one notice at the top of the browsing map. Offline with Satellite on is both notices
+    /// at once, and they covered each other: the satellite one then says why as well, and keeps
+    /// its way out (Use Explore).
+    private var topNotice: some View {
+        VStack(spacing: 0) {
+            Group {
+                if showsImageryNotice {
+                    ImageryUnavailableBanner(isOffline: !networkMonitor.isConnected) {
+                        mapMode = .explore
+                    }
+                } else {
+                    OfflineBanner(sideInset: topNoticeLeading > 0 || topNoticeTrailing > 0 ? 12 : 40)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topNoticeHeight = $0 }
+            .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 8)
+            // Beside a card docked down the leading edge, not under it.
+            .padding(.leading, topNoticeLeading)
+            .padding(.trailing, topNoticeTrailing)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private var topNoticeLeading: CGFloat {
+        isSheetDockedLeading && isSearchSheetPresented ? searchSheetReach ?? dockedCardFallbackEdge : 0
+    }
+
+    /// Over the short map a card leaves (closed iPhone Duo) the location and map-mode pair can't
+    /// step down for the notice, so the notice stops short of them.
+    private var topNoticeTrailing: CGFloat {
+        isSearchSheetPresented && !mapShowsAboveSheet ? Self.browseColumnWidth + 8 : 0
+    }
+
+    /// How far everything under the search pill steps down for the notice: its height and a gap.
+    private var topNoticeClearance: CGFloat { showsTopNotice ? topNoticeHeight + 8 : 0 }
+
     private var mapSurface: some View {
         // Read the fill-ins during SwiftUI's view update: Mapbox evaluates its content later,
         // outside observation, so fill-ins that changed alone never reached the map.
@@ -1674,8 +1747,7 @@ struct MapScreen: View {
             layoutRefitRevision: layoutRefitRevision,
             layoutFitOwed: pendingRouteFit.pending != nil,
             flight: cameraFlight,
-            mode: navigationViewModel.isActive
-                ? (tripMode == .automobile ? .driving : .explore) : mapMode,
+            mode: surfaceMode,
             look: mapLook,
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
@@ -1686,6 +1758,7 @@ struct MapScreen: View {
             liveRoute: liveRoute,
             cameraPins: { cameraPinsContent },
             transit: { transitMap.content },
+            transitRoute: { transitRouteContent },
             hidesPlaceLabels: drawsSystemwideTransit && !transitMap.stations.isEmpty
                 && (currentCamera?.distance ?? .infinity) < TransitNetwork.stationNamesMaxCameraDistance,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
@@ -1694,8 +1767,9 @@ struct MapScreen: View {
             // style keeps its places and the street search only fills in around them.
             hidesStylePlaces: drawsVenuePlaces,
             hidesStyleTransitLabels: drawsAirportGround,
-            glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
-            followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
+            // A transit trip is framed leg by leg (`frameTransitLeg`), not followed.
+            glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion && !isTransitTrip,
+            followsPuck: navigationViewModel.isActive && !isCameraUserControlled && !isTransitTrip,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             showsTraffic: showsTrafficSetting && RemoteFlags.allows(.trafficColoring),
             trees: drawsTrees ? treeCover.cover : nil,
@@ -1711,7 +1785,7 @@ struct MapScreen: View {
             refitsFramedRoute: directionsViewModel.isActive && !navigationViewModel.isActive,
             ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
-                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8)),
+                : (searchViewModel.activeGuide != nil ? 8 + guideStripHeight : 8)),
             ornamentLeadingInset: ornamentLeadingInset,
             // Measured from the map's safe area (Mapbox pins ornaments to its layout guide), so
             // 8 already clears the home indicator on an iPhone on its side. Above the transit
@@ -1726,7 +1800,9 @@ struct MapScreen: View {
                 buttonColumnTop: !buttonsOnStatusColumn && navigationControlsFit
                     ? bottomControlClearance + navSideButtonsHeight : nil),
             navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
-                onTransitCard: isTransitTrip, buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
+                onTransitCard: isTransitTrip && !MapOrnamentLayout.tripCreditsBesideBar(
+                    isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth),
+                buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
                 buttonColumnWidth: Self.navSideButtonSize),
             // The credits line up with the trip buttons mid-trip, else the location and
             // map-mode column beside a card.
@@ -1734,6 +1810,9 @@ struct MapScreen: View {
             trailingColumnMargin: navigationViewModel.isActive ? MapOrnamentLayout.buttonColumnMargin : Self.wideCornerInset,
             trailingColumnOnStatusColumn: navigationViewModel.isActive ? buttonsOnStatusColumn : browseColumnOnStatusColumn,
             trailingSafeInset: railWidth,
+            // The location and map-mode column stands beside a route framed on a narrow window.
+            // Its margin and half the destination's name count too.
+            trailingCoverage: isRouteOverviewNarrow ? Self.browseColumnWidth + 32 : 0,
             browsingCreditsInCorner: browsingCreditsInCorner,
             navigationCreditsLeading: navigationViewModel.isActive && navigationCreditsAboveRecenter,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
@@ -1876,6 +1955,7 @@ struct MapScreen: View {
             DuoStatusBar.set(horizontal: horizontal)
         }
         .onChange(of: scenePhase) { _, phase in
+            weatherService.foregroundChanged(phase != .background)
             if phase == .active { DuoStatusBar.reassert() }
             if phase == .background { transitMap.trimForBackground() }
         }
@@ -2026,6 +2106,18 @@ struct MapScreen: View {
             StreetPlaceLayers(content: streetLayer,
                               zoomBand: streetPlaces.zoomBand) { item in
                 searchViewModel.selectMapItem(item)
+            }
+        }
+        // An itinerary's stops are layers too (`MapboxTransitRouteLayers`): where to get on and off,
+        // for VoiceOver.
+        if isVoiceOverOn {
+            ForEvery(spokenItineraryStops) { stop in
+                MapViewAnnotation(coordinate: stop.coordinate) {
+                    Color.clear.frame(width: 44, height: 44)
+                        .accessibilityElement()
+                        .accessibilityLabel((stop.role == .board ? "Board at " : "Exit at ") + stop.name)
+                }
+                .allowOverlap(true)
             }
         }
         // The lines, stations and stops are the map's own layers (`MapboxTransitLayers`), which
@@ -2216,6 +2308,8 @@ struct MapScreen: View {
             }
         }
         if let selected = directionsViewModel.selectedRoute {
+            // An itinerary with its legs known is drawn by `MapboxTransitRouteLayers`, line, stops,
+            // names and all; this is for a drive, a walk, or a provider that sent one plain line.
             if selected.transitSegments.isEmpty {
                 // Transit rides draw in the operator's own line colour (the J's gold, the
                 // G's green) rather than generic blue, matching how Apple colours the route.
@@ -2226,19 +2320,6 @@ struct MapScreen: View {
                     dash: directionsViewModel.mode == .walking ? [1, 12] : [],
                     casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
                 )
-            } else {
-                // A trip with a transfer isn't one colour. Each leg draws in the colour of
-                // the service you're on for it — the J brown up to the transfer, the A blue
-                // after — with the walks between them dotted grey, the way Apple does it.
-                // Flat, not cased. `routeStroke` lays a dark edge under the line, which
-                // is right for a driving route sitting on a road but wrong here: a
-                // subway line is drawn *as* the line's colour, and the dark edge under
-                // ours was darkening the J's gold and the A's blue into something
-                // muddier and much heavier than what Apple draws.
-                ForEvery(selected.transitSegments) { segment in
-                    MapboxRouteLine(coordinates: segment.drawnCoordinates ?? segment.coordinates)
-                        .stroke(segment.color, style: segment.strokeStyle)
-                }
             }
             // After the route stroke, not before: `@MapboxMaps.MapContentBuilder` draws in
             // declaration order, so this has to sit on top of the casing and fill it's
@@ -2255,31 +2336,12 @@ struct MapScreen: View {
                 routeTimeBubbleAnnotation(index: index, option: option)
             }
         }
-        // Every station the itinerary calls at, beaded along the line. See
-        // `TransitStationDot` for why this replaced the two-dots-per-leg version.
-        if directionsViewModel.mode == .transit, let selected = directionsViewModel.selectedRoute {
-            ForEvery(selected.transitStationDots) { dot in
-                MapViewAnnotation(coordinate: dot.coordinate) {
-                    VStack(spacing: 2) {
-                        TransitStationBead(color: transitLineColor(for: dot), isMajor: dot.isMajor)
-                        if dot.isMajor {
-                            Text(dot.name).font(.caption).padding(3).background(.regularMaterial, in: Capsule())
-                        }
-                    }
-                }
-                // Only the ends of a ride are named. Apple can label every station
-                // because it places labels itself; ours hang off the dot, and twenty of
-                // them down Eighth Avenue collide into an unreadable stack.
-            }
-        }
         // Active navigation route: dim the traveled portion, keep the road ahead bright.
         if navigationViewModel.isActive {
-            // A transit trip in progress keeps its per-line colours — the leg you're on
-            // and the ones still ahead at full strength, the ones already ridden dimmed,
-            // so a glance tells you both where you are and which train you're on next.
             // A drive's line is drawn by `MapboxLiveRouteLine`, which cuts it at the dot every
-            // frame; these once-a-fix pieces are for walks and transit.
-            ForEvery(liveRoute == nil ? navigationViewModel.drawableSegments : []) { piece in
+            // frame, and a transit trip's by `MapboxTransitRouteLayers`; these once-a-fix pieces
+            // are for walks.
+            ForEvery(liveRoute == nil && navigationViewModel.route?.transitSegments.isEmpty != false ? navigationViewModel.drawableSegments : []) { piece in
                 if piece.isTraveled {
                     // The road behind you is a faint trace, not a second bright line
                     // competing with the one you're meant to be following.
@@ -2408,10 +2470,6 @@ struct MapScreen: View {
                 treeCover.clear()
             }
         }
-        // 111_320m is a degree of latitude; longitude varies with latitude but the halo
-        // is a circle either way, so the vertical scale is the one that matters.
-        let visibleMetres = context.region.span.latitudeDelta * 111_320
-        metresPerPoint = max(visibleMetres / max(screenHeight, 1), 0.0001)
         var camera = context.camera
         // A tilt that was just asked for (the 2D/3D button, the Settings choice) wins over
         // whatever the map reports while it is still getting there. Following the dot, a
@@ -2664,7 +2722,6 @@ struct MapScreen: View {
             )
         .sheet(isPresented: $isShowingMapModes) {
             MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
-            .presentationDetents([.height(300)])
             .presentationDragIndicator(.hidden)
             .presentationBackground(.regularMaterial)
             .presentationCornerRadius(28)
@@ -3019,6 +3076,58 @@ struct MapScreen: View {
         lastLiveActivityUpdate = Date()
     }
 
+    #if DEBUG
+    /// The real location stream is stopped, so the simulator's own fix can't pull the trip away.
+    private func debugFixes(_ fix: @escaping (Int) -> CLLocation) {
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            viewModel.stopLocationUpdates()
+            var second = 0
+            while !Task.isCancelled, navigationViewModel.isActive {
+                viewModel.onLocationUpdate?(fix(second))
+                second += 1
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func debugTransitTrip(_ stage: String) {
+        let route = DebugTrips.Transit.route()
+        let end = route.coordinates.last!
+        hasAppliedInitialTracking = true
+        viewModel.skipInitialCentering()
+        guard stage != "preview" else {
+            let item = MKMapItem(location: CLLocation(latitude: end.latitude, longitude: end.longitude), address: nil)
+            item.name = DebugTrips.Transit.destinationName
+            searchViewModel.selectResult(SearchResult(mapItem: item))
+            let start = route.coordinates[0]
+            // Once the screen listens for routes, so it frames this one like any other.
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                directionsViewModel.debugShow(route, to: item, from: CLLocation(latitude: start.latitude, longitude: start.longitude))
+            }
+            return
+        }
+        viewModel.navigationUsesRoadCamera = false
+        navigationViewModel.start(route: route, destinationName: DebugTrips.Transit.destinationName, destinationCoordinate: end, mode: .transit)
+        takeTripCamera()
+        debugFixes { DebugTrips.Transit.fix(stage, second: $0, on: route) }
+    }
+
+    private func debugCameraDrive(stopShort: Double) {
+        let route = DebugTrips.CameraDrive.route
+        hasAppliedInitialTracking = true
+        viewModel.skipInitialCentering()
+        viewModel.navigationUsesRoadCamera = true
+        directionsViewModel.mode = .automobile
+        navigationViewModel.start(route: route, destinationName: "Avenue X", destinationCoordinate: route.coordinates.last!)
+        trackingMode = .follow
+        isCameraUserControlled = false
+        viewModel.cameraPosition = .camera(MapCamera(centerCoordinate: route.coordinates[0], distance: 450, heading: DebugTrips.CameraDrive.course, pitch: 55))
+        debugFixes { DebugTrips.CameraDrive.fix(second: $0, stopShort: stopShort) }
+    }
+    #endif
+
     /// The camera a trip begins with, from Go or from Resume.
     private func takeTripCamera() {
         // Starting navigation always takes the camera back, even if the user had
@@ -3029,6 +3138,10 @@ struct MapScreen: View {
         // waiting for the next GPS fix to snap the camera into follow-mode.
         isNavigationNorthUp = Preferences.navigationNorthUp()
         trackingMode = .follow
+        if isTransitTrip {
+            isNavigationNorthUp = true
+            return frameTransitLeg(force: true)
+        }
         if let location = viewModel.currentLocation {
             // Same course-up camera the trip will hold from here, so tapping GO
             // settles straight into it instead of swinging round on the first fix.
@@ -3278,6 +3391,7 @@ struct MapScreen: View {
         // Once the user has panned the map themselves, stop dragging the camera
         // back to them — they regain control until they tap re-center.
         guard !isCameraUserControlled else { return }
+        if isTransitTrip { return frameTransitLeg() }
         // Course-up, the way Apple drives. The map turns as the road turns, so what's
         // in front of the car is what's at the top of the screen.
         //
@@ -3311,6 +3425,16 @@ struct MapScreen: View {
         }
     }
 
+    /// Holds what is left of the transit leg in view, north up, above the trip card. Moves only
+    /// when that has changed enough to matter (`TransitLegFraming`) or when forced.
+    private func frameTransitLeg(force: Bool = false) {
+        guard isTransitTrip, Date() >= cameraFlightEndsAt || force else { return }
+        let here = navigationViewModel.matchedCoordinate ?? viewModel.currentLocation?.coordinate
+        guard let wanted = TransitLegFraming.rect(ahead: navigationViewModel.currentLegAhead, from: here) else { return }
+        guard force || TransitLegFraming.needsFit(from: viewModel.cameraPosition.rect, to: wanted) else { return }
+        viewModel.fitCamera(toRoute: wanted)
+    }
+
     /// Back to the route camera, keeping whichever of heading-up and north-up was in use.
     private func resumeRouteTracking() {
         releaseCamera()
@@ -3318,6 +3442,7 @@ struct MapScreen: View {
         lastHeadingAnimation = .distantPast
         isCameraUserControlled = false
         trackingMode = .follow
+        if isTransitTrip { return frameTransitLeg(force: true) }
         guard let location = viewModel.currentLocation else { return }
         let heading = navigationViewModel.travelCourse
             ?? (location.course >= 0 ? location.course : nil)
@@ -3359,7 +3484,8 @@ struct MapScreen: View {
             // tapped while already following, so one stray tap left the route running sideways
             // across the screen with no obvious way back. North-up is still there on the
             // compass and in Settings, for anyone who wants it on purpose.
-            isNavigationNorthUp = false
+            // A transit trip is framed north up throughout.
+            isNavigationNorthUp = isTransitTrip
             routeTrackingResumeToken += 1
             resumeRouteTracking()
             return
@@ -3596,6 +3722,8 @@ struct MapScreen: View {
                     homeSheet = .mapModes
                 }
                 .accessibilityIdentifier("mapModesButton")
+                // Centred over the wider Directions button at the foot of the same edge.
+                .frame(width: Self.homeColumnWidth)
             }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.top, isWideLayout ? Self.wideCornerInset : 12)
@@ -3606,6 +3734,7 @@ struct MapScreen: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
+            .padding(.top, topNoticeClearance)
 
             Spacer()
 
@@ -3655,7 +3784,7 @@ struct MapScreen: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom) { browsePill(hidden: false) }
+            .overlay(alignment: .bottom) { browsePill(hidden: false, besideColumn: Self.homeColumnWidth) }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
             floorBanner
@@ -3670,7 +3799,9 @@ struct MapScreen: View {
             if searchViewModel.showSearchHereButton && !directionsViewModel.isActive {
                 searchHereOverlay
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .padding(.top, 54)
+                    // A short map keeps its whole height for the controls (below), so there only
+                    // this button steps clear of the notice.
+                    .padding(.top, mapShowsAboveSheet ? 54 : max(54, topNoticeClearance + 8))
             }
             Spacer()
             HStack(alignment: .bottom) {
@@ -3750,7 +3881,7 @@ struct MapScreen: View {
                 // Room for the credits in the corner beneath.
                 .padding(.bottom, browsingCreditsInCorner ? MapOrnamentLayout.cornerCreditsLift : 0)
             }
-            .overlay(alignment: .bottom) { browsePill(hidden: navigationViewModel.isActive) }
+            .overlay(alignment: .bottom) { browsePill(hidden: navigationViewModel.isActive, besideColumn: Self.browseColumnWidth) }
             // The unfolded panel's corners are deeply rounded and its edge sits right at the
             // bezel; controls at the usual 12 pt hug the corner.
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
@@ -3759,7 +3890,7 @@ struct MapScreen: View {
             })
             // Below the weather chip in the top-left corner: an open floor list on a short map
             // (a place card up) grew up under it. The list shrinks and scrolls instead.
-            .padding(.top, showsWeatherChip ? Self.weatherChipClearance : 0)
+            .padding(.top, (showsWeatherChip ? Self.weatherChipClearance : 0) + (mapShowsAboveSheet ? topNoticeClearance : 0))
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
@@ -3801,15 +3932,21 @@ struct MapScreen: View {
         }
     }
 
-    /// Apple's "Browse <Venue>", centred along the bottom between the control columns.
+    /// Apple's "Browse <Venue>", centred along the bottom of the map that shows, past a card
+    /// docked beside it. The same room is kept on both sides, for the wider of the control
+    /// columns, so it stays in the middle whichever of them is up.
     @ViewBuilder
-    private func browsePill(hidden: Bool) -> some View {
+    private func browsePill(hidden: Bool, besideColumn columnWidth: CGFloat) -> some View {
         if let venue = indoor.browseTitle, !hidden, mapShowsAboveSheet {
             IndoorBrowseButton(venueName: venue) {
                 Haptics.tap()
                 isShowingVenueDirectory = true
             }
             .padding(.bottom, Self.creditsClearance)
+            .padding(.leading, max(0, topNoticeLeading - 4) + columnWidth + 8)
+            // The location and map-mode pair stands in the status column beside a card, outside
+            // this row: nothing to keep clear of there.
+            .padding(.trailing, topNoticeLeading > 0 && browseColumnOnStatusColumn ? 0 : columnWidth + 8)
             .transition(.scale.combined(with: .opacity))
         }
     }
@@ -3877,16 +4014,6 @@ struct MapScreen: View {
             )
         MapboxRouteLine(coordinates: path)
             .stroke(RouteLineStyle.fill(for: color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
-    }
-
-    /// The published colour of the service a station is being used on, so a J stop is ringed in
-    /// the J's gold and an A stop in the A's blue — the thing that makes a two-line trip legible
-    /// at a glance. Falls back to the route's own tint for anything the MTA bundle doesn't cover.
-    private func transitLineColor(for dot: TransitStationDot) -> Color {
-        guard let label = dot.lineLabel,
-              let official = MTASubwayLines.officialColor(forLine: label)
-        else { return .blue }
-        return official
     }
 
     /// Apple's amber-and-red traffic colouring, painted over the route line.
@@ -4013,12 +4140,6 @@ struct MapScreen: View {
     private func puckCoordinate(for location: CLLocation) -> CLLocationCoordinate2D {
         guard navigationViewModel.isActive else { return location.coordinate }
         return navigationViewModel.matchedCoordinate ?? location.coordinate
-    }
-
-    private var accuracyRadiusInPoints: Double {
-        let accuracy = viewModel.horizontalAccuracy
-        guard accuracy >= 25 else { return 0 }
-        return min(accuracy / metresPerPoint, 260)
     }
 
     /// Which way the map is facing right now, -180...180. `currentCamera` only updates when the
@@ -4254,7 +4375,7 @@ struct MapScreen: View {
 
     /// The 3D / Look Around / floor column, and only while there's map enough to stand it in.
     private var showsStreetControls: Bool {
-        mapShowsAboveSheet && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
+        mapShowsAboveSheet && !isRouteOverviewNarrow && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
     }
 
     /// Horizontal while a card rests over the map so the rail doesn't cover the map buttons;
@@ -4331,6 +4452,8 @@ struct MapScreen: View {
                                 .frame(width: 48, height: 48)
                                 .contentShape(Circle())
                                 .contentTransition(.symbolEffect(.replace))
+                                // A fixed circle: larger symbols spilled out of it.
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         }
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: Circle())
@@ -4375,13 +4498,20 @@ struct MapScreen: View {
                         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: railButtonsFit)
                 }
 
-                if let route = navigationViewModel.route, !route.transitSteps.isEmpty {
+                if isTransitTrip {
                     VStack {
+                        // No turn banner on a transit trip, so the offline line stands in its place.
+                        if !networkMonitor.isConnected {
+                            OfflineBanner(message: "Offline · Live times may be out of date")
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6 + bannerTopGap)
+                                .padding(.trailing, usesRailColumn ? Self.railBannerTrailing : 0)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
                         Spacer()
-                        TransitNavigationCardView(
-                            route: route,
+                        TransitGuidanceCard(
                             navigation: navigationViewModel,
-                            destinationName: navigationViewModel.destinationName,
                             onClose: {
                                 navigationViewModel.end()
                                 speedLimitService.reset()
@@ -4398,7 +4528,12 @@ struct MapScreen: View {
                             let quantized = (newValue / 8).rounded() * 8
                             guard abs(quantized - transitCardHeight) >= 8 else { return }
                             transitCardHeight = quantized
+                            // The room above the card changed: frame the leg in what is left.
+                            if !isCameraUserControlled { frameTransitLeg(force: true) }
                         }
+                        // The trip bar's width and side on a wide window, not the whole of it.
+                        .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
                     VStack {
@@ -4444,8 +4579,19 @@ struct MapScreen: View {
                                                                      step: navigationViewModel.currentStepIndex + 1) {
                             LaneGuidanceBar(lanes: stepLanes)
                                 .padding(.top, 6)
+                                .padding(.horizontal, 12)
                                 // Under the banner and no wider than it on a wide window; the
                                 // row was stretched across the whole unfolded Duo.
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        // The speed or red-light camera ahead, counting down until it is passed.
+                        if tripMode == .automobile {
+                            CameraAlertCardSlot(center: cameraAlerts, isShown: !isTripListExpanded && !isStepListExpanded && cameraCardFits,
+                                                isCompact: usesCornerBanner || usesRailColumn,
+                                                onHeight: { cameraCardHeight = $0 })
+                                .padding(.horizontal, 10)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -4478,8 +4624,12 @@ struct MapScreen: View {
                                 // otherwise turn "35" red; the camera's own marker says 25 in red.
                                 SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit,
                                                isCameraWarning: cameraAlerts.shown.map { $0.isOverLimit && $0.limit == limit.value } ?? false)
+                                    // A sign, not reading text: past this it covers the road it is
+                                    // about. Set out here so the km/h ring's own size follows it.
+                                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                                     .padding(.leading, 16)
                                     .padding(.top, 6)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { speedSignHeight = max(96, $0 + 8) }
                                     .transition(.scale.combined(with: .opacity))
                                 Spacer()
                             }
@@ -4521,6 +4671,8 @@ struct MapScreen: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.bottom, 16)
+                            .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         // The road being driven, under the car. Gone while the map is being
@@ -4711,12 +4863,19 @@ struct MapScreen: View {
             .scaledFont(size: 22, weight: .medium, relativeTo: .body)
             .foregroundStyle(.primary)
             .frame(width: Self.navSideButtonSize, height: Self.navSideButtonSize)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .contentShape(Circle())
     }
 
     /// Whether the weather chip is in the top-left corner (`weatherWidgetOverlay`).
     private var showsWeatherChip: Bool {
-        weatherService.temperature != nil && weatherService.symbolName != nil && mapShowsAboveSheet
+        weatherService.temperature != nil && weatherService.symbolName != nil && mapShowsAboveSheet && !isRouteOverviewNarrow
+    }
+
+    /// A route framed above its card on a phone-width window. The map left there is for the route:
+    /// the weather chip and the 3D and Look Around buttons stood on its first stops.
+    private var isRouteOverviewNarrow: Bool {
+        directionsViewModel.isActive && !navigationViewModel.isActive && !isWideLayout && viewModel.cameraPosition.rect != nil
     }
 
     /// The chip's top margin with a card up (8), its height (two lines, about 52) and a gap.
@@ -4729,7 +4888,8 @@ struct MapScreen: View {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)
                         .padding(.leading, isWideLayout ? Self.wideCornerInset : 12)
-                        .padding(.top, isSearchSheetPresented ? (isWideLayout ? Self.wideCornerInset : 8) : homeChromeHeight + 20)
+                        .padding(.top, (isSearchSheetPresented ? (isWideLayout ? Self.wideCornerInset : 8) : homeChromeHeight + 20)
+                                 + topNoticeClearance)
                     Spacer()
                 }
                 Spacer()
@@ -5031,32 +5191,6 @@ private struct LookAroundScenePresenter: View {
     }
 }
 
-/// A station on a transit line, drawn the way Apple beads them.
-///
-/// Two sizes, and the difference carries meaning: a solid disc is somewhere you do something —
-/// get on, change trains, get off — and a small hollow bead is a station you ride through. Ours
-/// used to draw both at the same 10pt with a 3pt blue ring regardless of the line, which made a
-/// two-line trip look like one continuous service and the stops you pass look as important as
-/// the one you're changing at.
-private struct TransitStationBead: View {
-    let color: Color
-    let isMajor: Bool
-
-    var body: some View {
-        // White, not `systemBackground`: Apple's transit beads stay white in dark mode, and
-        // `systemBackground` resolves to black there, which turned every pass-through station
-        // into a hole punched in the line.
-        Circle()
-            .fill(isMajor ? color : .white)
-            .frame(width: isMajor ? 13 : 8, height: isMajor ? 13 : 8)
-            .overlay(
-                Circle().stroke(isMajor ? Color.white : color, lineWidth: isMajor ? 2.5 : 1.5)
-            )
-            // Enough to lift the bead off the line it sits on, without the halo Apple's don't have.
-            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
-    }
-}
-
 /// An Apple Maps-style compass button that appears whenever the map is rotated away from North.
 /// The controls' bottom padding, which follows the sheet's live height through a drag. The
 /// height is read in a view of its own (`SheetFollowingPaddingView`): a modifier's `body` counts
@@ -5201,143 +5335,6 @@ private struct LocationPermissionDeniedView: View {
     }
 }
 
-/// The card that rides with you on a transit trip.
-///
-/// It used to say "Walk to <first stop>" for the whole journey — the same sentence on the
-/// platform, on the train, and walking off the far end — because it only ever read the first
-/// ride out of the route. It now follows where you actually are: the walk to the platform, the
-/// ride with its next stop and how many are left, then the last walk to the door.
-private struct TransitNavigationCardView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let route: RouteOption
-    let navigation: NavigationViewModel
-    let destinationName: String
-    let onClose: () -> Void
-    let onMore: () -> Void
-
-    private var ride: TransitStep? { navigation.currentRide }
-    private var upcoming: TransitStep? { navigation.upcomingRide }
-
-    private var symbol: String {
-        ride?.vehicleSymbol ?? "figure.walk"
-    }
-
-    private var title: String {
-        if let ride { return "Get off at \(ride.arrivalStop)" }
-        if let upcoming { return "Walk to \(upcoming.departureStop)" }
-        return "Walk to \(destinationName)"
-    }
-
-    /// The honest second line for each phase — nil rather than filler when the data for it
-    /// isn't there (a bus the MTA bundle doesn't cover has no next-stop list).
-    private var subtitle: String? {
-        if ride != nil {
-            if let next = navigation.nextStopName { return "Next stop: \(next)" }
-            return nil
-        }
-        guard let seconds = navigation.currentTransitSegment?.seconds,
-              navigation.currentTransitSegment?.isWalk == true else { return nil }
-        let minutes = max(1, Int(ceil(seconds / 60)))
-        return "About \(minutes) min walk"
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol)
-                .scaledFont(size: 32, weight: .semibold, relativeTo: .title)
-                .foregroundStyle(ride?.tintColor ?? .primary)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(title)
-                        .scaledFont(size: 20, weight: .bold, relativeTo: .title3)
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-
-                    Spacer(minLength: 0)
-
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
-                            .foregroundStyle(.primary)
-                            .frame(width: 32, height: 32)
-                            .background(Color.secondary.opacity(0.18), in: Circle())
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("End transit navigation")
-                }
-
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 8) {
-                    if let step = ride ?? upcoming {
-                        LineBadge(step: step)
-
-                        if ride != nil {
-                            // Counted off the MTA's own stop sequence for this line, so it only
-                            // shows where that sequence resolved.
-                            if let stops = navigation.stopsUntilExit {
-                                Text(stops == 1 ? "1 stop" : "\(stops) stops")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                            }
-                        } else {
-                            if let raw = upcoming?.departureISO, let departure = Formatters.iso8601.date(from: raw) {
-                                Text("Scheduled " + departure.formatted(date: .omitted, time: .shortened))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            // Previously a hardcoded "Now 11:40 PM" next to a live-data wifi
-                            // glyph, which implied realtime tracking we don't have.
-                            if let raw = upcoming?.departureISO, let departure = Formatters.iso8601.date(from: raw) {
-                                let minutes = Int(ceil(departure.timeIntervalSinceNow / 60))
-                                Text(minutes < 0 ? "Scheduled departure passed" : "in \(minutes) min")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(.orange)
-                            }
-                        }
-                    }
-
-                    Spacer(minLength: 0)
-
-                    Button(action: onMore) {
-                        Text("More")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.blue)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Show transit itinerary")
-                }
-                .padding(.top, 4)
-            }
-        }
-        .padding(16)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))
-        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
-        // Tapping anywhere on the card opens the full itinerary, the way Apple's does; the
-        // "More" link stays so the affordance is still visible.
-        .contentShape(RoundedRectangle(cornerRadius: 26))
-        .onTapGesture { onMore() }
-        // Pulling up on the card opens it too, which is how riders instinctively reach for more
-        // detail on a docked card.
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 18)
-                .onEnded { value in
-                    if value.translation.height < -18 { onMore() }
-                }
-        )
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: title)
-    }
-}
-
 #Preview {
     HomeTabView()
 }
@@ -5345,25 +5342,51 @@ private struct TransitNavigationCardView: View {
 /// Shown when Satellite can't fetch imagery, so a blank base with labels doesn't pass for a
 /// working satellite map.
 private struct ImageryUnavailableBanner: View {
+    /// No connection either, which is why: said here, as this stands in for the offline banner.
+    var isOffline = false
     let onUseExplore: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "globe.badge.chevron.backward")
-                .foregroundStyle(.orange)
-            Text("Satellite imagery isn't loading right now.")
-                .font(.subheadline.weight(.medium))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button("Use Explore", action: onUseExplore)
-                .font(.subheadline.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
+        // One row where the words get a readable width; else the button goes under them (beside
+        // a docked card on the open Duo, or at large text sizes).
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                icon
+                message.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading)
+                button.fixedSize()
+            }
+            HStack(alignment: .top, spacing: 10) {
+                icon
+                VStack(alignment: .leading, spacing: 8) {
+                    message
+                    button
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 12)
+    }
+
+    private var icon: some View {
+        Image(systemName: isOffline ? "wifi.slash" : "globe.badge.chevron.backward")
+            .foregroundStyle(.orange)
+    }
+
+    private var message: some View {
+        Text(isOffline ? "No internet connection. Satellite imagery can't load."
+                       : "Satellite imagery isn't loading right now.")
+            .font(.subheadline.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var button: some View {
+        Button("Use Explore", action: onUseExplore)
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
     }
 }
 

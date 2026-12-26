@@ -554,11 +554,14 @@ struct DirectionsCard: View {
                 ProgressView().controlSize(.small)
                 Text("Working out the drive…").font(.subheadline).foregroundStyle(.secondary)
             }
-            .frame(height: 40, alignment: .leading)
+            .frame(minHeight: 40, alignment: .leading)
         } else if let route = viewModel.selectedRoute {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(route.shortDuration)
                     .scaledFont(size: 34, weight: .bold, design: .rounded, relativeTo: .largeTitle)
+                    // Large text shrinks to the line rather than breaking a time in two.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                     .foregroundStyle(route.hasTraffic ? .orange : .primary)
                 Text("drive")
                     .font(.subheadline.weight(.medium))
@@ -1316,13 +1319,13 @@ struct LineBadge: View {
         if step.isSubway && isSingleOrDouble {
             Text(line)
                 .scaledFont(size: 13, weight: .bold, design: .rounded, relativeTo: .footnote)
-                .foregroundStyle(.white)
+                .foregroundStyle(step.badgeInk)
                 .frame(width: 22, height: 22, alignment: .center)
                 .background(bg, in: Circle())
         } else {
             Text(line)
                 .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
-                .foregroundStyle(.white)
+                .foregroundStyle(step.badgeInk)
                 .padding(.horizontal, 7)
                 .frame(height: 22, alignment: .center)
                 .background(bg, in: Capsule())

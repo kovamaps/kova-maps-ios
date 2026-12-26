@@ -13,6 +13,7 @@ struct RoadNamePill: View {
             .padding(.vertical, 8)
             .glassEffect(.regular.tint(.black.opacity(0.28)), in: Capsule())
             .foregroundStyle(.white)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .accessibilityLabel("On \(name)")
     }
 }
