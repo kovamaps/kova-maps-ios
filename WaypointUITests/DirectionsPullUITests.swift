@@ -107,6 +107,28 @@ final class DirectionsPullUITests: XCTestCase {
 
     // MARK: What must keep working
 
+    func testRouteSwipeAfterCollapseOnDuo() {
+        openExpanded(routes: 3, phone: false)
+        pull(go, by: 120)
+        XCTAssertTrue(waitForCard(expanded: false))
+        let chips = app.buttons.matching(identifier: "routeAlternateChip")
+        XCTAssertTrue(chips.element(boundBy: 0).waitForSelected())
+        let arrival = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Arrive '")).firstMatch
+        XCTAssertTrue(arrival.waitForExistence(timeout: 5))
+
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        capture("173-before")
+        arrival.swipeLeft()
+        XCTAssertTrue(chips.element(boundBy: 1).waitForSelected())
+        settle()
+        capture("173-after")
+    }
+
     func testTapsStillWorkOnDuo() { tapsStillWork(phone: false) }
     func testTapsStillWorkOnPhone() { tapsStillWork(phone: true) }
 
