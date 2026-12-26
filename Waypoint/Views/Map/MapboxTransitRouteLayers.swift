@@ -16,6 +16,9 @@ final class MapboxTransitRouteLayers {
     private var map: MapboxMap?
     private var content = TransitRouteContent()
     private var styleLoads: AnyCancelable?
+    /// "Q ▸ L" images on the style now. Only an itinerary uses them, so they go with it; the line
+    /// badges are shared with the Transit map (`MapboxTransitLayers`) and stay.
+    private(set) var transferImages: Set<String> = []
 
     private static func attempt(_ edit: () throws -> Void, line: Int = #line) {
         do { try edit() } catch { Logger.mapStyle.error("Transit route style edit failed (line \(line)): \(error.localizedDescription)") }
@@ -25,7 +28,10 @@ final class MapboxTransitRouteLayers {
         guard self.map !== map else { return }
         self.map = map
         // Each style load drops everything added by hand.
-        styleLoads = map?.onStyleLoaded.observe { [weak self] _ in self?.draw() }
+        styleLoads = map?.onStyleLoaded.observe { [weak self] _ in
+            self?.transferImages = []
+            self?.draw()
+        }
         if !content.isEmpty { draw() }
     }
 
@@ -37,6 +43,7 @@ final class MapboxTransitRouteLayers {
         guard !content.isEmpty, !before.isEmpty, content.key.isDark == before.key.isDark, map.sourceExists(withId: Self.lineSource) else { return draw() }
         addImages(to: map)
         for (id, features) in Self.sources(content) { map.updateGeoJSONSource(withId: id, geoJSON: .featureCollection(features)) }
+        dropUnusedImages(from: map)
     }
 
     private func draw() {
@@ -48,6 +55,7 @@ final class MapboxTransitRouteLayers {
         let sources = Self.sources(content)
         guard !content.isEmpty else {
             for (id, _) in sources where map.sourceExists(withId: id) { Self.attempt { try map.removeSource(withId: id) } }
+            dropUnusedImages(from: map)
             return
         }
         addImages(to: map)
@@ -63,10 +71,20 @@ final class MapboxTransitRouteLayers {
         }
         // Under the dot.
         let position: LayerPosition? = map.layerExists(withId: Self.puckLayerID) ? .below(Self.puckLayerID) : nil
+        defer { dropUnusedImages(from: map) }
         for spec in specs { Self.attempt { try map.addLayer(with: spec, layerPosition: spec["slot"] == nil ? nil : position) } }
     }
 
+    /// Itinerary after itinerary, each with its own change of trains, would pile up in the style.
+    private func dropUnusedImages(from map: MapboxMap) {
+        for id in transferImages.subtracting(content.stops.map(\.transfer)) {
+            if map.imageExists(withId: id) { Self.attempt { try map.removeImage(withId: id) } }
+            transferImages.remove(id)
+        }
+    }
+
     private func addImages(to map: MapboxMap) {
+        transferImages.formUnion(content.stops.map(\.transfer).filter { !$0.isEmpty })
         for id in Set(content.badges.map(\.image) + content.stops.map(\.transfer)) where !id.isEmpty && !map.imageExists(withId: id) {
             guard let image = TransitBadge.image(named: id) else { continue }
             Self.attempt { try map.addImage(image, id: id) }

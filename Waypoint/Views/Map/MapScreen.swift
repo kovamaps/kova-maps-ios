@@ -187,6 +187,10 @@ struct MapScreen: View {
     /// The enforcement cameras marked on the map: along the route, or around it while browsing.
     @State private var cameraPins = CameraPinsModel()
     @State private var cameraAlerts = CameraAlertCenter.shared
+    /// The camera's alert card with its gap under the banner, as measured at the text size in use.
+    @State private var cameraCardHeight: CGFloat = 72
+    /// The speed-limit sign with its margins, as last measured at the text size in use.
+    @State private var speedSignHeight: CGFloat = 96
     /// Whether speed-camera and speed-trap warnings are legal where the phone is.
     @State private var cameraWarningRegion = CameraWarningRegion.shared
     /// The traffic camera whose live picture is open.
@@ -780,7 +784,7 @@ struct MapScreen: View {
                     }
                     if navigationViewModel.travelMode == .automobile, Preferences.anyCameraAlerts() {
                         cameraAlerts.update(with: location)
-                    } else if cameraAlerts.current != nil {
+                    } else if cameraAlerts.isWarning {
                         cameraAlerts.hideCurrent()
                     }
                     // Traffic webcams are drawn on their own terms (Tower's switch), not the
@@ -1404,7 +1408,8 @@ struct MapScreen: View {
     /// turn banner and the trip card. With the card pulled up on a short screen they don't.
     private var navigationControlsFit: Bool {
         // With the trip buttons in the rail's column only the location button is left here.
-        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
+        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4)
+            >= navigationBannerBottom + (cameraAlerts.isCardOnScreen ? cameraCardHeight : 0) + 6
     }
 
     /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
@@ -1500,13 +1505,11 @@ struct MapScreen: View {
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
     /// hidden behind the card's top edge.
     private var speedLimitSignFits: Bool {
-        navigationBannerBottom + (cameraAlerts.isCardOnScreen ? Self.cameraCardHeight : 0) + 96 <= screenHeight - bottomControlClearance
+        navigationBannerBottom + (cameraAlerts.isCardOnScreen ? cameraCardHeight : 0) + speedSignHeight <= screenHeight - bottomControlClearance
     }
 
-    /// The camera's alert card, its gap under the banner included.
-    private static let cameraCardHeight: CGFloat = 72
     private var cameraCardFits: Bool {
-        navigationBannerBottom + Self.cameraCardHeight + 8 <= screenHeight - bottomControlClearance
+        navigationBannerBottom + cameraCardHeight + 8 <= screenHeight - bottomControlClearance
     }
 
     /// Wide enough for the search page to sit beside the map rather than over it.
@@ -1772,6 +1775,9 @@ struct MapScreen: View {
             trailingColumnMargin: navigationViewModel.isActive ? MapOrnamentLayout.buttonColumnMargin : Self.wideCornerInset,
             trailingColumnOnStatusColumn: navigationViewModel.isActive ? buttonsOnStatusColumn : browseColumnOnStatusColumn,
             trailingSafeInset: railWidth,
+            // The location and map-mode column stands beside a route framed on a narrow window.
+            // Its margin and half the destination's name count too.
+            trailingCoverage: isRouteOverviewNarrow ? Self.browseColumnWidth + 32 : 0,
             browsingCreditsInCorner: browsingCreditsInCorner,
             navigationCreditsLeading: navigationViewModel.isActive && navigationCreditsAboveRecenter,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
@@ -4330,7 +4336,7 @@ struct MapScreen: View {
 
     /// The 3D / Look Around / floor column, and only while there's map enough to stand it in.
     private var showsStreetControls: Bool {
-        mapShowsAboveSheet && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
+        mapShowsAboveSheet && !isRouteOverviewNarrow && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
     }
 
     /// Horizontal while a card rests over the map so the rail doesn't cover the map buttons;
@@ -4407,6 +4413,8 @@ struct MapScreen: View {
                                 .frame(width: 48, height: 48)
                                 .contentShape(Circle())
                                 .contentTransition(.symbolEffect(.replace))
+                                // A fixed circle: larger symbols spilled out of it.
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         }
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: Circle())
@@ -4532,7 +4540,8 @@ struct MapScreen: View {
                         // The speed or red-light camera ahead, counting down until it is passed.
                         if tripMode == .automobile {
                             CameraAlertCardSlot(center: cameraAlerts, isShown: !isTripListExpanded && !isStepListExpanded && cameraCardFits,
-                                                isCompact: usesCornerBanner || usesRailColumn)
+                                                isCompact: usesCornerBanner || usesRailColumn,
+                                                onHeight: { cameraCardHeight = $0 })
                                 .padding(.horizontal, 10)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -4568,6 +4577,7 @@ struct MapScreen: View {
                                                isCameraWarning: cameraAlerts.shown.map { $0.isOverLimit && $0.limit == limit.value } ?? false)
                                     .padding(.leading, 16)
                                     .padding(.top, 6)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { speedSignHeight = max(96, $0 + 8) }
                                     .transition(.scale.combined(with: .opacity))
                                 Spacer()
                             }
@@ -4799,12 +4809,19 @@ struct MapScreen: View {
             .scaledFont(size: 22, weight: .medium, relativeTo: .body)
             .foregroundStyle(.primary)
             .frame(width: Self.navSideButtonSize, height: Self.navSideButtonSize)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .contentShape(Circle())
     }
 
     /// Whether the weather chip is in the top-left corner (`weatherWidgetOverlay`).
     private var showsWeatherChip: Bool {
-        weatherService.temperature != nil && weatherService.symbolName != nil && mapShowsAboveSheet
+        weatherService.temperature != nil && weatherService.symbolName != nil && mapShowsAboveSheet && !isRouteOverviewNarrow
+    }
+
+    /// A route framed above its card on a phone-width window. The map left there is for the route:
+    /// the weather chip and the 3D and Look Around buttons stood on its first stops.
+    private var isRouteOverviewNarrow: Bool {
+        directionsViewModel.isActive && !navigationViewModel.isActive && !isWideLayout && viewModel.cameraPosition.rect != nil
     }
 
     /// The chip's top margin with a card up (8), its height (two lines, about 52) and a gap.

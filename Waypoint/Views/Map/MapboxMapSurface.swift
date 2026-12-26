@@ -128,7 +128,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var appliedInitialCamera = false
     /// Not view state: a change to it draws nothing.
-    @State private var loadWatch = LoadWatch()
+    @State private var loadWatch = MapLoadWatch()
     /// Bumped when "loaded" is overdue, to set the map up without it.
     @State private var loadRescue = 0
     /// What the map's viewport is bound to: nil (the starting camera) until the map has taken
@@ -254,6 +254,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// The screen's trailing safe-area inset (the status column's, a notch's or none), which
     /// Mapbox measures the credits' margins from. Passed in so a rotation updates them.
     var trailingSafeInset: CGFloat = 0
+    /// What a column of buttons takes off the trailing side of a framed route.
+    var trailingCoverage: CGFloat = 0
     /// Browsing with a card up on a wide window: the credits sit in the bottom-right corner
     /// under the trailing column (at `ornamentBottomInset`) rather than bottom left past the card.
     var browsingCreditsInCorner = false
@@ -583,8 +585,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             MapboxIndoorLayers.addMissingImage(missing.imageId, to: proxy.map)
         }
         .onStyleLoaded { _ in
-            loadWatch.isWaiting = true
-            loadWatch.expectLoad(isReady: { proxy.map?.isStyleLoaded == true }, rescue: { loadRescue += 1 })
+            loadWatch.styleLoaded()
+            watchForLoad(proxy)
             releaseStartingViewport()
             // A style reload (mode or light change) drops every layer added by hand,
             // so traffic is re-added whenever the style comes back.
@@ -634,8 +636,6 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             baseMapQuery.frameFinished(full: event.renderMode == .full, placementChanged: event.placementChanged)
         }
         .onCameraChanged { event in
-            // Heard on almost every launch, even when neither style event was.
-            if loadWatch.isWaiting { loadWatch.expectLoad(isReady: { proxy.map?.isStyleLoaded == true }, rescue: { loadRescue += 1 }) }
             // The first change is the starting camera going on: Mapbox has it, so the viewport
             // can let go now rather than wait for the style (which may never load offline).
             if viewport != .idle { releaseStartingViewport() }
@@ -670,7 +670,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// and re-adds its listeners on every SwiftUI pass, and it says "loaded" only once: said in
     /// between, nobody hears it, and the map stayed without its dot, route line and Transit lines.
     private func mapDidLoad(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) {
-        loadWatch.isWaiting = false
+        loadWatch.finish()
         releaseStartingViewport()
         if let map = proxy.map {
             MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
@@ -715,6 +715,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
            let puck, let map = proxy.map {
             map.setCamera(to: CameraOptions(center: puck.coordinate, padding: .zero, zoom: 15, bearing: 0, pitch: 0))
         }
+    }
+
+    private func watchForLoad(_ proxy: MapboxMaps.MapProxy) {
+        loadWatch.watch(isReady: { proxy.map?.isStyleLoaded == true }, rescue: { loadRescue += 1 })
     }
 
     private func observeMap(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
@@ -844,10 +848,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // follow camera froze until the app was backgrounded or Reduce Motion toggled.
         .onAppear {
             isOnScreen = true
+            watchForLoad(proxy)
             restartGlide(proxy: proxy, geometry: geometry, onScreen: true)
         }
         .onDisappear {
             isOnScreen = false
+            loadWatch.cancel()
             glideDriver.stop()
             onTeardown()
         }
@@ -877,7 +883,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // route sat half under the card. Not on the bottom sheet's height: that refit is made
         // once per detent change after the sheet settles (`MapScreen`). Not once the map has been moved off the framing, nor
         // after directions close.
-        .onChange(of: [leadingCoverage, geometry.size.width, geometry.size.height]) { old, new in
+        .onChange(of: [leadingCoverage, geometry.size.width, geometry.size.height, trailingCoverage]) { old, new in
             // Not while a fit is owed, nor for a width change (a rotation or fold): that one is
             // made once the sheet settles (`MapScreen`), and its request lands an update after
             // this, so `layoutFitOwed` can't be relied on here alone.
@@ -1261,11 +1267,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 northeast: MKMapPoint(x: rect.maxX, y: rect.minY).coordinate)
             // The docked card is on the leading side: the physical right, right to left.
             let rtl = layoutDirection == .rightToLeft
+            // On a phone the last stop's name, under its pin, clears the sheet as well.
             // Never more padding than leaves a band to frame the route in: a sheet pulled to
             // full height covers 90% of the window, and asked to fit inside less than nothing
             // the camera zoomed away behind it.
-            let padding = MapOrnamentLayout.fitPadding(top: 80, bottom: bottomCoverage + 30, side: 40,
-                                                       leading: leadingCoverage, rightToLeft: rtl,
+            let padding = MapOrnamentLayout.fitPadding(top: 80, bottom: bottomCoverage + (trailingCoverage > 0 ? 48 : 30), side: 40,
+                                                       leading: leadingCoverage, trailing: trailingCoverage, rightToLeft: rtl,
                                                        size: size)
             // Framed against a camera with no padding of its own: the older `camera(for:padding:)`
             // also counted the map's current padding, which on a trip is the follow camera's (the
@@ -2637,30 +2644,6 @@ final class MapboxCameraReports {
 /// its own.
 private let indoorReads = ReadTurns()
 
-/// Whether the style on the map still has its `mapDidLoad` to come.
-@MainActor
-private final class LoadWatch {
-    var isWaiting = true
-    private var overdue: Task<Void, Never>?
-
-    /// Calls `rescue` if the map's style is up and the map is still waiting a moment from now.
-    /// The first idle also ends the wait, but it can be missed the same way, and a map left
-    /// alone says neither again.
-    func expectLoad(isReady: @escaping @MainActor () -> Bool, rescue: @escaping @MainActor () -> Void) {
-        guard overdue == nil else { return }
-        overdue = Task { [weak self] in
-            defer { self?.overdue = nil }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.5))
-                guard let self, isWaiting else { return }
-                if isReady() { return rescue() }
-            }
-        }
-    }
-
-    deinit { overdue?.cancel() }
-}
-
 /// The same for the probes of our venue (`MapboxIndoorProbe`).
 @MainActor
 private enum IndoorProbeGeneration {
@@ -2793,12 +2776,14 @@ enum MapOrnamentLayout {
 
     /// The padding a route is framed inside, kept to leave at least `minimumBand` points of map
     /// each way. The leading card's reach goes on the physical side it sits on.
-    static func fitPadding(top: CGFloat, bottom: CGFloat, side: CGFloat, leading: CGFloat,
+    /// `trailing` is what stands over the map on the other side (a column of buttons).
+    static func fitPadding(top: CGFloat, bottom: CGFloat, side: CGFloat, leading: CGFloat, trailing: CGFloat = 0,
                            rightToLeft: Bool, size: CGSize, minimumBand: CGFloat = 120) -> UIEdgeInsets {
         let bottom = max(0, min(bottom, size.height - top - minimumBand))
         let covered = min(side + leading, max(side, size.width - side - minimumBand))
-        return UIEdgeInsets(top: top, left: rightToLeft ? side : covered,
-                            bottom: bottom, right: rightToLeft ? covered : side)
+        let far = min(side + trailing, max(side, size.width - covered - minimumBand))
+        return UIEdgeInsets(top: top, left: rightToLeft ? far : covered,
+                            bottom: bottom, right: rightToLeft ? covered : far)
     }
 
     /// How far a card docked down one side reaches into the window, from its frame in window

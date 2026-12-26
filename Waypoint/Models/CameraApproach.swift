@@ -33,6 +33,8 @@ struct CameraApproach: Equatable {
     private(set) var distance: String?
 
     private var camera: SpeedCamera?
+    /// What the warning up, live or held, is about: whether it may still be shown depends on it.
+    var warnedType: SpeedCamera.CameraType? { camera?.type }
     private var nearest = Double.infinity
     private var lastSeen: Date?
     private var isPassed = false
@@ -45,6 +47,7 @@ struct CameraApproach: Equatable {
     mutating func update(_ alert: SpeedCameraAlert?, at time: Date, usesMiles: Bool) {
         guard let alert, CameraAlertGroup(alert.camera.type) == .enforcement else {
             // Another kind of warning took over, or none: gone at once when the camera is behind.
+            // Held only while fixes come; `CameraAlertCenter` ends it when they stop.
             if alert == nil, card != nil, nearest > Self.passedMetres, let lastSeen, time.timeIntervalSince(lastSeen) < Self.holdSeconds { return }
             return clear()
         }

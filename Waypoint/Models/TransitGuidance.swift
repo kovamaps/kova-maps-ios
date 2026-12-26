@@ -21,6 +21,7 @@ struct TransitGuidance: Equatable {
         var ride: TransitStep?
         /// The next ride after this leg.
         var upcoming: TransitStep?
+        /// To the end of the whole walk or ride, not of one walking instruction.
         var metresLeft: Double?
         var secondsLeft: Double?
         /// A ride not yet under way: still at its first stop, before its time.

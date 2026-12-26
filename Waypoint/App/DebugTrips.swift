@@ -49,9 +49,14 @@ enum DebugTrips {
                 let points = (0...count).compactMap { path.point(at: path.length * Double($0) / Double(count)) }
                 coordinates += points
                 let step = leg.ride.map { steps[$0] }
-                segments.append(TransitSegment(coordinates: (from.map { [$0] } ?? []) + points, range: start..<coordinates.count, isWalk: leg.ride == nil,
-                                               lineLabel: step?.displayLine, providerColor: step?.color, isSubway: leg.ride != nil,
-                                               rideIndex: leg.ride, seconds: leg.seconds))
+                // A walk comes one segment per instruction, as Google sends it; a ride is one.
+                let cuts = leg.ride == nil ? [0, points.count / 3, points.count * 2 / 3, points.count] : [0, points.count]
+                for (low, high) in zip(cuts, cuts.dropFirst()) where high > low {
+                    segments.append(TransitSegment(coordinates: (low > 0 ? [points[low - 1]] : from.map { [$0] } ?? []) + points[low..<high],
+                                                   range: (start + low)..<(start + high), isWalk: leg.ride == nil,
+                                                   lineLabel: step?.displayLine, providerColor: step?.color, isSubway: leg.ride != nil,
+                                                   rideIndex: leg.ride, seconds: leg.seconds * Double(high - low) / Double(points.count)))
+                }
             }
             var route = RouteOption(coordinates: coordinates, travelTime: 1_980, distanceMeters: 9_300, summary: "Q, L", transitSteps: steps)
             route.transitLegs = [.walk(minutes: 5), .transit(steps[0]), .walk(minutes: 2), .transit(steps[1]), .walk(minutes: 3)]
@@ -60,6 +65,13 @@ enum DebugTrips {
             route.transitStationDots = TransitStationDotBuilder.dots(steps: steps, segments: segments, fallbackStops: [])
             for index in route.transitSegments.indices { route.transitSegments[index].snapToTrackAlignment() }
             return route
+        }
+
+        /// The points of a leg as a rider counts them: walk, ride, walk, ride, walk.
+        static func legRange(_ leg: Int, of route: RouteOption) -> Range<Int> {
+            let rides = route.transitSegments.filter { $0.rideIndex != nil }.map(\.range)
+            if leg % 2 == 1 { return rides[leg / 2] }
+            return (leg == 0 ? 0 : rides[leg / 2 - 1].upperBound)..<(leg / 2 < rides.count ? rides[leg / 2].lowerBound : route.coordinates.count)
         }
 
         /// The fix that puts a trip on `route` at a stage of it.
@@ -72,7 +84,7 @@ enum DebugTrips {
             case "last": second < 3 ? (3, 0.97) : (4, 0.6)
             default: (0, 0.25)
             }
-            let range = route.transitSegments[leg].range
+            let range = legRange(leg, of: route)
             let place = route.coordinates[range.lowerBound + Int(Double(range.count - 1) * share)]
             return CLLocation(coordinate: place, altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 8, course: -1, speed: 1, timestamp: Date())
         }

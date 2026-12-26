@@ -40,6 +40,8 @@ struct SpeedLimitSign: View {
                 }
             }
         }
+        // A sign, not reading text: past this it covers the road it is about.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityLabel("Speed limit \(speedLimit) \(unitLabel)" + (isCameraWarning ? ", over the limit at a camera ahead" : ""))
     }
 }

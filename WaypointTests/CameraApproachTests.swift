@@ -128,7 +128,10 @@ final class CameraApproachTests: XCTestCase {
         let host = UIHostingController(rootView: CameraAlertCard(card: card, onDismiss: {}).dynamicTypeSize(.accessibility1))
         let size = host.sizeThatFits(in: CGSize(width: 355, height: 1_000))
         XCTAssertLessThanOrEqual(size.width, 355)
-        XCTAssertLessThan(size.height, 130)
+        // Two lines of name, the distance and the limit, none cut: `MapScreen` keeps what it measures.
+        XCTAssertLessThan(size.height, 190)
+        let regular = UIHostingController(rootView: CameraAlertCard(card: card, onDismiss: {}).dynamicTypeSize(.large))
+        XCTAssertLessThan(regular.sizeThatFits(in: CGSize(width: 355, height: 1_000)).height, 80)
     }
 
     /// The whole way through the alert center: warned, closed, and a new trip starting afresh.

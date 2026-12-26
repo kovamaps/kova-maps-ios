@@ -10,6 +10,20 @@ struct CameraAlertCard: View {
     let onDismiss: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// At the accessibility sizes the countdown goes under the name: beside it, "Speed Camera"
+    /// was cut to "Spee-d Ca…" on a phone.
+    private var isStacked: Bool { textSize.isAccessibilitySize }
+
+    private var countdown: some View {
+        Text(card.distance ?? "Now")
+            .scaledFont(size: isCompact ? 21 : 25, weight: .semibold, design: .rounded, relativeTo: .title2)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize()
+            .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
+    }
 
     var body: some View {
         HStack(spacing: isCompact ? 10 : 12) {
@@ -20,21 +34,17 @@ struct CameraAlertCard: View {
                     .scaledFont(size: isCompact ? 15 : 17, weight: .semibold, relativeTo: .headline)
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
+                if isStacked { countdown }
                 if let detail {
                     Text(detail)
                         .scaledFont(size: isCompact ? 13 : 15, weight: card.isOverLimit ? .semibold : .regular, relativeTo: .subheadline)
                         .foregroundStyle(card.isOverLimit ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-                        .lineLimit(1)
+                        .lineLimit(isStacked ? 2 : 1)
                         .minimumScaleFactor(0.8)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(card.distance ?? "Now")
-                .scaledFont(size: isCompact ? 21 : 25, weight: .semibold, design: .rounded, relativeTo: .title2)
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
-                .contentTransition(reduceMotion ? .identity : .numericText(countsDown: true))
+            if !isStacked { countdown }
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))
@@ -89,7 +99,12 @@ struct CameraAlertCardSlot: View {
     /// False with the trip list pulled up or no room between the banner and the trip bar.
     let isShown: Bool
     let isCompact: Bool
+    /// The card's height with its gap, at the text size in use: what the screen keeps free for it.
+    let onHeight: (CGFloat) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Between the banner above and the card.
+    static let gap: CGFloat = 6
 
     var body: some View {
         // A container that is always there: a removed view needs a parent to animate it out.
@@ -99,10 +114,23 @@ struct CameraAlertCardSlot: View {
                     Haptics.tap()
                     center.dismissCard()
                 }
-                .padding(.top, 6)
+                .padding(.top, Self.gap)
                 .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 // The next camera's card replaces this one rather than morphing into it.
                 .id(card.cameraID)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        // Measured whether or not it is shown: the height decides if there is room to show it.
+        .background(alignment: .top) {
+            if let card = center.card {
+                CameraAlertCard(card: card, isCompact: isCompact) {}
+                    .padding(.top, Self.gap)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeight($0) }
+                    .hidden()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: center.card?.cameraID)

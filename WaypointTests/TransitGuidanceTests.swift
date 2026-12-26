@@ -84,7 +84,7 @@ final class TransitGuidanceTests: XCTestCase {
     }
 
     func testProgressFadesWhatIsBehind() {
-        let ride = route.transitSegments[3].range
+        let ride = DebugTrips.Transit.legRange(3, of: route)
         let content = TransitRouteContent(route: route, progress: ride.lowerBound + ride.count / 2, isDark: true)
         XCTAssertEqual(content.lines.filter { $0.color != nil && $0.isDone }.count, 2, "the Q and the first half of the L")
         XCTAssertEqual(content.lines.filter { $0.color != nil && !$0.isDone }.count, 1)
@@ -96,7 +96,13 @@ final class TransitGuidanceTests: XCTestCase {
 
     func testKeyAndCacheRedrawOnlyWhenSomethingMoves() {
         let cache = TransitRouteContentCache()
-        XCTAssertEqual(cache.content(for: route, progress: 3, isDark: false), cache.content(for: route, progress: 3, isDark: false))
+        // The very same arrays, not equal ones worked out again.
+        func storage(_ content: TransitRouteContent) -> [UnsafeRawPointer?] {
+            [content.lines.withUnsafeBytes(\.baseAddress), content.stops.withUnsafeBytes(\.baseAddress)]
+        }
+        let first = cache.content(for: route, progress: 3, isDark: false), again = cache.content(for: route, progress: 3, isDark: false)
+        XCTAssertEqual(storage(first), storage(again))
+        XCTAssertNotEqual(storage(first), storage(TransitRouteContent(route: route, progress: 3, isDark: false)))
         XCTAssertNotEqual(cache.content(for: route, progress: 3, isDark: false), cache.content(for: route, progress: 4, isDark: false))
         XCTAssertNotEqual(cache.content(for: route, progress: 3, isDark: false), cache.content(for: route, progress: 3, isDark: true))
         XCTAssertTrue(cache.content(for: nil, progress: nil, isDark: false).isEmpty)
@@ -153,7 +159,7 @@ final class TransitGuidanceTests: XCTestCase {
     func testFramingHoldsTheRestOfTheLegAndMovesOnlyWhenItMust() throws {
         let here = CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9), stop = CLLocationCoordinate2D(latitude: 40.71, longitude: -73.9)
         let whole = try XCTUnwrap(TransitLegFraming.rect(ahead: [stop], from: here))
-        XCTAssertTrue(whole.contains(MKMapPoint(here)) || whole.minY <= MKMapPoint(here).y)
+        for end in [here, stop] { XCTAssertTrue(whole.insetBy(dx: -1, dy: -1).contains(MKMapPoint(end))) }
         XCTAssertTrue(TransitLegFraming.needsFit(from: nil, to: whole))
         let little = try XCTUnwrap(TransitLegFraming.rect(ahead: [stop], from: .init(latitude: 40.701, longitude: -73.9)))
         XCTAssertFalse(TransitLegFraming.needsFit(from: whole, to: little))

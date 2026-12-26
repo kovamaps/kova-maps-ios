@@ -94,6 +94,8 @@ struct TransitRouteContent: Equatable {
             }
         }
 
+        lines = Self.joiningWalks(lines)
+
         let dots = route.transitStationDots
         for dot in dots {
             let color = colors[dot.rideIndex] ?? "6B7A90"
@@ -116,6 +118,18 @@ struct TransitRouteContent: Equatable {
             let done = progress != nil && (reached[dot.rideIndex] ?? 0) > 0 && (onLine?.along ?? 0) < (reached[dot.rideIndex] ?? 0)
             stops.append(Stop(name: name, latitude: place.latitude, longitude: place.longitude, color: color, role: dot.role,
                               transfer: transfer, isDone: done))
+        }
+    }
+
+    /// A walk comes one segment per instruction; drawn as one line, so its dashes run on evenly.
+    private static func joiningWalks(_ lines: [Line]) -> [Line] {
+        lines.reduce(into: []) { joined, line in
+            if line.color == nil, let last = joined.last, last.color == nil, last.isDone == line.isDone,
+               let end = last.coordinates.last, let start = line.coordinates.first, end.latitude == start.latitude, end.longitude == start.longitude {
+                joined[joined.count - 1] = Line(coordinates: last.coordinates + line.coordinates.dropFirst(), color: nil, isDone: line.isDone)
+            } else {
+                joined.append(line)
+            }
         }
     }
 
