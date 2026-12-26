@@ -18,7 +18,11 @@ final class PlaceDetailViewModel {
     }
     #endif
 
-    private let googleService = GooglePlacesService()
+    private let googleService: GooglePlacesService
+
+    init(googleService: GooglePlacesService = GooglePlacesService()) {
+        self.googleService = googleService
+    }
     private let appleService = ApplePlacesService()
 
     /// Google is the only source that returns photos, ratings, reviews and hours, so the card
@@ -28,10 +32,14 @@ final class PlaceDetailViewModel {
     /// Shows a place that is already in hand (a result from Add Stop's list) rather than
     /// looking it up again: the lookup is a paid request, and by name alone "bp" can miss.
     func adopt(_ known: DetailedPlace) {
-        guard place?.id != known.id else { return }
+        guard place?.id != known.id || enrichmentFailed else { return }
+        enrichmentFailed = false
         loadGeneration &+= 1
         reviewsTask?.cancel()
         reviewsTask = nil
+        detailsTask?.cancel()
+        detailsTask = nil
+        signInForMore = false
         errorMessage = nil
         isLoading = false
         place = known
@@ -39,15 +47,20 @@ final class PlaceDetailViewModel {
         // rating, hours, phone or Maps link (the proxy's Pro-tier Nearby mask). Show it at
         // once, then fill those in with the same single Details call a searched card makes.
         guard known.isFromGoogle, known.googleMapsUri == nil else { return }
-        detailsTask?.cancel()
         detailsTask = Task { [googleService] in
-            guard let full = try? await googleService.details(placeID: known.id),
-                  !Task.isCancelled, self.place?.id == full.id else { return }
+            let full = try? await googleService.details(placeID: known.id)
+            guard !Task.isCancelled, self.place?.id == known.id else { return false }
+            guard let full, full.id == known.id else {
+                enrichmentFailed = true
+                return false
+            }
             self.place = full
+            return true
         }
     }
 
-    private var detailsTask: Task<Void, Never>?
+    private var enrichmentFailed = false
+    private var detailsTask: Task<Bool, Never>?
     /// Finds an address card's street line when it came without one (free: Apple's).
     var addressGeocoder: any BuildingGeocoder = AppleBuildingGeocoder()
 
@@ -57,6 +70,7 @@ final class PlaceDetailViewModel {
     func load(for result: SearchResult) async {
         loadGeneration &+= 1
         let generation = loadGeneration
+        enrichmentFailed = false
         isLoading = true
         errorMessage = nil
         signInForMore = false
@@ -144,16 +158,24 @@ final class PlaceDetailViewModel {
 
     /// Called when the card is scrolled near the reviews. One request per place, ever: the
     /// merged result goes back into the details cache.
-    func loadReviews() {
-        guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return }
-        reviewsTask = Task { [googleService] in
+    @discardableResult
+    func loadReviews() -> Task<Void, Never>? {
+        guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return reviewsTask }
+        let generation = loadGeneration
+        reviewsTask = Task { [googleService, detailsTask] in
+            // Add Stop's details already include reviews. Never cache a sparse nearby
+            // record over the full response, even if the user scrolls immediately.
+            defer { if generation == loadGeneration { reviewsTask = nil } }
+            if let detailsTask, !(await detailsTask.value) { return }
+            guard !Task.isCancelled else { return }
+            guard let place = self.place, place.reviews == nil else { return }
             let merged = try? await googleService.reviews(for: place)
             guard !Task.isCancelled else { return }
             if let merged, self.place?.id == merged.id {
                 self.place = merged
             }
-            reviewsTask = nil
         }
+        return reviewsTask
     }
 
     /// One retry after a short pause: a single dropped request (radio waking up, a 5xx) used to

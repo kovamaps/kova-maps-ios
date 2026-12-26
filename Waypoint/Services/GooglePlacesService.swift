@@ -88,7 +88,11 @@ struct GooglePlacesService: NearbyPlaceSearching {
         merged.reviews = extra.reviews ?? []
         merged.editorialSummary = extra.editorialSummary
         await beforeCaching?()
-        await DetailsCache.store(merged, forKey: nil, since: started)
+        // Nearby lacks the Maps URI. Its reviews can be displayed, but the sparse
+        // record must never seed the details cache or replace another card’s retry.
+        if place.googleMapsUri != nil {
+            await DetailsCache.store(merged, forKey: nil, since: started)
+        }
         try GoogleProxy.stillSameAccount(since: started)
         return merged
     }
