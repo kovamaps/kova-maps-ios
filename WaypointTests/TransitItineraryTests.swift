@@ -9,8 +9,8 @@ import XCTest
 final class TransitItineraryTests: XCTestCase {
     private let timesSquare = CLLocationCoordinate2D(latitude: 40.7553, longitude: -73.9871)
 
-    private func ride(_ line: String, from: String = "Times Sq-42 St", to: String = "Atlantic Av-Barclays Ctr") -> TransitStep {
-        TransitStep(lineName: line, lineShortName: line, vehicle: "SUBWAY", departureStop: from,
+    private func ride(_ line: String, from: String = "Times Sq-42 St", to: String = "Atlantic Av-Barclays Ctr", vehicle: String = "SUBWAY") -> TransitStep {
+        TransitStep(lineName: line, lineShortName: line, vehicle: vehicle, departureStop: from,
                     arrivalStop: to, numStops: 9, headsign: "Flatbush Av-Brooklyn College", color: nil,
                     departureCoordinate: timesSquare)
     }
@@ -85,11 +85,11 @@ final class TransitItineraryTests: XCTestCase {
 
     func testWalkTitlesNameWhereEachWalkLeads() {
         let legs: [DirectionsLeg] = [
-            .walk(minutes: 4), .transit(ride("M15", from: "1 Av/E 42 St", to: "E 14 St")),
+            .walk(minutes: 4), .transit(ride("M15", from: "1 Av/E 42 St", to: "E 14 St", vehicle: "BUS")),
             .walk(minutes: 3), .transit(ride("L", from: "1 Av", to: "Bedford Av")), .walk(minutes: 5),
         ]
         XCTAssertEqual(TransitItinerary.walkTitle(at: 0, in: legs, destinationName: "Home"), "Walk to 1 Av/E 42 St")
-        XCTAssertEqual(TransitItinerary.walkTitle(at: 2, in: legs, destinationName: "Home"), "Walk to 1 Av")
+        XCTAssertEqual(TransitItinerary.walkTitle(at: 2, in: legs, destinationName: "Home"), "Walk to 1 Av station")
         XCTAssertEqual(TransitItinerary.walkTitle(at: 4, in: legs, destinationName: "Home"), "Walk to Home")
         XCTAssertEqual(TransitItinerary.walkTitle(at: 4, in: legs, destinationName: " "), "Walk to your destination")
         let unnamed: [DirectionsLeg] = [.walk(minutes: 2), .transit(ride("2", from: ""))]
@@ -97,10 +97,10 @@ final class TransitItineraryTests: XCTestCase {
     }
 
     func testBoardAndExitTitles() {
-        XCTAssertEqual(TransitItinerary.boardTitle(line: "2", isTransfer: false), "Board the 2")
-        XCTAssertEqual(TransitItinerary.boardTitle(line: "L", isTransfer: true), "Transfer to the L")
-        XCTAssertEqual(TransitItinerary.exitTitle(stop: "Atlantic Av-Barclays Ctr"), "Exit at Atlantic Av-Barclays Ctr")
-        XCTAssertEqual(TransitItinerary.exitTitle(stop: "  "), "Get off")
+        XCTAssertEqual(TransitItinerary.boardTitle(line: "2", vehicle: "train"), "Board the 2 train")
+        XCTAssertEqual(TransitItinerary.transferTitle(line: "L", vehicle: "train"), "Transfer to the L train")
+        XCTAssertEqual(TransitItinerary.exitTitle(stop: "Atlantic Av-Barclays Ctr", vehicle: "train"), "Exit train at Atlantic Av-Barclays Ctr")
+        XCTAssertEqual(TransitItinerary.exitTitle(stop: "  ", vehicle: nil), "Get off")
     }
 
     func testHeadsignAndOperatorLines() {

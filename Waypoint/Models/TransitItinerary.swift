@@ -71,23 +71,70 @@ enum TransitItinerary {
             if case .transit(let step) = leg { return step }
             return nil
         }.first
-        if let nextRide {
-            let stop = nextRide.departureStop.trimmingCharacters(in: .whitespacesAndNewlines)
-            return stop.isEmpty ? "Walk to your stop" : "Walk to \(stop)"
-        }
-        let destination = destinationName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return nextRide.map(walkTitle(to:)) ?? walkTitle(toDestination: destinationName)
+    }
+
+    /// "Walk to 34 St–Herald Sq station"; a bus stop or a pier goes by its name alone.
+    static func walkTitle(to ride: TransitStep) -> String {
+        let stop = ride.departureStop.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !stop.isEmpty else { return "Walk to your stop" }
+        let saysWhat = ["station", "terminal", "stop"].contains { stop.localizedCaseInsensitiveContains($0) }
+        return "Walk to \(stop)" + (ride.vehicleNoun == "train" && !saysWhat ? " station" : "")
+    }
+
+    static func walkTitle(toDestination name: String) -> String {
+        let destination = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return destination.isEmpty ? "Walk to your destination" : "Walk to \(destination)"
     }
 
-    /// "Board the A" for the first ride, "Transfer to the A" for any ride after it.
-    static func boardTitle(line: String, isTransfer: Bool) -> String {
-        isTransfer ? "Transfer to the \(line)" : "Board the \(line)"
+    /// "0.2 miles, about 5 min", each half only when it's known.
+    static func walkDetail(metres: Double?, seconds: Double?, usesMiles: Bool = Preferences.usesMiles()) -> String? {
+        walkDetail(metres: metres, minutes: seconds.flatMap(walkMinutes(seconds:)), usesMiles: usesMiles)
     }
 
-    /// "Exit at Atlantic Av-Barclays Ctr", or a plain "Get off" when the provider named no stop.
-    static func exitTitle(stop: String) -> String {
+    static func walkDetail(metres: Double?, minutes: Int?, usesMiles: Bool = Preferences.usesMiles()) -> String? {
+        let distance = metres.flatMap { $0 >= 10 ? SpeedCameraAlert.spoken(Units.formatDistance(meters: $0, usesMiles: usesMiles)) : nil }
+        let time = minutes.map { "about \($0) min" }
+        guard let distance else { return time.map { $0.prefix(1).uppercased() + $0.dropFirst() } }
+        return time.map { "\(distance), \($0)" } ?? distance
+    }
+
+    /// The metres walked before each ride, and after the last (index `rideCount`), from the
+    /// route's own walking legs. Nil where the provider sent no path for that walk.
+    static func walkMetres(segments: [TransitSegment], rideCount: Int) -> [Double?] {
+        var metres = [Double?](repeating: nil, count: rideCount + 1)
+        var ride = 0
+        for segment in segments {
+            if let index = segment.rideIndex { ride = index + 1; continue }
+            guard segment.isWalk, metres.indices.contains(ride) else { continue }
+            metres[ride] = (metres[ride] ?? 0) + TransitPath(segment.coordinates).length
+        }
+        return metres
+    }
+
+    /// "Board the L train", "Board the M15 bus".
+    static func boardTitle(line: String, vehicle: String?) -> String { "Board the \(service(line, vehicle))" }
+
+    /// "Transfer to the L train", under the stop where the ride before it ends.
+    static func transferTitle(line: String, vehicle: String?) -> String { "Transfer to the \(service(line, vehicle))" }
+
+    private static func service(_ line: String, _ vehicle: String?) -> String {
+        // "Staten Island Ferry ferry"
+        guard let vehicle, !line.localizedCaseInsensitiveContains(vehicle) else { return line }
+        return "\(line) \(vehicle)"
+    }
+
+    /// "Exit train at Atlantic Av-Barclays Ctr", or a plain "Get off" when the provider named no stop.
+    static func exitTitle(stop: String, vehicle: String?) -> String {
         let name = stop.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "Get off" : "Exit at \(name)"
+        guard !name.isEmpty else { return "Get off" }
+        return "Exit \(vehicle.map { "\($0) " } ?? "")at \(name)"
+    }
+
+    /// The cue that your stop is coming: "After Morgan Av", or "Next stop" for a one-stop ride.
+    static func exitDetail(numStops: Int?, stopBefore: String?) -> String? {
+        if numStops == 1 { return "Next stop" }
+        return stopBefore.map { "After \($0)" }
     }
 
     /// "Toward Flatbush Av-Brooklyn College"; nil when there's no headsign to show.
@@ -185,5 +232,24 @@ enum TransitItinerary {
         guard !rest.isEmpty else { return lead }
         return lead + ", then in " + ListFormatter.localizedString(byJoining: rest)
     }
-}
 
+    /// "Departs now", "Departs in 2, 3 min", "Departs now, 5 min": the next live departures.
+    static func departures(_ minutes: [Int]) -> String {
+        let shown = Array(minutes.prefix(3))
+        guard let first = shown.first else { return "" }
+        if first == 0 {
+            let later = shown.dropFirst().map(String.init)
+            return later.isEmpty ? "Departs now" : "Departs now, \(later.joined(separator: ", ")) min"
+        }
+        return "Departs in \(shown.map(String.init).joined(separator: ", ")) min"
+    }
+
+    /// "Departs 6:39 PM, in 6 min": the timetable's time.
+    static func scheduledDeparture(_ time: Date, now: Date) -> String {
+        let clock = Formatters.clockTime.string(from: time)
+        let minutes = Int((time.timeIntervalSince(now) / 60).rounded(.up))
+        // An hour and more away the clock says it better.
+        guard minutes > 0, minutes < 60 else { return minutes == 0 ? "Departs now" : "Scheduled \(clock)" }
+        return "Departs \(clock), in \(minutes) min"
+    }
+}

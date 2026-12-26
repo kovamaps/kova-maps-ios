@@ -137,14 +137,6 @@ struct TransitItinerarySheet: View {
         }
     }
 
-    /// "Departs in 6, 12 min" — the next couple of real vehicles, the way Apple phrases it.
-    private func liveDepartureText(_ minutes: [Int]) -> String {
-        guard let first = minutes.first else { return "" }
-        let rest = minutes.dropFirst().prefix(2).map(String.init)
-        let list = ([first == 0 ? "now" : String(first)] + rest).joined(separator: ", ")
-        return "Departs in \(list) min"
-    }
-
     private var catchableDepartureText: String? {
         guard isLeavingNow, let realtime = firstRideRealtime, case .live = realtime.status,
               !realtime.departures.isEmpty else { return nil }
@@ -233,14 +225,19 @@ struct TransitItinerarySheet: View {
 
     private func walkRow(index: Int, minutes: Int) -> some View {
         let title = TransitItinerary.walkTitle(at: index, in: legs, destinationName: destinationName)
+        let ridesBefore = legs.prefix(index).filter { if case .transit = $0 { true } else { false } }.count
+        let metres = TransitItinerary.walkMetres(segments: route.transitSegments, rideCount: route.transitSteps.count)[ridesBefore]
+        let detail = TransitItinerary.walkDetail(metres: metres, minutes: minutes)
         return Section {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.headline)
-                    Text("About \(minutes) min")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    if let detail {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } icon: {
                 Image(systemName: "figure.walk")
@@ -248,7 +245,7 @@ struct TransitItinerarySheet: View {
                     .foregroundStyle(.primary)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(title), about \(minutes) minute\(minutes == 1 ? "" : "s")")
+            .accessibilityLabel([title, detail].compactMap { $0 }.joined(separator: ", "))
         }
     }
 
@@ -259,7 +256,7 @@ struct TransitItinerarySheet: View {
         let isFirstRide = step.id == firstRide?.id
         let realtime = rideRealtime[step.id]
         let chips = isFirstRide ? liveChips : []
-        let title = TransitItinerary.boardTitle(line: step.displayLine, isTransfer: !isFirstRide)
+        let title = TransitItinerary.boardTitle(line: step.displayLine, vehicle: step.vehicleNoun)
         let headsign = TransitItinerary.headsignText(step.headsign)
         let operatorLine = TransitItinerary.operatorText(vehicleName: step.vehicleName, agency: step.agency)
 
@@ -292,7 +289,7 @@ struct TransitItinerarySheet: View {
                         // Live from the MTA. The green glyph is Apple's realtime convention and
                         // only appears when the times genuinely are live.
                         HStack(spacing: 6) {
-                            Text(liveDepartureText(chips.map(\.minutes)))
+                            Text(TransitItinerary.departures(chips.map(\.minutes)))
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(.primary)
                             Image(systemName: "dot.radiowaves.up.forward")
@@ -333,15 +330,21 @@ struct TransitItinerarySheet: View {
             } icon: {
                 LineGlyph(step: step)
             }
-
-            rideStops(for: step)
         }
 
+        let exitDetail = TransitItinerary.exitDetail(numStops: step.numStops, stopBefore: intermediateStops(for: step)?.last?.stop.name)
         Section {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(TransitItinerary.exitTitle(stop: step.arrivalStop))
+                    Text(TransitItinerary.exitTitle(stop: step.arrivalStop, vehicle: step.vehicleNoun))
                         .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // The stop before yours: the cue to get up.
+                    if let exitDetail {
+                        Text(exitDetail)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                     if let arrival = step.formattedArrivalTime {
                         Text("Arrives \(arrival)")
                             .font(.subheadline)
@@ -349,12 +352,19 @@ struct TransitItinerarySheet: View {
                     }
                 }
             } icon: {
-                Image(systemName: "figure.walk.arrival")
+                Image(systemName: "rectangle.portrait.and.arrow.right")
                     .font(.title2)
                     .foregroundStyle(.primary)
             }
             .accessibilityElement(children: .combine)
+
+            rideStops(for: step)
         }
+    }
+
+    private func ride(after step: TransitStep) -> TransitStep? {
+        guard let index = route.transitSteps.firstIndex(where: { $0.id == step.id }), index + 1 < route.transitSteps.count else { return nil }
+        return route.transitSteps[index + 1]
     }
 
     /// The line's current alerts, or a note that they couldn't be fetched, so "no alerts" is
@@ -370,15 +380,18 @@ struct TransitItinerarySheet: View {
         ForEach(realtime.alerts, id: \.self) { alert in
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.yellow)
+                    .font(.subheadline)
+                    .foregroundStyle(.white, .orange)
                     .accessibilityHidden(true)
                 Text(alert)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
-            .padding(.top, 2)
+            .padding(10)
+            .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.top, 4)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Service alert: \(alert)")
         }
@@ -395,7 +408,7 @@ struct TransitItinerarySheet: View {
         let isExpanded = expandedStepIDs.contains(step.id)
 
         return VStack(alignment: .leading, spacing: 8) {
-            stopRow(name: step.departureStop, tint: tint)
+            stopRow(name: step.departureStop, tint: tint, isExit: false)
 
             if let stops = intermediateStops(for: step) {
                 Button {
@@ -453,7 +466,16 @@ struct TransitItinerarySheet: View {
                 .accessibilityLabel(spokenSummary)
             }
 
-            stopRow(name: step.arrivalStop, tint: tint)
+            stopRow(name: step.arrivalStop, tint: tint, isExit: true)
+            if let next = ride(after: step) {
+                HStack(spacing: 6) {
+                    Text(TransitItinerary.transferTitle(line: next.displayLine, vehicle: next.vehicleNoun))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    LineBadge(step: next).accessibilityHidden(true)
+                }
+                .padding(.leading, 24)
+            }
         }
         .padding(.vertical, 2)
     }
@@ -461,11 +483,13 @@ struct TransitItinerarySheet: View {
     /// A boarding or exit stop. Nothing at all when the provider didn't name it: a ring with no
     /// label beside it would read as a missing stop.
     @ViewBuilder
-    private func stopRow(name: String, tint: Color) -> some View {
+    private func stopRow(name: String, tint: Color, isExit: Bool) -> some View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             HStack(spacing: 10) {
+                // A ring where you board, a solid disc where you get off, as on the map.
                 Circle()
+                    .fill(isExit ? tint : Color(.systemBackground))
                     .strokeBorder(tint, lineWidth: 3.5)
                     .frame(width: 14, height: 14)
                     .accessibilityHidden(true)
@@ -483,7 +507,7 @@ struct TransitItinerarySheet: View {
         ZStack {
             Rectangle()
                 .fill(tint)
-                .frame(width: 3)
+                .frame(width: 4)
             if isStop {
                 Circle()
                     .strokeBorder(tint, lineWidth: 2.5)
@@ -503,7 +527,8 @@ struct TransitItinerarySheet: View {
             to: step.arrivalStop
         )
         // The last entry is the exit stop, which is already drawn below the ride.
-        guard let stops, stops.count > 1 else { return nil }
+        // Nor is a list of stops the provider counts differently: an express passes some of them.
+        guard let stops, stops.count > 1, step.numStops == nil || step.numStops == stops.count else { return nil }
         return Array(stops.dropLast())
     }
 }
@@ -513,26 +538,22 @@ struct TransitItinerarySheet: View {
 /// edge, and the circle grows with Dynamic Type.
 struct LineGlyph: View {
     let step: TransitStep
-    @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 30
+    /// Fixed by a caller that scales it itself; else it grows with the text.
+    var size: CGFloat?
+    @ScaledMetric(relativeTo: .footnote) private var scaled: CGFloat = 30
 
     var body: some View {
+        let side = size ?? scaled
         Text(step.displayLine)
-            .font(.footnote.weight(.bold))
+            .font(.system(size: side * 0.5, weight: .bold))
             .lineLimit(1)
-            .minimumScaleFactor(0.45)
+            .minimumScaleFactor(0.4)
             .allowsTightening(true)
-            .foregroundStyle(.white)
+            .foregroundStyle(step.badgeInk)
             .padding(.horizontal, 3)
-            .frame(width: size, height: size)
+            .frame(width: side, height: side)
             .background(step.tintColor, in: Circle())
-            .accessibilityLabel(spokenName)
-    }
-
-    /// "Subway line 2", "Bus line M42", or "Line 2" when the provider didn't name the vehicle.
-    private var spokenName: String {
-        let vehicle = step.vehicleName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let vehicle, !vehicle.isEmpty else { return "Line \(step.displayLine)" }
-        return "\(vehicle) line \(step.displayLine)"
+            .accessibilityLabel(step.spokenLine)
     }
 }
 

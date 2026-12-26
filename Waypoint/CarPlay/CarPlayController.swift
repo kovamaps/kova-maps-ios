@@ -1048,13 +1048,9 @@ final class CarPlayController: NSObject {
         let type = alert.camera.type
         guard !isTornDown, navigationSession != nil, NavigationAlert.camera(type).isAllowed else { return }
         let usesMiles = Preferences.usesMiles()
-        let metres = alert.distanceMeters
-        let distance: String
-        if alert.level == .inZone {
-            distance = alert.camera.type.isToll ? (alert.camera.name ?? "Now") : "Now"
-        } else {
-            distance = SpeedCameraAlert.formatted(metres: metres, usesMiles: usesMiles)
-        }
+        // The distance the phone's card counts down: to the camera itself.
+        let distance = alert.countdownText(usesMiles: usesMiles)
+            ?? (alert.camera.type.isToll ? alert.camera.name : nil) ?? "Now"
         let title = CameraAlertCenter.spokenWarning(for: alert)
         var subtitle = [distance]
         if let limit = alert.camera.formattedLimit(usesMiles: usesMiles) { subtitle.append(limit) }

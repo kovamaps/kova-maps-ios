@@ -681,6 +681,28 @@ final class NavigationViewModel {
         return route.transitSteps[index]
     }
 
+    /// The points of the leg the rider is on that are still ahead, from where they are.
+    var currentLegAhead: [CLLocationCoordinate2D] {
+        guard let segment = currentTransitSegment else { return [] }
+        // A leg after the first starts one point back, on the last point of the leg before it.
+        let index = progressIndex - segment.range.lowerBound + (segment.range.lowerBound > 0 ? 1 : 0)
+        guard index > 0 else { return segment.coordinates }
+        // The timetable moved the rider on without a fix, or back: the whole leg is ahead.
+        guard segment.coordinates.indices.contains(index), segment.range.contains(progressIndex) else { return segment.coordinates }
+        return Array(segment.coordinates[index...])
+    }
+
+    /// Where the rider is on their leg, for the transit card.
+    var transitGuidanceLeg: TransitGuidance.Leg {
+        guard let segment = currentTransitSegment else { return .init(ride: nil, upcoming: upcomingRide) }
+        let total = TransitPath(segment.coordinates).length, left = TransitPath(currentLegAhead).length
+        let departure = segment.rideIndex.flatMap { rideTimes[$0]?.departure }
+        return .init(ride: currentRide, upcoming: upcomingRide, metresLeft: left,
+                     secondsLeft: segment.seconds.map { total > 0 ? $0 * left / total : $0 },
+                     isBeforeDeparture: total - left < TransitGuidance.atStopMetres && departure.map { $0 > clock() } ?? false,
+                     stopsUntilExit: stopsUntilExit, nextStop: nextStopName)
+    }
+
     private var currentRideStops: [RideStop] {
         guard let index = currentTransitSegment?.rideIndex else { return [] }
         return rideStops[index] ?? []

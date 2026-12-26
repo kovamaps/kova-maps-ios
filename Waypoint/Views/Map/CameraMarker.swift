@@ -4,9 +4,8 @@ import SwiftUI
 /// "TOLL" under a dollar sign at a toll point, a blue tile for a traffic feed that fines nobody.
 ///
 /// It is also the warning. The camera `CameraAlertCenter` is warning about right now is drawn
-/// larger, ringed amber (red once the car is over its limit), with the distance to it counting
-/// down under it — so a glance at the road ahead says "speed camera, 0.2 mi" without a banner
-/// over the map.
+/// larger, ringed (red once the car is over its limit), with the distance to it counting down
+/// under it unless the alert card is up and counting (`CameraAlertCard`).
 struct CameraMarker: View {
     let camera: SpeedCamera
     var usesMiles = true
@@ -40,7 +39,7 @@ struct CameraMarker: View {
             // Hung under the sign rather than stacked with it, so the annotation's centre (the
             // camera's spot) stays the sign's centre and the sign doesn't jump when it appears.
             .overlay(alignment: .bottom) {
-                if let distance {
+                if let distance, distanceText != nil || !CameraAlertCenter.shared.isCardOnScreen {
                     Text(distance)
                         .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
                         .monospacedDigit()
@@ -118,7 +117,7 @@ struct CameraMarker: View {
             if let distance {
                 text += " in \(SpeedCameraAlert.spoken(distance))"
             } else {
-                text += camera.type.isToll ? ", passing now" : ", in its zone now"
+                text += camera.type.isToll ? ", passing now" : ", now"
             }
             if let limit = limitNumber { text += ", limit \(limit)" }
             if warning.isOverLimit { text += ", you're over the limit" }

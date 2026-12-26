@@ -19,13 +19,44 @@ final class CameraAlertCenter {
             let usesMiles = Preferences.usesMiles()
             let next = current.map { ShownCameraWarning($0, usesMiles: usesMiles) }
             if next != shown { shown = next }
-            let distance = current?.formattedDistance(usesMiles: usesMiles)
+            let distance = current.flatMap { CameraAlertGroup($0.camera.type) == .enforcement ? approach.distance : $0.countdownText(usesMiles: usesMiles) }
             if distance != shownDistance { shownDistance = distance }
         }
     }
+    /// The run-in to the camera ahead: its countdown and whether its card is up.
+    @ObservationIgnored private var approach = CameraApproach()
+    /// The alert card under the turn banner, for the enforcement camera ahead (`CameraAlertCard`).
+    private(set) var card: CameraApproach.Card?
+    /// Whether a card is up, apart from `card` so the screen isn't redrawn by the countdown.
+    private(set) var showsCard = false
+
+    /// Whether the screen has the card up (`CameraAlertCardSlot`): the pin then leaves the
+    /// countdown to it. Without room for the card, the pin shows the distance itself.
+    private(set) var isCardOnScreen = false
+    func setCardOnScreen(_ isOnScreen: Bool) {
+        if isOnScreen != isCardOnScreen { isCardOnScreen = isOnScreen }
+    }
+
+    private func publishCard() {
+        if approach.card != card { card = approach.card }
+        if (card != nil) != showsCard { showsCard = card != nil }
+    }
+
+    /// Pin, countdown and card together, with no wait: switched off, or not allowed here.
+    private func endWarning() {
+        approach.clear()
+        if current != nil { current = nil }
+        publishCard()
+    }
+
+    /// The driver closed the card. The pin on the map keeps counting down.
+    func dismissCard() {
+        approach.dismiss()
+        publishCard()
+    }
     /// The warning as the map draws it (the marker ahead, the speed-limit sign's tint).
     private(set) var shown: ShownCameraWarning?
-    /// "0.2 mi" under the warned marker; nil inside the zone. Its own property, ticking every
+    /// "0.2 mi" under the warned marker; nil at the camera. Its own property, ticking every
     /// 50 ft, so only that marker redraws as it counts down.
     private(set) var shownDistance: String?
 
@@ -83,14 +114,14 @@ final class CameraAlertCenter {
         // Shared reports can be on the Lock Screen even with no local camera ahead.
         if !CameraWarningRegion.enforcementWarningsAllowedNow { notifications.clearSpeedTrapReport() }
         if let current, !Preferences.alerts(for: current.camera.type) {
-            self.current = nil
+            endWarning()
             endNotification()
         }
     }
 
     private func dropTollsIfSwitchedOff() {
         if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) {
-            self.current = nil
+            endWarning()
             // Its Lock Screen notification goes with it.
             endNotification()
         }
@@ -126,6 +157,8 @@ final class CameraAlertCenter {
             announced = []
             announcedPlaces = []
             overLimitAnnounced = []
+            approach = CameraApproach()
+            publishCard()
         }
         cameras.refresh(around: location.coordinate)
         // Tower's switch off: a toll warning up from before goes now, the same fix included.
@@ -146,7 +179,10 @@ final class CameraAlertCenter {
         // A previously announced toll can replace an enforcement camera without posting
         // a new notification. Don't leave the camera's notification attached to that toll.
         if alert?.camera.id != current?.camera.id { endNotification() }
+        // Before `current`, which publishes it.
+        approach.update(alert, at: location.timestamp, usesMiles: Preferences.usesMiles())
         if alert != current { current = alert }
+        publishCard()
         guard let alert else { return }
         let id = alert.camera.id
         let points = alert.camera.points
@@ -217,17 +253,19 @@ final class CameraAlertCenter {
 
     /// Takes the banner down without forgetting what was said.
     func hideCurrent() {
-        if current != nil { current = nil }
+        endWarning()
         endNotification()
     }
 
     /// End of a trip.
     func clear() {
         endNotification()
-        current = nil
+        endWarning()
         announced = []
         announcedPlaces = []
         overLimitAnnounced = []
+        approach = CameraApproach()
+        publishCard()
         lastFix = nil
     }
 

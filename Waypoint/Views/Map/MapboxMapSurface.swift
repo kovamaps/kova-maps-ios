@@ -129,6 +129,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var appliedInitialCamera = false
     /// Not view state: a change to it draws nothing.
     @State private var loadWatch = LoadWatch()
+    /// Bumped when "loaded" is overdue, to set the map up without it.
+    @State private var loadRescue = 0
     /// What the map's viewport is bound to: nil (the starting camera) until the map has taken
     /// that camera, then `.idle` for good. See `mapViewport`. This lives exactly as long as the
     /// Mapbox view does only because nothing in this view puts `Map` behind a condition or an
@@ -186,6 +188,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var cameraPins: () -> CameraPinsContent = { CameraPinsContent() }
     /// The Transit map's lines and stops, read the same way.
     var transit: () -> TransitMapContent = { TransitMapContent() }
+    /// The transit trip or itinerary drawn on the map (`MapboxTransitRouteLayers`).
+    var transitRoute: () -> TransitRouteContent = { TransitRouteContent() }
     /// Neighbourhood names off: the map gives them the room before a station's lines.
     var hidesPlaceLabels = false
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
@@ -580,6 +584,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         .onStyleLoaded { _ in
             loadWatch.isWaiting = true
+            loadWatch.expectLoad(isReady: { proxy.map?.isStyleLoaded == true }, rescue: { loadRescue += 1 })
             releaseStartingViewport()
             // A style reload (mode or light change) drops every layer added by hand,
             // so traffic is re-added whenever the style comes back.
@@ -629,6 +634,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             baseMapQuery.frameFinished(full: event.renderMode == .full, placementChanged: event.placementChanged)
         }
         .onCameraChanged { event in
+            // Heard on almost every launch, even when neither style event was.
+            if loadWatch.isWaiting { loadWatch.expectLoad(isReady: { proxy.map?.isStyleLoaded == true }, rescue: { loadRescue += 1 }) }
             // The first change is the starting camera going on: Mapbox has it, so the viewport
             // can let go now rather than wait for the style (which may never load offline).
             if viewport != .idle { releaseStartingViewport() }
@@ -690,6 +697,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         puckFeed.routeLine.set(liveRoute)
         puckFeed.cameraPins.set(cameraPins())
         puckFeed.transit.set(transit())
+        puckFeed.transitRoute.set(transitRoute())
         restartGlide(proxy: proxy, geometry: geometry)
         guard !appliedInitialCamera else { return }
         appliedInitialCamera = true
@@ -711,6 +719,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     private func observeMap(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
         mapLayer(proxy: proxy, geometry: geometry)
+        // Through view state, so the setup runs with what the map shows now, not what it
+        // showed when the wait began.
+        .onChange(of: loadRescue) {
+            guard loadWatch.isWaiting, proxy.map != nil else { return }
+            #if DEBUG
+            DebugBench.mark("loadMissed")
+            #endif
+            mapDidLoad(proxy: proxy, geometry: geometry)
+        }
         // iOS says memory is short: hand back what the map can spare at once, rather
         // than wait to be closed. The cache refills as the map is used.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -803,6 +820,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
             ObservedChange(value: cameraPins) { _, value in puckFeed.cameraPins.set(value) }
             ObservedChange(value: transit) { _, value in puckFeed.transit.set(value) }
+            ObservedChange(value: transitRoute) { _, value in puckFeed.transitRoute.set(value) }
         }
         .onChange(of: glide) { _, value in
             if value {
@@ -1331,12 +1349,14 @@ final class MapboxPuckFeed {
     let routeLine = MapboxLiveRouteLine()
     let cameraPins = MapboxCameraPins()
     let transit = MapboxTransitLayers()
+    let transitRoute = MapboxTransitRouteLayers()
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
         routeLine.install(on: proxy.map)
         cameraPins.install(on: proxy.map)
         transit.install(on: proxy.map)
+        transitRoute.install(on: proxy.map)
     }
 
     /// For a map held directly, as the car's is.
@@ -2621,6 +2641,24 @@ private let indoorReads = ReadTurns()
 @MainActor
 private final class LoadWatch {
     var isWaiting = true
+    private var overdue: Task<Void, Never>?
+
+    /// Calls `rescue` if the map's style is up and the map is still waiting a moment from now.
+    /// The first idle also ends the wait, but it can be missed the same way, and a map left
+    /// alone says neither again.
+    func expectLoad(isReady: @escaping @MainActor () -> Bool, rescue: @escaping @MainActor () -> Void) {
+        guard overdue == nil else { return }
+        overdue = Task { [weak self] in
+            defer { self?.overdue = nil }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard let self, isWaiting else { return }
+                if isReady() { return rescue() }
+            }
+        }
+    }
+
+    deinit { overdue?.cancel() }
 }
 
 /// The same for the probes of our venue (`MapboxIndoorProbe`).
