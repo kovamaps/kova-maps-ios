@@ -7,6 +7,21 @@ private actor BikeFixture {
     var errors: [String: Int] = [:]
     var headers: [String: String] = [:]
 
+    private var heldPath: String?
+    private var held: CheckedContinuation<Void, Never>?
+    private var watcher: CheckedContinuation<Void, Never>?
+
+    /// The next request for `path` gets no answer until `release`.
+    func hold(_ path: String) { heldPath = path }
+    /// Returns once the held request is in.
+    func waitUntilHeld() async {
+        if held == nil { await withCheckedContinuation { watcher = $0 } }
+    }
+    func release() {
+        held?.resume()
+        held = nil
+    }
+
     func respond(_ path: String, with code: Int) { errors[path] = code }
     func setHeaders(_ fields: [String: String]) { headers = fields }
 
@@ -59,6 +74,14 @@ private actor BikeFixture {
 
     func load(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         requests.append(url)
+        if url.lastPathComponent == heldPath {
+            heldPath = nil
+            await withCheckedContinuation {
+                held = $0
+                watcher?.resume()
+                watcher = nil
+            }
+        }
         // Suspend so concurrent callers reach the service while the requests are in flight.
         try await Task.sleep(for: .milliseconds(10))
         let body: String
@@ -135,6 +158,80 @@ final class CitiBikeTests: XCTestCase {
         _ = await relaunched.nearby(center, now: now.addingTimeInterval(86_400))
         let after = await fixture.requests
         XCTAssertEqual(after.filter { $0.lastPathComponent == "station_information.json" }.count, 2)
+    }
+
+    // MARK: The phone locked, or the section closed, while a download is out
+
+    func testTheOnlyCallerCancelledDuringDiscoveryStartsNoStationDownload() async {
+        let fixture = BikeFixture()
+        await fixture.hold("gbfs.json")
+        let service = CitiBikeService(fetch: fixture.load)
+        let (center, now) = (self.center, self.now)
+        let caller = Task { await service.nearby(center, now: now) }
+        await fixture.waitUntilHeld()
+        caller.cancel()
+        await fixture.release()
+        _ = await caller.value
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.map(\.lastPathComponent), ["gbfs.json"])
+
+        // Back on screen: the feeds, with the discovery already made.
+        let result = await service.nearby(center, now: now)
+        XCTAssertEqual(result.stations.count, 6)
+        let all = await fixture.requests
+        XCTAssertEqual(all.map(\.lastPathComponent).sorted(),
+                       ["gbfs.json", "station_information.json", "station_status.json"])
+    }
+
+    func testAnotherCallerStillGetsBothFeedsWhenOneIsCancelledDuringDiscovery() async {
+        let fixture = BikeFixture()
+        await fixture.hold("gbfs.json")
+        let service = CitiBikeService(fetch: fixture.load)
+        let (center, now) = (self.center, self.now)
+        let cancelled = Task { await service.nearby(center, now: now) }
+        await fixture.waitUntilHeld()
+        async let active = service.nearby(center, now: now)
+        cancelled.cancel()
+        await fixture.release()
+        _ = await cancelled.value
+        let result = await active
+        XCTAssertFalse(result.failed)
+        XCTAssertEqual(result.stations.count, 6)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.map(\.lastPathComponent).sorted(),
+                       ["gbfs.json", "station_information.json", "station_status.json"])
+    }
+
+    func testADownloadAlreadyOutOutlivesTheCallerThatStartedIt() async {
+        let fixture = BikeFixture()
+        await fixture.hold("station_status.json")
+        let service = CitiBikeService(fetch: fixture.load)
+        let (center, now) = (self.center, self.now)
+        let starter = Task { await service.nearby(center, now: now) }
+        await fixture.waitUntilHeld()
+        async let active = service.nearby(center, now: now)
+        starter.cancel()
+        await fixture.release()
+        let result = await active
+        _ = await starter.value
+        XCTAssertFalse(result.failed)
+        XCTAssertEqual(result.stations.count, 6)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests.filter { $0.lastPathComponent == "station_status.json" }.count, 1)
+    }
+
+    func testACallerAlreadyCancelledAsksForNothing() async {
+        let fixture = BikeFixture()
+        let service = CitiBikeService(fetch: fixture.load)
+        let (center, now) = (self.center, self.now)
+        let caller = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await service.nearby(center, now: now)
+        }
+        caller.cancel()
+        _ = await caller.value
+        let requests = await fixture.requests
+        XCTAssertTrue(requests.isEmpty)
     }
 
     func testStatusFailureKeepsSitesAndDoesNotRenewOldCounts() async {

@@ -67,8 +67,23 @@ struct MapModesCard: View {
     @Binding var mode: MapMode
     @Binding var look: MapLook
     let onClose: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // The sheet is as tall as the card at ordinary text sizes. Larger text scrolls, and can
+        // be pulled up; at the accessibility sizes the rows wrap too.
+        ScrollView { card }
+            .scrollBounceBehavior(.basedOnSize)
+            .presentationDetents(typeSize > .large ? [.height(300), .large] : [.height(300)])
+    }
+
+    /// Side by side, or `count` to a row at the accessibility sizes.
+    private func columns(_ regular: Int, accessible count: Int, spacing: CGFloat) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: spacing, alignment: .top),
+              count: typeSize.isAccessibilitySize ? count : regular)
+    }
+
+    private var card: some View {
         VStack(spacing: 16) {
             ZStack {
                 Text("Map Modes")
@@ -95,7 +110,7 @@ struct MapModesCard: View {
             // Even widths rather than a fixed tile size: measured off Apple's card, their tiles
             // run ~86pt on a Pro Max, which is exactly what four equal shares of this row come
             // to — and unlike a hardcoded 86 it still fits on a Mini.
-            HStack(alignment: .top, spacing: 14) {
+            LazyVGrid(columns: columns(MapMode.allCases.count, accessible: 2, spacing: 14), spacing: 14) {
                 ForEach(MapMode.allCases) { candidate in
                     MapModeTile(mode: candidate, isSelected: candidate == mode) {
                         Haptics.tap()
@@ -112,6 +127,7 @@ struct MapModesCard: View {
         }
         .padding(.horizontal, 26)
         .padding(.top, 20)
+        .padding(.bottom, 8)
     }
 
     /// Waypoint's own addition: the map's light is yours to choose, separate from the phone's.
@@ -121,7 +137,7 @@ struct MapModesCard: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
             GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
+                LazyVGrid(columns: columns(MapLook.allCases.count, accessible: 2, spacing: 8), spacing: 8) {
                     ForEach(MapLook.allCases) { candidate in
                         Button {
                             Haptics.tap()

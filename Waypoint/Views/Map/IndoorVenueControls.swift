@@ -254,7 +254,9 @@ struct IndoorFloorButton: View {
                     isExpanded = false
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
+                        .scaledFont(size: 14, weight: .semibold, relativeTo: .subheadline)
+                        // As large as its disc holds.
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .foregroundStyle(.primary)
                         .frame(width: 36, height: 36)
                         .glassEffect(.regular.interactive(), in: Circle())
@@ -276,7 +278,7 @@ struct IndoorFloorButton: View {
                             isExpanded = false
                         } label: {
                             Text(level.label)
-                                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                .scaledFont(size: 16, weight: .semibold, design: .rounded, relativeTo: .callout)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.4)
                                 .padding(.horizontal, 4)
@@ -310,7 +312,7 @@ struct IndoorFloorButton: View {
                     isExpanded = true
                 } label: {
                     Text(currentLabel)
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .scaledFont(size: 17, weight: .semibold, design: .rounded, relativeTo: .body)
                         .lineLimit(1)
                         .minimumScaleFactor(0.4)
                         .padding(.horizontal, 5)
@@ -397,13 +399,13 @@ struct IndoorFloorBanner: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(purpose.map { "\(Self.title(for: level)) · \($0)" } ?? Self.title(for: level))
-                .lineLimit(1)
-                .font(.system(size: 17, weight: .semibold))
+                .lineLimit(2)
+                .scaledFont(size: 17, weight: .semibold, relativeTo: .body)
                 .contentTransition(.numericText())
             Text(venue)
-                .font(.system(size: 13))
+                .scaledFont(size: 13, relativeTo: .footnote)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 18)
@@ -421,18 +423,24 @@ struct IndoorBrowseButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text("Browse \(Self.shortName(venueName))")
-                .font(.system(size: 15, weight: .semibold))
-                // Centred over the map, outside the control columns' layout: one line, and
-                // `shortName` keeps it under 24 characters, so it never reaches them.
+            // In the gap between the control columns that the map screen gives it: the name a
+            // little smaller or cut short, and beside a wide card, where hardly any of it would
+            // show, no name at all.
+            ViewThatFits(in: .horizontal) {
+                Text("Browse \(Self.shortName(venueName))").frame(idealWidth: 100)
+                Text("Browse")
+            }
+                .scaledFont(size: 15, weight: .semibold, relativeTo: .subheadline)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 16)
-                .frame(height: 44)
+                .frame(minHeight: 44)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Capsule())
+        .accessibilityLabel("Browse \(Self.shortName(venueName))")
         .accessibilityIdentifier("indoorBrowseButton")
     }
 

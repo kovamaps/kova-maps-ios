@@ -7,6 +7,9 @@ import SwiftUI
 /// reads if the ones you can see out the windscreen are all on the strip.
 struct LaneGuidanceBar: View {
     let lanes: [LaneGuidanceService.Lane]
+    /// Follows the text size, up to what the strip's height holds.
+    @ScaledMetric(relativeTo: .title2) private var scaledArrow: CGFloat = 28
+    private var arrowSide: CGFloat { min(scaledArrow, 36) }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -37,8 +40,13 @@ struct LaneGuidanceBar: View {
     private func laneCell(_ lane: LaneGuidanceService.Lane) -> some View {
         HStack(spacing: 2) {
             ForEach(Array(lane.indications.enumerated()), id: \.offset) { _, indication in
+                // Drawn to fit, not at a font's size: on a wide junction the lanes are narrower
+                // than their arrows, which ran into the next lane's.
                 Image(systemName: indication.symbol)
-                    .scaledFont(size: 26, weight: .bold, relativeTo: .title2)
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.bold)
+                    .frame(maxWidth: arrowSide, maxHeight: arrowSide)
                     // The lane you want is white; the ones you don't are still legible but
                     // clearly not the answer.
                     .foregroundStyle(lane.isRecommended ? .white : Color.white.opacity(0.35))
@@ -47,7 +55,10 @@ struct LaneGuidanceBar: View {
         // Every lane the same width, however many arrows are painted in it. Apple draws a lane
         // that turns *and* goes straight as one composite arrow, so its lanes are all one size;
         // sizing to content instead made a four-lane road look like uneven pavement.
-        .frame(width: cellWidth, height: 40)
+        // A maximum: the strip shares out what the window gives it when that is less.
+        .padding(.horizontal, 4)
+        .frame(maxWidth: cellWidth)
+        .frame(height: 40)
         .background {
             if lane.isRecommended {
                 RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.12, green: 0.58, blue: 1.0).opacity(0.55)).padding(.horizontal, 2)
@@ -58,8 +69,7 @@ struct LaneGuidanceBar: View {
     /// Wide enough for the busiest lane on this road, applied to all of them.
     private var cellWidth: CGFloat {
         let arrows = lanes.map(\.indications.count).max() ?? 1
-        // Big like Google's, but a wide junction still fits a phone held upright.
-        return min(CGFloat(arrows) * 30 + 18, 330 / CGFloat(max(lanes.count, 1)))
+        return CGFloat(arrows) * (arrowSide + 2) + 18
     }
 
     private var accessibilityDescription: String {

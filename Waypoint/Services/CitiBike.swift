@@ -123,10 +123,17 @@ actor CitiBikeService {
     struct Result: Sendable {
         let stations: [CitiBikeStation]
         let failed: Bool
+        /// For a caller that was cancelled, which shows nothing of it.
+        fileprivate static let calledOff = Result(stations: [], failed: true)
     }
 
+    /// A cancelled caller (the phone locked, the section closed) starts no download. One already
+    /// out is left to finish: other callers may be waiting for it too.
     func nearby(_ center: CLLocationCoordinate2D, now: Date = .now) async -> Result {
+        guard !Task.isCancelled else { return .calledOff }
         let discovery = await endpoints(at: now)
+        // Waiting for a shared task doesn't end with the caller's own cancellation.
+        guard !Task.isCancelled else { return .calledOff }
         let base = URL(string: "https://gbfs.lyft.com/gbfs/1.1/bkn/en/")!
         let infoURL = discovery?.url(for: "station_information") ?? base.appending(path: "station_information.json")
         let statusURL = discovery?.url(for: "station_status") ?? base.appending(path: "station_status.json")
@@ -192,6 +199,8 @@ private actor BikeFeedCache<Row: Decodable & Sendable> {
             expires = entry.fetched.addingTimeInterval(max(interval, Double(feed.ttl)))
         }
         if now < expires { return snapshot }
+        // The download is a task of its own, so nothing would stop it once made.
+        guard !Task.isCancelled else { return snapshot }
 
         let task = Task {
             defer { inFlight = nil }
