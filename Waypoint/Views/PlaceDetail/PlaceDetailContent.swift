@@ -20,7 +20,6 @@ struct PlaceDetailContent: View {
     let onClose: () -> Void
 
     @State private var viewModel = PlaceDetailViewModel()
-    @State private var scrollWidth: CGFloat = 0
     @State private var lightbox: LightboxSelection?
     @State private var lookAroundScene: MKLookAroundScene?
     @State private var isShowingLookAround = false
@@ -46,11 +45,25 @@ struct PlaceDetailContent: View {
     private static let cardSurface = "placeCardSurface"
 
     var body: some View {
-        Group {
+        // Keep the lookup alive when the sheet changes height.
+        ZStack {
             if isCollapsed {
                 collapsedPeek
             } else {
                 fullCard
+            }
+        }
+        .task(id: result.id) {
+            // The card is reused from one place to the next: the last place's Apple record and
+            // menu pages must not answer for this one.
+            cardGeneration &+= 1
+            appleMapItem = nil
+            isResolvingAppleCard = false
+            menuPhotoNames = []
+            if let knownPlace, knownPlace.isFromGoogle, !result.isParkedCar, !result.isFacility {
+                viewModel.adopt(knownPlace)
+            } else {
+                await viewModel.load(for: result)
             }
         }
         .confirmingUnsave($pendingUnsave, in: favoritesStore)
@@ -75,144 +88,20 @@ struct PlaceDetailContent: View {
         .padding(.horizontal, 16)
         .padding(.top, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: result.id) {
-            if let knownPlace { viewModel.adopt(knownPlace) }
-            if viewModel.place == nil { await viewModel.load(for: result) }
-        }
     }
 
     private var fullCard: some View {
         ZStack(alignment: .top) {
-            // Explicitly vertical: without this, any section that measures wider than the sheet
-            // lets the whole card pan sideways.
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let place = viewModel.place {
-                        if let spot = result.airportSpot {
-                            airportHeader(place, spot: spot)
-                        } else {
-                            heroHeader(place)
-                                .bleedsThroughHorizontalSafeArea()
-                            titleBlock(place)
-                                .padding(.horizontal)
-                                .padding(.top, 14)
-                            primaryActionRow(place)
-                                .padding(.horizontal)
-                                .bleedsThroughHorizontalSafeArea()
-                                .padding(.top, 16)
-                        }
-                        // A parked car is a pin, not a place to keep in a list.
-                        if !result.isParkedCar {
-                            CollectionsButton(result: result)
-                                .tint(linkColor)
-                                .padding(.horizontal)
-                        }
-                        // Photos straight under the actions, the way Google Maps leads with
-                        // them — below the stats they were a scroll away on a short card.
-                        if let photos = place.photos, !photos.isEmpty {
-                            photoShowcase(photos)
-                                .bleedsThroughHorizontalSafeArea()
-                                .padding(.top, 18)
-                        }
-
-                        menuSection(place)
-
-                        if result.airportSpot == nil {
-                            statStrip(place)
-                                .padding(.horizontal)
-                                .bleedsThroughHorizontalSafeArea()
-                                .padding(.top, 18)
-                        }
-
-                        lookAroundSection()
-
-                        // Reviews and the blurb are fetched only once this point scrolls into
-                        // reach (within a screen of the top), which is what keeps most opens out
-                        // of Google's priciest tier.
-                        Color.clear.frame(height: 1)
-                            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("placeDetailScroll")).minY < 900 } action: { near in
-                                if near { viewModel.loadReviews() }
-                            }
-
-                        if !place.isFromGoogle, !result.isFacility {
-                            appleCardPrompt
-                            if viewModel.signInForMore {
-                                Text("Sign in from your profile to see photos, ratings and hours here.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal)
-                                    .padding(.top, 6)
-                                    .accessibilityIdentifier("placeSignInForMore")
-                            }
-                        }
-                        aboutSection(place)
-                        ratingsSection(place)
-                        goodToKnowSection(place)
-                        hoursSection(place)
-                        // A facility has a row there only if it came with an address.
-                        if !result.isFacility || place.formattedAddress != nil { detailsSection(place) }
-                        if place.isFromGoogle {
-                            GoogleMapsAttribution()
-                                .padding(.horizontal)
-                                .padding(.top, 24)
-                        }
-                    } else if viewModel.isLoading {
-                        ProgressView()
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 80)
-                    } else if let errorMessage = viewModel.errorMessage {
-                        VStack(spacing: 14) {
-                            Text(result.title).font(.title2.weight(.bold))
-                            Button(action: openDirections) {
-                                Label(stopAction == nil ? "Directions" : "Add Stop", systemImage: stopAction == nil ? "car.fill" : "plus")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
-                            }
-                            .buttonStyle(.plain)
-                            if !result.isParkedCar { CollectionsButton(result: result) }
-                            appleCardPrompt
-                            Text(errorMessage)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                        }
-                        .padding()
-                        .padding(.top, 40)
-                    }
-                }
-                .padding(.bottom, 40)
-                // Pin content to the scroll view's own width so no section can widen the card.
-                // Measured live rather than `containerRelativeFrame`: that kept the width the
-                // scroll view had when iPhone Duo's status rail was still up, and after a
-                // fold the card's content sat 40pt narrower than the card.
-                .frame(width: scrollWidth > 0 ? scrollWidth : nil)
+            // Read the current card proposal directly. A width saved during a fold can
+            // constrain the scroll view itself long after the sheet has grown.
+            GeometryReader { card in
+                scrollContent(width: card.size.width)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
-            .scrollIndicators(.hidden)
-            .scrollClipDisabled(false)
-            .coordinateSpace(name: "placeDetailScroll")
-            .measuresHorizontalSafeArea()
 
             floatingHeaderControls
                 .clearsReservedRegions()
         }
         .coordinateSpace(name: Self.cardSurface)
-        .task(id: result.id) {
-            // The card is reused from one place to the next: the last place's Apple record and
-            // menu pages must not answer for this one.
-            cardGeneration &+= 1
-            appleMapItem = nil
-            isResolvingAppleCard = false
-            menuPhotoNames = []
-            if let knownPlace, knownPlace.isFromGoogle, !result.isParkedCar, !result.isFacility {
-                viewModel.adopt(knownPlace)
-            } else {
-                await viewModel.load(for: result)
-            }
-        }
         // Beside the details, not before them: every card used to wait for Apple's street view
         // before it even asked for the place.
         .task(id: result.id) {
@@ -253,6 +142,116 @@ struct PlaceDetailContent: View {
                 }
             }
         }
+    }
+
+    private func scrollContent(width: CGFloat) -> some View {
+        // Explicitly vertical: without this, any section that measures wider than the sheet
+        // lets the whole card pan sideways.
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let place = viewModel.place {
+                    if let spot = result.airportSpot {
+                        airportHeader(place, spot: spot)
+                    } else {
+                        heroHeader(place)
+                            .bleedsThroughHorizontalSafeArea()
+                        titleBlock(place)
+                            .padding(.horizontal)
+                            .padding(.top, 14)
+                        primaryActionRow(place)
+                            .padding(.horizontal)
+                            .bleedsThroughHorizontalSafeArea()
+                            .padding(.top, 16)
+                    }
+                    // A parked car is a pin, not a place to keep in a list.
+                    if !result.isParkedCar {
+                        CollectionsButton(result: result)
+                            .tint(linkColor)
+                            .padding(.horizontal)
+                    }
+                    // Photos straight under the actions, the way Google Maps leads with
+                    // them — below the stats they were a scroll away on a short card.
+                    if let photos = place.photos, !photos.isEmpty {
+                        photoShowcase(photos)
+                            .bleedsThroughHorizontalSafeArea()
+                            .padding(.top, 18)
+                    }
+
+                    menuSection(place)
+
+                    if result.airportSpot == nil {
+                        statStrip(place)
+                            .padding(.horizontal)
+                            .bleedsThroughHorizontalSafeArea()
+                            .padding(.top, 18)
+                    }
+
+                    lookAroundSection()
+
+                    // Reviews and the blurb are fetched only once this point scrolls into
+                    // reach (within a screen of the top), which is what keeps most opens out
+                    // of Google's priciest tier.
+                    Color.clear.frame(height: 1)
+                        .onGeometryChange(for: Bool.self) { $0.frame(in: .named("placeDetailScroll")).minY < 900 } action: { near in
+                            if near { viewModel.loadReviews() }
+                        }
+
+                    if !place.isFromGoogle, !result.isFacility {
+                        appleCardPrompt
+                        if viewModel.signInForMore {
+                            Text("Sign in from your profile to see photos, ratings and hours here.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal)
+                                .padding(.top, 6)
+                                .accessibilityIdentifier("placeSignInForMore")
+                        }
+                    }
+                    aboutSection(place)
+                    ratingsSection(place)
+                    goodToKnowSection(place)
+                    hoursSection(place)
+                    // A facility has a row there only if it came with an address.
+                    if !result.isFacility || place.formattedAddress != nil { detailsSection(place) }
+                    if place.isFromGoogle {
+                        GoogleMapsAttribution()
+                            .padding(.horizontal)
+                            .padding(.top, 24)
+                    }
+                } else if viewModel.isLoading {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 80)
+                } else if let errorMessage = viewModel.errorMessage {
+                    VStack(spacing: 14) {
+                        Text(result.title).font(.title2.weight(.bold))
+                        Button(action: openDirections) {
+                            Label(stopAction == nil ? "Directions" : "Add Stop", systemImage: stopAction == nil ? "car.fill" : "plus")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
+                        }
+                        .buttonStyle(.plain)
+                        if !result.isParkedCar { CollectionsButton(result: result) }
+                        appleCardPrompt
+                        Text(errorMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding()
+                    .padding(.top, 40)
+                }
+            }
+            .padding(.bottom, 40)
+            .frame(width: width)
+        }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled(false)
+        .coordinateSpace(name: "placeDetailScroll")
+        .measuresHorizontalSafeArea()
     }
 
     private func openLightbox(_ photos: [DetailedPlace.Photo], at index: Int) {
