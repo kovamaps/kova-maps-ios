@@ -25,10 +25,11 @@ struct DebugDeviceSizeInstaller: UIViewRepresentable {
     final class Probe: UIView {
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            apply()
             // UIKit puts the window back to the screen's size whenever it lays the scene out
             // again (presenting a full-screen cover does it), so keep checking.
             timer?.invalidate()
+            guard window != nil else { return }
+            apply()
             timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.apply() }
             }
@@ -40,11 +41,13 @@ struct DebugDeviceSizeInstaller: UIViewRepresentable {
             guard let size = DebugDeviceSize.size, let window, let scene = window.windowScene else { return }
             let screen = scene.coordinateSpace.bounds
             let scale = min(screen.width / size.width, screen.height / size.height, 1)
-            if window.bounds.size != size {
+            let center = CGPoint(x: screen.midX, y: screen.midY)
+            let transform = CGAffineTransform(scaleX: scale, y: scale)
+            if window.bounds.size != size || window.center != center || window.transform != transform {
                 window.transform = .identity
                 window.bounds = CGRect(origin: .zero, size: size)
-                window.center = CGPoint(x: screen.midX, y: screen.midY)
-                window.transform = CGAffineTransform(scaleX: scale, y: scale)
+                window.center = center
+                window.transform = transform
             }
             guard let root = window.rootViewController else { return }
             // Swap the simulator's own insets for the emulated phone's. The simulator's change

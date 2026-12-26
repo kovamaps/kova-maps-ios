@@ -187,6 +187,7 @@ struct SearchSheet: View {
                 ) {
                     viewModel.clearSelection()
                 }
+                .id(selected.id) // Reset scroll position and presentations only for a new place.
                 .benchAppears("place")
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else {
