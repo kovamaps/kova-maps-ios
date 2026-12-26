@@ -1319,13 +1319,13 @@ struct LineBadge: View {
         if step.isSubway && isSingleOrDouble {
             Text(line)
                 .scaledFont(size: 13, weight: .bold, design: .rounded, relativeTo: .footnote)
-                .foregroundStyle(.white)
+                .foregroundStyle(step.badgeInk)
                 .frame(width: 22, height: 22, alignment: .center)
                 .background(bg, in: Circle())
         } else {
             Text(line)
                 .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
-                .foregroundStyle(.white)
+                .foregroundStyle(step.badgeInk)
                 .padding(.horizontal, 7)
                 .frame(height: 22, alignment: .center)
                 .background(bg, in: Capsule())

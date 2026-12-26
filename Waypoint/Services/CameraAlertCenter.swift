@@ -19,19 +19,105 @@ final class CameraAlertCenter {
             let usesMiles = Preferences.usesMiles()
             let next = current.map { ShownCameraWarning($0, usesMiles: usesMiles) }
             if next != shown { shown = next }
-            let distance = current?.formattedDistance(usesMiles: usesMiles)
+            let distance = current.flatMap { CameraAlertGroup($0.camera.type) == .enforcement ? approach.distance : $0.countdownText(usesMiles: usesMiles) }
             if distance != shownDistance { shownDistance = distance }
         }
     }
+    /// The run-in to the camera ahead: its countdown and whether its card is up.
+    @ObservationIgnored private var approach = CameraApproach()
+    /// The alert card under the turn banner, for the enforcement camera ahead (`CameraAlertCard`).
+    private(set) var card: CameraApproach.Card?
+    /// Whether a card is up, apart from `card` so the screen isn't redrawn by the countdown.
+    private(set) var showsCard = false
+
+    /// Whether the screen has the card up (`CameraAlertCardSlot`): the pin then leaves the
+    /// countdown to it. Without room for the card, the pin shows the distance itself.
+    private(set) var isCardOnScreen = false
+    func setCardOnScreen(_ isOnScreen: Bool) {
+        if isOnScreen != isCardOnScreen { isCardOnScreen = isOnScreen }
+    }
+
+    /// What `onWarningChange` last told of.
+    private struct PublishedWarning: Equatable {
+        var shown: ShownCameraWarning?
+        var distance: String?
+        var isUp = false
+    }
+    @ObservationIgnored private var published = PublishedWarning()
+
+    /// After `current` and `approach` have both moved on.
+    private func publishCard() {
+        if approach.card != card { card = approach.card }
+        if (card != nil) != showsCard { showsCard = card != nil }
+        let state = PublishedWarning(shown: shown, distance: shownDistance, isUp: isWarning)
+        guard state != published else { return }
+        published = state
+        onWarningChange.values.forEach { $0() }
+    }
+
+    /// Whether a warning is up, on the map or only on its card (held through one lost fix).
+    var isWarning: Bool { current != nil || approach.warnedType != nil }
+
+    /// Pin, countdown and card together, with no wait: switched off, or not allowed here.
+    private func endWarning() {
+        expiry?.cancel()
+        expiry = nil
+        approach.clear()
+        if current != nil { current = nil }
+        publishCard()
+    }
+
+    /// How long a warning stands without another fix. A countdown that has stopped counting is
+    /// wrong within seconds on a moving car (a tunnel, location switched off); a card held over
+    /// a lost fix goes sooner. The next fix near the camera puts it back, without saying it again.
+    struct Expiry {
+        var held = CameraApproach.holdSeconds
+        var live = 10.0
+        /// Stopped at a light: iOS may send nothing until the car moves, and the distance stands.
+        var stopped = 120.0
+    }
+    @ObservationIgnored private let expiryTimes: Expiry
+    @ObservationIgnored private var expiry: Task<Void, Never>?
+
+    /// Restarted by every fix judged, so only the latest one's warning can run out.
+    private func scheduleExpiry(isStopped: Bool) {
+        expiry?.cancel()
+        expiry = nil
+        guard isWarning else { return }
+        let seconds = current == nil ? expiryTimes.held : isStopped ? expiryTimes.stopped : expiryTimes.live
+        expiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.hideCurrent()
+        }
+    }
+
+    /// The driver closed the card. The pin on the map keeps counting down.
+    func dismissCard() {
+        approach.dismiss()
+        publishCard()
+    }
     /// The warning as the map draws it (the marker ahead, the speed-limit sign's tint).
     private(set) var shown: ShownCameraWarning?
-    /// "0.2 mi" under the warned marker; nil inside the zone. Its own property, ticking every
+    /// "0.2 mi" under the warned marker; nil at the camera. Its own property, ticking every
     /// 50 ft, so only that marker redraws as it counts down.
     private(set) var shownDistance: String?
 
     /// Called once when a camera first comes up, keyed by owner, so the car screen can show
     /// its own banner.
     @ObservationIgnored var onNewAlert: [UUID: (SpeedCameraAlert) -> Void] = [:]
+    /// Called when the warning, its distance or its end changes, so the car's banner counts the
+    /// same distance as the phone's card and comes down with it.
+    @ObservationIgnored var onWarningChange: [UUID: () -> Void] = [:]
+
+    /// The car's banner for the warning up now: "Speed camera ahead" over "0.2 mi · 25 mph".
+    /// The distance is the phone's, noise filter and "Now" included.
+    var bannerText: (title: String, subtitle: String)? {
+        guard let camera = current?.camera else { return nil }
+        let distance = shownDistance ?? (camera.type.isToll ? camera.name : nil) ?? "Now"
+        let limit = camera.formattedLimit(usesMiles: Preferences.usesMiles())
+        return (Self.spokenWarning(for: camera.type), [distance, limit].compactMap { $0 }.joined(separator: " · "))
+    }
 
     /// Every camera spoken this trip. A camera said once is never said again on the same trip:
     /// stopping in its zone, or GPS wobbling the car in and out of its cone, used to clear a
@@ -54,7 +140,8 @@ final class CameraAlertCenter {
     private let navigation: NavigationViewModel
 
     init(cameras: SpeedCameraService = .shared, navigation: NavigationViewModel = .shared,
-         notifications: NavigationNotificationService = .shared) {
+         notifications: NavigationNotificationService = .shared, expiry: Expiry = Expiry()) {
+        expiryTimes = expiry
         self.cameras = cameras
         self.navigation = navigation
         self.notifications = notifications
@@ -69,28 +156,47 @@ final class CameraAlertCenter {
         gateObserver = NotificationCenter.default.addObserver(forName: CameraWarningRegion.gateDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.dropWarningsNoLongerAllowed() }
         }
+        accessObserver = NotificationCenter.default.addObserver(forName: LocationManager.accessDidEnd, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hideCurrent() }
+        }
+        // Camera alerts switched off in Settings, with no fix to follow. Posted for every default
+        // written, so nothing is looked at unless a warning is up.
+        settingsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isWarning else { return }
+                self.endWarningIfDisallowed()
+            }
+        }
     }
 
     deinit {
         if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
         if let gateObserver { NotificationCenter.default.removeObserver(gateObserver) }
+        if let accessObserver { NotificationCenter.default.removeObserver(accessObserver) }
+        if let settingsObserver { NotificationCenter.default.removeObserver(settingsObserver) }
+        expiry?.cancel()
     }
 
     @ObservationIgnored nonisolated(unsafe) private var flagObserver: NSObjectProtocol?
     @ObservationIgnored nonisolated(unsafe) private var gateObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var accessObserver: NSObjectProtocol?
+    @ObservationIgnored nonisolated(unsafe) private var settingsObserver: NSObjectProtocol?
 
     func dropWarningsNoLongerAllowed() {
         // Shared reports can be on the Lock Screen even with no local camera ahead.
         if !CameraWarningRegion.enforcementWarningsAllowedNow { notifications.clearSpeedTrapReport() }
-        if let current, !Preferences.alerts(for: current.camera.type) {
-            self.current = nil
-            endNotification()
-        }
+        endWarningIfDisallowed()
+    }
+
+    /// The live warning and the card alike: a card held over a lost fix has no `current`.
+    private func endWarningIfDisallowed() {
+        let types = [current?.camera.type, approach.warnedType].compactMap { $0 }
+        if types.contains(where: { !Preferences.alerts(for: $0) }) { hideCurrent() }
     }
 
     private func dropTollsIfSwitchedOff() {
         if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) {
-            self.current = nil
+            endWarning()
             // Its Lock Screen notification goes with it.
             endNotification()
         }
@@ -126,10 +232,13 @@ final class CameraAlertCenter {
             announced = []
             announcedPlaces = []
             overLimitAnnounced = []
+            approach = CameraApproach()
+            publishCard()
         }
         cameras.refresh(around: location.coordinate)
         // Tower's switch off: a toll warning up from before goes now, the same fix included.
         dropTollsIfSwitchedOff()
+        endWarningIfDisallowed()
         if let lastFix, location.timestamp <= lastFix { return }
         lastFix = location.timestamp
         cameras.pruneExpiredReports()
@@ -146,7 +255,11 @@ final class CameraAlertCenter {
         // A previously announced toll can replace an enforcement camera without posting
         // a new notification. Don't leave the camera's notification attached to that toll.
         if alert?.camera.id != current?.camera.id { endNotification() }
+        // Before `current`, which publishes it.
+        approach.update(alert, at: location.timestamp, usesMiles: Preferences.usesMiles())
         if alert != current { current = alert }
+        publishCard()
+        scheduleExpiry(isStopped: (0..<1).contains(judged.speed))
         guard let alert else { return }
         let id = alert.camera.id
         let points = alert.camera.points
@@ -160,7 +273,7 @@ final class CameraAlertCenter {
         if !announced.contains(id), !sameSaid {
             announced.insert(id)
             announcedPlaces += points.map { ($0, alert.camera.type) }
-            announce(Self.spokenWarning(for: alert), type: alert.camera.type)
+            announce(Self.spokenWarning(for: alert.camera.type), type: alert.camera.type)
             Haptics.tap()
             for handler in onNewAlert.values { handler(alert) }
         } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(id) {
@@ -217,21 +330,23 @@ final class CameraAlertCenter {
 
     /// Takes the banner down without forgetting what was said.
     func hideCurrent() {
-        if current != nil { current = nil }
+        endWarning()
         endNotification()
     }
 
     /// End of a trip.
     func clear() {
         endNotification()
-        current = nil
+        endWarning()
         announced = []
         announcedPlaces = []
         overLimitAnnounced = []
+        approach = CameraApproach()
+        publishCard()
         lastFix = nil
     }
 
-    nonisolated static func spokenWarning(for alert: SpeedCameraAlert) -> String {
-        "\(alert.camera.type.plainName) ahead"
+    nonisolated static func spokenWarning(for type: SpeedCamera.CameraType) -> String {
+        "\(type.plainName) ahead"
     }
 }

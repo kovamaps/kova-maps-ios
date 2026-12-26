@@ -17,9 +17,16 @@ struct TransitStationDot: Identifiable {
     /// line's own published colour rather than a generic blue. Nil for anything the MTA bundle
     /// doesn't cover, which falls back to the route's tint.
     let lineLabel: String?
-    /// Where you get on, off, or change. Drawn as a solid disc; the stations ridden through in
-    /// between are small hollow beads, which is the distinction Apple draws too.
-    let isMajor: Bool
+    /// What the rider does here. Apple draws each its own way: a ring where you board, a small
+    /// white bead where the train only calls, a solid disc in the line's colour where you get off.
+    let role: Role
+    /// Which of the route's rides this stop belongs to (`RouteOption.transitSteps`).
+    let rideIndex: Int
+
+    enum Role: Equatable, Sendable { case board, passing, exit }
+
+    /// Where you get on, off, or change, rather than ride through.
+    var isMajor: Bool { role != .passing }
 }
 
 @MainActor
@@ -39,7 +46,7 @@ enum TransitStationDotBuilder {
         guard !steps.isEmpty else { return [] }
 
         var dots: [TransitStationDot] = []
-        var unresolved: [TransitStep] = []
+        var unresolved: [(index: Int, step: TransitStep)] = []
 
         for (stepIndex, step) in steps.enumerated() {
             guard step.usesMTAData, let chain = MTASubwayData.rideStops(
@@ -47,7 +54,7 @@ enum TransitStationDotBuilder {
                 from: step.departureStop,
                 to: step.arrivalStop
             ), chain.count >= 2 else {
-                unresolved.append(step)
+                unresolved.append((stepIndex, step))
                 continue
             }
 
@@ -68,20 +75,23 @@ enum TransitStationDotBuilder {
                 return ridePoints.contains { point.distance(to: $0) < geometryTolerance }
             }
             guard verified.count >= 2 else {
-                unresolved.append(step)
+                unresolved.append((stepIndex, step))
                 continue
             }
 
-            for (index, stop) in verified.enumerated() {
+            // An express runs through stations the bundled pattern calls at. When the provider
+            // counts other stops than the pattern has, only the two ends are certain.
+            let knowsStops = step.numStops == nil || step.numStops == chain.count - 1
+            for (index, stop) in verified.enumerated() where knowsStops || index == 0 || index == verified.count - 1 {
                 dots.append(
                     TransitStationDot(
                         name: stop.name,
                         coordinate: stop.coordinate,
                         lineLabel: step.displayLine,
                         // The ends of every ride. A transfer is the exit of one leg and the
-                        // boarding of the next, so it comes out solid from both sides without
-                        // needing to be special-cased.
-                        isMajor: index == 0 || index == verified.count - 1
+                        // boarding of the next.
+                        role: index == 0 ? .board : (index == verified.count - 1 ? .exit : .passing),
+                        rideIndex: stepIndex
                     )
                 )
             }
@@ -89,15 +99,16 @@ enum TransitStationDotBuilder {
 
         // Legs the bundle couldn't resolve keep the old two-dots-per-leg treatment, matched back
         // to Google's own stop list by name so they land in the right place.
-        for step in unresolved {
-            for name in [step.departureStop, step.arrivalStop] {
+        for (stepIndex, step) in unresolved {
+            for (name, role) in [(step.departureStop, TransitStationDot.Role.board), (step.arrivalStop, .exit)] {
                 guard let match = fallbackStops.first(where: { $0.name == name }) else { continue }
                 dots.append(
                     TransitStationDot(
                         name: match.name,
                         coordinate: match.coordinate,
                         lineLabel: nil,
-                        isMajor: true
+                        role: role,
+                        rideIndex: stepIndex
                     )
                 )
             }

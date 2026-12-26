@@ -2,8 +2,9 @@ import MapboxMaps
 import OSLog
 import SwiftUI
 
-/// An enforcement camera's pin: a dark disc with a white ring, the camera or the traffic light on
-/// it, and the limit it holds on a small plate. The same drawing at rest (a map symbol, see
+/// An enforcement camera's pin: an amber disc with a white ring and a dark camera (or a traffic
+/// light) on it, built like the round pins of Apple Maps in iOS 27 in the amber it keeps for
+/// warnings, with the limit it holds on a small plate. The same drawing at rest (a map symbol, see
 /// `MapboxCameraPins`) and as the warning (`CameraMarker`), so the one ahead is the one that grew.
 struct CameraPin: View {
     let type: SpeedCamera.CameraType
@@ -13,8 +14,10 @@ struct CameraPin: View {
     /// The ring's colour while the car is being warned.
     var alert: Color?
 
-    static let topShade = Color(red: 0.24, green: 0.27, blue: 0.33)
-    static let bottomShade = Color(red: 0.11, green: 0.13, blue: 0.17)
+    static let topShade = Color(red: 1, green: 0.80, blue: 0.28)
+    static let bottomShade = Color(red: 0.97, green: 0.64, blue: 0.11)
+    /// The glyph and the plate's edge: dark on amber reads at a glance, white on it does not.
+    static let ink = Color(red: 0.13, green: 0.11, blue: 0.08)
 
     var body: some View {
         ZStack {
@@ -35,7 +38,7 @@ struct CameraPin: View {
                     .background(.white, in: RoundedRectangle(cornerRadius: diameter * 0.13, style: .continuous))
                     .overlay {
                         RoundedRectangle(cornerRadius: diameter * 0.13, style: .continuous)
-                            .strokeBorder(alert ?? Self.bottomShade, lineWidth: max(1, diameter * 0.045))
+                            .strokeBorder(alert ?? Self.ink, lineWidth: max(1, diameter * 0.045))
                     }
                     .offset(y: diameter * 0.2)
             }
@@ -50,7 +53,7 @@ struct CameraPin: View {
         case .redLightSpeed:
             HStack(spacing: diameter * 0.07) {
                 light(lamp: diameter * 0.115)
-                Image(systemName: "camera.fill").font(.system(size: diameter * 0.27, weight: .bold)).foregroundStyle(.white)
+                Image(systemName: "camera.fill").font(.system(size: diameter * 0.27, weight: .bold)).foregroundStyle(Self.ink)
             }
         case .averageSpeed: symbol("timer")
         case .speedTrap: symbol("light.beacon.max.fill")
@@ -61,18 +64,18 @@ struct CameraPin: View {
     private func symbol(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: diameter * (plate == nil ? 0.44 : 0.4), weight: .bold))
-            .foregroundStyle(.white)
+            .foregroundStyle(Self.ink)
     }
 
     /// A signal with its red lit: told from a speed camera at a glance, colour seen or not.
     private func light(lamp: CGFloat) -> some View {
         VStack(spacing: lamp * 0.28) {
             Circle().fill(Color(red: 1, green: 0.27, blue: 0.23)).frame(width: lamp, height: lamp)
-            Circle().fill(Self.bottomShade.opacity(0.3)).frame(width: lamp, height: lamp)
-            Circle().fill(Self.bottomShade.opacity(0.3)).frame(width: lamp, height: lamp)
+            Circle().fill(Color.white.opacity(0.35)).frame(width: lamp, height: lamp)
+            Circle().fill(Color.white.opacity(0.35)).frame(width: lamp, height: lamp)
         }
         .padding(lamp * 0.34)
-        .background(.white, in: RoundedRectangle(cornerRadius: lamp * 0.55, style: .continuous))
+        .background(Self.ink, in: RoundedRectangle(cornerRadius: lamp * 0.55, style: .continuous))
     }
 }
 

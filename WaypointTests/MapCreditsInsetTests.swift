@@ -381,6 +381,17 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertEqual(rtl.right, 692)
     }
 
+    /// The buttons beside a route framed on a phone, over the map's trailing side only.
+    func testFitPaddingKeepsARouteClearOfTheButtonColumn() {
+        let size = CGSize(width: 402, height: 874)
+        let ltr = MapOrnamentLayout.fitPadding(top: 80, bottom: 400, side: 40, leading: 0, trailing: 48, rightToLeft: false, size: size)
+        XCTAssertEqual(ltr.left, 40)
+        XCTAssertEqual(ltr.right, 88)
+        let rtl = MapOrnamentLayout.fitPadding(top: 80, bottom: 400, side: 40, leading: 0, trailing: 48, rightToLeft: true, size: size)
+        XCTAssertEqual(rtl.left, 88)
+        XCTAssertEqual(rtl.right, 40)
+    }
+
     func testFitPaddingLeavesABandUnderAFullHeightSheet() {
         // A sheet at .large covers 90% of an 874pt iPhone: 787 + 30 would leave nothing.
         let padding = MapOrnamentLayout.fitPadding(top: 80, bottom: 817, side: 40, leading: 0, rightToLeft: false,

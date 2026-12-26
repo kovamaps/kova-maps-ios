@@ -4,7 +4,17 @@ import Observation
 @Observable
 @MainActor
 final class LocationManager: NSObject {
-    private(set) var authorizationStatus: CLAuthorizationStatus
+    private(set) var authorizationStatus: CLAuthorizationStatus {
+        didSet { if Self.endsAccess(from: oldValue, to: authorizationStatus) { NotificationCenter.default.post(name: Self.accessDidEnd, object: nil) } }
+    }
+
+    /// Location was switched off for the app: no fix will follow to take down what the last one put up.
+    nonisolated static let accessDidEnd = Notification.Name("waypoint.locationAccessDidEnd")
+
+    nonisolated static func endsAccess(from old: CLAuthorizationStatus, to new: CLAuthorizationStatus) -> Bool {
+        old != new && (new == .denied || new == .restricted)
+    }
+
     private(set) var currentLocation: CLLocation?
 
     /// Device heading fused from the magnetometer and gyroscope — far more responsive than
@@ -278,6 +288,14 @@ final class LocationManager: NSObject {
 }
 
 extension LocationManager: CLLocationManagerDelegate {
+    /// Said even when the update stream just goes quiet.
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor in
+            if self.authorizationStatus != status { self.authorizationStatus = status }
+        }
+    }
+
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         guard newHeading.headingAccuracy >= 0 else { return }
         let heading = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading

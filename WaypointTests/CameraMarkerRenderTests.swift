@@ -79,8 +79,7 @@ final class CameraWarningWordingTests: XCTestCase {
 
     func testSpokenWarningUsesThePlainName() {
         let camera = SpeedCamera(id: UUID(), coordinate: here, headingDegrees: 0, beamAngle: 360, rangeMeters: 100, type: .fixedRadar)
-        let alert = SpeedCameraAlert(camera: camera, level: .approaching, distanceMeters: 300, isOverLimit: false)
-        XCTAssertEqual(CameraAlertCenter.spokenWarning(for: alert), "Speed camera ahead")
+        XCTAssertEqual(CameraAlertCenter.spokenWarning(for: camera.type), "Speed camera ahead")
     }
 
     func testDistanceCountsDownAndGoesInsideTheZone() {
