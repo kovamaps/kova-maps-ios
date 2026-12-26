@@ -25,9 +25,6 @@ struct DirectionsCard: View {
     /// Set only inside the closed Duo's inline card, whose pull takes every touch below full
     /// height: the hero reports where it is, so a sideways pull from it still switches routes.
     @Environment(\.routeSwipeRegion) private var routeSwipeRegion
-    /// This card's claim on `routeSwipeRegion`, so a card on its way out can't clear the frame
-    /// a newer one just reported.
-    @State private var routeSwipeOwner = UUID()
     /// Which ride apps are installed, asked of `canOpenURL` on appearing and on each return to
     /// the foreground rather than on every redraw.
     @State private var installedRideApps: Set<RideProvider> = []
@@ -379,12 +376,8 @@ struct DirectionsCard: View {
                         routeHero(route)
                     }
                 }
-                .onGeometryChange(for: CGRect.self) {
-                    $0.frame(in: .named(RouteSwipeRegion.coordinateSpace))
-                } action: { frame in
-                    routeSwipeRegion?.claim(frame, owner: routeSwipeOwner) { stepRoute(forward: $0) }
-                }
-                .onDisappear { routeSwipeRegion?.release(owner: routeSwipeOwner) }
+                .modifier(RouteSwipeRegistration(region: isExpanded ? nil : routeSwipeRegion,
+                                                 step: stepRoute(forward:)))
                 alternates
             }
         }
@@ -1488,6 +1481,28 @@ final class SidewaysPanRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDe
 }
 
 // MARK: - Route swipe on the inline card
+
+/// The scrolling and resting decks overlap during transitions. Keep the claim with
+/// the mounted hero so a disappearing deck cannot release its replacement's frame.
+private struct RouteSwipeRegistration: ViewModifier {
+    let region: RouteSwipeRegion?
+    let step: (Bool) -> Void
+    @State private var owner = UUID()
+
+    func body(content: Content) -> some View {
+        if let region {
+            content
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(RouteSwipeRegion.coordinateSpace))
+                } action: { frame in
+                    region.claim(frame, owner: owner, step: step)
+                }
+                .onDisappear { region.release(owner: owner) }
+        } else {
+            content
+        }
+    }
+}
 
 /// Where the route hero sits in the closed iPhone Duo's inline card, and how to step routes from it.
 ///

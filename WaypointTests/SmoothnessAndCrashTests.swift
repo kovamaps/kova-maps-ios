@@ -231,6 +231,50 @@ final class SmoothnessAndCrashTests: XCTestCase {
         XCTAssertEqual(RubberBand.give(-40), -RubberBand.give(40))
     }
 
+    #if DEBUG
+    func testRouteSwipeAfterReturningFromFullHeight() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        let region = RouteSwipeRegion()
+        let model = DirectionsViewModel(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        let start = CLLocation(latitude: 40.72, longitude: -73.98)
+        let end = CLLocation(latitude: 40.71, longitude: -73.98)
+        func route(_ time: Double) -> RouteOption {
+            RouteOption(coordinates: [start.coordinate, end.coordinate], travelTime: time,
+                        distanceMeters: 1200, summary: "Trip \(time)", transitSteps: [])
+        }
+        let first = route(600)
+        let second = route(900)
+        model.debugShow(first, alternates: [second], to: MKMapItem(location: end, address: nil), from: start)
+
+        func card(_ detent: PresentationDetent) -> some View {
+            DirectionsCard(viewModel: model, detent: .constant(detent), contentHeight: .constant(0),
+                           onClose: {}, onStartNavigation: { _ in }, onAddStop: {},
+                           onShowSteps: { _ in }, onShowConnectionLab: {})
+                .environment(\.routeSwipeRegion, region)
+                .coordinateSpace(.named(RouteSwipeRegion.coordinateSpace))
+        }
+        let host = UIHostingController(rootView: card(.directionsRest))
+        window.rootViewController = host
+        window.isHidden = false
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(region.frame.isNull)
+        let center = CGPoint(x: region.frame.midX, y: region.frame.midY)
+        host.rootView = card(.large)
+        try await Task.sleep(for: .milliseconds(1200))
+        host.rootView = card(.directionsRest)
+        try await Task.sleep(for: .milliseconds(1200))
+
+        XCTAssertTrue(region.handleDragEnd(start: center, translation: CGSize(width: -80, height: 4)))
+        XCTAssertEqual(model.selectedRouteID, second.id)
+        XCTAssertFalse(region.handleDragEnd(start: center, translation: CGSize(width: 40, height: 80)))
+        XCTAssertEqual(model.selectedRouteID, second.id)
+        XCTAssertTrue(region.handleDragEnd(start: center, translation: CGSize(width: 80, height: 4)))
+        XCTAssertEqual(model.selectedRouteID, first.id)
+    }
+    #endif
+
     func testRouteSwipeNeedsDistanceOrAFlick() {
         XCTAssertEqual(SidewaysPanRecognizer.step(translation: -40, velocity: 0), true)
         XCTAssertEqual(SidewaysPanRecognizer.step(translation: 40, velocity: 0), false)

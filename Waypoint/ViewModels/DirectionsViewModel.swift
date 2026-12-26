@@ -780,7 +780,7 @@ final class DirectionsViewModel {
 
     #if DEBUG
     /// `-WaypointDebugTransitTrip`: the card and map for a fixed route, with nothing asked for.
-    func debugShow(_ route: RouteOption, to destination: MKMapItem, from origin: CLLocation?) {
+    func debugShow(_ route: RouteOption, alternates: [RouteOption] = [], to destination: MKMapItem, from origin: CLLocation?) {
         start(destination: destination, from: origin)
         let previous = calculatesRoutes
         defer { calculatesRoutes = previous }
@@ -788,7 +788,7 @@ final class DirectionsViewModel {
         mode = .transit
         calcTask?.cancel()
         isCalculating = false
-        applyOptions([route], emptyMessage: "")
+        applyOptions([route] + alternates, emptyMessage: "")
     }
 
     /// UI tests (`-WaypointDebugRideDestination`): the trip's country (both ends) is known up
