@@ -356,6 +356,15 @@ final class CameraPinsTests: XCTestCase {
         await model.work?.value
         XCTAssertEqual(model.pins.count, 1)
         model.show(.route(id: id, revision: 1), line: line, held: service)
+        await model.work?.value
+        XCTAssertEqual(model.pins.count, 1, "Guidance retains the preview camera")
+        model.show(.route(id: id, revision: 2), line: [at(500, 0), at(600, 0)], held: service)
+        await model.work?.value
+        XCTAssertTrue(model.pins.isEmpty, "Rerouting away removes the camera")
+        model.show(.route(id: id, revision: 3), line: line, held: service)
+        await model.work?.value
+        XCTAssertEqual(model.pins.count, 1)
+        model.show(.route(id: id, revision: 4), line: line, held: service)
         let pending = model.work
         model.show(.off, held: service)
         XCTAssertTrue(model.pins.isEmpty)

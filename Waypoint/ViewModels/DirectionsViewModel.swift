@@ -790,12 +790,15 @@ final class DirectionsViewModel {
         isCalculating = false
         var options = [route]
         if mode == .automobile {
-            for side in [-1.0, 1.0] {
+            // Alternates lie by turns to the west and to the east, each further out and slower.
+            for index in 1..<max(1, DebugTrips.CameraDrive.routeCount) {
+                let west = index % 2 == 1, step = (index + 1) / 2
                 var points = route.coordinates
-                for i in 2..<(points.count - 2) { points[i].longitude += side * 0.001 }
-                options.append(RouteOption(coordinates: points, travelTime: side < 0 ? 300 : 360,
-                                           distanceMeters: 1_500, summary: side < 0 ? "West" : "East", transitSteps: []))
+                for i in 2..<(points.count - 2) { points[i].longitude += Double(west ? -step : step) * 0.001 }
+                options.append(RouteOption(coordinates: points, travelTime: 240 + Double(index) * 60, distanceMeters: 1_500,
+                                           summary: (west ? "West" : "East") + (step > 1 ? " \(step)" : ""), transitSteps: []))
             }
+            if DebugTrips.CameraDrive.routeCount == 0 { options = [] }
         }
         applyOptions(options, emptyMessage: "")
     }

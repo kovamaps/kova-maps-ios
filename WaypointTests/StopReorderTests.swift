@@ -191,7 +191,7 @@ struct StopReorderTests {
         let (directions, _) = makeTrip([])
         let route = DebugTrips.Transit.route()
         directions.calculatesRoutes = true
-        directions.debugShow(route, to: place("End", 40.71), from: CLLocation(latitude: 40.72, longitude: -73.98))
+        directions.debugShow(route, to: place("End", 40.71), from: CLLocation(latitude: 40.72, longitude: -73.98), mode: .transit)
         #expect(directions.calculatesRoutes)
         #expect(directions.containsRoute(route))
         directions.mode = .cycling

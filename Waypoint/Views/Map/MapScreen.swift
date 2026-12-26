@@ -115,7 +115,6 @@ struct MapScreen: View {
     /// A finger is on the inline card. Goes false however the pull ends, cancelled included.
     @GestureState private var isPullingInlineCard = false
     @State private var routeListAtTop = true
-    @State private var pullStartedAtTop: Bool?
     /// Where the directions hero sits in the inline card, so a sideways pull from it switches
     /// routes (see `RouteSwipeRegion`). Unobserved: nothing here redraws when it changes.
     @State private var routeSwipeRegion = RouteSwipeRegion()
@@ -486,6 +485,10 @@ struct MapScreen: View {
                     .zIndex(2)
                 } else if isSearchSheetPresented {
                     mapControlsOverlay
+                        // Never taller than the window: they stand off its foot by its height
+                        // less 140 under a full sheet, so a taller stack grew the screen, which
+                        // raised them again, without end, and the app froze.
+                        .frame(minHeight: 0, maxHeight: .infinity, alignment: .bottom)
                         .transition(.opacity)
                 } else if searchViewModel.activeGuide == nil {
                     // A guide on the map brings its own title bar and close button, so the
@@ -2844,23 +2847,27 @@ struct MapScreen: View {
             }
     }
 
-    // Measure in the window: the card itself moves under the finger.
-    private var expandedDirectionsDrag: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .updating($isPullingInlineCard) { _, pulling, _ in pulling = true }
-            .onChanged { value in
-                // A scroll that reaches the top must not apply its entire travel to the card.
-                if pullStartedAtTop == nil { pullStartedAtTop = routeListAtTop }
-                inlineDrag.value = DirectionsPull.distance(value.translation, atTop: pullStartedAtTop == true)
-            }
-            .onEnded { value in
-                let target = DirectionsPull.target(value.translation, predicted: value.predictedEndTranslation,
-                                                   atTop: pullStartedAtTop == true)
+    /// The pull that brings full-height Directions down from the top of its list. A UIKit pan, so
+    /// it can turn a touch down before it begins: a scrolled list, or a finger going up or
+    /// sideways, never starts it and scrolls as usual, and once it starts the button under the
+    /// finger is cancelled. It carries on with a pull it has begun, whatever the list does then.
+    private var expandedDirectionsDrag: ListTopPull {
+        ListTopPull(isEnabled: searchDetent == .large && directionsViewModel.isActive
+                        && !isAddingDirectionsStop && !directionsViewModel.showsStopEditor,
+                    atTop: { routeListAtTop }) { pull in
+            switch pull {
+            case .moved(let translation):
+                inlineDrag.value = DirectionsPull.distance(translation)
+            case .ended(let translation, let predicted):
+                let target = DirectionsPull.target(translation, predicted: predicted)
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
                     inlineDrag.value = 0
                     searchDetent = target
                 }
+            case .cancelled:
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) { inlineDrag.value = 0 }
             }
+        }
     }
 
     private func inlineCard(window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
@@ -2878,8 +2885,7 @@ struct MapScreen: View {
                     // scrolls. Directions also accepts a pull from the top of the list.
                     .scrollDisabled(!isFull)
                     .onPreferenceChange(RouteListAtTop.self) { routeListAtTop = $0 }
-                    .simultaneousGesture(expandedDirectionsDrag, isEnabled: isFull && directionsViewModel.isActive
-                                         && !isAddingDirectionsStop && !directionsViewModel.showsStopEditor)
+                    .gesture(expandedDirectionsDrag)
                     .environment(\.routeSwipeRegion, routeSwipeRegion)
                     .environment(\.stopGripRegion, stopGripRegion)
                     // High priority, so a pull cancels the button under the finger (a photo, a
@@ -2912,9 +2918,7 @@ struct MapScreen: View {
         // A pull the system takes away (a call, Control Center, a second finger) never reports an
         // end, and the card stayed where it was let go, between two heights.
         .onChange(of: isPullingInlineCard) { _, pulling in
-            guard !pulling else { return }
-            pullStartedAtTop = nil
-            guard inlineDrag.value != 0 else { return }
+            guard !pulling, inlineDrag.value != 0 else { return }
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) { inlineDrag.value = 0 }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
