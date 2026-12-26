@@ -84,13 +84,11 @@ struct CameraPinsContent: Equatable {
     var pins: [CameraPinSpot] = []
     var revision = 0
     var usesMiles = true
-    /// Along a route every camera is shown; round a browsing map they make way for each other.
-    var isRoute = false
     /// The camera being warned about, drawn larger by its own marker instead.
     var hidden: UUID?
 
     static func == (a: Self, b: Self) -> Bool {
-        a.revision == b.revision && a.usesMiles == b.usesMiles && a.isRoute == b.isRoute && a.hidden == b.hidden
+        a.revision == b.revision && a.usesMiles == b.usesMiles && a.hidden == b.hidden
             && a.pins.isEmpty == b.pins.isEmpty
     }
 
@@ -169,14 +167,13 @@ final class MapboxCameraPins {
         // Under the dot, over the route.
         let position: LayerPosition? = map.layerExists(withId: Self.puckLayerID) ? .below(Self.puckLayerID) : nil
         if map.layerExists(withId: Self.layerID) {
-            Self.attempt { try map.setLayerProperty(for: Self.layerID, property: "icon-allow-overlap", value: content.isRoute) }
             Self.attempt { try map.moveLayer(withId: Self.layerID, to: position ?? .default) }
             return
         }
         var layer = SymbolLayer(id: Self.layerID, source: Self.sourceID)
         layer.iconImage = .expression(Exp(.get) { "icon" })
         layer.iconSize = .expression(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 11; 0.55; 14; 0.75; 16.5; 1 })
-        layer.iconAllowOverlap = .constant(content.isRoute)
+        layer.iconAllowOverlap = .constant(true)
         // A street's name isn't worth losing to a pin beside it.
         layer.iconIgnorePlacement = .constant(true)
         layer.iconPitchAlignment = .constant(.viewport)
