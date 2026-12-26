@@ -779,16 +779,28 @@ final class DirectionsViewModel {
     @ObservationIgnored private var endedForCarTrip = false
 
     #if DEBUG
-    /// `-WaypointDebugTransitTrip`: the card and map for a fixed route, with nothing asked for.
-    func debugShow(_ route: RouteOption, to destination: MKMapItem, from origin: CLLocation?) {
+    /// The card and map for a fixed trip, without a directions request.
+    func debugShow(_ route: RouteOption, to destination: MKMapItem, from origin: CLLocation?, mode: Mode) {
         start(destination: destination, from: origin)
         let previous = calculatesRoutes
         defer { calculatesRoutes = previous }
         calculatesRoutes = false
-        mode = .transit
+        self.mode = mode
         calcTask?.cancel()
         isCalculating = false
-        applyOptions([route], emptyMessage: "")
+        var options = [route]
+        if mode == .automobile {
+            // Alternates lie by turns to the west and to the east, each further out and slower.
+            for index in 1..<max(1, DebugTrips.CameraDrive.routeCount) {
+                let west = index % 2 == 1, step = (index + 1) / 2
+                var points = route.coordinates
+                for i in 2..<(points.count - 2) { points[i].longitude += Double(west ? -step : step) * 0.001 }
+                options.append(RouteOption(coordinates: points, travelTime: 240 + Double(index) * 60, distanceMeters: 1_500,
+                                           summary: (west ? "West" : "East") + (step > 1 ? " \(step)" : ""), transitSteps: []))
+            }
+            if DebugTrips.CameraDrive.routeCount == 0 { options = [] }
+        }
+        applyOptions(options, emptyMessage: "")
     }
 
     /// UI tests (`-WaypointDebugRideDestination`): the trip's country (both ends) is known up
