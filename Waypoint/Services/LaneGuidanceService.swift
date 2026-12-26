@@ -296,7 +296,7 @@ final class LaneGuidanceService {
                                      maneuver: String?, trace: Trace?) -> String {
         // Recheck gentle turns whose cached rows may belong to an earlier fork.
         let split = trace.map { angleDifference($0.inBearing, $0.exitBearing) <= 45 } ?? false
-        return (split ? "branch-v2:" : "") + cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
+        return (split ? "branch-v3:" : "") + cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
             + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
             + "|near:" + (trace.map { String(Int(($0.sideBearing / 10).rounded()) * 10 % 360) } ?? "-")
             + "|arm:" + (trace?.armSignature ?? "-")
@@ -609,7 +609,8 @@ final class LaneGuidanceService {
 
     nonisolated static func junction(route: [CLLocationCoordinate2D], pivot: Int?, at coordinate: CLLocationCoordinate2D,
                                      maneuver: String?, bearing: CLLocationDirection?) -> Junction? {
-        guard let trace = junctionTrace(route, pivot: pivot, around: coordinate) else { return nil }
+        guard var trace = junctionTrace(route, pivot: pivot, around: coordinate) else { return nil }
+        trace.announcedManeuver = maneuver
         return Junction(coordinate: coordinate, trace: trace, maneuver: effectiveManeuver(maneuver, trace: trace),
                         bearing: trace.inBearing,
                         cacheKey: storeKey(at: coordinate, bearing: bearing, maneuver: maneuver, trace: trace))
@@ -1024,6 +1025,20 @@ final class LaneGuidanceService {
         var nearPoint: CLLocationCoordinate2D?
         /// The route 120 m past the junction, where a fork's arms have pulled further apart.
         var farPoint: CLLocationCoordinate2D?
+        var turnAngle: Double?
+        var announcedManeuver: String?
+
+        // The matched line can differ from Apple's original step. Never use a
+        // displaced branch when the announcement and the local turn disagree.
+        nonisolated var splitBend: Double? {
+            guard let turnAngle else { return nil }
+            if let name = announcedManeuver {
+                guard name.hasPrefix("TURN_"),
+                      (name.hasSuffix("_RIGHT") && turnAngle > 4)
+                      || (name.hasSuffix("_LEFT") && turnAngle < -4) else { return nil }
+            }
+            return turnAngle
+        }
     }
 
     nonisolated static func metres(_ a: [Double], _ b: CLLocationCoordinate2D) -> Double {
@@ -1149,7 +1164,9 @@ final class LaneGuidanceService {
                      armSignature: String(format: "%.4f,%.4f", arm.latitude, arm.longitude), armPoint: arm,
                      approach: [before, point(at: -20), route[nearest]], pivotAlong: pathAlong,
                      exitBearing: distance(route[nearest], point(at: 20)) > 2 ? bearing(route[nearest], point(at: 20)) : bearing(route[nearest], near),
-                     nearPoint: near, farPoint: point(at: 120))
+                     nearPoint: near, farPoint: point(at: 120),
+                     turnAngle: AppleRoutesService.turnAngle(approaching: Array(route[start...nearest]),
+                                                              leaving: Array(route[nearest...end])))
     }
 
     nonisolated static func bearing(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
@@ -1256,7 +1273,7 @@ final class LaneGuidanceService {
         let branches = bearings.indices.filter { $0 != incoming && entry[$0] && angleDifference(ahead, bearings[$0]) <= 45 }
         guard branches.count == 2, branches.contains(outgoing),
               let other = branches.first(where: { $0 != outgoing }) else { return false }
-        let bend = Junction.signedBend(from: trace.inBearing, to: trace.sideBearing)
+        guard let bend = trace.splitBend else { return false }
         let turn = Junction.signedBend(from: ahead, to: bearings[outgoing])
         let alternative = Junction.signedBend(from: ahead, to: bearings[other])
         // Same four-degree dead band as effectiveManeuver. A tie gives no evidence.
@@ -1472,7 +1489,8 @@ final class LaneGuidanceService {
         // No lane lit is no answer: it goes to the fallback instead of being cached as blank.
         guard lit.contains(true) else { throw MapboxLaneError.inconclusive }
         if all[k].distance > 20, let trace {
-            let right = Junction.signedBend(from: trace.inBearing, to: trace.sideBearing) > 0
+            guard let bend = trace.splitBend else { throw MapboxLaneError.notMatched }
+            let right = bend > 0
             let allowed: Set<String> = right ? ["slight right", "right"] : ["slight left", "left"]
             guard !lit.allSatisfy({ $0 }), lanes.indices.filter({ lit[$0] }).allSatisfy({ index in
                 let lane = lanes[index]

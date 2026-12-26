@@ -21,6 +21,23 @@ final class OfflineURLProtocol: URLProtocol {
 
 /// The lane row only from the route's own junction, and the right lanes lit.
 final class LaneVerificationTests: XCTestCase {
+    @MainActor
+    func testDisplacedRightForkCannotOverrideNamedSlightLeft() throws {
+        let junction = at(0, 300)
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let exit = [junction, at(-9, 330), at(11, 351)] + (1...15).map { at(11, 351 + Double($0) * 20) }
+        let maneuver = AppleRoutesService.maneuver(approaching: approach, leaving: exit)
+        XCTAssertEqual(maneuver, "TURN_SLIGHT_LEFT")
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit.dropFirst(), pivot: 15, around: junction))
+        XCTAssertEqual(LaneGuidanceService.effectiveManeuver(maneuver, trace: trace), "TURN_SLIGHT_LEFT")
+        XCTAssertEqual(LaneGuidanceService.effectiveManeuver(nil, trace: trace), "SLIGHT_RIGHT")
+        let lanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"active":true,"indications":["slight right"],"valid_indication":"slight right"}]"#
+        let fork = node(at(0, 277), bearings: [0, 9, 180], into: 2, out: 1, lanes: lanes, entry: [true, true, false])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: response(trace: trace, [fork]), at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
+        }
+    }
+
     private let origin = CLLocationCoordinate2D(latitude: 28.44, longitude: -81.31)
 
     private func at(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
@@ -310,6 +327,11 @@ final class LaneVerificationTests: XCTestCase {
         func row(_ nodes: [String]) throws -> String? {
             try LaneGuidanceService.mapboxRaw(from: response(trace: trace, nodes), at: junction, trace: trace)
         }
+        // The matched line bends right but the original Apple step announced left.
+        let opposed = try XCTUnwrap(LaneGuidanceService.junction(route: route, pivot: 15, at: junction,
+                                                                 maneuver: "TURN_SLIGHT_LEFT", bearing: nil))
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: response(trace: opposed.trace, [split(0, 277)]),
+                                                               at: junction, trace: opposed.trace))
         let raw = try XCTUnwrap(row([split(0, 277)]))
         XCTAssertEqual(LaneGuidanceService.parse(raw, for: nil).map(\.isRecommended), [false, false, true])
         let straight = split(0, 277).replacingOccurrences(of: #""active":true"#,
