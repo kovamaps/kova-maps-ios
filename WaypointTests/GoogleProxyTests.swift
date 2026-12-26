@@ -614,6 +614,97 @@ final class GoogleProxyTests: XCTestCase {
         XCTAssertEqual(model.place?.reviews?.count, 0)
     }
 
+    private func stopFixture(full: Bool = false) throws -> DetailedPlace {
+        let id = "ChIJstop" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let uri = full ? #","googleMapsUri":"https://example.org""# : ""
+        return try JSONDecoder().decode(DetailedPlace.self, from: Data(#"{"id":"\#(id)","userRatingCount":10\#(uri)}"#.utf8))
+    }
+
+    @MainActor
+    func testFailedStopDetailsRetryAfterSuccessfulReviews() async throws {
+        let nearby = try stopFixture()
+        let id = nearby.id
+        let seen = Seen()
+        StubbedURLProtocol.handler = { _ in
+            seen.append(id)
+            switch seen.values.count {
+            case 1: return (503, Data())
+            case 2: return (200, Data(#"{"reviews":[]}"#.utf8))
+            default:
+                return (200, Data(#"{"id":"\#(id)","rating":4.8,"currentOpeningHours":{"openNow":true},"internationalPhoneNumber":"+1 212 555 0100","googleMapsUri":"https://example.org"}"#.utf8))
+            }
+        }
+        let service = GooglePlacesService(proxy: .test, session: stubbedSession(), gated: false)
+        let model = PlaceDetailViewModel(googleService: service)
+        model.adopt(nearby)
+        let queued = try XCTUnwrap(model.loadReviews())
+        await queued.value
+        XCTAssertEqual(seen.values.count, 1)
+        // Even a separate caller that succeeds with reviews can't seed the ID cache.
+        let reviewed = try await service.reviews(for: nearby)
+        XCTAssertEqual(reviewed.reviews?.count, 0)
+        model.adopt(nearby)
+        let retry = try XCTUnwrap(model.loadReviews())
+        await retry.value
+        XCTAssertEqual(seen.values.count, 3)
+        XCTAssertEqual(model.place?.rating, 4.8)
+        XCTAssertEqual(model.place?.currentOpeningHours?.openNow, true)
+        XCTAssertEqual(model.place?.internationalPhoneNumber, "+1 212 555 0100")
+    }
+
+    func testSparseReviewsCannotReplaceCachedDetails() async throws {
+        let nearby = try stopFixture()
+        let id = nearby.id
+        let seen = Seen()
+        StubbedURLProtocol.handler = { _ in
+            seen.append(id)
+            if seen.values.count == 1 {
+                return (200, Data(#"{"id":"\#(id)","rating":4.8,"googleMapsUri":"https://example.org"}"#.utf8))
+            }
+            return (200, Data(#"{"reviews":[]}"#.utf8))
+        }
+        let service = GooglePlacesService(proxy: .test, session: stubbedSession(), gated: false)
+        _ = try await service.details(placeID: id)
+        _ = try await service.reviews(for: nearby)
+        let cached = try await service.details(placeID: id)
+        XCTAssertEqual(cached.rating, 4.8)
+        XCTAssertEqual(seen.values.count, 2)
+    }
+
+    @MainActor
+    func testCancelledReviewsCannotClearNewSelectionTask() async throws {
+        let first = try stopFixture(full: true)
+        let second = try stopFixture(full: true)
+        let oldGate = Gate(), newGate = Gate()
+        let seen = Seen()
+        StubbedURLProtocol.handler = { _ in
+            seen.append("reviews")
+            return (200, Data(#"{"reviews":[]}"#.utf8))
+        }
+        let service = GooglePlacesService(proxy: .test, session: stubbedSession(), gated: false,
+                                          beforeCaching: {
+            if seen.values.count == 1 { await oldGate.wait() }
+            else { await newGate.wait() }
+        })
+        let model = PlaceDetailViewModel(googleService: service)
+        model.adopt(first)
+        let old = try XCTUnwrap(model.loadReviews())
+        await oldGate.waitForEntry()
+        model.adopt(second)
+        let current = try XCTUnwrap(model.loadReviews())
+        await newGate.waitForEntry()
+        await oldGate.release()
+        await old.value
+        XCTAssertEqual(model.loadReviews(), current)
+        await newGate.release()
+        await current.value
+        XCTAssertEqual(model.place?.id, second.id)
+        XCTAssertEqual(model.place?.reviews?.count, 0)
+        let cached = try await service.details(placeID: second.id)
+        XCTAssertEqual(cached.id, second.id)
+        XCTAssertEqual(seen.values.count, 2)
+    }
+
     private func stubbedSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubbedURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
@@ -633,6 +724,14 @@ private actor Gate {
     private var waiter: CheckedContinuation<Void, Never>?
     private var isOpen = false
     private(set) var entered = false
+
+    func waitForEntry() async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !entered && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(entered)
+    }
 
     func wait() async {
         guard !isOpen else { return }
