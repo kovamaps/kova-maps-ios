@@ -1530,6 +1530,10 @@ enum MapboxImageryError {
 /// When `MapboxMapSurface.restartGlide` starts the glide driver, updates the running one, or
 /// leaves it alone.
 enum MapboxGlideLifecycle {
+    static func canFollow(hasFix: Bool, tracking: Bool, userControlled: Bool, reduceMotion: Bool, transit: Bool) -> Bool {
+        hasFix && tracking && !userControlled && !reduceMotion && !transit
+    }
+
     enum Action: Equatable { case none, start, update }
 
     static func action(onScreen: Bool, active: Bool, reduceMotion: Bool, hasMap: Bool, running: Bool,

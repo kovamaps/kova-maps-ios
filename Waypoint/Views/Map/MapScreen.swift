@@ -1005,6 +1005,8 @@ struct MapScreen: View {
         }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
+            lastTrafficRefresh = .distantPast
+            lastFasterRouteCheck = Date()
             roadMatchRetries = 0
             lastRoadMatchTry = Date()
             // A new trip starts with a clean slate; left set, it muted that trip's first failure.
@@ -1250,11 +1252,9 @@ struct MapScreen: View {
                 pendingRouteFit.cancel()
                 routeFitDeadline?.cancel()
                 viewModel.releaseRouteFraming(at: liveCamera)
-                // A car-screen trip that ended a Ride preview has its follow camera being set
-                // up right now; flattening the map would fight it. Only that close skips it (a
-                // one-shot flag): a phone Go, or a card closed during a car trip for any other
-                // reason, still flattens.
-                if !directionsViewModel.consumeEndedForCarTrip() {
+                // Go and CarPlay already chose the guidance camera. Only a dismissal
+                // back to browsing should restore the resting tilt.
+                if !directionsViewModel.consumeEndedForCarTrip(), !navigationViewModel.isActive {
                     viewModel.resetTo2D(from: liveCamera)
                 }
             }
@@ -1284,6 +1284,7 @@ struct MapScreen: View {
                 isShowingVenueDirectory = false
             }
             if !active && oldValue == true {
+                fasterRoute = nil
                 isStepListExpanded = false
                 isTripListExpanded = false
                 liveTrafficCamera = nil
@@ -1773,7 +1774,10 @@ struct MapScreen: View {
             hidesStylePlaces: drawsVenuePlaces,
             hidesStyleTransitLabels: drawsAirportGround,
             // A transit trip is framed leg by leg (`frameTransitLeg`), not followed.
-            glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion && !isTransitTrip,
+            // The glide driver sleeps until a fix. Apply the route camera directly until then.
+            glide: MapboxGlideLifecycle.canFollow(hasFix: hasFix, tracking: trackingMode != .off,
+                                                   userControlled: isCameraUserControlled,
+                                                   reduceMotion: reduceMotion, transit: isTransitTrip),
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled && !isTransitTrip,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             showsTraffic: showsTrafficSetting && RemoteFlags.allows(.trafficColoring),
@@ -2667,7 +2671,7 @@ struct MapScreen: View {
                     // back to the car became a drive.
                     guard directionsViewModel.isActive, !navigationViewModel.isActive else { return }
                     // The Ride tab has no Go button; a ride is navigated by the provider's driver.
-                    guard directionsViewModel.mode.startsNavigation else { return }
+                    guard directionsViewModel.mode.startsNavigation, directionsViewModel.containsRoute(route) else { return }
                     viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
                     viewModel.navigationIsWalking = directionsViewModel.mode == .walking
                     let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
@@ -2683,14 +2687,14 @@ struct MapScreen: View {
                         route: route,
                         destinationName: name,
                         destinationCoordinate: destinationCoordinate,
-                        intermediateStops: directionsViewModel.stops.map(\.coordinate),
+                        intermediateStops: directionsViewModel.routedStops.map(\.coordinate),
                         mode: directionsViewModel.mode
                     )
                     ActiveTripStore.shared.save(
                         route: route,
                         destinationName: name,
                         destinationCoordinate: destinationCoordinate,
-                        stops: directionsViewModel.stops.map(\.coordinate),
+                        stops: directionsViewModel.routedStops.map(\.coordinate),
                         force: true,
                         travelMode: directionsViewModel.mode.rawValue
                     )
@@ -2987,8 +2991,8 @@ struct MapScreen: View {
               Date().timeIntervalSince(lastTrafficRefresh) > 180 else { return }
         lastTrafficRefresh = Date()
         let start = navigationViewModel.progressIndex
-        Task {
-            guard let spans = await AppleTrafficEstimator.shared.spans(along: route.coordinates, from: start) else { return }
+        navigationViewModel.runDriveWork(.traffic) {
+            guard let spans = await AppleTrafficEstimator.shared.spans(along: route.coordinates, from: start), !Task.isCancelled else { return }
             navigationViewModel.updateCongestion(spans, forRouteID: route.id, on: route.coordinates)
         }
     }
@@ -3006,10 +3010,10 @@ struct MapScreen: View {
         roadMatchRetries += 1
         let trip = navigationViewModel.tripGeneration
         let progress = navigationViewModel.progressIndex
-        Task {
+        navigationViewModel.runDriveWork(.matching) {
             // In the background, so with time for a long trip: only what is still waiting.
             let better = await RouteRoadMatcher.matched(route, budget: 20, skippingBefore: progress)
-            guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == trip,
+            guard !Task.isCancelled, navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == trip,
                   navigationViewModel.route?.id == route.id else { return }
             navigationViewModel.replaceGeometry(of: better)
             // Traffic for the new line now, not in three minutes: the swap cleared it.
@@ -3031,7 +3035,7 @@ struct MapScreen: View {
         let stopsAsked = navigationViewModel.itineraryRevision
         let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
         let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
-        Task {
+        navigationViewModel.runDriveWork(.fasterRoute) {
             let options = try? await DrivingRoutesService().routes(
                 from: location.coordinate,
                 to: destinationItem,
@@ -3046,7 +3050,7 @@ struct MapScreen: View {
                 matching: .none
             )
             // An offer is for the trip it was worked out for, and not once arrived.
-            guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == tripAsked,
+            guard !Task.isCancelled, navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == tripAsked,
                   navigationViewModel.itineraryRevision == stopsAsked,
                   !navigationViewModel.hasAnnouncedArrival,
                   let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }
@@ -3054,7 +3058,7 @@ struct MapScreen: View {
             guard saved >= 120, saved >= remaining * 0.08 else { return }
             let offered = await RouteRoadMatcher.matched(best, budget: RouteRoadMatcher.timeout)
             // Matching takes a moment: everything that stops an offer is checked again.
-            guard navigationViewModel.isActive, !isRerouting, fasterRoute == nil,
+            guard !Task.isCancelled, navigationViewModel.isActive, !isRerouting, fasterRoute == nil,
                   !navigationViewModel.hasAnnouncedArrival,
                   navigationViewModel.tripGeneration == tripAsked,
                   navigationViewModel.itineraryRevision == stopsAsked else { return }
@@ -3064,7 +3068,7 @@ struct MapScreen: View {
             voiceGuidance.speak("Faster route available. It saves \(minutes) minutes.", isAlert: true)
             // Left alone it goes away, as Apple's does; staying on course is the safe default.
             try? await Task.sleep(for: .seconds(15))
-            if fasterRoute?.id == offer.id {
+            if !Task.isCancelled, fasterRoute?.id == offer.id {
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = nil }
             }
         }
@@ -3108,15 +3112,10 @@ struct MapScreen: View {
     #if DEBUG
     /// The real location stream is stopped, so the simulator's own fix can't pull the trip away.
     private func debugFixes(_ fix: @escaping (Int) -> CLLocation) {
+        let trip = navigationViewModel.tripGeneration
         Task {
             try? await Task.sleep(for: .seconds(2))
-            viewModel.stopLocationUpdates()
-            var second = 0
-            while !Task.isCancelled, navigationViewModel.isActive {
-                viewModel.onLocationUpdate?(fix(second))
-                second += 1
-                try? await Task.sleep(for: .seconds(1))
-            }
+            await DebugTrips.replay(on: viewModel, navigation: navigationViewModel, trip: trip, fix: fix)
         }
     }
 
@@ -3176,7 +3175,7 @@ struct MapScreen: View {
             isNavigationNorthUp = true
             return frameTransitLeg(force: true)
         }
-        if let location = viewModel.currentLocation {
+        if let location = navigationViewModel.cameraLocation(device: viewModel.currentLocation) {
             // Same course-up camera the trip will hold from here, so tapping GO
             // settles straight into it instead of swinging round on the first fix.
             let heading = navigationViewModel.travelCourse
@@ -3477,7 +3476,7 @@ struct MapScreen: View {
         isCameraUserControlled = false
         trackingMode = .follow
         if isTransitTrip { return frameTransitLeg(force: true) }
-        guard let location = viewModel.currentLocation else { return }
+        guard let location = navigationViewModel.cameraLocation(device: viewModel.currentLocation) else { return }
         let heading = navigationViewModel.travelCourse
             ?? (location.course >= 0 ? location.course : nil)
             ?? viewModel.currentHeading

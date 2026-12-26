@@ -433,6 +433,15 @@ final class NavigationViewModel {
         return Array(coordinates[start..<min(coordinates.count, start + limit)])
     }
 
+    /// A saved trip or preview can start before GPS answers. Frame its progress without
+    /// feeding a synthetic fix into guidance, arrival detection or the location puck.
+    func cameraLocation(device: CLLocation?) -> CLLocation? {
+        guard isActive else { return nil }
+        if let fix = device ?? currentLocation { return fix }
+        guard let point = matchedCoordinate ?? pathAhead(limit: 1).first else { return nil }
+        return CLLocation(latitude: point.latitude, longitude: point.longitude)
+    }
+
     /// The portion of the route still ahead, drawn bright/thick like Apple Maps.
     var remainingCoordinates: [CLLocationCoordinate2D] {
         guard let route, route.coordinates.indices.contains(progressIndex) else { return route?.coordinates ?? [] }
@@ -881,6 +890,7 @@ final class NavigationViewModel {
         // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
         historySession = history?.session
         travelMode = mode.startsNavigation ? mode : .automobile
+        cancelDriveWork()
         rerouter.cancelTrip()
         tripGeneration += 1
         accountSession = AccountSession.generation
@@ -894,12 +904,7 @@ final class NavigationViewModel {
         staleAnswers = 0
         lastRerouteFailureSaid = .distantPast
         // The previous trip's last fix is not where this one starts.
-        currentLocation = nil
-        lastReliableFix = nil
-        lastFixAt = nil
-        lastUsableFixAt = nil
-        lastTrustedFixAt = nil
-        offRouteRerouteCount = 0
+        resetTripFixes()
         self.route = route
         self.destinationName = destinationName
         self.destinationCoordinate = destinationCoordinate
@@ -985,13 +990,31 @@ final class NavigationViewModel {
     }
 
     /// Dead reckoning between fixes, twice a second while a trip runs.
+    // These requests belong to the drive, even when the car ends or replaces it.
+    enum DriveWork { case traffic, matching, fasterRoute }
+    @ObservationIgnored private var driveTasks: [DriveWork: Task<Void, Never>] = [:]
+
+    func runDriveWork(_ kind: DriveWork, operation: @escaping @MainActor () async -> Void) {
+        guard isDrivingTrip else { return }
+        driveTasks[kind]?.cancel()
+        driveTasks[kind] = Task {
+            guard !Task.isCancelled else { return }
+            await operation()
+        }
+    }
+
+    private func cancelDriveWork() {
+        for task in driveTasks.values { task.cancel() }
+        driveTasks.removeAll()
+    }
+
     private func startCoasting() {
         coastTask?.cancel()
         guard coastsAutomatically else { return }
         coastTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
-                guard let self, self.isActive else { return }
+                guard !Task.isCancelled, let self, self.isActive else { return }
                 self.coast(at: self.clock())
             }
         }
@@ -1033,8 +1056,19 @@ final class NavigationViewModel {
         parking.tripEnded(mode: travelMode, at: location, startedUnder: accountSession)
     }
 
+    private func resetTripFixes() {
+        currentLocation = nil
+        lastReliableFix = nil
+        lastFixAt = nil
+        lastUsableFixAt = nil
+        lastTrustedFixAt = nil
+        offRouteRerouteCount = 0
+        currentSpeed = nil
+    }
+
     func end() {
         if self === Self.shared { LiveETA.shared.stop() }
+        cancelDriveWork()
         rerouter.cancelTrip()
         route = nil
         destinationName = ""
@@ -1054,7 +1088,9 @@ final class NavigationViewModel {
         coastTask = nil
         resetMatching()
         // The next trip's first fixes may carry no speed: not this trip's last.
-        currentSpeed = nil
+        resetTripFixes()
+        hasAnnouncedArrival = false
+        isWalking = false
         stepIndices = []
         rideStops = [:]
         rideTimes = [:]
