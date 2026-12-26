@@ -74,9 +74,9 @@ LOOSE_REACH, LOOSE_NEIGHBOURS, OUTLINE_GATES = 200.0, 2, 3
 TWIN_REACH = 40.0
 # Overture removes old releases from S3 after a few months: set OVERTURE_RELEASE to a current one
 # (https://docs.overturemaps.org/release/latest/) when the pinned one is gone.
-OVERTURE_RELEASE = os.environ.get("OVERTURE_RELEASE") or "2026-10-21.0"
+OVERTURE_RELEASE = os.environ.get("OVERTURE_RELEASE") or "2026-12-16.0"
 OVERTURE_PLACES = f"s3://overturemaps-us-west-2/release/{OVERTURE_RELEASE}/theme=places/type=place/*"
-# Every licence an Overture places record carried in the bundled venues' boxes (release above):
+# Every licence an Overture places record carried in the bundled venues' boxes (release 2026-10-21.0):
 # 232,173 CDLA-Permissive-2.0 (Meta, Microsoft, Overture, PinMeTo, Uberall, Birdeye), 6,262
 # Apache-2.0 (Foursquare OS Places), 654 CC0-1.0 (AllThePlaces). A record with any other licence,
 # or none, is skipped.

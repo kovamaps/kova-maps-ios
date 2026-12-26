@@ -330,6 +330,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// A directory row to find among Mapbox's indoor labels, and where the ones of its name go.
     var indoorPlace: MapboxIndoorPlaceQuery? = nil
     var onIndoorPlace: ((MapboxIndoorPlaceQuery, [MapboxIndoorPlaceMatch]) -> Void)? = nil
+    /// The directory is open: the plan's named places are read for the floors its rows say.
+    var readsIndoorLabels = false
+    var onIndoorLabels: (([MapboxIndoorLabel]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
     /// All four screen corners projected onto the map. Mapbox's `coordinateBounds(for:)` uses
@@ -615,6 +618,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     onIndoorData(floors, structures)
                     // After the floors: a label is only of use once its floor is known.
                     MapboxIndoorPlaceSearch.find(indoorPlace, on: map, answer: onIndoorPlace)
+                    if readsIndoorLabels { MapboxIndoorPlaceSearch.readLabels(on: map, report: onIndoorLabels) }
                 }, failed: onIndoorReadFailed)
                 MapboxIndoorBackRooms.read(from: map, report: onIndoorBackRooms)
             }
@@ -908,6 +912,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // A row picked in the terminal on screen may not move the camera: asked at once too.
         .onChange(of: indoorPlace) { _, query in
             if let map = proxy.map { MapboxIndoorPlaceSearch.find(query, on: map, answer: onIndoorPlace) }
+        }
+        .onChange(of: readsIndoorLabels) { _, reads in
+            if reads, let map = proxy.map { MapboxIndoorPlaceSearch.readLabels(on: map, report: onIndoorLabels) }
         }
         .onChange(of: flight) { _, value in
             // Let go of, or replaced. The glide sets the camera frame by frame, which leaves a

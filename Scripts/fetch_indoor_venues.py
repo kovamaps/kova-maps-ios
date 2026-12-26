@@ -152,6 +152,26 @@ AIRPORTS = {
     "LIS": (38.7644, -9.1370, 38.7740, -9.1240), "OPO": (41.2339, -8.6729, 41.2391, -8.6701),
     "PMI": (39.5446, 2.7268, 39.5514, 2.7386), "CGN": (50.8775, 7.1178, 50.8818, 7.1239),
     "STR": (48.6891, 9.1912, 48.6913, 9.1978),
+    # The next 53, by gates and named places on floors, counted on 2026-12-25 (#158). Boxes: the passenger
+    # terminals with places or gates, and the gates round them.
+    "YYZ": (43.6731, -79.6372, 43.6882, -79.6068), "YUL": (45.4548, -73.7579, 45.4605, -73.7446), "YOW": (45.3205, -75.6739, 45.3262, -75.6609),
+    "MEX": (19.4202, -99.0871, 19.4382, -99.0772), "CUN": (21.0356, -86.8836, 21.049, -86.8666), "LIM": (-12.0319, -77.1193, -12.0219, -77.1094),
+    "GIG": (-22.8204, -43.2558, -22.8094, -43.2390), "SDU": (-22.9141, -43.1671, -22.9060, -43.1657), "DXB": (25.2408, 55.3405, 25.2603, 55.3758),
+    "AUH": (24.4258, 54.636, 24.4571, 54.6498), "KWI": (29.2367, 47.9599, 29.2533, 47.9763), "MCT": (23.5969, 58.2832, 23.6048, 58.2906),
+    "BOM": (19.0939, 72.8709, 19.1001, 72.8769), "BLR": (13.1965, 77.7077, 13.2014, 77.72), "KUL": (2.7449, 101.702, 2.7554, 101.7162),
+    "CGK": (-6.133, 106.6488, -6.1129, 106.6718), "PVG": (31.1306, 121.7944, 31.1603, 121.8144), "CAN": (23.3829, 113.2910, 23.4079, 113.3072),
+    "CTS": (42.7838, 141.675, 42.7901, 141.6824), "BNE": (-27.4063, 153.108, -27.3828, 153.1223), "PER": (-31.9457, 115.9578, -31.9229, 115.976),
+    "ADL": (-34.9423, 138.5296, -34.9363, 138.5435), "CHC": (-43.4921, 172.5372, -43.4864, 172.5425), "WLG": (-41.3317, 174.8096, -41.3277, 174.8122),
+    "CPT": (-33.972, 18.5958, -33.9657, 18.5985), "DUR": (-29.6207, 31.1036, -29.6164, 31.1079), "CMN": (33.3658, -7.5835, 33.3767, -7.5774),
+    "NCE": (43.6563, 7.2024, 43.6656, 7.2149), "LYS": (45.7152, 5.0762, 45.7245, 5.0836), "TLS": (43.6284, 1.3692, 43.6330, 1.3772),
+    "MRS": (43.4384, 5.2167, 43.4439, 5.2246), "MAN": (53.3587, -2.2884, 53.3698, -2.2671), "BHX": (52.4501, -1.7382, 52.4543, -1.7314),
+    "EDI": (55.9459, -3.3659, 55.9499, -3.3561), "GLA": (55.8639, -4.4382, 55.8672, -4.4302), "BRS": (51.3844, -2.7228, 51.3870, -2.7025),
+    "LCY": (51.5032, 0.0452, 51.5042, 0.0523), "ALC": (38.2834, -0.5676, 38.2886, -0.5498), "AGP": (36.6722, -4.4961, 36.6788, -4.487),
+    "BGY": (45.6648, 9.6953, 45.667, 9.702), "BLQ": (44.5286, 11.2911, 44.5305, 11.2953), "CTA": (37.4694, 15.064, 37.4709, 15.0691),
+    "OTP": (44.5681, 26.0767, 44.5725, 26.0821), "BEG": (44.8171, 20.2869, 44.8229, 20.2934), "ZAG": (45.7385, 16.0735, 45.7440, 16.0835),
+    "SOF": (42.6881, 23.4008, 42.6919, 23.4158), "KRK": (50.0718, 19.7997, 50.0733, 19.8038), "GDN": (54.3803, 18.4615, 54.3831, 18.4695),
+    "TLL": (59.4155, 24.7988, 59.4174, 24.8035), "BTS": (48.1687, 17.1984, 48.1705, 17.2014), "RNO": (39.5042, -119.7757, 39.5073, -119.7727),
+    "ANC": (61.1723, -149.9901, 61.179, -149.9767), "OMA": (41.2972, -95.8997, 41.3017, -95.8976),
 }
 
 # Probed 2026-11-28 and left out, too little on floors in OSM (named shops or amenities with a
@@ -279,6 +299,50 @@ MALLS = {
     "Galeria Północna": (52.3162, 20.9649, 52.3187, 20.9689), "Bonarka City Center": (50.0268, 19.9485, 50.0291, 19.9539),
     "Cap 3000": (43.6567, 7.1955, 43.6602, 7.1992), "Derbion": (52.9180, -1.4754, 52.9209, -1.4709),
     "Westfield Warringah Mall": (-33.7700, 151.2632, -33.7653, 151.2692), "CF Fairview Pointe-Claire": (45.4624, -73.8338, 45.4654, -73.8291),
+    # The flagship malls still missing, 14 to 214 named stores on floors each (#158). Boxes: the outline.
+    "The Mall at Millenia": (28.4834, -81.4339, 28.4877, -81.4293), "Kahala Mall": (21.2744, -157.7881, 21.2786, -157.7847),
+    "Pearlridge Center": (21.3846, -157.9432, 21.3862, -157.94), "Meadows Mall": (36.1709, -115.199, 36.1736, -115.1942),
+    "SouthPark Mall": (41.3069, -81.8231, 41.31, -81.8176), "Yorktown Center": (41.8358, -88.0114, 41.8438, -88.0009),
+    "Fairlane Town Center": (42.3154, -83.2242, 42.3184, -83.2217),
+    "Pacific Place": (47.6122, -122.3362, 47.6135, -122.3344), "Palisades Center": (41.0957, -73.9601, 41.0993, -73.9526),
+    "Menlo Park Mall": (40.5452, -74.3373, 40.5503, -74.3342), "Cumberland Mall": (33.8788, -84.4703, 33.8816, -84.4664),
+    "Tysons Galleria": (38.9231, -77.2257, 38.9252, -77.2238), "Yorkdale Shopping Centre": (43.7238, -79.4558, 43.7274, -79.4486),
+    "Rideau Centre": (45.424, -75.6932, 45.4266, -75.6893), "CF Richmond Centre": (49.165, -123.1396, 49.1695, -123.1369),
+    "Chinook Centre": (50.9947, -114.0756, 51.0012, -114.0721), "Centre Eaton de Montréal": (45.5021, -73.5726, 45.504, -73.5699),
+    "CF Polo Park": (49.882, -97.1998, 49.8857, -97.1972), "The Amazing Brentwood": (49.2664, -123.0031, 49.2698, -122.9976),
+    "The Dubai Mall": (25.1942, 55.2745, 25.1998, 55.2826), "Mall of the Emirates": (25.1159, 55.1967, 25.12, 55.2044),
+    "Siam Paragon": (13.7456, 100.5339, 13.748, 100.536), "Terminal 21": (13.7372, 100.5599, 13.7387, 100.5609),
+    "Funan": (1.2908, 103.8492, 1.292, 103.8508), "Raffles City": (1.293, 103.8524, 1.2948, 103.8543),
+    "Jewel Changi Airport": (1.3594, 103.9887, 1.361, 103.9907), "VivoCity": (1.2631, 103.8205, 1.2656, 103.8237),
+    "The Shoppes at Marina Bay Sands": (1.2818, 103.8571, 1.2863, 103.8607), "Harbour City": (22.2941, 114.1646, 22.2999, 114.1695),
+    "Melbourne Central": (-37.8119, 144.9615, -37.8097, 144.964), "Emporium Melbourne": (-37.8131, 144.963, -37.8118, 144.9647),
+    "QV Melbourne": (-37.8115, 144.9643, -37.8099, 144.9671), "Chadstone Shopping Centre": (-37.8892, 145.0784, -37.8836, 145.0867),
+    "Westfield Chermside": (-27.3862, 153.0298, -27.3798, 153.0347), "Westfield Parramatta": (-33.819, 150.9992, -33.8164, 151.0036),
+    "Parque Arauco": (-33.4039, -70.5806, -33.4004, -70.5743), "Costanera Center": (-33.4191, -70.6081, -33.4169, -70.6054),
+    "Westfield Hamburg-Überseequartier": (53.5386, 9.9964, 53.5415, 10.0014), "Europa Passage": (53.5508, 9.9947, 53.5522, 9.9976),
+    "Mall of Berlin": (52.5098, 13.3788, 52.5114, 13.3839), "Alexa": (52.5179, 13.4141, 52.5202, 13.4175),
+    "MyZeil": (50.1142, 8.6805, 50.1156, 8.6822), "Höfe am Brühl": (51.3431, 12.3724, 51.344, 12.3769),
+    "Westfield Centro": (51.4887, 6.8751, 51.4921, 6.8828), "Riem Arcaden": (48.1316, 11.689, 48.133, 11.6936),
+    "pep Neuperlach": (48.0994, 11.6428, 48.1025, 11.6461), "Olympia-Einkaufszentrum": (48.1823, 11.5313, 48.1843, 11.5369),
+    "Westfield Donau Zentrum": (48.241, 16.4324, 48.2437, 16.4398), "Westfield Shopping City Süd": (48.1067, 16.3161, 48.1124, 16.3201),
+    "Glatt": (47.4077, 8.5942, 47.409, 8.597), "Sihlcity": (47.3568, 8.5224, 47.3582, 8.524), "Hoog Catharijne": (52.0888, 5.1101, 52.0924, 5.1158),
+    "Créteil Soleil": (48.7777, 2.455, 48.7821, 2.4572), "Westfield Vélizy 2": (48.7791, 2.2186, 48.7832, 2.2221),
+    "Euralille": (50.6362, 3.0718, 50.6385, 3.077), "Centro Vasco da Gama": (38.7668, -9.0977, 38.7685, -9.096),
+    "MAR Shopping Matosinhos": (41.2076, -8.6885, 41.2101, -8.6859), "Diagonal Mar": (41.4084, 2.2146, 41.411, 2.2185),
+    "La Vaguada": (40.4789, -3.7088, 40.481, -3.7048), "Westfield Arkadia": (52.2557, 20.9822, 52.2587, 20.9868),
+    "Manufaktura": (51.778, 19.441, 51.78, 19.4469), "Posnania": (52.3946, 16.9534, 52.3984, 16.9589),
+    "Westfield Wroclavia": (51.0953, 17.033, 51.0975, 17.0367), "Magnolia Park": (51.1173, 16.9867, 51.1209, 16.9924),
+    "Westend": (47.5117, 19.0571, 47.5147, 19.0612), "Arena Mall": (47.4978, 19.0893, 47.499, 19.0944),
+    "Eurovea": (48.1395, 17.1199, 48.1408, 17.1271), "Mall of Tripla": (60.1973, 24.9281, 60.1994, 24.9345),
+    "Kamppi": (60.1683, 24.9312, 60.1699, 24.9346), "Itis": (60.2097, 25.0785, 60.2137, 25.0857), "Sello": (60.2174, 24.8107, 60.2189, 24.8138),
+    "Iso Omena": (60.1595, 24.7358, 60.163, 24.7408), "REDI": (60.186, 24.9773, 60.1879, 24.9813),
+    "Viru Keskus": (59.4353, 24.7545, 59.4371, 24.7573), "T1 Mall of Tallinn": (59.4236, 24.7918, 59.4251, 24.7965),
+    "Akropole Rīga": (56.9218, 24.1725, 56.9257, 24.1783), "Nordstan": (57.707, 11.9667, 57.7102, 11.9716),
+    "Field's": (55.6293, 12.5755, 55.6313, 12.5796), "Manchester Arndale": (53.4822, -2.2436, 53.4848, -2.2388),
+    "Metrocentre": (54.955, -1.6739, 54.9593, -1.6643), "Liverpool ONE": (53.4018, -2.9901, 53.4053, -2.9823),
+    "Cabot Circus": (51.4571, -2.587, 51.4595, -2.5838), "St David's": (51.478, -3.1774, 51.4821, -3.1733),
+    "Buchanan Galleries": (55.8626, -4.2538, 55.8648, -4.2499), "Westgate Oxford": (51.7486, -1.2635, 51.7517, -1.2596),
+    "Brent Cross": (51.5752, -0.2261, 51.5777, -0.2214), "Dundrum Town Centre": (53.2858, -6.2437, 53.2883, -6.2403),
 }
 
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
@@ -338,6 +402,15 @@ STATIONS = {
     "Oslo S": (59.9100, 10.7504, 59.9119, 10.7554), "Helsinki Central": (60.1707, 24.9403, 60.1724, 24.9425),
     "Milano Centrale": (45.4850, 9.2029, 45.4877, 9.2067), "Torino Porta Nuova": (45.0608, 7.6768, 45.0628, 7.6795),
     "Firenze Santa Maria Novella": (43.7759, 11.2460, 43.7776, 11.2489), "Napoli Centrale": (40.8514, 14.2714, 40.8538, 14.2728),
+    # The next stations by named places on floors in their own building (#158).
+    "Düsseldorf Hauptbahnhof": (51.2187, 6.792, 51.2209, 6.7959), "Mannheim Hauptbahnhof": (49.4791, 8.4688, 49.4803, 8.4709),
+    "Karlsruhe Hauptbahnhof": (48.9934, 8.3989, 48.9945, 8.4022), "Erfurt Hauptbahnhof": (50.9711, 11.0346, 50.9734, 11.042),
+    "Genève-Cornavin": (46.2095, 6.1419, 46.211, 6.1436), "London Euston": (51.5273, -0.1369, 51.5308, -0.132),
+    "Manchester Piccadilly": (53.4769, -2.2316, 53.4779, -2.2304), "Linz Hauptbahnhof": (48.2899, 14.2906, 48.2914, 14.2921),
+    "Innsbruck Hauptbahnhof": (47.2627, 11.4002, 47.2644, 11.4009), "Göteborg Centralstation": (57.7084, 11.9718, 57.7098, 11.9744),
+    "Gare de Rennes": (48.1024, -1.6732, 48.1037, -1.6714), "Gare de Nantes": (47.216, -1.5433, 47.218, -1.5411),
+    "Gare de Montpellier Saint-Roch": (43.6035, 3.8792, 43.6055, 3.8816), "Gare de Toulouse-Matabiau": (43.6106, 1.4531, 43.6122, 1.454),
+    "Liège-Guillemins": (50.6232, 5.5647, 50.6259, 5.5679), "Bruxelles-Nord": (50.8594, 4.3603, 50.8613, 4.3614),
 }
 
 # Stadiums and arenas whose concourses OSM maps inside (named stands and eateries on floors),
@@ -544,6 +617,13 @@ def is_latin(name):
     return all("LATIN" in unicodedata.name(c, "") for c in name if c.isalpha())
 
 
+def is_vacant(tags):
+    """A unit nobody is in: `shop=vacant` (its name is the last tenant's) or a room named "Empty".
+    "Closed" is a clothes brand. Keep in step with `isVacant` in Waypoint/Models/IndoorMap.swift."""
+    return ("shop" in tags or "indoor" in tags) and (
+        tags.get("shop") == "vacant" or tags.get("name", "").lower() in ("empty", "vacant", "leerstand"))
+
+
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
@@ -561,6 +641,9 @@ def compact(element):
     level = LEVEL_FIXES.get((element["type"], element["id"]))
     if level and "level" in tags:
         tags["level"] = level
+    if is_vacant(tags):
+        tags.pop("name", None)
+        tags.pop("name:en", None)
     kind = element["type"]
     if not tags or not wanted(kind, tags):
         return None
@@ -798,10 +881,26 @@ def level_text(value):
     return str(int(value)) if value == int(value) else str(value)
 
 
+# Terminals no longer in use that OpenStreetMap still maps gate by gate: Lima's, shut in June 2025 when
+# the new one opened, would add 26 gates nobody can board at to the directory.
+CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
+
+
+def is_closed(element):
+    """A gate, shop, room or terminal wholly inside a closed terminal."""
+    tags = element.get("tags", {})
+    if not (tags.get("aeroway") in ("gate", "terminal") or "indoor" in tags or "level" in tags):
+        return False
+    points = [element] if "lat" in element else element.get("geometry") or [
+        p for m in element.get("members", []) for p in m.get("geometry") or []]
+    points = [(p["lat"], p["lon"]) for p in points if p]
+    return bool(points) and any(all(s <= a <= n and w <= b <= e for a, b in points) for s, w, n, e in CLOSED)
+
+
 def write(row, col, elements, label):
     box = cell_box(row, col)
     record_gate_ways(elements)
-    kept = [c for c in (compact(e) for e in elements) if c and touches(c, box)]
+    kept = [c for c in (compact(e) for e in elements) if c and touches(c, box) and not is_closed(c)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
     # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
     # doesn't ask Overpass for it again when the cell happens to have none.

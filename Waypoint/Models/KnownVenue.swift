@@ -71,7 +71,10 @@ struct KnownVenue: Equatable {
         return KnownVenue(name: "\(code) Airport", shortName: code, center: center, radius: 2_500, kind: .airport)
     }
 
-    static let bundled: [KnownVenue] = [
+    static let bundled: [KnownVenue] = home + world
+
+    /// Listed by hand; the world's others are in `WorldVenues.swift`.
+    private static let home: [KnownVenue] = [
         KnownVenue(name: "John F. Kennedy International Airport", shortName: "JFK",
                    center: CLLocationCoordinate2D(latitude: 40.6440, longitude: -73.7830), radius: 1_500, kind: .airport),
         KnownVenue(name: "LaGuardia Airport", shortName: "LGA",

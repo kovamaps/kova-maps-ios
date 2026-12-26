@@ -469,11 +469,20 @@ struct OverpassIndoorResponse: Decodable {
             if let english = tags?["name:en"], !english.isEmpty, Self.readsLatinScript, Self.isInAnotherScript(tags?["name"]) {
                 tags?["name"] = english
             }
+            if Self.isVacant(tags) { tags?["name"] = nil }
             self.tags = tags
             geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
             lat = try c.decodeIfPresent(Double.self, forKey: .lat)
             lon = try c.decodeIfPresent(Double.self, forKey: .lon)
             members = try c.decodeIfPresent([Member].self, forKey: .members)
+        }
+
+        /// A unit nobody is in: tagged `shop=vacant` (a name is the last tenant's) or named "Empty", as
+        /// Chinook Centre's are. It is drawn, and is no store. "Closed" is left alone: a clothes brand.
+        /// Keep in step with `is_vacant` in Scripts/fetch_indoor_venues.py.
+        static func isVacant(_ tags: [String: String]?) -> Bool {
+            guard let tags, tags["shop"] != nil || tags["indoor"] != nil else { return false }
+            return tags["shop"] == "vacant" || ["empty", "vacant", "leerstand"].contains(tags["name"]?.lowercased() ?? "")
         }
 
         /// Tokyo Station's signs are in Japanese, and so are its names in OpenStreetMap. A phone in a
@@ -506,10 +515,27 @@ struct OverpassIndoorResponse: Decodable {
 
     var features: [IndoorFeature] {
         elements.flatMap { element -> [IndoorFeature] in
+            if Self.isInClosedTerminal(element) { return [] }
             if let place = Self.unflooredPlace(from: element) { return [place] }
             if element.type == "relation" { return Self.footprints(from: element) }
             guard let feature = Self.feature(from: element) else { return [] }
             return [feature] + [Self.stationInside(feature, tags: element.tags)].compactMap { $0 }
+        }
+    }
+
+    /// Terminals no longer in use that OpenStreetMap still maps gate by gate (Lima's, shut in June 2025):
+    /// south, west, north, east. The built cells leave them out; a live Overpass answer doesn't. Keep in
+    /// step with `CLOSED` and `is_closed` in Scripts/fetch_indoor_venues.py (`AirportIndoorTests` checks).
+    static let closedTerminals: [[Double]] = [[-12.0275, -77.1100, -12.0205, -77.1065]]
+
+    /// A gate, shop, room or terminal wholly inside a closed terminal. A bus stop there still runs.
+    static func isInClosedTerminal(_ element: Element) -> Bool {
+        guard let tags = element.tags, ["gate", "terminal"].contains(tags["aeroway"] ?? "") || tags["indoor"] != nil || tags["level"] != nil
+        else { return false }
+        let points = if let lat = element.lat, let lon = element.lon { [Point(lat: lat, lon: lon)] }
+            else { element.geometry ?? (element.members ?? []).flatMap { $0.geometry ?? [] } }
+        return !points.isEmpty && closedTerminals.contains { box in
+            points.allSatisfy { (box[0]...box[2]).contains($0.lat) && (box[1]...box[3]).contains($0.lon) }
         }
     }
 

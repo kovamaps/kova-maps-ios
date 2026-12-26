@@ -1,4 +1,6 @@
 import CoreLocation
+import SwiftUI
+import Vision
 import XCTest
 @testable import Waypoint
 
@@ -167,6 +169,108 @@ final class MapboxIndoorTests: XCTestCase {
         again.focus(at: t4.center, floors: [2], name: "Gate B22")
         again.placeFound(old, matches: [match("f3", metresNorth: 1)])
         XCTAssertEqual(again.selectedLevel, 2, "an answer about the row before")
+    }
+
+    // MARK: The directory's floors (#154)
+
+    private func row(_ name: String, floors: [Double], metresNorth: Double = 0, terminal: String? = "Terminal 4", guess: Bool = false,
+                     category: IndoorPOI.Category = .gate) -> IndoorPOI {
+        var poi = IndoorPOI(id: name, name: name, category: category, level: floors.first,
+                            coordinate: .init(latitude: 40.6420 + metresNorth / 111_000, longitude: -73.7815),
+                            additionalLevels: Array(floors.dropFirst()))
+        poi.terminal = terminal
+        poi.floorIsGuess = guess
+        return poi
+    }
+
+    @MainActor
+    private func titles(_ rows: [IndoorPOI], labels: [(name: String, floor: String, north: Double)]) -> [String: String] {
+        let model = MapboxIndoorViewModel()
+        model.update(floors: t4Floors, structures: [t4], center: t4.center)
+        model.labelsRead(labels.map { .init(name: $0.name, floorID: $0.floor, structureID: nil, coordinate: match($0.floor, metresNorth: $0.north).coordinate) })
+        return model.floorTitles(for: rows) { IndoorDirectoryView.floorLabel(for: $0, countsFromZero: true) }
+    }
+
+    /// Terminal 4's upstairs gates are level 1 in OpenStreetMap, "Level 2" counted from the street, and
+    /// on floor 3 of the map: Browse, the floor button and the card say one floor.
+    @MainActor
+    func testBrowseSaysTheMapsFloor() {
+        let gates = [row("Gate A3 · Terminal 4", floors: [1]), row("A4", floors: [1], metresNorth: 200), row("A5", floors: [1], metresNorth: 400)]
+        let found = [("A3", "f3", 5.0), ("A4", "f3", 210), ("A5", "f3", 390)].map { (name: $0.0, floor: $0.1, north: $0.2) }
+        let rest = [row("Restroom", floors: [1], category: .restroom), row("Two floors", floors: [0, 1], category: .shop),
+                    row("Arrivals", floors: [0], category: .shop), row("No floor", floors: [], category: .shop),
+                    row("Guessed", floors: [1], guess: true, category: .shop), row("Next door", floors: [1], terminal: "Terminal 5", category: .shop)]
+        let titles = titles(gates + rest, labels: found)
+        for gate in gates { XCTAssertEqual(titles[gate.id], "Level 3", gate.name) }
+        XCTAssertEqual(titles["Restroom"], "Level 3", "not on the map by name: goes by the gates of its floor")
+        XCTAssertEqual(titles["Arrivals"], "", "the map counts this terminal another way, and nothing says how for this floor")
+        XCTAssertEqual(titles["Two floors"], "")
+        for name in ["No floor", "Guessed", "Next door"] { XCTAssertNil(titles[name], name) }
+    }
+
+    @MainActor
+    func testBrowseKeepsItsFloorWhereTheMapDoesntSettleIt() {
+        XCTAssertEqual(titles([row("A3", floors: [1])], labels: []), [:], "no tiles yet")
+        XCTAssertEqual(titles([row("A3", floors: [1])], labels: [("A3", "f3", 90)]), [:], "another A3")
+        XCTAssertEqual(titles([row("Hudson", floors: [1], category: .shop)], labels: [("Hudson", "f3", 1), ("Hudson", "f2", 4)]), [:], "one over the other")
+        // One gate found is that gate's floor alone.
+        XCTAssertEqual(titles([row("A3", floors: [1]), row("Restroom", floors: [1])], labels: [("A3", "f3", 1)]), ["A3": "Level 3"])
+        // A row of no known floor gains the one the map draws it on.
+        XCTAssertEqual(titles([row("Hudson", floors: [], category: .shop)], labels: [("Hudson", "f2", 1)]), ["Hudson": "Level 2"])
+    }
+
+    /// Opening Browse asks for the labels at once; the floors and buildings can come after, with the same
+    /// labels. The open directory must then say Level 3, not keep the Level 2 it began with.
+    @MainActor
+    func testAnOpenDirectoryTakesTheMapsFloorsWhenTheyArriveAfterTheLabels() async throws {
+        let model = MapboxIndoorViewModel()
+        let labels = [MapboxIndoorLabel(name: "A3", floorID: "f3", structureID: nil, coordinate: match("f3", metresNorth: 5).coordinate)]
+        model.labelsRead(labels)
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.windowLevel = .alert + 1
+        window.rootViewController = UIHostingController(rootView: IndoorDirectoryView(
+            venueName: "JFK", pois: [row("A3", floors: [1])], countsFromZeroSettled: true, mapPlan: model, onSelect: { _ in }))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await waitToRead("Level 2", in: window)
+        // The next idle: the plan, then the same labels again.
+        model.update(floors: t4Floors, structures: [t4], center: t4.center)
+        model.labelsRead(labels)
+        try await waitToRead("Level 3", in: window)
+    }
+
+    /// Waits until the window shows `text`, read off its picture: SwiftUI gives a test no other way in to a row.
+    @MainActor
+    private func waitToRead(_ text: String, in window: UIWindow, line: UInt = #line) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        var seen: [String] = [], last: UIImage?
+        repeat {
+            try await Task.sleep(for: .milliseconds(100))
+            let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+            let request = VNRecognizeTextRequest()
+            try VNImageRequestHandler(cgImage: XCTUnwrap(picture.cgImage)).perform([request])
+            seen = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            last = picture
+            if seen.contains(where: { $0.contains(text) }) { return }
+        } while Date() < deadline
+        if let last {
+            let shot = XCTAttachment(image: last)
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        XCTFail("\(text) isn't in \(seen)", line: line)
+    }
+
+    @MainActor
+    func testThePlanRevisionFollowsWhatALabelsFloorDependsOn() {
+        let model = MapboxIndoorViewModel()
+        model.update(floors: t4Floors, structures: [t4], center: t4.center)
+        let first = model.planRevision
+        model.update(floors: t4Floors, structures: [t4], center: t4.center)
+        XCTAssertEqual(model.planRevision, first, "nothing new: the directory isn't worked out again")
+        let renamed = MapboxIndoorStructure(id: t4.id, name: "Another name", center: t4.center)
+        model.update(floors: t4Floors, structures: [renamed], center: t4.center)
+        XCTAssertGreaterThan(model.planRevision, first, "the same id, read more fully")
     }
 
     // MARK: A floor two terminals share

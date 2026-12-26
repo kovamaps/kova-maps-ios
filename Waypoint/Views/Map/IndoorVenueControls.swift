@@ -587,8 +587,12 @@ struct IndoorDirectoryView: View {
     var isLoading = false
     /// The terminal the map is over: its rows come first.
     var currentTerminal: String? = nil
+    /// The airport plan the map draws, whose floors the rows go by (`MapboxIndoorViewModel.floorTitles`).
+    var mapPlan: MapboxIndoorViewModel? = nil
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
+    /// The floors of `mapPlan`, by row: worked out as rows or labels arrive, not on every keystroke.
+    @State private var mapFloors: [String: String] = [:]
     @State private var query = ""
     /// Picked in the row of kinds and the terminal menu; nil for all.
     @State private var category: IndoorPOI.Category?
@@ -741,10 +745,40 @@ struct IndoorDirectoryView: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .onChange(of: MapFloorInputs(plan: mapPlan, pois: pois, countsFromZero: countsFromZero), initial: true) { _, _ in
+            let countsFromZero = countsFromZero
+            mapFloors = mapPlan?.floorTitles(for: pois) { Self.floorLabel(for: $0, countsFromZero: countsFromZero) } ?? [:]
+        }
+    }
+
+    /// Everything `floorTitles` reads: the map's floors and buildings can arrive after its labels, and a
+    /// row can gain its floor or terminal while the directory is open.
+    private struct MapFloorInputs: Equatable {
+        struct Row: Equatable {
+            let id: String, name: String, latitude: Double, longitude: Double
+            let floors: [Double], floorNames: [Double: String], floorIsGuess: Bool, terminal: String?
+        }
+        let labels: [MapboxIndoorLabel]
+        let planRevision: Int
+        let rows: [Row]
+        let countsFromZero: Bool
+
+        @MainActor
+        init(plan: MapboxIndoorViewModel?, pois: [IndoorPOI], countsFromZero: Bool) {
+            labels = plan?.labels ?? []
+            planRevision = plan?.planRevision ?? 0
+            // Nothing to work out with no plan of the map's.
+            rows = plan == nil ? [] : pois.map {
+                Row(id: $0.id, name: $0.name, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
+                    floors: $0.floors, floorNames: $0.floorNames, floorIsGuess: $0.floorIsGuess, terminal: $0.terminal)
+            }
+            self.countsFromZero = countsFromZero
+        }
     }
 
     private func floorLabel(for poi: IndoorPOI) -> String? {
-        Self.floorLabel(for: poi, countsFromZero: countsFromZero)
+        if let title = mapFloors[poi.id] { return title.isEmpty ? nil : title }
+        return Self.floorLabel(for: poi, countsFromZero: countsFromZero)
     }
 
     /// Sent as map-data feedback (`IndoorPlaceReport`): the venue and the place as shown, never

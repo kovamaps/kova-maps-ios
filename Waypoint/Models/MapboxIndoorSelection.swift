@@ -155,4 +155,22 @@ enum MapboxIndoorPlaceSearch {
             DispatchQueue.main.async { MainActor.assumeIsolated { answer(query, matches) } }
         }
     }
+
+    /// Every named place in the loaded tiles, for the directory's floors.
+    @MainActor
+    static func readLabels(on map: MapboxMap, report: (([MapboxIndoorLabel]) -> Void)?) {
+        guard let report else { return }
+        map.querySourceFeatures(for: MapboxIndoor.sourceID,
+                                options: SourceQueryOptions(sourceLayerIds: ["indoor_label"], filter: ["!=", ["to-string", ["get", "name"]], ""])) { result in
+            guard let found = try? result.get() else { return }
+            let labels = found.compactMap { found -> MapboxIndoorLabel? in
+                let feature = found.queriedFeature.feature
+                guard case .point(let point) = feature.geometry, let name = feature.properties?["name"]??.string,
+                      let floorID = feature.properties?["floor_id"]??.string else { return nil }
+                return MapboxIndoorLabel(name: name, floorID: floorID, structureID: feature.properties?["structure_id"]??.string,
+                                         coordinate: point.coordinates)
+            }
+            DispatchQueue.main.async { MainActor.assumeIsolated { report(labels) } }
+        }
+    }
 }

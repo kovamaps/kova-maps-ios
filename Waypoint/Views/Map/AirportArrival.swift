@@ -78,6 +78,8 @@ struct AirportArrivalView: View {
     let arrival: AirportArrival
     let indoor: IndoorViewModel
     let parking: ParkedCarStore
+    /// The plan the map draws there, whose floors the gates go by.
+    var mapPlan: MapboxIndoorViewModel? = nil
     @AppStorage(ParkedCarStore.rememberParkingKey) private var remembersParking = true
     let onBrowse: () -> Void
     let onSelect: (IndoorPOI) -> Void
@@ -92,6 +94,7 @@ struct AirportArrivalView: View {
                                 pois: arrival.gates(in: directory),
                                 countsFromZeroSettled: countsFromZero,
                                 arrivalNote: result, isLoading: indoor.isLoadingDirectory,
+                                mapPlan: indoor.drawsOwnFloorPlan ? nil : mapPlan,
                                 onSelect: onSelect)
         } else {
             NavigationStack {

@@ -1625,3 +1625,148 @@ still the subway station's under it. Penn Station's plan is one floor (B1).
 **Publishing:** the app bundles only the New York and Orlando cells, so the new cells reach phones when
 `supabase/imports/publish_indoor.py` is run. Until then the app asks Overpass for them. The `venues`
 table has no rows for them; the bundled list is enough.
+
+### Venues added for #158 (2026-12-25)
+
+156 venues from OpenStreetMap: 53 airports, 87 malls, 16 stations. `WorldVenuePlanTests` opens every one
+and prints the figures below. Left out: Miracle Mile Shops (nothing on floors inside its outline).
+
+**Airports**, gates / places in Browse (`WorldVenuePlanTests`): YYZ 101/115, YUL 62/96, YOW 34/71, MEX 66/102, CUN 61/97, LIM 59/74, GIG 104/143, SDU 25/82, DXB 61/103, AUH 62/80, KWI 31/63, MCT 31/69, BOM 0/13, BLR 25/63, KUL 52/125, CGK 66/138, PVG 111/132, CAN 128/173, CTS 25/57, BNE 46/130, PER 74/118, ADL 49/100, CHC 27/78, WLG 33/77, CPT 10/57, DUR 18/79, CMN 20/60, NCE 30/124, LYS 36/85, TLS 35/84, MRS 39/63, MAN 78/124, BHX 50/120, EDI 28/98, GLA 43/78, BRS 42/76, LCY 15/41, ALC 84/134, AGP 32/67, BGY 25/75, BLQ 24/64, CTA 21/74, OTP 35/105, BEG 31/67, ZAG 14/48, SOF 17/75, KRK 22/63, GDN 20/78, TLL 19/38, BTS 13/44, RNO 23/47, ANC 31/37, OMA 21/39. Browse has all of them
+whether or not Mapbox draws a plan. Mumbai's 0 gates in Browse are because OpenStreetMap has its gates
+without numbers. KUL covers Terminal 1, not Terminal 2.
+
+**Compared with Apple Maps on a Mac** (read through its floor button on 2026-12-25). Of the 53 airports, Apple
+showed a floor button over the main terminal at 7: Toronto (opens L1), Montréal (1F), Dubai (L1), Mumbai (L3),
+Bengaluru (L0), Nice (1) and Lyon (1).
+
+| Mall | Apple's floors | Apple opens | Kova opens |
+|---|---|---|---|
+| Yorkdale | LL, GL, UL, D3 | GL | GL (GL, UL, D3 mapped) |
+| The Dubai Mall | LG, L, GF, 1F, 2F, 3F, 4F | GF | GF |
+| Siam Paragon | BF, GF, MF, 1F, 2F, 3F, 4F, 4AF, 5F | GF | GF |
+| Westfield Centro | EG, 1 OG | EG | EG |
+| Riem Arcaden | UG, EG, 1 OG | EG | EG |
+| Brent Cross | LM, UM, L3 | LM | LM |
+| Menlo Park Mall | FL, SL | FL | FL |
+| Rideau Centre | Levels 1 to 4 | L1 | 1 |
+| CF Richmond Centre, Meadows, Cumberland, Tysons Galleria | from Level 1 | L1 | 1 |
+| Chinook Centre, CF Polo Park | Basement, 1, 2 | L1 | 1 |
+| VivoCity | B2 to Level 3 | L1 | 1 |
+| Harbour City | G to 4, 6/R | G | G |
+| Donau Zentrum, Vélizy 2, Euralille, Arkadia, Wroclavia, Höfe am Brühl | from 0 | 0 | 0 |
+| Jewel Changi | B3 to Level 5 | L2 | 1 |
+| Westfield Parramatta | Levels 1 to 6 | 2 | 1 |
+| Westfield Chermside | Basement to Level 4 | 1 | 0 |
+
+The last three still differ. No rule was found that gives them without breaking the others. Apple showed no
+floor button at 58 of the other malls (Mall at Millenia, Kahala, Pearlridge, SouthPark, Mall of the Emirates, Kamppi,
+Mall of Berlin, Liverpool ONE and others) or at any of the 16 stations; Kova has their floors.
+
+| Mall | Floors | Opens | Places on the plan |
+|---|---|---|---|
+| The Mall at Millenia | 1, 2 | 1 | 68 |
+| Kahala Mall | B1, 1, 2 | 1 | 73 |
+| Pearlridge Center | 1, 2, 3 | 1 | 64 |
+| Meadows Mall | 1, 2 | 1 | 56 |
+| SouthPark Mall | 1, 2 | 2 | 52 |
+| Yorktown Center | 1, 2, 3 | 1 | 50 |
+| Fairlane Town Center | 1, 2, 3 | 1 | 44 |
+| Pacific Place | 1, 2, 3, 4, 5 | 1 | 12 |
+| Palisades Center | 1, 2, 3, 4 | 3 | 22 |
+| Menlo Park Mall | FL, SL | FL | 15 |
+| Cumberland Mall | 1, 2 | 1 | 21 |
+| Tysons Galleria | 1, 2, 3 | 1 | 13 |
+| Yorkdale Shopping Centre | GL, UL, D3 | GL | 41 |
+| Rideau Centre | 1, 2, 3, 4 | 1 | 189 |
+| CF Richmond Centre | 1, 2 | 1 | 168 |
+| Chinook Centre | B1, 1, 2 | 1 | 252 |
+| Centre Eaton de Montréal | B2, B1, 1, 2 | B1 | 129 |
+| CF Polo Park | B1, 1, 2 | 1 | 34 |
+| The Amazing Brentwood | B1, 1, 2, 3, 4 | 1 | 47 |
+| The Dubai Mall | LG, GF, 1F, 2F | GF | 50 |
+| Mall of the Emirates | 0, 1, 2 | 0 | 50 |
+| Siam Paragon | BF, GF, MF, 1F, 3F, 5F | GF | 123 |
+| Terminal 21 | B1, 0, 1, 2, 4, 5, 6, 7 | 5 | 32 |
+| Funan | B2, B1, 1, 2, 3, 4, 5 | B1 | 122 |
+| Raffles City | B1, 1, 2, 3, 4 | B1 | 39 |
+| Jewel Changi Airport | B2, B1, 1, 2, 3, 4, 5 | 1 | 177 |
+| VivoCity | B2, B1, 1, 2, 3, 4 | 1 | 103 |
+| The Shoppes at Marina Bay Sands | B2, B1, 1 | 1 | 15 |
+| Harbour City | B1, G, 3, 4, 31 | G | 27 |
+| Melbourne Central | B1, 0, 1, 2, 3, 4 | B1 | 163 |
+| Emporium Melbourne | B1, 0, 1, 2, 4 | 0 | 22 |
+| QV Melbourne | UG, 0, 1, 2, 3, 4 | 0 | 53 |
+| Chadstone Shopping Centre | B1, 0, 1, 2 | 0 | 43 |
+| Westfield Chermside | 0, 1, 2 | 0 | 62 |
+| Westfield Parramatta | 1, 2, 3, 4, 5 | 1 | 114 |
+| Parque Arauco | B2, B1, 1, 2, 3, 4, 5 | 1 | 51 |
+| Costanera Center | B2, B1, 0, 1, 2, 3, 4, 5 | 0 | 14 |
+| Westfield Hamburg-Überseequartier | B1, 0, 1, 2, 3, 13 | 0 | 138 |
+| Europa Passage | B1, 0, 1, 2, 3 | 0 | 104 |
+| Mall of Berlin | B1, 0, 1, 2 | 0 | 160 |
+| Alexa | B1, 0, 1, 2, 3 | 0 | 79 |
+| MyZeil | B1, 0, 1, 2, 3, 4, 5 | 0 | 80 |
+| Höfe am Brühl | B1, 0, 1 | 0 | 86 |
+| Westfield Centro | EG, 1 OG | EG | 88 |
+| Riem Arcaden | B2, UG, EG, 1 OG, 2, 3 | EG | 136 |
+| pep Neuperlach | B1, 0, 1, 2 | 0 | 133 |
+| Olympia-Einkaufszentrum | B1, 0, 1 | B1 | 81 |
+| Westfield Donau Zentrum | 0, 1, 2, 5 | 0 | 115 |
+| Westfield Shopping City Süd | 0, 1, 2 | 0 | 162 |
+| Glatt | B1, 0, 1, 2, 3 | 0 | 107 |
+| Sihlcity | B1, 0, 1, 2, 3, 4 | 0 | 79 |
+| Hoog Catharijne | 0, 1 | 0 | 14 |
+| Créteil Soleil | 1, 2, 3 | 1 | 90 |
+| Westfield Vélizy 2 | 0, 1, 2 | 0 | 88 |
+| Euralille | B1, 0, 1, 2 | 0 | 52 |
+| Centro Vasco da Gama | B3, B2, B1, 0, 1, 2 | 0 | 166 |
+| MAR Shopping Matosinhos | B1, 0, 1 | 0 | 183 |
+| Diagonal Mar | 1, 2, 3 | 2 | 137 |
+| La Vaguada | B1, 0, 1, 2 | 0 | 68 |
+| Westfield Arkadia | B1, 0, 1, 2 | 0 | 124 |
+| Manufaktura | 0, 1 | 0 | 137 |
+| Posnania | B1, 0, 1 | 0 | 93 |
+| Westfield Wroclavia | B2, B1, 0, 1, 2, 3 | 0 | 161 |
+| Magnolia Park | 0, 1 | 0 | 184 |
+| Westend | B1, 0, 1 | 0 | 89 |
+| Arena Mall | B1, 0, 1, 2 | 0 | 78 |
+| Eurovea | B1, 0, 1 | 0 | 27 |
+| Mall of Tripla | 1, 2, 3, 4, 4.5, 5, 5.5 | 1 | 102 |
+| Kamppi | B2, B1, 1, 2, 3, 4, 5, 6, 7 | 1 | 114 |
+| Itis | B2, B1, 1, 2, 3, 4, 5 | 2 | 150 |
+| Sello | B1, 1, 2, 3, 4 | 2 | 105 |
+| Iso Omena | B3, B2, B1, 1, 1.5, 2, 3, 4 | 2 | 198 |
+| REDI | B3, B1, 1, 2, 3, 4, 5, 24 | 3 | 82 |
+| Viru Keskus | B1, 1, 2, 3, 4 | 1 | 98 |
+| T1 Mall of Tallinn | P, 0, 1, 2A, 3, 4, 5, 6 | 0 | 108 |
+| Akropole Rīga | 0, 1, 2 | 0 | 167 |
+| Nordstan | B1, 0, 1, 2 | 0 | 116 |
+| Field's | 0, 1, 2 | 0 | 37 |
+| Manchester Arndale | 0, 1, 2 | 0 | 123 |
+| Metrocentre | 0, 1 | 0 | 153 |
+| Liverpool ONE | 0, 1, 2 | 0 | 90 |
+| Cabot Circus | Ground, 1, 2 | Ground | 90 |
+| St David's | 0, 1, 2 | 0 | 87 |
+| Buchanan Galleries | 0, 1, 2, 3 | 0 | 76 |
+| Westgate Oxford | G, UG, 2 | G | 106 |
+| Brent Cross | LM, UM, L3 | LM | 47 |
+| Dundrum Town Centre | B2, B1, 0, 1, 2, 3, 4 | 0 | 44 |
+
+| Station | Floors | Opens | Places on the plan |
+|---|---|---|---|
+| Düsseldorf Hauptbahnhof | 0 | 0 | 14 |
+| Mannheim Hauptbahnhof | B1, 0, 1, 2 | B1 | 44 |
+| Karlsruhe Hauptbahnhof | B1, 0, 1 | 0 | 22 |
+| Erfurt Hauptbahnhof | 0, 1 | 0 | 37 |
+| Genève-Cornavin | 0, 1 | 0 | 9 |
+| London Euston | 0, 1 | 0 | 26 |
+| Manchester Piccadilly | 1, 2 | 1 | 19 |
+| Linz Hauptbahnhof | B2, B1, 0 | B1 | 20 |
+| Innsbruck Hauptbahnhof | B1, 0 | B1 | 12 |
+| Göteborg Centralstation | B1, 0 | 0 | 20 |
+| Gare de Rennes | B1, 0, 2, 3 | 2 | 19 |
+| Gare de Nantes | 0, 1, 2 | 0 | 12 |
+| Gare de Montpellier Saint-Roch | 0, 1 | 1 | 27 |
+| Gare de Toulouse-Matabiau | 0, 1 | 0 | 16 |
+| Liège-Guillemins | 0, 1, 2 | 1 | 28 |
+| Bruxelles-Nord | 1, 2 | 1 | 13 |

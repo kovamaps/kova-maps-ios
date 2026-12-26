@@ -129,6 +129,16 @@ final class IndoorFloorNamesTests: XCTestCase {
         XCTAssertEqual(StatedFloor.label(for: apollo.floors, countsFromZero: false, names: apollo.floorNames), "Level 3A")
     }
 
+    /// Chinook Centre's vacant units are rooms named "Empty": drawn, but no store in Browse.
+    func testAVacantUnitHasNoName() {
+        typealias Element = OverpassIndoorResponse.Element
+        XCTAssertTrue(Element.isVacant(["indoor": "room", "name": "Empty", "level": "1"]))
+        XCTAssertTrue(Element.isVacant(["shop": "vacant", "name": "McDonald's"]), "the last tenant's name")
+        XCTAssertFalse(Element.isVacant(["shop": "clothes", "name": "Closed"]), "a clothes brand")
+        XCTAssertFalse(Element.isVacant(["indoor": "room", "name": "Empty Bottle"]))
+        XCTAssertFalse(Element.isVacant(nil))
+    }
+
     /// Tokyo's cells carry English names beside the Japanese ones; a phone reading Latin letters shows those.
     func testAnotherScriptsNameIsReadInEnglish() throws {
         typealias Element = OverpassIndoorResponse.Element
