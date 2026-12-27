@@ -1047,9 +1047,20 @@ final class CarPlayController: NSObject {
 
     /// Toll alerts stay up for six seconds or until the warning ends.
     private func showCameraBanner(_ alert: SpeedCameraAlert) {
+        Self.showCameraBanner(alert, center: .shared, mapTemplate: mapTemplate, isNavigating: { [weak self] in
+            guard let self else { return false }
+            return !self.isTornDown && self.navigationSession != nil
+        }, didPresent: { [weak self] banner in
+            self?.presentedCameraBanner = (banner, alert.camera.type)
+        })
+    }
+
+    static func showCameraBanner(_ alert: SpeedCameraAlert, center: CameraAlertCenter, mapTemplate: CPMapTemplate,
+                                 isNavigating: @escaping @MainActor () -> Bool,
+                                 didPresent: @escaping @MainActor (CPNavigationAlert) -> Void) {
         let type = alert.camera.type
-        guard type.isToll, !isTornDown, navigationSession != nil, NavigationAlert.camera(type).isAllowed else { return }
-        guard let text = CameraAlertCenter.shared.bannerText else { return }
+        guard type.isToll, isNavigating(), NavigationAlert.camera(type).isAllowed else { return }
+        guard let text = center.bannerText else { return }
         let banner = CPNavigationAlert(
             titleVariants: [text.title],
             subtitleVariants: [text.subtitle],
@@ -1060,15 +1071,15 @@ final class CarPlayController: NSObject {
         )
         // A banner already up goes first; the new one is presented only once it has gone, or
         // CarPlay may refuse to show two at once.
-        let present: @MainActor @Sendable () -> Void = { [weak self] in
+        let present: @MainActor @Sendable () -> Void = {
             // The country or Tower switch may have changed during the dismissal.
-            guard let self, !self.isTornDown, self.navigationSession != nil,
+            guard isNavigating(),
                   NavigationAlert.camera(type).isAllowed,
-                  let text = CameraAlertCenter.shared.bannerText else { return }
+                  let text = center.bannerText else { return }
             // The car drove on during the dismissal.
             banner.updateTitleVariants([text.title], subtitleVariants: [text.subtitle])
-            self.mapTemplate.present(navigationAlert: banner, animated: true)
-            self.presentedCameraBanner = (banner, type)
+            mapTemplate.present(navigationAlert: banner, animated: true)
+            didPresent(banner)
         }
         if mapTemplate.currentNavigationAlert != nil {
             mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss(present))

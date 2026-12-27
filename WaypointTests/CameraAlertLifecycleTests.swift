@@ -1,3 +1,4 @@
+import CarPlay
 import CoreLocation
 import XCTest
 @testable import Waypoint
@@ -186,16 +187,42 @@ final class CameraAlertLifecycleTests: XCTestCase {
         defaults.set(true, forKey: Preferences.tollAlertsKey)
         radar = SpeedCamera(id: UUID(), coordinate: pole, headingDegrees: 0, beamAngle: 360,
                             rangeMeters: SpeedCamera.CameraType.tollGantry.defaultRangeMeters, type: .tollGantry)
-        var banner: (title: String, subtitle: String)?
-        center.onNewAlert[UUID()] = { [weak center] _ in banner = center?.bannerText }
+        let template = MapTemplateSpy()
+        var received: [SpeedCamera.CameraType] = []
+        center.onNewAlert[UUID()] = { [weak center] alert in
+            guard let center else { return }
+            received.append(alert.camera.type)
+            CarPlayController.showCameraBanner(alert, center: center, mapTemplate: template,
+                                               isNavigating: { true }, didPresent: { _ in })
+        }
 
         fix(120)
-
         XCTAssertEqual(center.shown?.cameraID, radar.id)
         let distance = try XCTUnwrap(center.shownDistance)
         XCTAssertFalse(distance.isEmpty)
-        XCTAssertEqual(banner?.title, "Toll ahead")
-        XCTAssertEqual(banner?.subtitle, distance)
+        XCTAssertEqual(template.alerts.count, 1)
+        XCTAssertEqual(template.alerts.first?.titleVariants, ["Toll ahead"])
+        XCTAssertEqual(template.alerts.first?.subtitleVariants, [distance])
+        fix(90)
+        XCTAssertEqual(template.alerts.count, 1)
+
+        template.alerts.removeAll()
+        for type in [SpeedCamera.CameraType.fixedRadar, .redLight, .redLightSpeed] {
+            center.clear()
+            radar = SpeedCamera(id: UUID(), coordinate: pole, headingDegrees: 180, beamAngle: 60,
+                                rangeMeters: 120, type: type, maxSpeedKph: 40)
+            fix(220)
+            XCTAssertTrue(template.alerts.isEmpty, "Unexpected banner for \(type)")
+        }
+        XCTAssertEqual(received, [.tollGantry, .fixedRadar, .redLight, .redLightSpeed])
+    }
+
+    private final class MapTemplateSpy: CPMapTemplate {
+        var alerts: [CPNavigationAlert] = []
+
+        override func present(navigationAlert: CPNavigationAlert, animated: Bool) {
+            alerts.append(navigationAlert)
+        }
     }
 
     func testEnforcementWarningsUseMapEmblemsWithoutCountdownBanners() {
