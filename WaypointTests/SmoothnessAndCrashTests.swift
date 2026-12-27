@@ -258,13 +258,24 @@ final class SmoothnessAndCrashTests: XCTestCase {
         let host = UIHostingController(rootView: card(.directionsRest))
         window.rootViewController = host
         window.isHidden = false
-        try await Task.sleep(for: .milliseconds(500))
-        XCTAssertFalse(region.frame.isNull)
+        // Wait for the outgoing registration to disappear before accepting a new one.
+        // Otherwise the old frame can satisfy the check before SwiftUI processes either update.
+        func waitForRegistration(_ registered: Bool) async {
+            let ready = NSPredicate { _, _ in
+                MainActor.assumeIsolated {
+                    registered ? !region.frame.isEmpty : region.frame.isNull
+                }
+            }
+            let expectation = XCTNSPredicateExpectation(predicate: ready, object: nil)
+            await fulfillment(of: [expectation], timeout: 5)
+        }
+
+        await waitForRegistration(true)
         let center = CGPoint(x: region.frame.midX, y: region.frame.midY)
         host.rootView = card(.large)
-        try await Task.sleep(for: .milliseconds(1200))
+        await waitForRegistration(false)
         host.rootView = card(.directionsRest)
-        try await Task.sleep(for: .milliseconds(1200))
+        await waitForRegistration(true)
 
         XCTAssertTrue(region.handleDragEnd(start: center, translation: CGSize(width: -80, height: 4)))
         XCTAssertEqual(model.selectedRouteID, second.id)

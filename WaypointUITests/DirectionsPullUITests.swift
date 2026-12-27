@@ -107,14 +107,17 @@ final class DirectionsPullUITests: XCTestCase {
 
     // MARK: What must keep working
 
-    func testRouteSwipeAfterCollapseOnDuo() {
+    // Exercise the simulator's native layout without the debug window transform.
+    func testRouteSwipeAfterCollapse() {
         openExpanded(routes: 3, phone: false)
-        pull(go, by: 120)
+        pull(go, by: min(300, app.frame.height * 0.35))
         XCTAssertTrue(waitForCard(expanded: false))
         let chips = app.buttons.matching(identifier: "routeAlternateChip")
         XCTAssertTrue(chips.element(boundBy: 0).waitForSelected())
         let arrival = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Arrive '")).firstMatch
-        XCTAssertTrue(arrival.waitForExistence(timeout: 5))
+        let hittable = NSPredicate { _, _ in arrival.exists && arrival.isHittable }
+        let ready = XCTNSPredicateExpectation(predicate: hittable, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 5), .completed)
 
         func capture(_ name: String) {
             let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -125,8 +128,9 @@ final class DirectionsPullUITests: XCTestCase {
         capture("173-before")
         arrival.swipeLeft()
         XCTAssertTrue(chips.element(boundBy: 1).waitForSelected())
-        settle()
         capture("173-after")
+        arrival.swipeRight()
+        XCTAssertTrue(chips.element(boundBy: 0).waitForSelected())
     }
 
     func testTapsStillWorkOnDuo() { tapsStillWork(phone: false) }
@@ -175,7 +179,18 @@ final class DirectionsPullUITests: XCTestCase {
         settle()
     }
 
-    private func settle() { Thread.sleep(forTimeInterval: 0.8) }
+    private func settle() {
+        // Wait for the sheet to stop moving, including the spring after the finger lifts.
+        var previous = CGRect.null
+        let stable = NSPredicate { [close] _, _ in
+            guard close.exists, close.isHittable else { return false }
+            let current = close.frame
+            defer { previous = current }
+            return !current.isEmpty && current == previous
+        }
+        let ready = XCTNSPredicateExpectation(predicate: stable, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 6), .completed)
+    }
 
     /// A slow pull that rests before it lifts, so no flick is added to its length.
     /// `press` is how long the finger rests first: from about 0.15 s the button has the press.
