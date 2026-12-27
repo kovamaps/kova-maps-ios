@@ -111,6 +111,15 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertNotEqual(a, dark)
     }
 
+    func testFloorButtonNeedsACurrentFloorAndAnAlternative() {
+        let levels = [2.0, -1, 0.5].map(IndoorLevel.init(value:))
+        XCTAssertFalse(IndoorFloorButton.canShow(levels: levels, selected: nil))
+        XCTAssertFalse(IndoorFloorButton.canShow(levels: levels, selected: 0))
+        XCTAssertFalse(IndoorFloorButton.canShow(levels: [levels[0]], selected: 2))
+        XCTAssertTrue(IndoorFloorButton.canShow(levels: levels, selected: 0.5))
+        XCTAssertEqual(IndoorFloorButton.neighbour(of: 0.5, in: levels, step: 1), 2)
+    }
+
     func testFloorButtonStepsToTheNextFloor() {
         let levels = [-1.0, 0, 1, 2].map(IndoorLevel.init(value:))
         XCTAssertEqual(IndoorFloorButton.neighbour(of: 0, in: levels, step: 1), 1)

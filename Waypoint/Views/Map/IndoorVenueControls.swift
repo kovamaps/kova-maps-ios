@@ -236,6 +236,11 @@ struct IndoorFloorButton: View {
     @State private var isExpanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static func canShow(levels: [IndoorLevel], selected: Double?) -> Bool {
+        guard let selected, levels.contains(where: { $0.value == selected }) else { return false }
+        return levels.contains { $0.value != selected }
+    }
+
     private func openIfRequested() {
         guard openRequested.wrappedValue, levels.count > 1 else { return }
         openRequested.wrappedValue = false
@@ -267,9 +272,10 @@ struct IndoorFloorButton: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close floors")
                 .accessibilityIdentifier("indoorFloorClose")
+                ScrollViewReader { reader in
                 ScrollView {
                 VStack(spacing: 2) {
-                    ForEach(levels.reversed()) { level in
+                    ForEach(levels.sorted { $0.value > $1.value }) { level in
                         let isSelected = level.value == selected
                         Button {
                             Haptics.select()
@@ -300,6 +306,10 @@ struct IndoorFloorButton: View {
                 .frame(width: 52)
                 .frame(minHeight: 46, maxHeight: CGFloat(min(levels.count, 6)) * 46)
                 .defaultScrollAnchor(.bottom)
+                .onAppear {
+                    if let selected { reader.scrollTo(selected, anchor: .center) }
+                }
+                }
                 // Scrolling a tall venue's floors counts as using the list: it stays open.
                 .onScrollPhaseChange { _, _ in listTouches &+= 1 }
                 .padding(4)

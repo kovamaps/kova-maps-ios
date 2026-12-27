@@ -226,8 +226,8 @@ enum IndoorMapParsing {
         guard text.count > 2 else { return nil }
         let body = text.dropFirst()
         guard let split = body.firstIndex(of: "-") else { return nil }
-        let first = Double(text[text.startIndex..<split])
-        let second = Double(text[text.index(after: split)...])
+        let first = Double(text[..<split].trimmingCharacters(in: .whitespaces))
+        let second = Double(text[text.index(after: split)...].trimmingCharacters(in: .whitespaces))
         guard let first, let second, plausibleFloors.contains(first), plausibleFloors.contains(second) else { return nil }
         let lower = min(first, second), upper = max(first, second)
         guard upper - lower <= 60 else { return nil }
@@ -442,8 +442,20 @@ enum IndoorMapParsing {
 }
 
 struct OverpassIndoorResponse: Decodable {
-    struct Point: Decodable { let lat: Double; let lon: Double }
+    struct Point: Decodable {
+        let lat: Double
+        let lon: Double
+        var valid: Bool { abs(lat) <= 90 && abs(lon) <= 180 }
+    }
+
+    // An incomplete Overpass way can have null vertices. Drop its whole path, never
+    // connect across a gap or discard the other ways in the same cell.
+    private struct Entry<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) { value = try? T(from: decoder) }
+    }
     struct Member: Decodable {
+        let type: String?
         let role: String?
         let geometry: [Point]?
     }
@@ -474,7 +486,10 @@ struct OverpassIndoorResponse: Decodable {
             geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
             lat = try c.decodeIfPresent(Double.self, forKey: .lat)
             lon = try c.decodeIfPresent(Double.self, forKey: .lon)
-            members = try c.decodeIfPresent([Member].self, forKey: .members)
+            members = try c.decodeIfPresent([Entry<Member>].self, forKey: .members)?
+                .compactMap(\.value).filter { member in
+                    (member.type == nil || member.type == "way") && member.geometry?.allSatisfy(\.valid) == true
+                }
         }
 
         /// A unit nobody is in: tagged `shop=vacant` (a name is the last tenant's) or named "Empty", as
@@ -505,6 +520,20 @@ struct OverpassIndoorResponse: Decodable {
             "node/13522893199": "1",  // ORD gate L28
         ]
     }
+    private enum CodingKeys: CodingKey { case elements, landside, remark }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let entries = try c.decode([Entry<Element>].self, forKey: .elements)
+        elements = entries.compactMap(\.value)
+        // A corrupt answer must not be cached as a confirmed empty cell.
+        if !entries.isEmpty && elements.isEmpty {
+            throw DecodingError.dataCorruptedError(forKey: .elements, in: c, debugDescription: "No decodable indoor elements")
+        }
+        landside = try c.decodeIfPresent(Bool.self, forKey: .landside)
+        remark = try c.decodeIfPresent(String.self, forKey: .remark)
+    }
+
     let elements: [Element]
     /// True in cells built with the airport (landside) query, written by the bundle script.
     /// Absent in older and raw Overpass data; cells the app saves from such a query are marked by
@@ -515,12 +544,48 @@ struct OverpassIndoorResponse: Decodable {
 
     var features: [IndoorFeature] {
         elements.flatMap { element -> [IndoorFeature] in
+            guard let tags = element.tags else { return [] }
+            switch element.type {
+            case "node":
+                guard let lat = element.lat, let lon = element.lon, Point(lat: lat, lon: lon).valid else { return [] }
+            case "way":
+                guard let path = element.geometry, path.count >= 2, path.allSatisfy(\.valid) else { return [] }
+            case "relation":
+                guard element.id.magnitude < UInt64(Int64.max / 100), element.members?.isEmpty == false else { return [] }
+            default: return []
+            }
             if Self.isInClosedTerminal(element) { return [] }
             if let place = Self.unflooredPlace(from: element) { return [place] }
+            guard Self.wanted(element.type, tags) else { return [] }
             if element.type == "relation" { return Self.footprints(from: element) }
             guard let feature = Self.feature(from: element) else { return [] }
             return [feature] + [Self.stationInside(feature, tags: element.tags)].compactMap { $0 }
         }
+    }
+
+    /// Match fetch_indoor_venues.wanted before classifying a raw Overpass result.
+    private static func wanted(_ type: String, _ tags: [String: String]) -> Bool {
+        if IndoorMapParsing.airportService(tags) != nil || tags["aeroway"] == "gate" { return true }
+        if tags["aeroway"] == "jet_bridge" { return type == "way" && tags["level"] != nil }
+        if type != "node", IndoorMapParsing.isVenueOutline(tags) { return true }
+        if type == "node", tags["shop"] == "mall" { return false }
+        if tags["indoor"] == nil {
+            if let amenity = tags["amenity"], IndoorMapParsing.noiseAmenities.contains(amenity) { return false }
+            if IndoorMapParsing.isPrivatePlace(tags) { return false }
+        }
+        let floored = tags["level"] != nil || tags["repeat_on"] != nil
+        if IndoorMapParsing.landside(for: tags) != nil {
+            guard !IndoorMapParsing.isPrivate(tags) else { return false }
+            if tags["amenity"] == "parking" { return tags["name"] != nil || tags["parking"] == "multi-storey" }
+            return tags["name"] != nil || floored || tags["amenity"] == "taxi"
+                || tags["amenity"] == "car_rental" || tags["aeroway"] == "passenger_pickup"
+        }
+        if type != "node", tags["indoor"] != nil { return true }
+        if floored && (tags["shop"] != nil || tags["amenity"] != nil) { return true }
+        if type == "node", tags["craft"] == "electronics_repair", tags["indoor"] == "yes", tags["name"] != nil {
+            return floored && !IndoorMapParsing.isPrivate(tags)
+        }
+        return tags["level"] != nil && (tags["highway"] == "elevator" || (type == "way" && tags["highway"] == "steps"))
     }
 
     /// Terminals no longer in use that OpenStreetMap still maps gate by gate (Lima's, shut in June 2025):

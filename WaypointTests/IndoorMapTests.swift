@@ -3,7 +3,37 @@ import XCTest
 @testable import Waypoint
 
 final class IndoorMapTests: XCTestCase {
+    func testRawCellKeepsValidNeighboursAndSkipsBrokenGeometry() throws {
+        let json = """
+        {"elements":[
+          {"type":"way","id":1,"tags":{"indoor":"wall"},"geometry":[{"lat":1,"lon":2},null,{"lat":3,"lon":4}]},
+          {"type":"node","id":2,"tags":{"aeroway":"gate"},"lat":91,"lon":0},
+          {"type":"relation","id":9223372036854775807,"tags":{"shop":"mall"},
+            "members":[{"geometry":[{"lat":0,"lon":0},{"lat":1,"lon":1},{"lat":1,"lon":0},{"lat":0,"lon":0}]}]},
+          {"type":"node","id":4,"tags":{"shop":"books","level":"1"},"lat":1,"lon":2}
+        ]}
+        """
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(response.features.map(\.id), [4])
+        XCTAssertThrowsError(try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(#"{"elements":[null]}"#.utf8)))
+    }
+
+    func testRawCellAppliesWriterFiltersBeforeDrawing() throws {
+        let json = """
+        {"elements":[
+          {"type":"node","id":1,"lat":1,"lon":2,"tags":{"amenity":"parking"}},
+          {"type":"node","id":2,"lat":1,"lon":2,"tags":{"railway":"station"}},
+          {"type":"node","id":3,"lat":1,"lon":2,"tags":{"amenity":"parking","parking":"multi-storey"}},
+          {"type":"node","id":4,"lat":1,"lon":2,"tags":{"amenity":"taxi"}},
+          {"type":"way","id":5,"tags":{"highway":"steps"},"geometry":[{"lat":1,"lon":2},{"lat":1,"lon":3}]}
+        ]}
+        """
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(response.features.map(\.id), [3, 4])
+    }
+
     func testLevelParsing() {
+        XCTAssertEqual(IndoorMapParsing.levels(from: "1 - -2; 3"), [-2, -1, 0, 1, 3])
         XCTAssertEqual(IndoorMapParsing.levels(from: "1"), [1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "-1"), [-1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "0;1"), [0, 1])
