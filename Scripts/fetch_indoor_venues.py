@@ -528,7 +528,8 @@ def query(box, timeout=25):
             f"nwr[aeroway~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
-            f"way[indoor]({b});nwr[level][shop]({b});nwr[level][amenity]({b});"
+            f"way[indoor]({b});rel[indoor]({b});nwr[level][room]({b});nwr[repeat_on][room]({b});"
+            f"nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
             f"way[highway=elevator][level]({b});node[indoor=yes][craft=electronics_repair][name][level]({b});"
@@ -688,6 +689,17 @@ def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
     raw = element.get("tags") or {}
+    # Explicit room=* polygons also occur without indoor=room. Do not turn
+    # unrelated unit numbers, open lines or elevators into store polygons.
+    if ("level" in tags or "repeat_on" in tags) and tags.get("access") not in ("private", "no", "permit"):
+        room = tags.get("room")
+        if room in ("toilet", "toilets", "bathroom"):
+            tags.setdefault("amenity", "toilets")
+        ring = element.get("geometry") or []
+        if (room and room not in ("no", "elevator", "stairs") and "highway" not in tags
+                and ((len(ring) >= 4 and ring[0] == ring[-1]) or
+                     (element["type"] == "relation" and tags.get("type") == "multipolygon"))):
+            tags.setdefault("indoor", "room")
     if airport_service(raw):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
