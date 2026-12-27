@@ -137,9 +137,9 @@ final class MapboxIndoorLayersTests: XCTestCase {
             (["class": "travel", "type": "airport_lounges", "shape_type": "occupant"], 0x5E6C88),
             (["class": "inaccessible", "id": "back"], 0x4B5465),
             (["class": "inaccessible", "id": "slab"], 0x5E6C88),
-            (["class": "retail"], 0x626F89),
-            (["class": "restaurants"], 0x746C80),
-            (["class": "customer_services"], 0x546C82),
+            (["class": "retail"], 0x697995),
+            (["class": "restaurants"], 0x856F76),
+            (["class": "services"], 0x4D7588),
         ]
         // Listed first, the checkpoints would be painted over by a concourse in the order given.
         let features = cases.indices.map { room($0, cases[$0].properties) } + [1, 2].map { room($0, ["class": "corridor"]) }

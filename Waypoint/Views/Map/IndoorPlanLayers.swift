@@ -260,6 +260,20 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             // Unlit, like the route line: Standard's night lighting turns a floor plan near black.
             .fillEmissiveStrength(1)
             .slot(.top)
+        // A point-only venue keeps its basemap paths. Wash just the known footprint,
+        // leaving the rest of the street visible without implying any tenant walls.
+        if content.venue.isEmpty && !content.shapes.isEmpty {
+            FillLayer(id: "\(prefix)-wash-\(set)", source: "\(prefix)-shapes")
+                .filter(Exp(.all) {
+                    Self.onFloor(level)
+                    Exp(.eq) { Exp(.get) { "footprint" }; true }
+                })
+                .fillColor(Exp(.toColor) { content.isDark ? "#677FA4" : "#D0DDEF" })
+                .fillOpacity(Self.zoomFade(opacity * 0.40))
+                .fillOpacityTransition(fade)
+                .fillEmissiveStrength(1)
+                .slot(.top)
+        }
         // What a tap on the floor hits (`hitLayerID`): the same rooms, all but invisible (a fully
         // transparent layer can drop out of hit-testing), from where the venue's target hands
         // over (`takesTapsFrom`). Below that the venue's target, place labels and buildings keep
@@ -438,14 +452,14 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .textFont(anchor ? ["DIN Pro Bold", "Arial Unicode MS Bold"] : ["DIN Pro Medium", "Arial Unicode MS Regular"])
             .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 11.5 : 10; 17; anchor ? 13 : 11.5; 20; anchor ? 15 : 13.5 })
             // Beside the icon on whichever side has room, as Apple and Standard place names.
-            .textVariableAnchor([.left, .right, .top, .bottom])
+            .textVariableAnchor([.top, .bottom, .left, .right])
             .textRadialOffset(0.92)
-            .textMaxWidth(6.5)
+            .textMaxWidth(5.8)
             .textJustify(.auto)
             .textColor(Exp(.toColor) { Exp(.get) { "text" } })
             .textHaloColor(content.isDark ? UIColor(red: 0.1, green: 0.11, blue: 0.15, alpha: 0.95)
                                           : UIColor(white: 1, alpha: 0.95))
-            .textHaloWidth(1.4)
+            .textHaloWidth(1.7)
             // Close in, names pack tighter, so a mall's every shopfront has room by zoom 19–20.
             .textPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 1.5; 19; 0.75 })
             .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
@@ -675,7 +689,15 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                               : discImage(for: poi, prefix: prefix, isDark: isDark)
             guard let icon else { continue }
             images[icon.id] = icon
-            var place = Feature(geometry: .point(Point(poi.coordinate)))
+            // Keep the tap destination unchanged. Center only a confirmed tenant of a
+            // single floor, never an ATM inside a shop or a pin shared by several levels.
+            var anchor = poi.coordinate
+            if let index = unitOf[poi.id], primary[index]?.id == poi.id,
+               poi.floors.count == 1, [.shop, .food, .service].contains(poi.category),
+               let inside = MapboxTapSelection.interiorPoint(of: [units[index].feature.coordinates]) {
+                anchor = inside
+            }
+            var place = Feature(geometry: .point(Point(anchor)))
             place.identifier = .string(poi.id)
             let unitArea = unitOf[poi.id].map { units[$0].area }
             // A unit's size speaks for its own place only, not a restroom or cash machine in it.
@@ -797,7 +819,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 : IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: feature.name, isAirport: isAirport)
             let category = own.flatMap { [.service, .other].contains($0) ? nil : $0 } ?? placeCategory ?? own
             let tint = palette.room(for: category)
-            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.5, order: unitOrder)
+            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.7, order: unitOrder)
         }
     }
 
@@ -916,18 +938,18 @@ struct IndoorPlanPalette {
     static let dark = IndoorPlanPalette(
         footprint: "#5E6C88", footprintEdge: "#8F9EBA", area: "#8A97B2", corridor: "#8A97B2",
         wall: "#8A97B2", stairs: "#4B5465", gateHex: "#CFA416",
-        rooms: [.shop: ("#626F89", "#94A2BB"), .food: ("#746C80", "#A39BB1"),
-                .service: ("#546C82", "#90A6BB"), .restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
+        rooms: [.shop: ("#697995", "#94A2BB"), .food: ("#856F76", "#A39BB1"),
+                .service: ("#4D7588", "#90A6BB"), .restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
         plainRoom: ("#5E6C88", "#8A97B2"),
         texts: [:], plainText: "#E4EAF0")
 
     /// The same by day (`MapboxIndoorLayers.Palette.light`).
     static let light = IndoorPlanPalette(
-        footprint: "#ECEDEF", footprintEdge: "#AAAAAA", area: "#FEFEFE", corridor: "#FEFEFE",
+        footprint: "#EFF3F7", footprintEdge: "#8597AB", area: "#FEFEFE", corridor: "#FEFEFE",
         wall: "#FEFEFE", stairs: "#E6DED0", gateHex: "#FFC70D",
-        rooms: [.shop: ("#F1EEE7", "#D7D2C9"), .food: ("#F8E9DE", "#E2CEC0"),
-                .service: ("#E4EDF3", "#C6D6E1"), .restroom: ("#E5DDEB", "#FEFEFE"), .security: ("#F5D8D9", "#FEFEFE")],
-        plainRoom: ("#E5E6E9", "#CACDD2"),
+        rooms: [.shop: ("#F6E4B9", "#BBA57D"), .food: ("#FAD1B7", "#CA957B"),
+                .service: ("#CDE5F2", "#87ACC2"), .restroom: ("#E5DDEB", "#FEFEFE"), .security: ("#F5D8D9", "#FEFEFE")],
+        plainRoom: ("#D8DFE8", "#A4B2C3"),
         texts: [:], plainText: "#5C5C60")
 }
 

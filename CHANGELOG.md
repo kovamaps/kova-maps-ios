@@ -6,7 +6,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 - Added partial OSM indoor coverage for Destiny USA, Cherry Hill Mall, Eastview Mall, Mobile Regional Airport and Portland Union Station (#182).
-- Distinguish indoor stores, dining and services by color, highlight the selected unit, and refine label spacing and floor picker timing on iOS (#184).
+- Give indoor stores, dining and services distinct fills and clearer walls, center badges inside mapped units, highlight the selected store, and refine the floor picker on iOS (#184).
 - Added partial OSM indoor coverage for Southdale Center, Glendale Galleria and EUG, SBA, ITO, FAI, ABE, RAP and ROA (#182).
 - Keep the basemap visible under point-only indoor plans and distinguish mall outline floors from nearby businesses in the inventory (#182).
 - Sparse published malls can show a floor picker when separate named tenants establish multiple levels. Queens Place retains its three-anchor check (#182).

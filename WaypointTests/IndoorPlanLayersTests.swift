@@ -244,6 +244,15 @@ final class IndoorPlanLayersTests: XCTestCase {
 
     /// A unit mapped on two floors with a different store on each: a tap on the floor shown
     /// opens that floor's store, and a floor with none opens nothing.
+    func testStoreLabelUsesInteriorOfItsUnit() throws {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let shop = place("Store", .shop, at: 40.00001, -72.99999)
+        let plan = IndoorPlanLayers.content(features: [room], pois: [shop], isAirport: false, isDark: false, key: "k", prefix: "p")
+        guard case .point(let point) = plan.places.first?.geometry else { return XCTFail("Missing label") }
+        XCTAssertEqual(point.coordinates.latitude, 40.0001, accuracy: 0.000001)
+        XCTAssertEqual(point.coordinates.longitude, -72.9999, accuracy: 0.000001)
+    }
+
     func testAUnitTapOpensOnlyTheStoreOnTheFloorShown() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0, 1, 2])
         let content = IndoorPlanLayers.content(
