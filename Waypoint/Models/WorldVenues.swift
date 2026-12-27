@@ -20,6 +20,13 @@ extension KnownVenue {
     }
 
     private static let worldAirports: [Row] = [
+        ("Eugene Airport", "EUG", 44.11920, -123.21300, 290),
+        ("Santa Barbara Airport", "SBA", 34.42485, -119.83645, 240),
+        ("Hilo International Airport", "ITO", 19.71480, -155.04050, 430),
+        ("Fairbanks International Airport", "FAI", 64.81765, -147.86815, 250),
+        ("Lehigh Valley International Airport", "ABE", 40.65230, -75.43475, 280),
+        ("Rapid City Regional Airport", "RAP", 44.03875, -103.06060, 220),
+        ("Roanoke-Blacksburg Regional Airport", "ROA", 37.32095, -79.97055, 230),
         ("Dane County Regional Airport", "MSN", 43.13570, -89.34585, 390),
         ("Harrisburg International Airport", "MDT", 40.19575, -76.75560, 330),
         ("The Eastern Iowa Airport", "CID", 41.88830, -91.70095, 365),
@@ -194,6 +201,8 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Southdale Center", "Southdale Center", 44.88080, -93.32525, 340),
+        ("Glendale Galleria", "Glendale Galleria", 34.14470, -118.25745, 390),
         ("Kings Plaza Shopping Center", "Kings Plaza Shopping Center", 40.61015, -73.92020, 270),
         ("Natick Mall", "Natick Mall", 42.30195, -71.38415, 330),
         ("Burlington Mall", "Burlington Mall", 42.48255, -71.21350, 350),

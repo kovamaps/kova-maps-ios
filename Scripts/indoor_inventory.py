@@ -182,6 +182,12 @@ def inventory():
     # keeps its floor, and each terminal, station or mall outline the app can pick checked on its
     # own (indoor_prune.Bundle).
     bundle = indoor_prune.Bundle(cells, areas)
+    # A survey box can include businesses outside the building. Preserve the
+    # area totals for pruning, but distinguish the actual named mall outline.
+    mall_levels = collections.defaultdict(list)
+    for outline in bundle.outlines:
+        if outline.name in fv.MALLS:
+            mall_levels[outline.name].append(indoor_prune.listed_floors(outline.contents, kind=bundle.kind))
     by_outline = collections.defaultdict(list)
     for area, outline, gone in bundle.problems():
         if outline:
@@ -258,11 +264,15 @@ def inventory():
         total = sum(sum(c.values()) for c in per_level.values())
         stray = sorted(f for f, c in per_level.items() if sum(c.values()) <= 2 and total >= 40)
         missing_cells = [rc for rc in area_cells if rc not in cells]
+        area_levels = bundle.listed(name)
+        outlines_for_name = mall_levels[name]
+        different = len(outlines_for_name) == 1 and outlines_for_name[0] != area_levels
         report.append({
+            **({"outline_levels": outlines_for_name[0]} if different else {}),
             "name": name, "kind": kind, "cells": len(present), "cells_expected": len(area_cells),
             "missing_cells": missing_cells, "landside_flag": all(cells[rc].get("landside") for rc in present) if present else False,
             "generators": sorted({cells[rc].get("generator", "?").split(" 0")[0] for rc in present}),
-            "outlines": sorted(set(outlines)), "levels": bundle.listed(name),
+            "outlines": sorted(set(outlines)), "levels": area_levels,
             "unnamed_levels": bundle.unnamed(name), "unnamed_outline_levels": by_outline.get(name, []),
             "all_levels": sorted(per_level),
             "counts": dict(counts), "per_level": {str(k): dict(v) for k, v in sorted(per_level.items())},
@@ -379,13 +389,13 @@ def main():
     if "--json" in sys.argv:
         print(json.dumps({"venues": report, "orphans": orphans}, indent=1))
         return
-    print("| Venue | Kind | Cells | Outlines | Floors | Gates (with floor) | Shops | Food | Restrooms | Other amenities | Rooms/areas | Lifts/stairs | Dupes | Bare floors |")
+    print("| Venue | Kind | Cells | Outlines | Floors (matching outline when available) | Gates (with floor) | Shops | Food | Restrooms | Other amenities | Rooms/areas | Lifts/stairs | Dupes | Bare floors |")
     print("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for v in report:
         c = v["counts"]
         cells = f"{v['cells']}/{v['cells_expected']}"
         print(f"| {v['name']} | {v['kind']} | {cells} | {len(v['outlines'])} | "
-              f"{', '.join(level_label(x) for x in v['levels']) or '—'} | {c.get('gate', 0)} ({c.get('gate_with_floor', 0)}"
+              f"{', '.join(level_label(x) for x in v.get('outline_levels', v['levels'])) or '—'} | {c.get('gate', 0)} ({c.get('gate_with_floor', 0)}"
               f"{', ' + str(c['gate_floor_ways']) + ' from ways' if c.get('gate_floor_ways') else ''}"
               f"{', ' + str(c['gate_floor_inferred']) + ' from neighbours' if c.get('gate_floor_inferred') else ''}) | "
               f"{c.get('shop', 0)} | {c.get('food', 0)} | {c.get('restroom', 0)} | {c.get('amenity', 0)} | "

@@ -64,6 +64,13 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "EUG": (44.118, -123.215, 44.1204, -123.211),
+    "SBA": (34.424, -119.8372, 34.4257, -119.8357),
+    "ITO": (19.714, -155.044, 19.7156, -155.037),
+    "FAI": (64.8166, -147.8703, 64.8187, -147.866),
+    "ABE": (40.651, -75.4365, 40.6536, -75.433),
+    "RAP": (44.0376, -103.0617, 44.0399, -103.0595),
+    "ROA": (37.3199, -79.9717, 37.322, -79.9694),
     "MSN": (43.1335, -89.3466, 43.1379, -89.3451),
     "MDT": (40.1944, -76.7571, 40.1971, -76.7541),
     "CID": (41.887, -91.703, 41.8896, -91.6989),
@@ -204,6 +211,8 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Southdale Center": (44.8791, -93.3275, 44.8825, -93.323),
+    "Glendale Galleria": (34.1424, -118.2599, 34.147, -118.255),
     "Kings Plaza Shopping Center": (40.6088, -73.9221, 40.6115, -73.9183),
     "Natick Mall": (42.3001, -71.3863, 42.3038, -71.382),
     "Burlington Mall": (42.4804, -71.2157, 42.4847, -71.2113),

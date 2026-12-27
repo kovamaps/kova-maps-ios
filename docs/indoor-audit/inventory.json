@@ -1,6 +1,476 @@
 {
  "venues": [
   {
+   "name": "EUG",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 88782630)"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 9,
+    "footprint": 1,
+    "wall": 1,
+    "bridge": 6,
+    "stairs": 2,
+    "gate": 6,
+    "gate_with_floor": 6,
+    "amenity": 3,
+    "food": 1,
+    "food_named": 1,
+    "shop": 1,
+    "shop_named": 1,
+    "restroom": 3
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "restroom": 2
+    },
+    "1.0": {
+     "stairs": 1,
+     "food": 1,
+     "shop": 1
+    },
+    "2.0": {
+     "stairs": 1,
+     "gate": 6,
+     "amenity": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: amenity  (node/10568408920)"
+   ],
+   "box": [
+    44.118,
+    -123.215,
+    44.1204,
+    -123.211
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "SBA",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Santa Barbara Airport Terminal"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 9,
+    "bridge": 4,
+    "amenity": 5,
+    "elevator": 2,
+    "wall": 2,
+    "amenity_named": 3,
+    "room": 6,
+    "area": 3,
+    "corridor": 3,
+    "restroom": 4,
+    "stairs": 4,
+    "gate": 6,
+    "gate_with_floor": 6,
+    "shop": 1,
+    "shop_named": 1,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 1
+    },
+    "1.0": {
+     "elevator": 2,
+     "amenity": 3,
+     "room": 6,
+     "area": 3,
+     "corridor": 3,
+     "restroom": 4,
+     "stairs": 4,
+     "shop": 1,
+     "food": 2,
+     "gate": 1
+    },
+    "2.0": {
+     "elevator": 2,
+     "area": 1,
+     "stairs": 3,
+     "gate": 5,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    0.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: amenity  (way/1094696717)"
+   ],
+   "box": [
+    34.424,
+    -119.8372,
+    34.4257,
+    -119.8357
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "ITO",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Commuter Terminal",
+    "Hilo International Airport Terminal"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "landside": 12,
+    "wall": 1,
+    "room": 6,
+    "restroom": 7,
+    "corridor": 2,
+    "shop": 6,
+    "stairs": 1,
+    "amenity": 4,
+    "amenity_named": 3,
+    "gate": 9,
+    "gate_with_floor": 7,
+    "elevator": 1,
+    "shop_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "room": 6,
+     "restroom": 7,
+     "corridor": 2,
+     "shop": 6,
+     "amenity": 4,
+     "elevator": 1
+    },
+    "1.0": {
+     "gate": 7,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    19.714,
+    -155.044,
+    19.7156,
+    -155.037
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "FAI",
+   "kind": "airport",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fairbanks International Airport"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 3,
+    "gate": 8,
+    "gate_with_floor": 7,
+    "shop": 1,
+    "shop_named": 1,
+    "restroom": 1,
+    "amenity": 1,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 1,
+     "amenity": 1,
+     "gate": 2
+    },
+    "1.0": {
+     "gate": 5,
+     "shop": 1,
+     "food": 2
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    64.8166,
+    -147.8703,
+    64.8187,
+    -147.866
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "ABE",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 1341607029)",
+    "(unnamed way 623971278)",
+    "(unnamed way 8085980)"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "landside": 2,
+    "bridge": 8,
+    "room": 1,
+    "stairs": 2,
+    "restroom": 2,
+    "gate": 9,
+    "gate_with_floor": 9,
+    "gate_floor_inferred": 1,
+    "food": 2,
+    "food_named": 1,
+    "shop": 1,
+    "shop_named": 1,
+    "elevator": 2
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 2,
+     "elevator": 2
+    },
+    "1.0": {
+     "room": 1,
+     "stairs": 2,
+     "restroom": 2,
+     "gate": 9,
+     "food": 2,
+     "shop": 1,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.651,
+    -75.4365,
+    40.6536,
+    -75.433
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "RAP",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Rapid City Regional Airport"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 7,
+    "gate": 7,
+    "gate_with_floor": 7,
+    "gate_floor_inferred": 1,
+    "amenity": 2,
+    "restroom": 4
+   },
+   "per_level": {
+    "1.0": {
+     "amenity": 1,
+     "restroom": 2
+    },
+    "2.0": {
+     "gate": 7,
+     "amenity": 1,
+     "restroom": 2
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.0376,
+    -103.0617,
+    44.0399,
+    -103.0595
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "ROA",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 105239306)"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "landside": 2,
+    "footprint": 1,
+    "bridge": 5,
+    "stairs": 1,
+    "gate": 6,
+    "shop": 1,
+    "shop_named": 1,
+    "restroom": 1,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 1,
+     "restroom": 1,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.3199,
+    -79.9717,
+    37.322,
+    -79.9694
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "MSN",
    "kind": "airport",
    "cells": 4,
@@ -17338,6 +17808,111 @@
    "radius": null
   },
   {
+   "name": "Southdale Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Southdale Shopping Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 3,
+    "shop": 2,
+    "shop_named": 2,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 1
+    },
+    "3.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.8791,
+    -93.3275,
+    44.8825,
+    -93.323
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Glendale Galleria",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Glendale Galleria",
+    "The Americana at Brand"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "landside": 3,
+    "footprint": 2,
+    "food": 3,
+    "food_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.1424,
+    -118.2599,
+    34.147,
+    -118.255
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Kings Plaza Shopping Center",
    "kind": "mall",
    "cells": 2,
@@ -17445,7 +18020,10 @@
     -71.382
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    0.0
+   ]
   },
   {
    "name": "Burlington Mall",
@@ -18573,7 +19151,12 @@
     -93.238
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    0.0,
+    1.0,
+    2.0
+   ]
   },
   {
    "name": "King of Prussia",
@@ -19672,7 +20255,13 @@
     -71.0742
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ]
   },
   {
    "name": "Fashion Centre at Pentagon City",
@@ -19755,7 +20344,13 @@
     -77.0574
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ]
   },
   {
    "name": "Somerset Collection",
@@ -20362,7 +20957,12 @@
     -82.9014
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    0.0,
+    1.0,
+    2.0
+   ]
   },
   {
    "name": "Westfield Galleria at Roseville",
@@ -22193,7 +22793,10 @@
     -122.3908
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    0.0
+   ]
   },
   {
    "name": "Westfield Oakridge",
@@ -22626,7 +23229,12 @@
     -118.375
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    0.0,
+    6.0,
+    7.0
+   ]
   },
   {
    "name": "International Market Place",
@@ -23113,7 +23721,11 @@
     -115.1716
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    1.0,
+    2.0
+   ]
   },
   {
    "name": "CoolSprings Galleria",
@@ -23331,7 +23943,13 @@
     -157.826
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ]
   },
   {
    "name": "Coronado Center",
@@ -24150,7 +24768,16 @@
     2.2412
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ]
   },
   {
    "name": "Metropolis at Metrotown",
@@ -24915,7 +25542,18 @@
     -0.004
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -1.0,
+    -0.5,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0
+   ]
   },
   {
    "name": "Meadowhall",
@@ -25489,7 +26127,14 @@
     21.0045
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ]
   },
   {
    "name": "NorteShopping",
@@ -31457,7 +32102,15 @@
     103.8237
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ]
   },
   {
    "name": "The Shoppes at Marina Bay Sands",
@@ -31538,7 +32191,12 @@
     103.8607
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -2.0,
+    -1.0,
+    0.0
+   ]
   },
   {
    "name": "Harbour City",
@@ -34869,7 +35527,12 @@
     19.0612
    ],
    "center": null,
-   "radius": null
+   "radius": null,
+   "outline_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ]
   },
   {
    "name": "Arena Mall",
