@@ -190,8 +190,8 @@ struct DirectionsCard: View {
         }
         // The inline picker replaces this card. On return the new card already has
         // the added stop, so waiting for a subsequent change leaves the editor closed.
-        .onChange(of: viewModel.stops.count, initial: true) { _, count in
-            if count > 0 { showsEndpoints = true }
+        .onChange(of: viewModel.stops.count, initial: true) { _, _ in
+            if viewModel.consumeStopEditorRequest() { showsEndpoints = true }
         }
     }
 

@@ -1,5 +1,6 @@
 #if DEBUG
 import CoreLocation
+import MapKit
 import XCTest
 @testable import Waypoint
 
@@ -7,9 +8,9 @@ import XCTest
 /// mid-navigation, a map mode) don't greet the next; without the flag nothing is touched.
 @MainActor
 final class DebugFreshStateTests: XCTestCase {
-    private let store = ActiveTripStore.shared
+    private let store = ActiveTripStore(testFile: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
     private var defaults: UserDefaults!
-    private let suiteName = "DebugFreshStateTests"
+    private let suiteName = "DebugFreshStateTests." + UUID().uuidString
 
     override func setUp() {
         super.setUp()
@@ -49,6 +50,15 @@ final class DebugFreshStateTests: XCTestCase {
         XCTAssertNil(store.resumableTrip(), "The next launch mustn't offer to resume a test's trip")
         XCTAssertNil(defaults.string(forKey: Preferences.mapModeKey))
         XCTAssertNil(defaults.string(forKey: MapLook.storageKey))
+    }
+
+    func testStopEditorRequestIsConsumedOnce() {
+        let directions = DirectionsViewModel(defaults: defaults)
+        XCTAssertFalse(directions.consumeStopEditorRequest())
+        directions.addStop(MKMapItem(location: CLLocation(latitude: 40.71, longitude: -73.94), address: nil))
+        XCTAssertTrue(directions.consumeStopEditorRequest())
+        XCTAssertFalse(directions.consumeStopEditorRequest())
+        directions.stop()
     }
 
     func testWithoutTheFlagNothingIsTouched() {

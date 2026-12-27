@@ -754,6 +754,7 @@ final class DirectionsViewModel {
         destination = nil
         origin = nil
         stops = []
+        pendingStopEditor = false
         stopOrderNotice = nil
         routeOptions = []
         selectedRouteID = nil
@@ -767,7 +768,15 @@ final class DirectionsViewModel {
         if mode == .ride { mode = Mode.preferred(defaults) ?? .automobile }
     }
 
+    private var pendingStopEditor = false
+
+    func consumeStopEditorRequest() -> Bool {
+        defer { pendingStopEditor = false }
+        return pendingStopEditor && !stops.isEmpty
+    }
+
     func addStop(_ item: MKMapItem) {
+        pendingStopEditor = true
         stops.append(RouteStop(mapItem: item))
         stopOrderNotice = nil
         scheduleCalculation()

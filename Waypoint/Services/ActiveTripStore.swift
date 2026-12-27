@@ -30,6 +30,10 @@ final class ActiveTripStore {
     private let url: URL?
     private var lastSave: Date = .distantPast
 
+    #if DEBUG
+    init(testFile: URL) { url = testFile }
+    #endif
+
     private init() {
         let directory = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask).first
