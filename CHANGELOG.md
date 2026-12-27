@@ -7,6 +7,8 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 ## [Unreleased]
 - Added regression tests for the iPhone TOLL sign countdown and CarPlay toll banner (#176).
 - Speed and red-light cameras appear as map emblems without countdown banners during iPhone and CarPlay navigation (#176). Lane guidance, speed limits and audio alerts are unchanged.
+- Route swipe tests now wait for the Directions card to register its swipe area again after collapse (#173).
+- On a closed iPhone Duo, swiping the route summary switches routes again after expanding Directions and bringing it back down (#173).
 - Lane guidance checks nearby splits against the announced slight turn and avoids recommending an opposite arrow when Mapbox lane data conflicts (#172).
 - Lane guidance on iPhone and CarPlay now recognizes verified highway splits when Apple and Mapbox place the exit up to 30 metres apart. Guidance rejects earlier forks and follows the announced turn through S-bends (#172).
 - Pulls and taps on the Directions card (#166). Pulling the card or the list from Go, a mode or any other button no longer presses it, also when the finger rested on the button first, on iPhone Duo and on the regular iPhone sheet. A scrolled route list scrolls back to its top before a pull brings the card down. Pulling full-height Directions down with no route showing no longer freezes the app on the regular iPhone sheet. The privacy policy says where camera pins show: driving previews and active drives. Debug: `-WaypointDebugCameraRoutes` sets how many routes the camera preview offers. Tests: `DirectionsPullUITests`, `DirectionsPullTests`, `CameraPinsTests`.
