@@ -885,16 +885,31 @@ final class IndoorViewModel {
             let queensPlace = footprint.id == 280494570 && footprint.subtype == "mall"
                 && Set(contents.filter { $0.kind == .shop && $0.name != nil && $0.levels.count == 1 }
                     .flatMap(\.levels)).count >= minimumMallTenants
-            guard queensPlace || contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
-            // A mall is a venue for its stores. One holding only a station's stairs and lifts and a
-            // coffee stand (Atlantic Terminal's mall, over the LIRR station) would take the
-            // station's place and floors.
-            if footprint.subtype == "mall",
-               contents.filter({ isMallTenant($0) }).count < minimumMallTenants {
-                return nil
+            let dense = contents.filter { $0.subtype != "elevator" }.count >= minimumFeatures
+            if !queensPlace && (!dense || (footprint.subtype == "mall" && contents.filter { isMallTenant($0) }.count < minimumMallTenants)) {
+                // Only published malls can use the sparse path. Keep Queens Place's three-anchor
+                // completeness check, and never promote incidental floors from lifts or stairs.
+                guard footprint.fromVenueCell, footprint.subtype == "mall", footprint.id != 280494570,
+                      let anchors = sparseMallAnchors(in: contents) else { return nil }
+                return (footprint, anchors)
             }
             return (footprint, contents)
         }
+    }
+
+    nonisolated static func sparseMallAnchors(in contents: [IndoorFeature]) -> [IndoorFeature]? {
+        var seen = Set<Int64>()
+        let anchors = contents.filter { place in
+            guard place.fromVenueCell, !place.floorIsGuess, isMallTenant(place),
+                  let name = place.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  isTenantName(name), tenantCategory(named: name) == .shop,
+                  place.levels.count == 1, let floor = place.levels.first,
+                  (-50...200).contains(floor) else { return false }
+            return seen.insert(place.id).inserted
+        }
+        guard Set(anchors.flatMap(\.levels)).count >= 2,
+              Set(anchors.compactMap { $0.name?.lowercased() }).count >= 2 else { return nil }
+        return anchors
     }
 
     /// Places a mall outline must hold to be a venue (`venueOutlines`).

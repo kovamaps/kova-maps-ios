@@ -304,11 +304,35 @@ class Bundle:
                 levels[0] for e in o.contents if inv.classify(e) == "shop" and e["tags"].get("name")
                 and len(levels := inv.floors(e["tags"])) == 1}) >= MIN_TENANTS
 
-        self.outlines = [o for o in outlines
-                         if (queens_place(o) or sum(self.kinds[(e["type"], e["id"])] != "elevator"
-                                                    for e in o.contents) >= MIN_CONTENTS)
-                         and (not o.is_mall or sum(mall_tenant(e, self.kinds[(e["type"], e["id"])]) for e in o.contents)
-                              >= MIN_TENANTS)]
+        def published(key):
+            return cells[self.cell_of[key]].get("generator") == "Scripts/fetch_indoor_venues.py"
+
+        self.outlines = []
+        for o in outlines:
+            dense = sum(self.kinds[(e["type"], e["id"])] != "elevator" for e in o.contents) >= MIN_CONTENTS
+            if ((dense or queens_place(o)) and
+                    (not o.is_mall or sum(mall_tenant(e, self.kinds[(e["type"], e["id"])])
+                                          for e in o.contents) >= MIN_TENANTS)):
+                self.outlines.append(o)
+                continue
+            # Mirror IndoorViewModel.sparseMallAnchors. A partial Queens Place must still fail.
+            if not o.is_mall or o.key == ("way", 280494570) or not published(o.key):
+                continue
+            anchors = []
+            for e in o.contents:
+                key = (e["type"], e["id"])
+                tags = e["tags"]
+                name = tags.get("name", "").strip()
+                words = set(re.split(r"[^\w']+", name.lower()))
+                if (published(key) and mall_tenant(e, self.kinds[key]) and name and
+                        not name.replace(" ", "").isdigit() and len(inv.floors(tags)) == 1 and
+                        not words & (PASSAGES | {"restroom", "restrooms", "toilet", "toilets", "wc"}) and
+                        "information" not in name.lower()):
+                    anchors.append(e)
+            if (len({inv.floors(e["tags"])[0] for e in anchors}) >= 2 and
+                    len({e["tags"]["name"].lower() for e in anchors}) >= 2):
+                o.contents = anchors
+                self.outlines.append(o)
         self.outline_of = collections.defaultdict(list)
         for i, o in enumerate(self.outlines):
             for el in o.contents:

@@ -225,6 +225,39 @@ final class NYCMallTests: XCTestCase {
         return try JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features
     }
 
+    @MainActor func testSparsePublishedMallFloors() throws {
+        for (prefix, name, expected) in [
+            ("6819_-12346", "Westfield Garden State Plaza", [0.0, 1]),
+            ("4956_-15911", "The Galleria", [-1, 0, 1]),
+            ("5641_-14061", "Lenox Square", [1, 3]),
+            ("7007_-14673", "Woodfield Mall", [0, 1])
+        ] {
+            let all = try features(prefix)
+            let plan = try XCTUnwrap(IndoorViewModel.venueOutlines(in: all).first { $0.footprint.name == name }, name)
+            let values = IndoorViewModel.floorValues(in: plan.contents)
+            XCTAssertEqual(values, expected, name)
+            let initial = IndoorViewModel.openingLevel(in: plan.contents, isMall: true)
+            XCTAssertEqual(initial, expected.first { $0 >= 0 }, name)
+            XCTAssertTrue(IndoorFloorButton.canShow(levels: values.map(IndoorLevel.init(value:)), selected: initial))
+        }
+    }
+
+    func testSparseMallRequiresIndependentNamedFloors() throws {
+        let features = try features("5641_-14061")
+        let anchors = try XCTUnwrap(IndoorViewModel.sparseMallAnchors(in: features))
+        XCTAssertNil(IndoorViewModel.sparseMallAnchors(in: anchors.filter { $0.levels == [3] }))
+        XCTAssertNil(IndoorViewModel.sparseMallAnchors(in: anchors.map { var f = $0; f.fromVenueCell = false; return f }))
+        XCTAssertNil(IndoorViewModel.sparseMallAnchors(in: anchors.map { var f = $0; f.floorIsGuess = true; return f }))
+        let raw = features.map { var f = $0; f.fromVenueCell = false; return f }
+        XCTAssertTrue(IndoorViewModel.venueOutlines(in: raw).isEmpty)
+        let airport = features.map { f in
+            var item = f
+            if f.kind == .footprint { item.subtype = "terminal" }
+            return item
+        }
+        XCTAssertTrue(IndoorViewModel.venueOutlines(in: airport).isEmpty)
+    }
+
     func testMallFloorsAndDirectory() throws {
         for (cell, outline, ids, levels) in [
             ("6781_-12331", Int64(1144377891), [4979669834, 5233168036, 6680633193, 10094963601,
