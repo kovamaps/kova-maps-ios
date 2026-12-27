@@ -5,7 +5,7 @@ import XCTest
 /// Delancey Street–Essex Street's bundled cell (issue #69, docs/INDOOR.md "Manhattan subway
 /// stations"): the app finds the station as a venue and lists the two floors OpenStreetMap maps.
 final class DelanceyEssexIndoorTests: XCTestCase {
-    func testBundledStationIsAVenueWithItsTwoFloors() throws {
+    @MainActor func testBundledStationIsAVenueWithItsTwoFloors() throws {
         // App bundle only: the core cell must ship in the app, not just the test target.
         IndoorMapService.bundledFromAppOnly = true
         defer { IndoorMapService.bundledFromAppOnly = false }
