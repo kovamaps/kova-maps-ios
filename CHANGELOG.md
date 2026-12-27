@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Added partial OSM indoor coverage for North Point, Ridgedale and Barton Creek Square. Restored five unassigned store outlines at Lenox Square and Woodfield without assigning floors or closing corridor lines (#182).
 - Added partial OSM coverage for Freehold Raceway Mall, Dulles Town Center and Park Meadows. Preserve store polygons inside malls even when their floor is unknown (#182).
 - Audited 226 US indoor entries and staged 250 additional OSM features. Include indoor relations and explicit room polygons, preserve floor-tagged restroom points and normalize underscore-separated floor lists (#182).
 - Added partial OSM indoor coverage for Destiny USA, Cherry Hill Mall, Eastview Mall, Mobile Regional Airport and Portland Union Station (#182).

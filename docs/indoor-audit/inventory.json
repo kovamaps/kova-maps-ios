@@ -17860,6 +17860,168 @@
    "radius": null
   },
   {
+   "name": "Ridgedale Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Ridgedale Center"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 4,
+    "shop_named": 4,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 4,
+     "food": 1
+    },
+    "2.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.9663,
+    -93.4399,
+    44.97,
+    -93.4344
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "North Point Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "North Point Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "shop": 38,
+    "shop_named": 38,
+    "food": 10,
+    "food_named": 10
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 14,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 28,
+     "food": 9
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.0464,
+    -84.2974,
+    34.0503,
+    -84.2917
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Barton Creek Square Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Barton Creek Square Mall"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 1,
+    "shop_named": 1,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 1
+    },
+    "2.0": {
+     "food": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    30.2557,
+    -97.8093,
+    30.2596,
+    -97.8044
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Freehold Raceway Mall",
    "kind": "mall",
    "cells": 2,
@@ -18695,8 +18857,8 @@
    "counts": {
     "footprint": 1,
     "landside": 4,
-    "shop": 2,
-    "shop_named": 2,
+    "shop": 3,
+    "shop_named": 3,
     "food": 1,
     "food_named": 1
    },
@@ -18711,7 +18873,9 @@
    "bare_levels": [],
    "stray_levels": [],
    "duplicates": 0,
-   "issues": [],
+   "issues": [
+    "no floor: shop Bloomingdale's (way/630040774)"
+   ],
    "box": [
     33.8447,
     -84.3646,
@@ -18749,8 +18913,8 @@
     "landside": 2,
     "footprint": 2,
     "room": 3,
-    "shop": 3,
-    "shop_named": 3
+    "shop": 7,
+    "shop_named": 6
    },
    "per_level": {
     "0.0": {
@@ -18763,7 +18927,12 @@
    "bare_levels": [],
    "stray_levels": [],
    "duplicates": 0,
-   "issues": [],
+   "issues": [
+    "no floor: shop JCPenney (way/1579973731)",
+    "no floor: shop Macy's (way/1579998240)",
+    "no floor: shop Nordstrom (way/1580070832)",
+    "no floor: shop  (way/1580198574)"
+   ],
    "box": [
     42.0436,
     -88.0414,

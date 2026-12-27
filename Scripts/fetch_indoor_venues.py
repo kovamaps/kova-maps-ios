@@ -212,6 +212,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Ridgedale Center": (44.9663, -93.4399, 44.97, -93.4344),
+    "North Point Mall": (34.0464, -84.2974, 34.0503, -84.2917),
+    "Barton Creek Square Mall": (30.2557, -97.8093, 30.2596, -97.8044),
     "Freehold Raceway Mall": (40.2507, -74.3022, 40.2559, -74.2983),
     "Dulles Town Center": (39.0301, -77.4266, 39.0343, -77.4205),
     "Park Meadows Retail Resort": (39.5609, -104.8784, 39.5641, -104.8744),

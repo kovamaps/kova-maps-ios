@@ -203,6 +203,9 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Ridgedale Center", "Ridgedale Center", 44.96815, -93.43715, 330),
+        ("North Point Mall", "North Point Mall", 34.04835, -84.29455, 380),
+        ("Barton Creek Square Mall", "Barton Creek Square Mall", 30.25765, -97.80685, 350),
         ("Freehold Raceway Mall", "Freehold Raceway Mall", 40.25330, -74.30025, 370),
         ("Dulles Town Center", "Dulles Town Center", 39.03220, -77.42355, 390),
         ("Park Meadows Retail Resort", "Park Meadows Retail Resort", 39.56250, -104.87640, 300),
