@@ -51,7 +51,7 @@ VENUES = {
     "Grand Central": (40.7527, -73.9772), "Oculus": (40.7114, -74.0112), "Brookfield Place": (40.7126, -74.0152),
     "Fulton Center": (40.7102, -74.0091), "Penn Station": (40.7506, -73.9935), "Moynihan Train Hall": (40.7517, -73.9963),
     "Port Authority": (40.7570, -73.9903), "Hudson Yards": (40.7537, -74.0011),
-    # Malls and stations with real floor plans in OSM. Kings Plaza, Queens Center,
+    # Malls and stations with real floor plans in OSM. Queens Center,
     # Cross County, Westchester Airport and the ferry terminals were
     # tried and have no indoor data worth shipping yet.
     "Roosevelt Field": (40.7395, -73.6130),
@@ -64,6 +64,13 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "MSN": (43.1335, -89.3466, 43.1379, -89.3451),
+    "MDT": (40.1944, -76.7571, 40.1971, -76.7541),
+    "CID": (41.887, -91.703, 41.8896, -91.6989),
+    "BTV": (44.4677, -73.1559, 44.4708, -73.1537),
+    "FAR": (46.9193, -96.8267, 46.9206, -96.823),
+    "BIL": (45.8032, -108.5389, 45.8049, -108.5356),
+    "PVU": (40.2132, -111.7144, 40.2152, -111.712),
     "BUF": (42.9325, -78.735, 42.937, -78.729),
     "CHS": (32.8834, -80.039, 32.8867, -80.035),
     "RIC": (37.505, -77.334, 37.511, -77.329),
@@ -197,6 +204,10 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Kings Plaza Shopping Center": (40.6088, -73.9221, 40.6115, -73.9183),
+    "Natick Mall": (42.3001, -71.3863, 42.3038, -71.382),
+    "Burlington Mall": (42.4804, -71.2157, 42.4847, -71.2113),
+    "Oakbrook Center": (41.8468, -87.9575, 41.8544, -87.9482),
     "Westfield Garden State Plaza": (40.9149, -74.0782, 40.9203, -74.0741),
     "The Galleria": (29.7355, -95.4668, 29.7404, -95.4609),
     "Lenox Square": (33.8447, -84.3646, 33.8487, -84.3605),

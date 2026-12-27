@@ -20,6 +20,13 @@ extension KnownVenue {
     }
 
     private static let worldAirports: [Row] = [
+        ("Dane County Regional Airport", "MSN", 43.13570, -89.34585, 390),
+        ("Harrisburg International Airport", "MDT", 40.19575, -76.75560, 330),
+        ("The Eastern Iowa Airport", "CID", 41.88830, -91.70095, 365),
+        ("Patrick Leahy Burlington International Airport", "BTV", 44.46925, -73.15480, 320),
+        ("Hector International Airport", "FAR", 46.91995, -96.82485, 300),
+        ("Billings Logan International Airport", "BIL", 45.80405, -108.53725, 300),
+        ("Provo Airport", "PVU", 40.21420, -111.71320, 290),
         ("Buffalo Niagara International Airport", "BUF", 42.93475, -78.73200, 510),
         ("Charleston International Airport", "CHS", 32.88505, -80.03700, 420),
         ("Richmond International Airport", "RIC", 37.50800, -77.33150, 520),
@@ -187,6 +194,10 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Kings Plaza Shopping Center", "Kings Plaza Shopping Center", 40.61015, -73.92020, 270),
+        ("Natick Mall", "Natick Mall", 42.30195, -71.38415, 330),
+        ("Burlington Mall", "Burlington Mall", 42.48255, -71.21350, 350),
+        ("Oakbrook Center", "Oakbrook Center", 41.85060, -87.95285, 610),
         ("Westfield Garden State Plaza", "Westfield Garden State Plaza", 40.91760, -74.07615, 400),
         ("The Galleria", "The Galleria", 29.73795, -95.46385, 450),
         ("Lenox Square", "Lenox Square", 33.84670, -84.36255, 340),

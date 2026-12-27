@@ -1,6 +1,452 @@
 {
  "venues": [
   {
+   "name": "MSN",
+   "kind": "airport",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 106166072)"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 16,
+    "stairs": 2,
+    "gate": 16,
+    "gate_with_floor": 16,
+    "gate_floor_inferred": 3,
+    "gate_floor_ways": 3,
+    "food": 1,
+    "food_named": 1,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 2
+    },
+    "1.0": {
+     "stairs": 2,
+     "gate": 3
+    },
+    "2.0": {
+     "gate": 13,
+     "food": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.1335,
+    -89.3466,
+    43.1379,
+    -89.3451
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "MDT",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Harrisburg International Airport Terminal Building"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 12,
+    "gate": 12,
+    "gate_with_floor": 12,
+    "gate_floor_ways": 12,
+    "food": 6,
+    "food_named": 6,
+    "restroom": 8,
+    "shop": 8,
+    "shop_named": 8
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 2,
+     "shop": 5
+    },
+    "1.0": {
+     "gate": 12,
+     "food": 6,
+     "restroom": 5,
+     "shop": 3
+    },
+    "2.0": {
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.1944,
+    -76.7571,
+    40.1971,
+    -76.7541
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "CID",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Eastern Iowa Airport - Donald J. Canney Terminal"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 12,
+    "stairs": 2,
+    "room": 1,
+    "gate": 13,
+    "gate_with_floor": 13,
+    "landside": 6,
+    "restroom": 1,
+    "gate_floor_ways": 5,
+    "food": 1,
+    "food_named": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "elevator": 1
+    },
+    "1.0": {
+     "food": 1,
+     "elevator": 1
+    },
+    "2.0": {
+     "room": 1,
+     "gate": 13,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.887,
+    -91.703,
+    41.8896,
+    -91.6989
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "BTV",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Burlington International Airport"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 6,
+    "landside": 1,
+    "gate": 10,
+    "food": 2,
+    "food_named": 2,
+    "restroom": 4,
+    "shop": 2,
+    "shop_named": 1,
+    "amenity": 3,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "food": 2,
+     "restroom": 3,
+     "amenity": 3,
+     "shop": 1
+    },
+    "3.0": {
+     "restroom": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.4677,
+    -73.1559,
+    44.4708,
+    -73.1537
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "FAR",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hector International Airport Passenger Terminal"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 5,
+    "room": 1,
+    "gate": 5,
+    "shop": 8,
+    "shop_named": 5,
+    "landside": 7,
+    "food": 2,
+    "food_named": 2,
+    "restroom": 8,
+    "amenity": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 5,
+     "restroom": 2
+    },
+    "1.0": {
+     "shop": 3,
+     "food": 2,
+     "restroom": 6,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Sensory Room (way/1482146805)"
+   ],
+   "box": [
+    46.9193,
+    -96.8267,
+    46.9206,
+    -96.823
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "BIL",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 70011300)"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 8,
+    "stairs": 3,
+    "amenity": 4,
+    "elevator": 1,
+    "gate": 9,
+    "gate_with_floor": 9,
+    "food": 5,
+    "food_named": 5,
+    "shop": 1,
+    "shop_named": 1,
+    "restroom": 4,
+    "landside": 3
+   },
+   "per_level": {
+    "0.0": {
+     "elevator": 1,
+     "stairs": 2
+    },
+    "1.0": {
+     "stairs": 3,
+     "amenity": 4,
+     "elevator": 1,
+     "gate": 9,
+     "food": 5,
+     "shop": 1,
+     "restroom": 4
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    45.8032,
+    -108.5389,
+    45.8049,
+    -108.5356
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "PVU",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Provo Terminal Building"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "gate": 5,
+    "shop": 1,
+    "shop_named": 1,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1,
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.2132,
+    -111.7144,
+    40.2152,
+    -111.712
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "BUF",
    "kind": "airport",
    "cells": 4,
@@ -16887,6 +17333,235 @@
     -95.8997,
     41.3017,
     -95.8976
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Kings Plaza Shopping Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Kings Plaza Shopping Center"
+   ],
+   "levels": [
+    0.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    3.0
+   ],
+   "counts": {
+    "landside": 1,
+    "footprint": 1,
+    "shop": 2,
+    "shop_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "3.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.6088,
+    -73.9221,
+    40.6115,
+    -73.9183
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Natick Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Natick Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 5,
+    "shop": 56,
+    "shop_named": 55,
+    "food": 8,
+    "food_named": 8,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 55,
+     "food": 7,
+     "restroom": 1
+    },
+    "1.0": {
+     "shop": 1,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [
+    1.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.3001,
+    -71.3863,
+    42.3038,
+    -71.382
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Burlington Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Burlington Mall"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 7,
+    "food_named": 7,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 7,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.4804,
+    -71.2157,
+    42.4847,
+    -71.2113
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Oakbrook Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Oakbrook Center"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 4,
+    "footprint": 1,
+    "stairs": 4,
+    "food": 5,
+    "food_named": 5,
+    "shop": 4,
+    "shop_named": 4
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 1
+    },
+    "0.0": {
+     "stairs": 4,
+     "food": 1
+    },
+    "1.0": {
+     "stairs": 4,
+     "shop": 2,
+     "food": 1
+    },
+    "2.0": {
+     "food": 2,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.8468,
+    -87.9575,
+    41.8544,
+    -87.9482
    ],
    "center": null,
    "radius": null

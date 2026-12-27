@@ -5,6 +5,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Sparse published malls can show a floor picker when separate named tenants establish multiple levels. Queens Place retains its three-anchor check (#182).
+- Added partial indoor data for Kings Plaza, Natick Mall, Burlington Mall, Oakbrook Center and seven regional airports (MSN, MDT, CID, BTV, FAR, BIL, PVU) (#182).
 - Added partial floor-tagged directories for Garden State Plaza, The Galleria in Houston, Lenox Square, Woodfield Mall, American Dream and Buffalo Niagara International Airport (#182).
 - Refreshed CVG indoor data with floor assignments for 19 gates across nine existing cells (#182).
 - Indoor imports recover numeric floors joined to another OSM tag and report skipped features with invalid floors (#182).
