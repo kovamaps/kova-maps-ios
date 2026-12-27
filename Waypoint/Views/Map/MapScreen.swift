@@ -2650,6 +2650,15 @@ struct MapScreen: View {
 
     // MARK: - Card hosting
 
+    private var collapsedCardTap: some Gesture {
+        TapGesture().onEnded {
+            guard let resting = searchDetent.restingAfterTap else { return }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
+                searchDetent = resting
+            }
+        }
+    }
+
     /// The sheet's content with the sheets it presents chained onto it. Chained here rather
     /// than on MapScreen's root because, when this is inside a system sheet, a sibling sheet
     /// would never show (see the note on `inlineCard` for the in-window case).
@@ -2726,6 +2735,9 @@ struct MapScreen: View {
                 isSearching: $isSearching,
                 focusOnAppear: focusSearchOnAppear
             )
+        // Ordinary priority leaves header buttons and the Duo's pull recognizer in control.
+        .contentShape(Rectangle())
+        .gesture(collapsedCardTap, isEnabled: searchDetent.restingAfterTap != nil)
         .sheet(isPresented: $isShowingMapModes) {
             MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
             .presentationDragIndicator(.hidden)
@@ -2900,6 +2912,7 @@ struct MapScreen: View {
                     .accessibilityLabel("Sheet Grabber")
                     .accessibilityAddTraits(.isButton)
                     .highPriorityGesture(inlineDrag(grabber: true, heightOf: heightOf))
+                    .gesture(collapsedCardTap, isEnabled: searchDetent.restingAfterTap != nil)
             }
             .frame(maxWidth: .infinity)
             .coordinateSpace(.named(RouteSwipeRegion.coordinateSpace))

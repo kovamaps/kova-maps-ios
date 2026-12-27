@@ -105,6 +105,30 @@ final class DirectionsPullUITests: XCTestCase {
         XCTAssertTrue(guidance.waitForExistence(timeout: 10), "A tap after a pull starts navigation")
     }
 
+    func testCollapsedTap() {
+        openExpanded(routes: 3, phone: false)
+        let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'To '")).firstMatch
+        pull(go, by: min(300, app.frame.height * 0.35))
+        XCTAssertTrue(waitForCard(expanded: false))
+        let middle = close.frame.midY
+        pull(title, by: 160)
+        XCTAssertGreaterThan(close.frame.midY, middle + 50)
+
+        func capture(_ state: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "directions-\(state)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        capture("smallest")
+        title.tap()
+        settle()
+        capture("tapped")
+        XCTAssertEqual(close.frame.midY, middle, accuracy: 5)
+        pull(title, by: -300)
+        XCTAssertTrue(waitForCard(expanded: true))
+    }
+
     // MARK: What must keep working
 
     // Exercise the simulator's native layout without the debug window transform.
