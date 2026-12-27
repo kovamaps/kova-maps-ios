@@ -76,6 +76,15 @@ final class LaneGuidanceService {
             }
         }
 
+        func opposes(right: Bool) -> Bool {
+            switch self {
+            case .left, .slightLeft, .sharpLeft, .mergeLeft: right
+            case .right, .slightRight, .sharpRight, .mergeRight: !right
+            case .reverse: true
+            case .through, .none: false
+            }
+        }
+
         var symbol: String {
             switch self {
             case .left: "arrow.turn.up.left"
@@ -296,7 +305,7 @@ final class LaneGuidanceService {
                                      maneuver: String?, trace: Trace?) -> String {
         // Recheck gentle turns whose cached rows may belong to an earlier fork.
         let split = trace.map { angleDifference($0.inBearing, $0.exitBearing) <= 45 } ?? false
-        return (split ? "branch-v3:" : "") + cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
+        return (split ? "branch-v4:" : "") + cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
             + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
             + "|near:" + (trace.map { String(Int(($0.sideBearing / 10).rounded()) * 10 % 360) } ?? "-")
             + "|arm:" + (trace?.armSignature ?? "-")
@@ -1029,7 +1038,7 @@ final class LaneGuidanceService {
         var announcedManeuver: String?
 
         // The matched line can differ from Apple's original step. Never use a
-        // displaced branch when the announcement and the local turn disagree.
+        // branch when the announcement and the local turn disagree.
         nonisolated var splitBend: Double? {
             guard let turnAngle else { return nil }
             if let name = announcedManeuver {
@@ -1465,6 +1474,8 @@ final class LaneGuidanceService {
                 throw MapboxLaneError.notMatched
             }
         }
+        let slight = trace?.announcedManeuver?.hasPrefix("TURN_SLIGHT_") == true
+        if slight, trace?.splitBend == nil { throw MapboxLaneError.notMatched }
         var chosen = k
         if node.lanes == nil, all[k].distance <= 20 {
             // Only from the junction's own matching: a node at the end of the matching before a
@@ -1499,8 +1510,24 @@ final class LaneGuidanceService {
                 return !allowed.isDisjoint(with: lane.indications)
             }) else { throw MapboxLaneError.inconclusive }
         }
-        return mapboxPrefix + zip(lanes, lit).map { lane, on in
-            lane.indications.joined(separator: ";") + (on ? "*" : "")
+        return try mapboxPrefix + zip(lanes, lit).map { lane, on in
+            guard on else { return lane.indications.joined(separator: ";") }
+            // Cache the selected movement if the painted arrows contradict it.
+            // Otherwise preserve shared arrows, including straight city lanes.
+            if let movement = lane.validIndication {
+                guard let direction = Indication(mapbox: movement) else { throw MapboxLaneError.inconclusive }
+                if slight, let bend = trace?.splitBend, direction.opposes(right: bend > 0) {
+                    throw MapboxLaneError.inconclusive
+                }
+                if !lane.indications.contains(movement) {
+                    // With conflicting fields, only a confirmed turn can resolve the side.
+                    guard let bend = trace?.splitBend, abs(bend) > 4,
+                          direction != .through, direction != .none,
+                          !direction.opposes(right: bend > 0) else { throw MapboxLaneError.inconclusive }
+                    return movement + "*"
+                }
+            }
+            return lane.indications.joined(separator: ";") + "*"
         }.joined(separator: "|")
     }
 
@@ -1994,15 +2021,15 @@ final class LaneGuidanceService {
         }
         if raw.hasPrefix(mapboxPrefix) {
             let lanes = parseMapbox(raw)
-            // A named turn: the lit lanes must actually point the maneuver's way, or they were
-            // matched to another turn: no strip beats a wrong one. Anything else (a gentle exit,
-            // a fork, a KEEP or SLIGHT worked out from the route, going straight) has no side
-            // to check against that is surer than Mapbox's own active lanes, now taken only
-            // from the node verified to be the route's junction, on the route's arm.
-            let wanted = maneuver ?? "STRAIGHT"
-            // MapKit names a slight turn from the route's own bend, so it is no surer than
-            // Mapbox's active lanes from the verified arm: only plain and sharp turns are checked.
-            guard wanted.hasPrefix("TURN_"), !wanted.contains("SLIGHT") else { return lanes }
+            guard let wanted = maneuver, wanted.hasPrefix("TURN_") else { return lanes }
+            // A slight turn may follow a through lane, but never an opposing arrow.
+            if wanted.hasPrefix("TURN_SLIGHT_") {
+                let right = wanted.hasSuffix("_RIGHT")
+                guard !lanes.contains(where: { lane in
+                    lane.isRecommended && lane.indications.allSatisfy { $0.opposes(right: right) }
+                }) else { return [] }
+                return lanes
+            }
             let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
             let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
             let gentle = wanted.contains("FORK") || wanted.contains("RAMP")

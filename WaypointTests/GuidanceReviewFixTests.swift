@@ -316,6 +316,30 @@ final class LaneVerificationTests: XCTestCase {
     }
 
     @MainActor
+    func testNearbySplitChecksAnnouncedTurnAndValidIndication() throws {
+        let junction = at(0, 300)
+        let route = (0...30).map { at(Double(max(0, $0 - 15)) * 3, Double($0) * 20) }
+        func row(_ maneuver: String, north: Double, arrow: String, valid: String) throws -> String? {
+            let trace = try XCTUnwrap(LaneGuidanceService.junction(route: route, pivot: 15, at: junction,
+                                                                  maneuver: maneuver, bearing: nil)).trace
+            let lanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"active":true,"indications":["\#(arrow)"],"valid_indication":"\#(valid)"}]"#
+            let fork = node(at(0, north), bearings: [0, 9, 180], into: 2, out: 1, lanes: lanes, entry: [true, true, false])
+            return try LaneGuidanceService.mapboxRaw(from: response(trace: trace, [fork]), at: junction, trace: trace)
+        }
+        XCTAssertThrowsError(try row("TURN_SLIGHT_LEFT", north: 281, arrow: "slight right", valid: "slight right")) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
+        }
+        for north in [281.0, 277.0] {
+            let raw = try XCTUnwrap(row("TURN_SLIGHT_RIGHT", north: north, arrow: "left", valid: "slight right"))
+            let lanes = LaneGuidanceService.parse(raw, for: "TURN_SLIGHT_RIGHT")
+            XCTAssertEqual(lanes.filter(\.isRecommended).map(\.indications), [[.slightRight]])
+            XCTAssertThrowsError(try row("TURN_SLIGHT_RIGHT", north: north, arrow: "right", valid: "left"))
+            XCTAssertThrowsError(try row("TURN_SLIGHT_RIGHT", north: north, arrow: "left", valid: "straight"))
+        }
+        XCTAssertTrue(LaneGuidanceService.parse("mapbox:straight|left*", for: "TURN_SLIGHT_RIGHT").isEmpty)
+    }
+
+    @MainActor
     func testExitSplit23MetresBeforeApplePivotUsesOnlyVerifiedRightLane() throws {
         let junction = at(0, 300)
         let route = (0...30).map { at(Double(max(0, $0 - 15)) * 3, Double($0) * 20) }
