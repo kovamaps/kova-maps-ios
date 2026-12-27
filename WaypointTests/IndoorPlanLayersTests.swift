@@ -432,7 +432,18 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(Set(mask.coordinates[1].map(\.latitude)), [39.999, 40.002])
     }
 
-    /// Apple's look: units a shade off the corridors, only restrooms and checkpoints tinted.
+    func testIndoorCategoriesHaveDistinctWallsAndFills() {
+        for palette in [IndoorPlanPalette.light, .dark] {
+            let categories: [IndoorPOI.Category] = [.shop, .food, .service, .restroom, .security]
+            let fills = categories.map { palette.room(for: $0).fill }
+            XCTAssertEqual(Set(fills + [palette.plainRoom.fill, palette.corridor]).count, categories.count + 2)
+            for category in categories {
+                let room = palette.room(for: category)
+                XCTAssertNotEqual(room.fill, room.stroke)
+            }
+        }
+    }
+
     func testBothPalettesTellCorridorsUnitsRestroomsAndCheckpointsApart() {
         for palette in [IndoorPlanPalette.light, .dark] {
             XCTAssertNotEqual(palette.corridor, palette.plainRoom.fill)
@@ -441,7 +452,7 @@ final class IndoorPlanLayersTests: XCTestCase {
             for category in [IndoorPOI.Category.restroom, .security] {
                 XCTAssertFalse(bases.contains(palette.room(for: category).fill), "\(category) stands out")
             }
-            for category in [IndoorPOI.Category.food, .shop, .gate] {
+            for category in [IndoorPOI.Category.other, .gate] {
                 XCTAssertEqual(palette.room(for: category).fill, palette.plainRoom.fill, "\(category) is told by its badge")
             }
         }

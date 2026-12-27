@@ -43,8 +43,8 @@ nonisolated struct IndoorZoomGate: Equatable, Sendable {
     /// is visibly in (`pickerShowFade` of the way through the fade) and goes only once it has
     /// all but faded out (`pickerHideFade`), so it never stands over an invisible plan and the
     /// gap keeps it from flickering. Loading keeps its distance hysteresis above.
-    static let pickerShowFade = 0.2
-    static let pickerHideFade = 0.05
+    static let pickerShowFade = 0.25
+    static let pickerHideFade = 0.08
 
     @MainActor
     static func planShown(distance: Double, latitude: Double, viewportHeight: Double, wasShown: Bool) -> Bool {

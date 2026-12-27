@@ -86,6 +86,26 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         planLayers(set: "a", level: phase.front ? phase.current : phase.previous, shown: phase.front)
         planLayers(set: "b", level: phase.front ? phase.previous : phase.current, shown: !phase.front)
         extrusionLayers
+        // Use the same floor-specific owner as hit testing. A different tenant upstairs
+        // must never inherit the selection when the picker changes floors.
+        if let hiddenID, let level = phase.current {
+            let selected = Exp(.eq) { Exp(.get) { Self.placeKey(level) }; hiddenID }
+            let accent = content.isDark ? UIColor.systemTeal : UIColor.systemBlue
+            FillLayer(id: "\(prefix)-selection", source: "\(prefix)-shapes")
+                .filter(selected)
+                .fillColor(accent)
+                .fillOpacity(Self.zoomFade(0.32))
+                .fillEmissiveStrength(1)
+                .slot(.top)
+            LineLayer(id: "\(prefix)-selection-edge", source: "\(prefix)-shapes")
+                .filter(selected)
+                .lineColor(accent)
+                .lineWidth(2)
+                .lineOpacity(Self.zoomFade(1))
+                .lineJoin(.round)
+                .lineEmissiveStrength(1)
+                .slot(.top)
+        }
         dotLayer
 
         // Places: icon and name, by zoom tier. A place's icon stays when its name doesn't fit.
@@ -140,7 +160,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     /// The plan comes in while you zoom, as Apple's does, rather than switching on: it's mounted
     /// from about zoom 15.6 (`IndoorViewModel.maxCameraDistance`) and fully drawn by 16.4.
-    static let fadeIn: (start: Double, end: Double) = (15.6, 16.4)
+    static let fadeIn: (start: Double, end: Double) = (15.6, 16.25)
     /// From here the plan's floor takes the taps on it: where the venue's own target hands over
     /// (`VenueTapTargets.handOverZoom`), so no zoom leaves a shown plan with nothing to tap.
     /// The floor is still fading in there, but already reads as the plan.
@@ -362,10 +382,10 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             switch self {
             case .anchor: 15
             case .wanted: 15.9
-            case .shopfront: 16.6
-            case .amenities: 17
-            case .kiosk: 17.2
-            case .services: 18
+            case .shopfront: 16.4
+            case .amenities: 16.7
+            case .kiosk: 17.1
+            case .services: 17.7
             }
         }
 
@@ -413,21 +433,21 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .minZoom(tier.minZoom)
             .filter(filter)
             .iconImage(Exp(.get) { "icon" })
-            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 0.85 : 0.7; 18; 0.9; 20; 1 })
+            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 0.85 : 0.7; 18; anchor ? 0.9 : 0.78; 20; 0.94 })
             .textField(Exp(.get) { "name" })
             .textFont(anchor ? ["DIN Pro Bold", "Arial Unicode MS Bold"] : ["DIN Pro Medium", "Arial Unicode MS Regular"])
-            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 11.5 : 10; 17; anchor ? 13 : 11; 20; anchor ? 15 : 13 })
+            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 11.5 : 10; 17; anchor ? 13 : 11.5; 20; anchor ? 15 : 13.5 })
             // Beside the icon on whichever side has room, as Apple and Standard place names.
             .textVariableAnchor([.left, .right, .top, .bottom])
-            .textRadialOffset(1.05)
-            .textMaxWidth(7)
+            .textRadialOffset(0.92)
+            .textMaxWidth(6.5)
             .textJustify(.auto)
             .textColor(Exp(.toColor) { Exp(.get) { "text" } })
             .textHaloColor(content.isDark ? UIColor(red: 0.1, green: 0.11, blue: 0.15, alpha: 0.95)
                                           : UIColor(white: 1, alpha: 0.95))
             .textHaloWidth(1.4)
             // Close in, names pack tighter, so a mall's every shopfront has room by zoom 19–20.
-            .textPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
+            .textPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 1.5; 19; 0.75 })
             .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             // A name that doesn't fit leaves its icon, so the place still shows; an icon that
             // doesn't fit takes its name with it.
@@ -759,7 +779,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         switch feature.kind {
         case .landside, .gate: return nil
         case .footprint:
-            return ShapeStyle(fill: palette.footprint, stroke: palette.footprintEdge, width: 2.6, order: 0)
+            return ShapeStyle(fill: palette.footprint, stroke: palette.footprintEdge, width: 2.2, order: 0)
         case .area:
             return ShapeStyle(fill: palette.area, stroke: palette.wall, width: 0.8, order: 1)
         case .corridor:
@@ -777,7 +797,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 : IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: feature.name, isAirport: isAirport)
             let category = own.flatMap { [.service, .other].contains($0) ? nil : $0 } ?? placeCategory ?? own
             let tint = palette.room(for: category)
-            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.2, order: unitOrder)
+            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.5, order: unitOrder)
         }
     }
 
@@ -892,21 +912,22 @@ struct IndoorPlanPalette {
 
     func textHex(for category: IndoorPOI.Category) -> String { texts[category] ?? plainText }
 
-    /// Night, sampled from Apple Maps: the same colours as Mapbox's airport plans
-    /// (`MapboxIndoorLayers.Palette.dark`), units plain and only checkpoints and restrooms tinted.
+    /// Keep category tints close to the slab so badges carry the strongest color.
     static let dark = IndoorPlanPalette(
         footprint: "#5E6C88", footprintEdge: "#8F9EBA", area: "#8A97B2", corridor: "#8A97B2",
         wall: "#8A97B2", stairs: "#4B5465", gateHex: "#CFA416",
-        rooms: [.restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
+        rooms: [.shop: ("#626F89", "#94A2BB"), .food: ("#746C80", "#A39BB1"),
+                .service: ("#546C82", "#90A6BB"), .restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
         plainRoom: ("#5E6C88", "#8A97B2"),
         texts: [:], plainText: "#E4EAF0")
 
     /// The same by day (`MapboxIndoorLayers.Palette.light`).
     static let light = IndoorPlanPalette(
-        footprint: "#EBEBEB", footprintEdge: "#AAAAAA", area: "#FEFEFE", corridor: "#FEFEFE",
+        footprint: "#ECEDEF", footprintEdge: "#AAAAAA", area: "#FEFEFE", corridor: "#FEFEFE",
         wall: "#FEFEFE", stairs: "#E6DED0", gateHex: "#FFC70D",
-        rooms: [.restroom: ("#E5DDEB", "#FEFEFE"), .security: ("#F5D8D9", "#FEFEFE")],
-        plainRoom: ("#EBEBEB", "#FEFEFE"),
+        rooms: [.shop: ("#F1EEE7", "#D7D2C9"), .food: ("#F8E9DE", "#E2CEC0"),
+                .service: ("#E4EDF3", "#C6D6E1"), .restroom: ("#E5DDEB", "#FEFEFE"), .security: ("#F5D8D9", "#FEFEFE")],
+        plainRoom: ("#E5E6E9", "#CACDD2"),
         texts: [:], plainText: "#5C5C60")
 }
 

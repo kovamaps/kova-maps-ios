@@ -563,7 +563,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .minZoom(tier.minZoom)
             .filter(filter(for: tier))
             .iconImage(isDark ? Self.nightBadge : Self.dayBadge)
-            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.75; 18; 0.9; 20; 1 })
+            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.75; 18; 0.78; 20; 0.94 })
             .iconOpacity(Self.fadeIn(from: tier.minZoom))
             .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             .iconAllowOverlap(false)
@@ -581,8 +581,8 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             // Beside the badge on whichever side has room: always on the right, names ran off the
             // right edge of the screen and into the floor and 3D buttons.
             .textVariableAnchor([.left, .right, .top, .bottom])
-            .textRadialOffset(1.05)
-            .textMaxWidth(7)
+            .textRadialOffset(0.92)
+            .textMaxWidth(6.5)
             .textJustify(.auto)
             .textColor(palette.label)
             .textOpacity(Self.fadeIn(from: tier.minZoom))
@@ -736,7 +736,14 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
     /// lounges and the airlines' own rooms are "travel", as a baggage carousel is.
     private var roomColor: Exp {
         func has(_ key: String, _ values: [String]) -> Exp { Exp(.match) { Exp(.get) { key }; values; true; false } }
+        let plan = isDark ? IndoorPlanPalette.dark : .light
         return Exp(.switchCase) {
+            // Only an exact feature match is safe for airport units. Nearby labels
+            // can be on a different floor or across the concourse.
+            Exp(.eq) { Exp(.get) { "id" }; hiddenID ?? "__no_selection__" }; isDark ? UIColor.systemTeal : UIColor.systemBlue
+            has("class", ["retail"]); Exp(.toColor) { plan.room(for: .shop).fill }
+            has("class", ["restaurants"]); Exp(.toColor) { plan.room(for: .food).fill }
+            has("class", ["customer_services", "information"]); Exp(.toColor) { plan.room(for: .service).fill }
             has("type", ["restrooms"]); palette.restroom
             // The way out past a checkpoint is a walkway.
             Exp(.all) { has("class", ["security"]); Exp(.not) { Self.isExit } }; palette.security
