@@ -95,6 +95,13 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(list(converter.shapes({'type': 'Point', 'coordinates': [float('nan'), 0]})), [])
         self.assertEqual(list(converter.shapes({'type': 'LineString', 'coordinates': RING})), [])
 
+    def test_invalid_ordinal(self):
+        data = self.fixture()
+        data['level'][0]['properties']['ordinal'] = '2ref=A4'
+        self.assertTrue(any(e['tags'].get('level') == '2' for e in converter.convert(data)['elements']))
+        data['level'][0]['properties']['ordinal'] = '2 or 3'
+        self.assertFalse(any('indoor' in e['tags'] for e in converter.convert(data)['elements']))
+
     def test_centroid_and_missing_level(self):
         ring = list(converter.shapes(POLYGON))[0]
         lat, lon = converter.representative(ring)

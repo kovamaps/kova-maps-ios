@@ -29,6 +29,8 @@ which roughly halves the bundle against a raw Overpass response.
 """
 import collections, json, math, pathlib, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
+from indoor_levels import clean_level
+
 CELL, MARGIN = 0.006, 0.002
 OUT = pathlib.Path(__file__).resolve().parent.parent / "IndoorCells"  # all cells; indoor_bundle_core.py picks what ships
 # Public Overpass instances, tried in turn. They are volunteer-run and often busy (504, refused,
@@ -632,6 +634,25 @@ def is_vacant(tags):
         tags.get("shop") == "vacant" or tags.get("name", "").lower() in ("empty", "vacant", "leerstand"))
 
 
+def sanitize_levels(elements):
+    """Keep shared Overpass responses intact when cutting overlapping cells."""
+    kept = []
+    for element in elements:
+        tags = element.get("tags") or {}
+        for key in ("level", "repeat_on"):
+            if key not in tags:
+                continue
+            value = clean_level(tags[key])
+            if value is None:
+                break
+            if value != tags[key]:
+                tags = {**tags, key: value}
+                element = {**element, "tags": tags}
+        else:
+            kept.append(element)
+    return kept
+
+
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
@@ -907,6 +928,10 @@ def is_closed(element):
 
 def write(row, col, elements, label):
     box = cell_box(row, col)
+    original = len(elements)
+    elements = sanitize_levels(elements)
+    if len(elements) != original:
+        print(f"{label} {row},{col}: dropped {original - len(elements)} input features with invalid levels")
     record_gate_ways(elements)
     kept = [c for c in (compact(e) for e in elements) if c and touches(c, box) and not is_closed(c)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))

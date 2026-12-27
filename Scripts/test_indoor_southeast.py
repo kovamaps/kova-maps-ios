@@ -24,3 +24,16 @@ class SoutheastAirportTests(unittest.TestCase):
         for code, floors in expected.items():
             with self.subTest(code=code):
                 self.assertEqual(bundle.listed(code), floors)
+
+    def test_level_sanitizer(self):
+        from fetch_indoor_venues import sanitize_levels
+        valid = ["0", "-1", "1.5", "0;1", "0-2", "-1-1"]
+        raw = valid + ["2ref=A4", "-1.5name=Lobby", "2level=3", "2 or 3", "1;?", "nan", "2.3.4"]
+        result = sanitize_levels([{"tags": {"level": v}} for v in raw])
+        self.assertEqual([e["tags"]["level"] for e in result], valid + ["2", "-1.5"])
+
+    def test_bridge_in_both_cells(self):
+        for c in (-14100, -14101):
+            data = indoor_enrich.load([(6339, c)])[(6339, c)]
+            self.assertEqual([e["tags"]["level"] for e in data["elements"]
+                              if e["type"] == "way" and e["id"] == 965488156], ["2"])

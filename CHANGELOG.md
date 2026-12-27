@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Indoor imports recover numeric floors joined to another OSM tag and report skipped features with invalid floors (#182).
 - Added indoor coverage for eight Southeast airports (#182). GSO includes rooms and corridors. CHS, RIC, GSP, ECP, LEX, CAE and JAN have partial gate or amenity coverage.
 - Indoor floor lists open on the current floor and wait for a valid selection before appearing. Live plans skip unnamed surface lots and broken geometry without losing nearby rooms (#179).
 - CarPlay regression coverage verifies one toll banner and no speed or red-light banners at presentation (#176).

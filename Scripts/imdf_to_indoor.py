@@ -26,6 +26,11 @@ import json
 import math
 from pathlib import Path
 import zipfile
+import sys
+
+# This converter also runs under python -I.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from indoor_levels import clean_level
 
 CELL = 0.006
 
@@ -117,9 +122,10 @@ def shapes(geometry):
 
 
 def convert(collections):
-    levels = {f.get('id'): str(properties(f)['ordinal'])
+    levels = {f.get('id'): clean_level(properties(f)['ordinal'])
               for f in collections.get('level', [])
-              if type(properties(f).get('ordinal')) is int}
+              if 'ordinal' in properties(f)}
+    dropped = 0
     units = {f.get('id'): f for f in collections.get('unit', [])}
     anchors = {f.get('id'): f for f in collections.get('anchor', [])}
     elements, used = [], set()
@@ -129,14 +135,22 @@ def convert(collections):
         unit_ids = props.get('unit_ids') or [props.get('unit_id')]
         for uid in unit_ids:
             ids.append(properties(units.get(uid, {})).get('level_id'))
-        values = sorted({levels[i] for i in ids if i in levels}, key=int)
+        values = {levels[i] for i in ids if i in levels}
+        if None in values:
+            return {'level': None}
+        values = sorted(values, key=lambda v: (float(v) if v.lstrip('+-').replace('.', '', 1).isdigit() else math.inf, v))
         return {'level': ';'.join(values)} if values else {}
 
     def emit(family, feature, tags, geometry=None):
         if not tags:
             return
         props = properties(feature)
-        tags = {**tags, **floor_tags(props)}
+        nonlocal dropped
+        floors = floor_tags(props)
+        if tags.get('level') is None and 'level' in tags or floors == {'level': None}:
+            dropped += 1
+            return
+        tags = {**tags, **floors}
         name = localized(props.get('name'))
         if name:
             tags['name'] = name
@@ -172,6 +186,8 @@ def convert(collections):
         if airport:
             tags['aeroway'] = 'terminal'
         emit('footprint', feature, tags)
+    if dropped:
+        print(f'IMDF dropped {dropped} features with invalid levels', file=sys.stderr)
     return {'elements': elements}
 
 
