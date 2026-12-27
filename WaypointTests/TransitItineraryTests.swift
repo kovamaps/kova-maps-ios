@@ -30,6 +30,31 @@ final class TransitItineraryTests: XCTestCase {
         }
     }
 
+    func testBoardingNeedsCompleteApproachTiming() {
+        func minutes(_ steps: [TransitItinerary.RawStep]) -> Int? {
+            TransitItinerary.boardingWalk(steps: steps, rideCount: 1)
+        }
+        XCTAssertNil(minutes([]))
+        XCTAssertNil(minutes([walk(nil), board(0)]))
+        XCTAssertNil(minutes([walk(60), walk(0), board(0)]))
+        XCTAssertNil(minutes([board(1)]))
+        XCTAssertEqual(minutes([board(0)]), 0)
+        XCTAssertEqual(minutes([walk(58), walk(4), board(0)]), 2)
+    }
+
+    func testBusBoardingUsesBundledPoleWithoutAnExitMatch() throws {
+        var bus = TransitStep(lineName: "B82-SBS", lineShortName: nil, vehicle: "BUS",
+                              departureStop: "Seaview Avenue", arrivalStop: "Unknown",
+                              numStops: nil, headsign: nil, color: nil,
+                              departureCoordinate: .init(latitude: 40.64302, longitude: -73.87813))
+        let boarding = try XCTUnwrap(MTASubwayData.busBoarding(for: bus))
+        XCTAssertEqual(boarding.line, "B82-SBS")
+        XCTAssertEqual(boarding.stopID, "304083")
+        bus.departureCoordinate = timesSquare
+        XCTAssertNil(MTASubwayData.busBoarding(for: bus))
+        XCTAssertNil(MTASubwayData.busBoarding(for: ride("2")))
+    }
+
     // MARK: Legs
 
     func testWalkInstructionsAddUpToOneWalkAndTheFinalWalkIsKept() {
@@ -198,7 +223,7 @@ final class TransitItineraryTests: XCTestCase {
         let routes = try GoogleTransitService.routeOptions(fromResponse: Data(json.utf8))
         let route = try XCTUnwrap(routes.first)
         XCTAssertEqual(walkMinutes(route.transitLegs), [4, nil, 6])
-        XCTAssertEqual(route.firstWalkMinutes, 4)
+        XCTAssertEqual(route.boardingWalkMinutes, 4)
         let step = try XCTUnwrap(route.transitSteps.first)
         XCTAssertEqual(step.agency, "MTA New York City Transit")
         XCTAssertEqual(step.vehicleName, "Subway")

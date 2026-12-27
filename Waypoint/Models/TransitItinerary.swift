@@ -12,6 +12,25 @@ enum TransitItinerary {
         let seconds: Double?
     }
 
+    private static func ordered(_ steps: [RawStep], rideCount: Int) -> Bool {
+        let rides = steps.filter { !$0.isWalk }
+        return rides.count == rideCount && rides.enumerated().allSatisfy { $0.element.rideIndex == $0.offset }
+    }
+
+    /// A missing instruction duration makes the approach time unknown, even if other
+    /// instructions have times. Only a ride as the very first step proves a zero walk.
+    static func boardingWalk(steps: [RawStep], rideCount: Int) -> Int? {
+        guard rideCount > 0, ordered(steps, rideCount: rideCount) else { return nil }
+        let approach = steps.prefix(while: { $0.isWalk })
+        guard !approach.isEmpty else { return 0 }
+        var total = 0.0
+        for step in approach {
+            guard let seconds = step.seconds, seconds.isFinite, seconds > 0 else { return nil }
+            total += seconds
+        }
+        return walkMinutes(seconds: total)
+    }
+
     /// Walks and rides in the order they are travelled.
     ///
     /// Google returns a walk as several steps, one per instruction ("Head north", "Turn left"),
@@ -21,8 +40,7 @@ enum TransitItinerary {
     /// the walks can't be placed with confidence, so only the rides are returned.
     static func legs(steps: [RawStep], rides: [TransitStep]) -> [DirectionsLeg] {
         let ridesOnly = rides.map { DirectionsLeg.transit($0) }
-        let rideOrder = steps.compactMap { $0.isWalk ? nil : $0.rideIndex }
-        guard !steps.isEmpty, rideOrder == Array(rides.indices) else { return ridesOnly }
+        guard !steps.isEmpty, ordered(steps, rideCount: rides.count) else { return ridesOnly }
 
         var legs: [DirectionsLeg] = []
         var walkSeconds: Double = 0

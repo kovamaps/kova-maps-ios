@@ -258,12 +258,11 @@ private struct ParsedRoute: Codable {
         // Walks and rides in the order they're travelled, each walk's instruction steps added
         // up, the walk to the destination included. A cache entry written before per-step
         // geometry was kept has no order to go by, so it lists the rides alone.
-        option.transitLegs = TransitItinerary.legs(
-            steps: (stepGeometry ?? []).map {
-                TransitItinerary.RawStep(isWalk: $0.isWalk, rideIndex: $0.transitStepIndex, seconds: $0.seconds)
-            },
-            rides: transitSteps
-        )
+        let itinerary = (stepGeometry ?? []).map {
+            TransitItinerary.RawStep(isWalk: $0.isWalk, rideIndex: $0.transitStepIndex, seconds: $0.seconds)
+        }
+        option.transitLegs = TransitItinerary.legs(steps: itinerary, rides: transitSteps)
+        option.boardingWalkMinutes = TransitItinerary.boardingWalk(steps: itinerary, rideCount: transitSteps.count)
         option.departureText = steps.first?.departureText
         return option
     }

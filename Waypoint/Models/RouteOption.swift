@@ -22,6 +22,8 @@ struct RouteOption: Identifiable {
     var congestionSpans: [CongestionSpan] = []
     /// Ordered walk/transit legs for the transit card's icon sequence.
     var transitLegs: [DirectionsLeg] = []
+    /// Zero only for a confirmed ride-first itinerary. Older caches can lack step order.
+    var boardingWalkMinutes: Int?
     /// e.g. "$3.00"
     var fare: String?
     /// e.g. "Bus departs in 6 min" or "Leave by 7:49 PM"
@@ -371,12 +373,6 @@ extension MKRoute {
 }
 
 extension RouteOption {
-    /// Minutes of the walk the route starts with, nil when it starts with a ride.
-    var firstWalkMinutes: Int? {
-        if case .walk(let minutes)? = transitLegs.first { return minutes }
-        return nil
-    }
-
     /// Minutes until the first ride departs, from the transit response's own departure time.
     var minutesUntilDeparture: Int? {
         guard let iso = transitSteps.first?.departureISO,

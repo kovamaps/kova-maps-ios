@@ -95,13 +95,8 @@ struct TransitItinerarySheet: View {
                     alertsSource = .shared(payload)
                 }
             }
-            // Buses aren't on GTFS-RT, so when the subway feeds have nothing for the first ride
-            // try Bus Time with the boarding stop's GTFS id.
-            if let ride = firstRide, ride.usesMTAData, let service = rideRealtime[ride.id],
-               service.departures.isEmpty, service.status == .idle,
-               let ids = MTASubwayData.stationIDs(line: ride.displayLine, from: ride.departureStop,
-                                                  to: ride.arrivalStop) {
-                await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)")
+            if !Task.isCancelled, let ride = firstRide, let boarding = MTASubwayData.busBoarding(for: ride) {
+                await busRealtime.load(line: boarding.line, boardingStopID: boarding.stopID)
             }
             first = false
             try? await Task.sleep(for: .seconds(30))
@@ -147,13 +142,7 @@ struct TransitItinerarySheet: View {
     private var catchableDepartureText: String? {
         guard isLeavingNow, let realtime = firstRideRealtime, case .live = realtime.status,
               !realtime.departures.isEmpty else { return nil }
-        // A trip that starts at the station has no walk first: no walk, just the time to enter.
-        let walkMinutes: Int
-        switch legs.first {
-        case .walk(let minutes)?: walkMinutes = minutes
-        case .transit?: walkMinutes = 0
-        case nil: return nil
-        }
+        guard let walkMinutes = route.boardingWalkMinutes else { return nil }
         return TransitCatchability.message(walkMinutes: walkMinutes,
                                            departures: realtime.departures.map(\.minutesAway))
     }

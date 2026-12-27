@@ -237,6 +237,22 @@ enum MTASubwayData {
         return nil
     }
 
+    /// Bus Time needs the actual stop pole, independent of the name or exit supplied by Google.
+    /// Avoid guessing between opposite directions when the boarding point is equidistant.
+    static func busBoarding(for ride: TransitStep) -> (line: String, stopID: String)? {
+        guard ride.vehicle.uppercased().contains("BUS"), ride.usesMTAData,
+              let point = ride.departureCoordinate, CLLocationCoordinate2DIsValid(point),
+              let line = routeID(for: ride.displayLine), !subwayRoutes.contains(line) else { return nil }
+        let origin = MKMapPoint(point)
+        let candidates = busStopIndex.items(within: 50, of: point)
+            .filter { $0.routes.contains(line) }
+            .map { (id: $0.id, distance: origin.distance(to: MKMapPoint($0.coordinate))) }
+            .sorted { $0.distance < $1.distance }
+        guard let closest = candidates.first,
+              candidates.count == 1 || candidates[1].distance - closest.distance > 5 else { return nil }
+        return (line, closest.id)
+    }
+
     /// The GTFS route id, normalised from whatever Google called the line.
     static func routeID(for line: String) -> String? {
         let id = normalizedLine(line)
