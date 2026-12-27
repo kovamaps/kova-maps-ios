@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Added regression tests for the iPhone TOLL sign countdown and CarPlay toll banner (#176).
 - Speed and red-light cameras appear as map emblems without countdown banners during iPhone and CarPlay navigation (#176). Lane guidance, speed limits and audio alerts are unchanged.
 - Pulls and taps on the Directions card (#166). Pulling the card or the list from Go, a mode or any other button no longer presses it, also when the finger rested on the button first, on iPhone Duo and on the regular iPhone sheet. A scrolled route list scrolls back to its top before a pull brings the card down. Pulling full-height Directions down with no route showing no longer freezes the app on the regular iPhone sheet. The privacy policy says where camera pins show: driving previews and active drives. Debug: `-WaypointDebugCameraRoutes` sets how many routes the camera preview offers. Tests: `DirectionsPullUITests`, `DirectionsPullTests`, `CameraPinsTests`.
 - Pull down expanded Directions to restore the compact route card. Speed cameras appear only on driving previews and active drives (#166).

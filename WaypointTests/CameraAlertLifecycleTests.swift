@@ -174,6 +174,30 @@ final class CameraAlertLifecycleTests: XCTestCase {
         XCTAssertEqual(spoken, 1, "said once a trip")
     }
 
+    func testTollApproachShowsPhoneCountdownAndCarPlayBanner() throws {
+        let flags = RemoteFlags.config
+        let defaults = UserDefaults.standard
+        let savedTolls = defaults.object(forKey: Preferences.tollAlertsKey)
+        defer {
+            defaults.set(savedTolls, forKey: Preferences.tollAlertsKey)
+            RemoteFlags.set(flags)
+        }
+        RemoteFlags.set(.normal)
+        defaults.set(true, forKey: Preferences.tollAlertsKey)
+        radar = SpeedCamera(id: UUID(), coordinate: pole, headingDegrees: 0, beamAngle: 360,
+                            rangeMeters: SpeedCamera.CameraType.tollGantry.defaultRangeMeters, type: .tollGantry)
+        var banner: (title: String, subtitle: String)?
+        center.onNewAlert[UUID()] = { [weak center] _ in banner = center?.bannerText }
+
+        fix(120)
+
+        XCTAssertEqual(center.shown?.cameraID, radar.id)
+        let distance = try XCTUnwrap(center.shownDistance)
+        XCTAssertFalse(distance.isEmpty)
+        XCTAssertEqual(banner?.title, "Toll ahead")
+        XCTAssertEqual(banner?.subtitle, distance)
+    }
+
     func testEnforcementWarningsUseMapEmblemsWithoutCountdownBanners() {
         for type in [SpeedCamera.CameraType.fixedRadar, .redLight, .redLightSpeed] {
             center.clear()
