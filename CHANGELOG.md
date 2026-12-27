@@ -5,6 +5,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- CarPlay regression coverage verifies one toll banner and no speed or red-light banners at presentation (#176).
+- Added regression tests for the iPhone TOLL sign countdown and CarPlay toll banner (#176).
+- Speed and red-light cameras appear as map emblems without countdown banners during iPhone and CarPlay navigation (#176). Lane guidance, speed limits and audio alerts are unchanged.
 - Route swipe tests now wait for the Directions card to register its swipe area again after collapse (#173).
 - On a closed iPhone Duo, swiping the route summary switches routes again after expanding Directions and bringing it back down (#173).
 - Lane guidance checks nearby splits against the announced slight turn and avoids recommending an opposite arrow when Mapbox lane data conflicts (#172).

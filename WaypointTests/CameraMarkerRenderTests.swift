@@ -24,6 +24,24 @@ final class CameraMarkerRenderTests: XCTestCase {
         XCTAssertEqual(builds, 2)
     }
 
+    func testTollCountdownIsVisibleBelowTheSign() throws {
+        let toll = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40, longitude: -74),
+                               headingDegrees: 0, beamAngle: 360, rangeMeters: 60, type: .tollGantry)
+        let alert = SpeedCameraAlert(camera: toll, level: .approaching, distanceMeters: 120, isOverLimit: false)
+        let warning = ShownCameraWarning(alert, usesMiles: true)
+        // Keep the sign fixed and compare only the area below it as the distance changes.
+        func countdown(_ distance: String) throws -> Data {
+            let marker = CameraMarker(camera: toll, warning: warning, distanceText: distance)
+                .frame(width: 160, height: 100, alignment: .top)
+            let renderer = ImageRenderer(content: marker)
+            renderer.scale = 1
+            let image = try XCTUnwrap(renderer.cgImage)
+            let strip = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 42, width: 160, height: 58)))
+            return try XCTUnwrap(UIImage(cgImage: strip).pngData())
+        }
+        XCTAssertNotEqual(try countdown("400 ft"), try countdown("50 ft"))
+    }
+
     func testEveryMarkerDraws() throws {
         let here = CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9)
         func camera(_ type: SpeedCamera.CameraType) -> SpeedCamera {

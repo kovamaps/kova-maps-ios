@@ -188,8 +188,6 @@ struct MapScreen: View {
     /// The enforcement cameras marked on the map: along the route, or around it while browsing.
     @State private var cameraPins = CameraPinsModel()
     @State private var cameraAlerts = CameraAlertCenter.shared
-    /// The camera's alert card with its gap under the banner, as measured at the text size in use.
-    @State private var cameraCardHeight: CGFloat = 72
     /// The speed-limit sign with its margins, as last measured at the text size in use.
     @State private var speedSignHeight: CGFloat = 96
     /// Whether speed-camera and speed-trap warnings are legal where the phone is.
@@ -1402,7 +1400,7 @@ struct MapScreen: View {
     private var navigationControlsFit: Bool {
         // With the trip buttons in the rail's column only the location button is left here.
         !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4)
-            >= navigationBannerBottom + (cameraAlerts.isCardOnScreen ? cameraCardHeight : 0) + 6
+            >= navigationBannerBottom + 6
     }
 
     /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
@@ -1500,11 +1498,7 @@ struct MapScreen: View {
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
     /// hidden behind the card's top edge.
     private var speedLimitSignFits: Bool {
-        navigationBannerBottom + (cameraAlerts.isCardOnScreen ? cameraCardHeight : 0) + speedSignHeight <= screenHeight - bottomControlClearance
-    }
-
-    private var cameraCardFits: Bool {
-        navigationBannerBottom + cameraCardHeight + 8 <= screenHeight - bottomControlClearance
+        navigationBannerBottom + speedSignHeight <= screenHeight - bottomControlClearance
     }
 
     /// Wide enough for the search page to sit beside the map rather than over it.
@@ -4640,16 +4634,6 @@ struct MapScreen: View {
                                 .padding(.horizontal, 12)
                                 // Under the banner and no wider than it on a wide window; the
                                 // row was stretched across the whole unfolded Duo.
-                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-
-                        // The speed or red-light camera ahead, counting down until it is passed.
-                        if tripMode == .automobile {
-                            CameraAlertCardSlot(center: cameraAlerts, isShown: !isTripListExpanded && !isStepListExpanded && cameraCardFits,
-                                                isCompact: usesCornerBanner || usesRailColumn,
-                                                onHeight: { cameraCardHeight = $0 })
-                                .padding(.horizontal, 10)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
