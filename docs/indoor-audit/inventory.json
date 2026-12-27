@@ -17860,6 +17860,183 @@
    "radius": null
   },
   {
+   "name": "Freehold Raceway Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Freehold Raceway Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 8,
+    "shop_named": 8,
+    "amenity": 1,
+    "amenity_named": 1,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1
+    },
+    "1.0": {
+     "shop": 6,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop JCPenney (way/1066813315)",
+    "no floor: shop Macy's (way/1099944652)"
+   ],
+   "box": [
+    40.2507,
+    -74.3022,
+    40.2559,
+    -74.2983
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Dulles Town Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Dulles Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 6,
+    "food": 6,
+    "shop_named": 5,
+    "restroom": 1,
+    "amenity": 4,
+    "amenity_named": 1,
+    "food_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 5,
+     "amenity": 4,
+     "food": 2
+    },
+    "1.0": {
+     "shop": 6,
+     "food": 3,
+     "restroom": 1
+    },
+    "2.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.0301,
+    -77.4266,
+    39.0343,
+    -77.4205
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Park Meadows Retail Resort",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Park Meadows Retail Resort"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "shop": 4,
+    "shop_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 3
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.5609,
+    -104.8784,
+    39.5641,
+    -104.8744
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Destiny USA",
    "kind": "mall",
    "cells": 2,

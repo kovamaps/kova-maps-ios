@@ -203,6 +203,9 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Freehold Raceway Mall", "Freehold Raceway Mall", 40.25330, -74.30025, 370),
+        ("Dulles Town Center", "Dulles Town Center", 39.03220, -77.42355, 390),
+        ("Park Meadows Retail Resort", "Park Meadows Retail Resort", 39.56250, -104.87640, 300),
         ("Destiny USA", "Destiny USA", 43.06930, -76.17270, 430),
         ("Cherry Hill Mall", "Cherry Hill Mall", 39.94240, -75.02515, 410),
         ("Eastview Mall", "Eastview Mall", 43.02925, -77.44485, 440),

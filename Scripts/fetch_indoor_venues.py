@@ -212,6 +212,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Freehold Raceway Mall": (40.2507, -74.3022, 40.2559, -74.2983),
+    "Dulles Town Center": (39.0301, -77.4266, 39.0343, -77.4205),
+    "Park Meadows Retail Resort": (39.5609, -104.8784, 39.5641, -104.8744),
     "Destiny USA": (43.0663, -76.1751, 43.0723, -76.1703),
     "Cherry Hill Mall": (39.9399, -75.0282, 39.9449, -75.0221),
     "Eastview Mall": (43.027, -77.4486, 43.0315, -77.4411),
@@ -537,7 +540,7 @@ def query(box, timeout=25):
             f"node[aeroway=gate]({b});way(bn)[level];"
             f"way[aeroway=terminal]({b});way[building=train_station]({b});way[building=transportation]({b});"
             f"rel[aeroway=terminal]({b});rel[building=train_station]({b});rel[building=transportation]({b});"
-            f"way[shop=mall]({b});rel[shop=mall]({b});"
+            f"way[shop]({b});rel[shop]({b});"
             f"way[leisure=stadium]({b});way[building=stadium]({b});rel[leisure=stadium]({b});"
             f"way[amenity~\"^(conference_centre|exhibition_centre)$\"]({b});"
             f"nwr[amenity~\"^(parking|car_rental|taxi|bus_station)$\"]({b});nwr[aeroway=passenger_pickup]({b});"
@@ -685,7 +688,7 @@ def sanitize_levels(elements):
     return kept
 
 
-def compact(element):
+def compact(element, *, mall_rings=()):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
     raw = element.get("tags") or {}
@@ -718,7 +721,20 @@ def compact(element):
         tags.pop("name:en", None)
     kind = element["type"]
     if not tags or not wanted(kind, tags):
-        return None
+        # Preserve an unassigned store polygon for inventory. Its floor remains
+        # unknown. Avoid pulling unrelated street shops into the indoor bundle.
+        if not (mall_rings and tags.get("shop") and kind != "node"
+                and not {"level", "repeat_on"} & tags.keys()
+                and tags.get("access") not in ("private", "no", "permit")):
+            return None
+        from indoor_prune import in_ring, outline_rings
+        rings = outline_rings(element)
+        # Anchor stores often share the outer wall. Use the inventory's
+        # center test instead of requiring every wall vertex to be inside.
+        from indoor_inventory import centre
+        center = centre(element)
+        if not rings or not center or not any(in_ring(center, mall) for mall in mall_rings):
+            return None
     out = {"type": kind, "id": element["id"], "tags": tags}
     if kind == "node":
         out["lat"], out["lon"] = round(element["lat"], 6), round(element["lon"], 6)
@@ -860,7 +876,7 @@ def fetch_postpass(box):
     s, w, n, e = box
     parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
              f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND (tags ?| array['indoor','level','repeat_on','aeroway','railway',"
-             f"'public_transport','amenity','leisure','room'] OR tags->>'shop' = 'mall' OR tags->>'building' IN ('train_station','transportation','stadium'))"
+             f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ? 'shop') OR tags->>'building' IN ('train_station','transportation','stadium'))"
              for table in ("point", "line", "polygon")]
     body = urllib.parse.urlencode({"options[geojson]": "false", "data": " UNION ALL ".join(parts)}).encode()
     for attempt in range(4):
@@ -976,7 +992,10 @@ def write(row, col, elements, label):
     if len(elements) != original:
         print(f"{label} {row},{col}: dropped {original - len(elements)} input features with invalid levels")
     record_gate_ways(elements)
-    kept = [c for c in (compact(e) for e in elements) if c and touches(c, box) and not is_closed(c)]
+    from indoor_prune import outline_rings
+    mall_rings = [ring for e in elements if e.get("tags", {}).get("shop") == "mall"
+                  and e["type"] != "node" for ring in outline_rings(e)]
+    kept = [c for c in (compact(e, mall_rings=mall_rings) for e in elements) if c and touches(c, box) and not is_closed(c)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
     # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
     # doesn't ask Overpass for it again when the cell happens to have none.
