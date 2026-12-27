@@ -530,13 +530,7 @@ struct AppleRoutesService {
         approaching incoming: [CLLocationCoordinate2D],
         leaving outgoing: [CLLocationCoordinate2D]
     ) -> String? {
-        guard let inBearing = trailingBearing(of: incoming),
-              let outBearing = leadingBearing(of: outgoing) else { return nil }
-
-        var delta = outBearing - inBearing
-        while delta > 180 { delta -= 360 }
-        while delta <= -180 { delta += 360 }
-
+        guard let delta = turnAngle(approaching: incoming, leaving: outgoing) else { return nil }
         let isRight = delta > 0
         switch abs(delta) {
         // Roads bend. Under this the driver isn't doing anything they'd call a turn, and Apple
@@ -549,17 +543,30 @@ struct AppleRoutesService {
         }
     }
 
+    /// Shared by the spoken maneuver and displaced lane matching. A longer
+    /// chord can already be on the second half of an S-bend.
+    nonisolated static func turnAngle(approaching incoming: [CLLocationCoordinate2D],
+                                      leaving outgoing: [CLLocationCoordinate2D]) -> Double? {
+        guard let inBearing = trailingBearing(of: incoming),
+              let outBearing = leadingBearing(of: outgoing) else { return nil }
+
+        var delta = outBearing - inBearing
+        while delta > 180 { delta -= 360 }
+        while delta <= -180 { delta += 360 }
+        return delta
+    }
+
     /// Bearing of the last ~30m of a line — the direction you're actually travelling as you reach
     /// the corner.
-    private static func leadingBearing(of coordinates: [CLLocationCoordinate2D]) -> CLLocationDirection? {
+    nonisolated private static func leadingBearing(of coordinates: [CLLocationCoordinate2D]) -> CLLocationDirection? {
         bearing(from: coordinates, reversed: false)
     }
 
-    private static func trailingBearing(of coordinates: [CLLocationCoordinate2D]) -> CLLocationDirection? {
+    nonisolated private static func trailingBearing(of coordinates: [CLLocationCoordinate2D]) -> CLLocationDirection? {
         bearing(from: coordinates.reversed(), reversed: true)
     }
 
-    private static func bearing(from coordinates: [CLLocationCoordinate2D], reversed: Bool) -> CLLocationDirection? {
+    nonisolated private static func bearing(from coordinates: [CLLocationCoordinate2D], reversed: Bool) -> CLLocationDirection? {
         guard coordinates.count > 1, let anchor = coordinates.first else { return nil }
         let anchorPoint = MKMapPoint(anchor)
         // Walk out from the anchor until far enough along to have left the corner, falling back to
@@ -573,7 +580,7 @@ struct AppleRoutesService {
     }
 
     /// Compass bearing between two coordinates.
-    static func bearing(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> CLLocationDirection {
+    nonisolated static func bearing(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D) -> CLLocationDirection {
         let lat1 = a.latitude * .pi / 180
         let lat2 = b.latitude * .pi / 180
         let deltaLon = (b.longitude - a.longitude) * .pi / 180
