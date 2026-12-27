@@ -780,7 +780,7 @@ final class DirectionsViewModel {
 
     #if DEBUG
     /// The card and map for a fixed trip, without a directions request.
-    func debugShow(_ route: RouteOption, to destination: MKMapItem, from origin: CLLocation?, mode: Mode) {
+    func debugShow(_ route: RouteOption, alternates: [RouteOption] = [], to destination: MKMapItem, from origin: CLLocation?, mode: Mode) {
         start(destination: destination, from: origin)
         let previous = calculatesRoutes
         defer { calculatesRoutes = previous }
@@ -788,7 +788,7 @@ final class DirectionsViewModel {
         self.mode = mode
         calcTask?.cancel()
         isCalculating = false
-        var options = [route]
+        var options = [route] + alternates
         if mode == .automobile {
             // Alternates lie by turns to the west and to the east, each further out and slower.
             for index in 1..<max(1, DebugTrips.CameraDrive.routeCount) {
