@@ -3,6 +3,14 @@ import Testing
 
 @MainActor
 struct NYCPlacesTests {
+    @Test func inspectionAddressToCard() async throws {
+        let matches = await NYCPlaces.shared.search("The Best Pizzeria & Wings")
+        let local = try #require(matches.first { $0.id.hasPrefix("dohmh/") })
+        let model = PlaceDetailViewModel()
+        await model.load(for: local.result())
+        #expect(model.place?.formattedAddress == "90-85 SUTPHIN BOULEVARD")
+    }
+
     @Test func offlineSearchToCard() async throws {
         let matches = await NYCPlaces.shared.search("House of Wax")
         let local = try #require(matches.first)

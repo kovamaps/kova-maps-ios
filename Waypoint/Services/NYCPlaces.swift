@@ -8,6 +8,8 @@ struct NYCPlace: Identifiable, Sendable {
     let borough, name, category: String
     let hours, phone, website, wheelchair: String?
 
+    var civicAddress: String? = nil
+
     var subtitle: String { "\(category.capitalized) · \(borough)" }
 
     @MainActor func result() -> SearchResult {
@@ -32,7 +34,9 @@ actor NYCPlaces {
         defer { sqlite3_close(db) }
         guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [] }
         let sql = """
-            SELECT source,lat,lon,borough,name,category,hours,phone,website,chair
+            SELECT source,lat,lon,borough,name,category,hours,phone,website,chair,
+                (SELECT min(address) FROM public_sources WHERE place_id=places.source AND address!=''
+                 HAVING count(DISTINCT address)=1)
             FROM places WHERE places MATCH ?1
             ORDER BY (name = ?2 COLLATE NOCASE OR iata = ?2 COLLATE NOCASE) DESC,
                 (instr(lower(?2), lower(borough)) > 0) DESC,
@@ -63,7 +67,7 @@ actor NYCPlaces {
             }) else { continue }
             results.append(NYCPlace(id: id, latitude: lat, longitude: lon, borough: borough,
                                     name: name, category: category, hours: string(6), phone: string(7),
-                                    website: string(8), wheelchair: string(9)))
+                                    website: string(8), wheelchair: string(9), civicAddress: string(10)))
         }
         return results
     }

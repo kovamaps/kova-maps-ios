@@ -223,7 +223,7 @@ extension DetailedPlace {
         self.primaryTypeDisplayName = LocalizedText(text: category, languageCode: nil)
         let placemark = mapItem.placemark
         let address = [placemark.subThoroughfare, placemark.thoroughfare, placemark.locality, placemark.administrativeArea].compactMap { $0 }.joined(separator: ", ")
-        self.formattedAddress = address.isEmpty ? nil : address
+        self.formattedAddress = nycPlace?.civicAddress ?? (address.isEmpty ? nil : address)
         self.internationalPhoneNumber = nycPlace?.phone ?? mapItem.phoneNumber
         self.websiteUri = nycPlace?.website ?? mapItem.url?.absoluteString
         self.rating = nil

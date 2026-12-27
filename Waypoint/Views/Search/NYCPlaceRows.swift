@@ -6,6 +6,7 @@ struct NYCPlaceRows: View {
 
     var body: some View {
         if !places.isEmpty {
+            Text("NYC Open Data · MTA · Wikidata").font(.caption)
             Link("Overture Maps · Foursquare OS Places",
                  destination: URL(string: "https://docs.overturemaps.org/attribution/")!)
                 .font(.caption)
