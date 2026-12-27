@@ -20,6 +20,7 @@ extension KnownVenue {
     }
 
     private static let worldAirports: [Row] = [
+        ("Mobile Regional Airport", "MOB", 30.68190, -88.24455, 240),
         ("Eugene Airport", "EUG", 44.11920, -123.21300, 290),
         ("Santa Barbara Airport", "SBA", 34.42485, -119.83645, 240),
         ("Hilo International Airport", "ITO", 19.71480, -155.04050, 430),
@@ -134,6 +135,7 @@ extension KnownVenue {
     ]
 
     private static let worldStations: [Row] = [
+        ("Portland Union Station", "Portland Union Station", 45.52905, -122.67680, 200),
         ("Hannover Hauptbahnhof", "Hannover Hbf", 52.3768, 9.7410, 240),
         ("Tokyo Station", "Tokyo Station", 35.6810, 139.7668, 420),
         ("Shinjuku Station", "Shinjuku", 35.6900, 139.7000, 450),
@@ -201,6 +203,9 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Destiny USA", "Destiny USA", 43.06930, -76.17270, 430),
+        ("Cherry Hill Mall", "Cherry Hill Mall", 39.94240, -75.02515, 410),
+        ("Eastview Mall", "Eastview Mall", 43.02925, -77.44485, 440),
         ("Southdale Center", "Southdale Center", 44.88080, -93.32525, 340),
         ("Glendale Galleria", "Glendale Galleria", 34.14470, -118.25745, 390),
         ("Kings Plaza Shopping Center", "Kings Plaza Shopping Center", 40.61015, -73.92020, 270),

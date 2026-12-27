@@ -1,6 +1,58 @@
 {
  "venues": [
   {
+   "name": "MOB",
+   "kind": "airport",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 375096139)"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "restroom": 1,
+    "amenity": 1,
+    "gate": 7,
+    "landside": 1
+   },
+   "per_level": {
+    "1.0": {
+     "food": 1,
+     "restroom": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    30.6806,
+    -88.2459,
+    30.6832,
+    -88.2432
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "EUG",
    "kind": "airport",
    "cells": 1,
@@ -17803,6 +17855,182 @@
     -95.8997,
     41.3017,
     -95.8976
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Destiny USA",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Destiny USA"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 8,
+    "shop_named": 8,
+    "food": 3,
+    "food_named": 3,
+    "amenity": 2,
+    "restroom": 1,
+    "amenity_named": 1,
+    "landside": 1,
+    "stairs": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 2,
+     "amenity": 1
+    },
+    "0.0": {
+     "food": 2,
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 5,
+     "food": 1,
+     "amenity": 1,
+     "restroom": 1,
+     "stairs": 1
+    }
+   },
+   "bare_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.0663,
+    -76.1751,
+    43.0723,
+    -76.1703
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Cherry Hill Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Cherry Hill Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "food": 2,
+    "shop": 12,
+    "shop_named": 12,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1,
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 11,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.9399,
+    -75.0282,
+    39.9449,
+    -75.0221
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Eastview Mall",
+   "kind": "mall",
+   "cells": 3,
+   "cells_expected": 3,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Eastview Mall"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "food": 2,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.027,
+    -77.4486,
+    43.0315,
+    -77.4411
    ],
    "center": null,
    "radius": null
@@ -37567,6 +37795,60 @@
     -6.2437,
     53.2883,
     -6.2403
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Portland Union Station",
+   "kind": "station",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Portland Union Station"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "wall": 14,
+    "shop": 1,
+    "room": 2,
+    "corridor": 6,
+    "restroom": 2,
+    "amenity": 1,
+    "amenity_named": 1,
+    "landside": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1,
+     "room": 1,
+     "corridor": 6,
+     "restroom": 2,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    45.5283,
+    -122.6778,
+    45.5298,
+    -122.6758
    ],
    "center": null,
    "radius": null

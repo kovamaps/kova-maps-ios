@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Added partial OSM indoor coverage for Destiny USA, Cherry Hill Mall, Eastview Mall, Mobile Regional Airport and Portland Union Station (#182).
 - Added partial OSM indoor coverage for Southdale Center, Glendale Galleria and EUG, SBA, ITO, FAI, ABE, RAP and ROA (#182).
 - Keep the basemap visible under point-only indoor plans and distinguish mall outline floors from nearby businesses in the inventory (#182).
 - Sparse published malls can show a floor picker when separate named tenants establish multiple levels. Queens Place retains its three-anchor check (#182).

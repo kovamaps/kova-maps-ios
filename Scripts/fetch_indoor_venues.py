@@ -64,6 +64,7 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "MOB": (30.6806, -88.2459, 30.6832, -88.2432),
     "EUG": (44.118, -123.215, 44.1204, -123.211),
     "SBA": (34.424, -119.8372, 34.4257, -119.8357),
     "ITO": (19.714, -155.044, 19.7156, -155.037),
@@ -211,6 +212,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Destiny USA": (43.0663, -76.1751, 43.0723, -76.1703),
+    "Cherry Hill Mall": (39.9399, -75.0282, 39.9449, -75.0221),
+    "Eastview Mall": (43.027, -77.4486, 43.0315, -77.4411),
     "Southdale Center": (44.8791, -93.3275, 44.8825, -93.323),
     "Glendale Galleria": (34.1424, -118.2599, 34.147, -118.255),
     "Kings Plaza Shopping Center": (40.6088, -73.9221, 40.6115, -73.9183),
@@ -384,6 +388,7 @@ MALLS = {
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
 # Boxes: the station building plus ~150 m.
 STATIONS = {
+    "Portland Union Station": (45.5283, -122.6778, 45.5298, -122.6758),
     "Denver Union Station": (39.7512, -105.003, 39.7553, -104.9975),
     "Washington Union Station": (38.8953, -77.0093, 38.8999, -77.003),
     "Los Angeles Union Station": (34.0538, -118.2386, 34.0584, -118.2331),
