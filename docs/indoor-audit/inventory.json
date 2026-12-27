@@ -6215,16 +6215,27 @@
     "Concourse B",
     "Main Terminal"
    ],
-   "levels": [],
+   "levels": [
+    2.0
+   ],
    "unnamed_levels": [],
    "unnamed_outline_levels": [],
-   "all_levels": [],
+   "all_levels": [
+    2.0
+   ],
    "counts": {
     "footprint": 3,
+    "bridge": 49,
     "gate": 47,
-    "landside": 7
+    "landside": 7,
+    "gate_with_floor": 19,
+    "gate_floor_inferred": 1
    },
-   "per_level": {},
+   "per_level": {
+    "2.0": {
+     "gate": 19
+    }
+   },
    "bare_levels": [],
    "stray_levels": [],
    "duplicates": 0,

@@ -25,6 +25,20 @@ class SoutheastAirportTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(bundle.listed(code), floors)
 
+    def test_cvg_gate_floors(self):
+        area = indoor_inventory.venue_areas()["CVG"]
+        cells = indoor_enrich.load(area[2])
+        self.assertEqual(len(cells), 9)
+        bundle = indoor_prune.Bundle(cells, {"CVG": area})
+        self.assertEqual(bundle.problems(), [])
+        self.assertEqual(bundle.listed("CVG"), [2])
+        gates = {e["id"]: e["tags"] for cell in cells.values() for e in cell["elements"]
+                 if e["tags"].get("aeroway") == "gate"}
+        self.assertEqual(len(gates), 47)
+        tagged = [t for t in gates.values() if t.get("level") == "2"]
+        self.assertEqual(len(tagged), 19)
+        self.assertEqual(sum("level:inferred" in t for t in tagged), 1)
+
     def test_level_sanitizer(self):
         from fetch_indoor_venues import sanitize_levels
         valid = ["0", "-1", "1.5", "0;1", "0-2", "-1-1"]
