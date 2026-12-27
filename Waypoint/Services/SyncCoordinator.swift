@@ -83,6 +83,7 @@ final class SyncCoordinator {
         self.guestSnapshot = { UserDataVault.guestSnapshot(location: location) }
         self.removeFromGuest = { UserDataVault.removeFromGuest($0, location: location) }
         self.clearAccountData = {
+            baseDefaults.removeObject(forKey: UserDataScope.account($0).key(PlaceCollections.key))
             UserDataVault.clearAccount($0, location: location, flags: baseDefaults)
             clearFeedback($0)
         }
@@ -698,8 +699,6 @@ final class SyncCoordinator {
             }
         }
         // The old shared list it was offered at the upgrade goes with it.
-        // Collections have no server copy. Keep them across sign-out, erase on deletion.
-        baseDefaults.removeObject(forKey: UserDataScope.account(account.id).key(PlaceCollections.key))
         UserDataVault.discardLegacy(ownedBy: account.id, flags: baseDefaults)
         refreshLegacyPlaces()
         guard accountStore.account?.id == account.id else {
@@ -735,6 +734,7 @@ final class SyncCoordinator {
         accountStore.signOut()
         if let account {
             if keepingPlaces {
+                baseDefaults.removeObject(forKey: UserDataScope.account(account.id).key(PlaceCollections.key))
                 UserDataVault.markHeld(account.id, flags: baseDefaults)
                 clearParkedCar(account.id)
                 clearFeedback(account.id)

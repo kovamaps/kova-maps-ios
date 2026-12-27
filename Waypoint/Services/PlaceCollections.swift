@@ -6,8 +6,9 @@ struct PlaceCollection: Codable, Identifiable {
     var name: String
     var places: [FavoritePlace]
 
+    /// Require matching kind, name, subtitle and address even at the same pin.
     func member(_ place: FavoritePlace) -> FavoritePlace? {
-        places.first { $0.isSameNamedPlace(as: place) } ?? place.sameSpotMatch(in: places)
+        places.first { $0.isSameNamedPlace(as: place) }
     }
 }
 
@@ -75,7 +76,7 @@ final class PlaceCollections {
             guard next[index].member(place) == nil else { return }
             next[index].places.append(place)
         } else {
-            next[index].places.removeAll { $0.id == place.id }
+            next[index].places.removeAll { $0.isSameNamedPlace(as: place) }
         }
         commit(next)
     }

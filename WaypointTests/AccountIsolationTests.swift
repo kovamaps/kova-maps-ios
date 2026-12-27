@@ -121,16 +121,33 @@ final class AccountIsolationTests: XCTestCase {
             XCTAssertTrue(other.lists.isEmpty)
             other.saveName("Other")
         }
-        r.coordinator.clearDeviceCopy(of: alice)
+        let outcome = await r.coordinator.signOut()
+        XCTAssertEqual(outcome, .signedOut)
         owner.saveName("Stale edit")
         let reopened = PlaceCollections(scope: .account(alice.id), defaults: flags)
-        XCTAssertEqual(reopened.lists.map(\.name), ["Alice"])
+        XCTAssertTrue(reopened.lists.isEmpty)
         r.accountStore.signIn(alice)
+        PlaceCollections(scope: .account(alice.id), defaults: flags).saveName("Again")
         try await r.coordinator.deleteAccount()
         XCTAssertTrue(PlaceCollections(scope: .account(alice.id), defaults: flags).lists.isEmpty)
         for scope in [UserDataScope.guest, .account(bob.id)] {
             XCTAssertEqual(PlaceCollections(scope: scope, defaults: flags).lists.map(\.name), ["Other"])
         }
+    }
+
+    func testCollectionNeighborsRemainIndependent() throws {
+        let store = PlaceCollections(scope: .guest, defaults: flags)
+        func address(_ number: Int) -> FavoritePlace {
+            FavoritePlace(id: UUID(), title: "\(number) Main St", subtitle: "Queens",
+                          latitude: 40.7, longitude: -73.9, isAddress: true)
+        }
+        store.saveName("Trip", including: address(10))
+        let id = try XCTUnwrap(store.lists.first?.id)
+        XCTAssertNil(store.lists[0].member(address(12)))
+        store.set(address(12), in: id, included: true)
+        XCTAssertEqual(store.lists[0].places.count, 2)
+        store.set(address(10), in: id, included: false)
+        XCTAssertEqual(store.lists[0].places.map(\.title), ["12 Main St"])
     }
 
     func testCollectionMembershipAndReopening() throws {
@@ -457,11 +474,15 @@ final class AccountIsolationTests: XCTestCase {
         await waitUntil { backend.signOutStarted }
         guard backend.signOutStarted else { signingOut.cancel(); return }
         r.favorites.onChange = nil
+        let late = PlaceCollections(scope: .account(alice.id), defaults: flags)
+        late.saveName("During sign-out")
         r.favorites.applySynced(r.favorites.favorites + [favorite("Saved during sign-out")])
         backend.releaseSignOut()
         let outcome = await signingOut.value
         XCTAssertEqual(outcome, .signedOut)
         XCTAssertFalse(r.accountStore.isSignedIn)
+        late.saveName("After sign-out")
+        XCTAssertTrue(PlaceCollections(scope: .account(alice.id), defaults: flags).lists.isEmpty)
         let held = r.accounts.data(forKey: UserDataScope.account(alice.id).key(UserDataVault.favoritesKey))
             .flatMap { try? JSONDecoder().decode([FavoritePlace].self, from: $0) }
         XCTAssertEqual(Set(held?.map(\.title) ?? []), ["Synced", "Saved during sign-out"])

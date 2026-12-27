@@ -67,7 +67,7 @@ Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](http
 ## 4. Your choices and rights
 
 - **Delete your account:** Profile > Delete Account. This permanently deletes the account, its Favorites and Recents backup, your traffic reports, and the feedback you sent while signed in (with its screenshots). It also removes the account's Favorites and Recents, and its widget trip, from your device. If Sign in with Apple is linked to the account, Apple asks you to confirm first.
-- **Sign out** at any time. The account's Favorites and Recents leave your device and come back from the server when you sign in again (places that never reached the server are kept on the device for that account, for up to 30 days). Places you saved while signed out stay.
+- **Sign out** at any time. The account's Favorites and Recents leave your device and come back from the server when you sign in again (places that never reached the server are kept on the device for that account, for up to 30 days). Named collections stay on this device only. Signing out or deleting the account permanently removes its collections, including edits made during sign-out. Guest collections and other accounts’ collections stay separate. Places you saved while signed out stay.
 - **Turn off permissions** (location, microphone, speech recognition) in iOS Settings. The features that need them stop working, and the rest of the app keeps working.
 - **Ask a question or make a request** about your data by emailing [SUPPORT EMAIL]. I'll respond within 30 days.
 
