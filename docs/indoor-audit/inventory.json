@@ -1,6 +1,62 @@
 {
  "venues": [
   {
+   "name": "BUF",
+   "kind": "airport",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Buffalo-Niagara International Airport - Main Terminal"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "landside": 7,
+    "footprint": 1,
+    "bridge": 23,
+    "gate": 24,
+    "food": 3,
+    "food_named": 3,
+    "shop": 1,
+    "shop_named": 1,
+    "restroom": 1,
+    "amenity": 4
+   },
+   "per_level": {
+    "1.0": {
+     "food": 3,
+     "shop": 1,
+     "restroom": 1,
+     "amenity": 4
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.9325,
+    -78.735,
+    42.937,
+    -78.729
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "CHS",
    "kind": "airport",
    "cells": 2,
@@ -16831,6 +16887,293 @@
     -95.8997,
     41.3017,
     -95.8976
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Westfield Garden State Plaza",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Westfield Garden State Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 2,
+    "amenity": 2,
+    "amenity_named": 1,
+    "food": 1,
+    "food_named": 1,
+    "shop": 2,
+    "shop_named": 2,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "amenity": 2,
+     "food": 1,
+     "shop": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.9149,
+    -74.0782,
+    40.9203,
+    -74.0741
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Galleria",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Galleria"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 3,
+    "food": 5,
+    "food_named": 5,
+    "shop": 2,
+    "shop_named": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 2
+    },
+    "0.0": {
+     "food": 2,
+     "shop": 2
+    },
+    "1.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    29.7355,
+    -95.4668,
+    29.7404,
+    -95.4609
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Lenox Square",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Lenox Square"
+   ],
+   "levels": [
+    1.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 4,
+    "shop": 2,
+    "shop_named": 2,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "food": 1
+    },
+    "3.0": {
+     "shop": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.8447,
+    -84.3646,
+    33.8487,
+    -84.3605
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Woodfield Mall",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed relation 22074826)",
+    "Woodfield Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 2,
+    "footprint": 2,
+    "room": 3,
+    "shop": 3,
+    "shop_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 2
+    },
+    "1.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.0436,
+    -88.0414,
+    42.0495,
+    -88.032
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "American Dream",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "American Dream",
+    "Meadowlands Arena"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "shop": 12,
+    "shop_named": 12,
+    "landside": 5
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 9
+    },
+    "2.0": {
+     "shop": 2
+    },
+    "3.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.8053,
+    -74.0723,
+    40.8118,
+    -74.0639
    ],
    "center": null,
    "radius": null

@@ -20,6 +20,7 @@ extension KnownVenue {
     }
 
     private static let worldAirports: [Row] = [
+        ("Buffalo Niagara International Airport", "BUF", 42.93475, -78.73200, 510),
         ("Charleston International Airport", "CHS", 32.88505, -80.03700, 420),
         ("Richmond International Airport", "RIC", 37.50800, -77.33150, 520),
         ("Greenville-Spartanburg International Airport", "GSP", 34.89150, -82.21725, 470),
@@ -186,6 +187,11 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Westfield Garden State Plaza", "Westfield Garden State Plaza", 40.91760, -74.07615, 400),
+        ("The Galleria", "The Galleria", 29.73795, -95.46385, 450),
+        ("Lenox Square", "Lenox Square", 33.84670, -84.36255, 340),
+        ("Woodfield Mall", "Woodfield Mall", 42.04655, -88.03670, 560),
+        ("American Dream", "American Dream", 40.80855, -74.06810, 570),
         ("CF Toronto Eaton Centre", "Eaton Centre", 43.6542, -79.3808, 290),
         ("Square One", "Square One", 43.5931, -79.6420, 370),
         ("CF Sherway Gardens", "Sherway Gardens", 43.6112, -79.5573, 340),

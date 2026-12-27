@@ -51,8 +51,8 @@ VENUES = {
     "Grand Central": (40.7527, -73.9772), "Oculus": (40.7114, -74.0112), "Brookfield Place": (40.7126, -74.0152),
     "Fulton Center": (40.7102, -74.0091), "Penn Station": (40.7506, -73.9935), "Moynihan Train Hall": (40.7517, -73.9963),
     "Port Authority": (40.7570, -73.9903), "Hudson Yards": (40.7537, -74.0011),
-    # Malls and stations with real floor plans in OSM. Kings Plaza, Queens Center, American Dream,
-    # Garden State Plaza, Palisades, Cross County, Westchester Airport and the ferry terminals were
+    # Malls and stations with real floor plans in OSM. Kings Plaza, Queens Center,
+    # Cross County, Westchester Airport and the ferry terminals were
     # tried and have no indoor data worth shipping yet.
     "Roosevelt Field": (40.7395, -73.6130),
     "Newport Centre": (40.7270, -74.0355), "Jamaica Station": (40.6999, -73.8080),
@@ -64,6 +64,7 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "BUF": (42.9325, -78.735, 42.937, -78.729),
     "CHS": (32.8834, -80.039, 32.8867, -80.035),
     "RIC": (37.505, -77.334, 37.511, -77.329),
     "GSP": (34.889, -82.2195, 34.894, -82.215),
@@ -196,6 +197,11 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Westfield Garden State Plaza": (40.9149, -74.0782, 40.9203, -74.0741),
+    "The Galleria": (29.7355, -95.4668, 29.7404, -95.4609),
+    "Lenox Square": (33.8447, -84.3646, 33.8487, -84.3605),
+    "Woodfield Mall": (42.0436, -88.0414, 42.0495, -88.032),
+    "American Dream": (40.8053, -74.0723, 40.8118, -74.0639),
     "City Point": (40.69009, -73.98339, 40.69168, -73.98242),
     "Queens Place": (40.73515, -73.87519, 40.73633, -73.87328),
     "Staten Island Mall": (40.57937, -74.16763, 40.58438, -74.16329),
