@@ -105,6 +105,87 @@ final class DirectionsPullUITests: XCTestCase {
         XCTAssertTrue(guidance.waitForExistence(timeout: 10), "A tap after a pull starts navigation")
     }
 
+    private func openFixture(search: Bool = false) {
+        app = XCUIApplication.underTest()
+        app.launchArguments += search ? ["-WaypointDebugSearchSheet", "YES"] : ["-WaypointDebugTransitTrip", "j-preview"]
+        app.launchArguments += ["-waypoint.voiceMuted", "YES", "-waypoint.turnNotifications", "NO"]
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 40.70026, longitude: -73.94113))
+        LocationPrompt.watch(in: self)
+        app.launch()
+        LocationPrompt.answer()
+    }
+
+    private func captureCard(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "card-" + name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testJLineTap() {
+        openFixture()
+        XCTAssertTrue(close.waitForExistence(timeout: 20))
+        let title = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'To New York Stock Exchange' AND label CONTAINS 'Leave now'")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        settle()
+        let middle = close.frame.midY
+        captureCard("initial")
+        pull(title, by: 180)
+        XCTAssertGreaterThan(close.frame.midY, middle + 50)
+        captureCard("smallest")
+        title.tap()
+        settle()
+        captureCard("tapped")
+        XCTAssertEqual(close.frame.midY, middle, accuracy: 5)
+        pull(title, by: -260)
+        XCTAssertTrue(waitForCard(expanded: true))
+    }
+
+    func testPlaceTap() {
+        openFixture()
+        XCTAssertTrue(close.waitForExistence(timeout: 20))
+        close.tap()
+        checkCard("place", anchor: app.buttons["closeDetailButton"])
+    }
+
+    func testSearchTap() {
+        openFixture(search: true)
+        checkCard("search", anchor: app.buttons["cancelSearchButton"])
+    }
+
+    private func checkCard(_ name: String, anchor: XCUIElement) {
+        XCTAssertTrue(anchor.waitForExistence(timeout: 10))
+        let handle = app.descendants(matching: .any).matching(identifier: "Sheet Grabber").firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        func settledY() -> CGFloat {
+            var last = CGFloat.nan
+            let stable = NSPredicate { _, _ in
+                let y = handle.frame.midY
+                defer { last = y }
+                return y == last
+            }
+            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: stable, object: nil)], timeout: 6), .completed)
+            return last
+        }
+        func drag(_ distance: CGFloat) {
+            let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                        withVelocity: 250, thenHoldForDuration: 0.2)
+        }
+        let middle = settledY()
+        drag(160)
+        XCTAssertGreaterThan(settledY(), middle + 50)
+        captureCard(name + "-smallest")
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 0, dy: 32)).tap()
+        let tapped = settledY()
+        captureCard(name + "-tapped")
+        XCTAssertEqual(tapped, middle, accuracy: 5)
+        drag(-240)
+        XCTAssertLessThan(settledY(), middle - 50)
+        captureCard(name + "-full")
+    }
+
     func testCollapsedTap() {
         openExpanded(routes: 3, phone: false)
         let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'To '")).firstMatch

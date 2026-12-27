@@ -699,6 +699,7 @@ struct MapScreen: View {
                     destination: terminal.coordinate, fix: terminal, session: AccountSession.generation,
                     venues: KnownVenue.bundled) { navigationViewModel.parking.capture(arrival) }
             }
+            if UserDefaults.standard.bool(forKey: "WaypointDebugSearchSheet") { isSearching = true }
             if DebugTrips.CameraDrive.preview {
                 debugPreview(DebugTrips.CameraDrive.route, name: "Avenue X", mode: .automobile)
             } else if let stage = DebugTrips.Transit.launch { debugTransitTrip(stage) }
@@ -3148,6 +3149,9 @@ struct MapScreen: View {
     }
 
     private func debugTransitTrip(_ stage: String) {
+        if stage == "j-preview" {
+            return debugPreview(DebugTrips.Transit.flushingToBroad(), name: "New York Stock Exchange", mode: .transit)
+        }
         let route = DebugTrips.Transit.route()
         if stage == "preview" { return debugPreview(route, name: DebugTrips.Transit.destinationName, mode: .transit) }
         let end = route.coordinates.last!
