@@ -62,6 +62,14 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "CHS": (32.8834, -80.039, 32.8867, -80.035),
+    "RIC": (37.505, -77.334, 37.511, -77.329),
+    "GSP": (34.889, -82.2195, 34.894, -82.215),
+    "GSO": (36.1025, -79.9385, 36.107, -79.933),
+    "ECP": (30.3535, -85.8005, 30.3565, -85.7975),
+    "LEX": (38.0355, -84.6005, 38.0385, -84.597),
+    "CAE": (33.9445, -81.1265, 33.9475, -81.124),
+    "JAN": (32.309, -90.078, 32.312, -90.0735),
     "JFK": (40.636, -73.797, 40.652, -73.771),
     "LGA": (40.767, -73.889, 40.779, -73.858),
     "EWR": (40.684, -74.188, 40.700, -74.172),

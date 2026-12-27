@@ -20,6 +20,14 @@ extension KnownVenue {
     }
 
     private static let worldAirports: [Row] = [
+        ("Charleston International Airport", "CHS", 32.88505, -80.03700, 420),
+        ("Richmond International Airport", "RIC", 37.50800, -77.33150, 520),
+        ("Greenville-Spartanburg International Airport", "GSP", 34.89150, -82.21725, 470),
+        ("Piedmont Triad International Airport", "GSO", 36.10475, -79.93575, 500),
+        ("Northwest Florida Beaches International Airport", "ECP", 30.35500, -85.79900, 330),
+        ("Blue Grass Airport", "LEX", 38.03700, -84.59875, 350),
+        ("Columbia Metropolitan Airport", "CAE", 33.94600, -81.12525, 330),
+        ("Jackson-Medgar Wiley Evers International Airport", "JAN", 32.31050, -90.07575, 400),
         ("Narita International Airport", "NRT", 35.7720, 140.3888, 1620),
         ("Kansai International Airport", "KIX", 34.4344, 135.2450, 1350),
         ("Incheon International Airport", "ICN", 37.4490, 126.4505, 1130),

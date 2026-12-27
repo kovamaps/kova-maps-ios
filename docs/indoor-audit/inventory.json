@@ -1,6 +1,499 @@
 {
  "venues": [
   {
+   "name": "CHS",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "International Terminal"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 2,
+    "amenity_named": 2,
+    "area": 1,
+    "landside": 1,
+    "bridge": 17,
+    "gate": 18,
+    "gate_with_floor": 1,
+    "gate_floor_ways": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 2,
+     "area": 1,
+     "gate": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.8834,
+    -80.039,
+    32.8867,
+    -80.035
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "RIC",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Concourse A",
+    "Concourse B",
+    "Richmond International Airport"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "bridge": 27,
+    "gate": 28,
+    "amenity": 3,
+    "amenity_named": 1,
+    "landside": 1,
+    "restroom": 4
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 2,
+     "amenity": 2
+    },
+    "1.0": {
+     "amenity": 1,
+     "restroom": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.505,
+    -77.334,
+    37.511,
+    -77.329
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "GSP",
+   "kind": "airport",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 242251673)"
+   ],
+   "levels": [
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    3.0
+   ],
+   "counts": {
+    "landside": 3,
+    "footprint": 1,
+    "bridge": 13,
+    "gate": 13,
+    "gate_with_floor": 13
+   },
+   "per_level": {
+    "3.0": {
+     "gate": 13
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.889,
+    -82.2195,
+    34.894,
+    -82.215
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "GSO",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Piedmont Triad International Airport"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 21,
+    "room": 255,
+    "elevator": 6,
+    "corridor": 26,
+    "amenity": 15,
+    "amenity_named": 6,
+    "wall": 116,
+    "restroom": 20,
+    "stairs": 8,
+    "area": 35,
+    "shop": 8,
+    "shop_named": 8,
+    "food": 8,
+    "food_named": 8,
+    "gate": 24,
+    "gate_with_floor": 24,
+    "gate_floor_inferred": 1,
+    "landside": 3
+   },
+   "per_level": {
+    "-1.0": {
+     "elevator": 2
+    },
+    "0.0": {
+     "room": 96,
+     "elevator": 6,
+     "corridor": 17,
+     "amenity": 10,
+     "restroom": 4,
+     "stairs": 8
+    },
+    "1.0": {
+     "elevator": 6,
+     "stairs": 8,
+     "room": 159,
+     "area": 35,
+     "shop": 8,
+     "corridor": 9,
+     "restroom": 16,
+     "food": 8,
+     "gate": 24,
+     "amenity": 5
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    -1.0
+   ],
+   "duplicates": 5,
+   "issues": [
+    "duplicate 'gso books' on [1.0]: way/1493433260 and node/6286503954 2 m apart",
+    "duplicate 'piedmont marketplace' on [1.0]: way/1493433261 and node/6286503953 2 m apart",
+    "duplicate 'pga tour shop' on [1.0]: way/1493433262 and node/6286503948 0 m apart",
+    "duplicate 'pga tour grill' on [1.0]: way/1493449958 and node/6286503947 5 m apart",
+    "duplicate 'the great american bagel and panini' on [1.0]: way/1493449959 and node/6286503952 7 m apart"
+   ],
+   "box": [
+    36.1025,
+    -79.9385,
+    36.107,
+    -79.933
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "ECP",
+   "kind": "airport",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Northwest Florida Beaches International Airport"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 3,
+    "gate": 7,
+    "gate_with_floor": 7,
+    "restroom": 3,
+    "amenity": 2,
+    "food": 3,
+    "food_named": 3,
+    "landside": 6,
+    "elevator": 1,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 1,
+     "gate": 2,
+     "restroom": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "stairs": 1,
+     "gate": 5,
+     "restroom": 2,
+     "amenity": 2,
+     "food": 3,
+     "elevator": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    30.3535,
+    -85.8005,
+    30.3565,
+    -85.7975
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "LEX",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed relation 6092920)",
+    "Concourse A",
+    "Concourse B",
+    "The Club at Blue Grass"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 4,
+    "landside": 5,
+    "bridge": 10,
+    "gate": 13,
+    "restroom": 5
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 2
+    },
+    "1.0": {
+     "restroom": 3
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.0355,
+    -84.6005,
+    38.0385,
+    -84.597
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "CAE",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Columbia Metropolitan Airport"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 8,
+    "landside": 1,
+    "shop": 3,
+    "shop_named": 3,
+    "food": 3,
+    "food_named": 3,
+    "gate": 14,
+    "gate_with_floor": 14
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1,
+     "gate": 4
+    },
+    "1.0": {
+     "shop": 3,
+     "food": 2,
+     "gate": 10
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.9445,
+    -81.1265,
+    33.9475,
+    -81.124
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "JAN",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Jackson-Evers International Airport Terminal"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "landside": 1,
+    "footprint": 1,
+    "bridge": 7,
+    "gate": 8,
+    "gate_with_floor": 3,
+    "shop": 1,
+    "shop_named": 1,
+    "amenity": 2,
+    "amenity_named": 1,
+    "restroom": 3,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "1.0": {
+     "gate": 3,
+     "shop": 1,
+     "amenity": 2,
+     "restroom": 3,
+     "food": 2
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.309,
+    -90.078,
+    32.312,
+    -90.0735
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "JFK",
    "kind": "airport",
    "cells": 20,
