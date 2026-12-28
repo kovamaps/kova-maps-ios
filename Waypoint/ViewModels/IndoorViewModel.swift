@@ -643,7 +643,11 @@ final class IndoorViewModel {
         // An airport tints and names rooms differently, and can be recognised after the plan is set.
         let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
         if let planCache, planCache.revision == revision { return planCache.content }
+        // Keep unfloored outlines out of venue selection, floor votes and POI matching.
+        let context = features.contains { $0.kind == .footprint && $0.subtype == "mall" }
+            ? neighbourhood.planContext.filter { Self.isInside(venueBoundary, $0) } : []
         let content = IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAtAirport, isDark: isDark,
+                                               context: context,
                                                key: "\(venueID ?? 0)-\(revision)", prefix: Self.planPrefix)
         planCache = (revision, content)
         return content
@@ -999,6 +1003,7 @@ final class IndoorViewModel {
         let terminalLabels: [Int64: String]
         /// What the signs call the floors of each venue outline's building (`floorNames`), by outline id.
         let floorNames: [Int64: [Double: String]]
+        var planContext: [IndoorFeature] = []
 
         static let empty = Neighbourhood(revision: -1, features: [], venues: [], buildings: [], gates: [], ground: [],
                                          hulls: [:], pierGates: [:], shapeKeys: [:], buildingsKey: "", touching: [:], sameBuilding: [:],
@@ -1010,7 +1015,7 @@ final class IndoorViewModel {
         let everything = all.filter { seen.insert($0.id).inserted }
         // A place with no floor is the directory's alone: kept away from everything that picks a
         // building, its floors or its plan.
-        let unique = everything.filter { $0.unflooredIn == nil }
+        let unique = everything.filter { $0.unflooredIn == nil && !$0.isPlanContext }
         let unfloored = everything.filter { $0.unflooredIn != nil }
         let venues = venueOutlines(in: unique)
         let buildings = withoutMallCopies(unique.filter { $0.kind == .footprint && $0.coordinates.count >= 4 })
@@ -1075,7 +1080,8 @@ final class IndoorViewModel {
             shapeKeys: Dictionary(keys, uniquingKeysWith: { a, _ in a }),
             buildingsKey: keys.map(\.1).joined(separator: "\n"),
             touching: touching, sameBuilding: sameBuilding,
-            places: places, terminalLabels: labels, floorNames: floorNames)
+            places: places, terminalLabels: labels, floorNames: floorNames,
+            planContext: everything.filter(\.isPlanContext))
     }
 
     /// Each venue's floors by their signs (`IndoorFloorNames`). A terminal mapped as several outlines
@@ -1890,10 +1896,11 @@ final class IndoorViewModel {
         // that have both.
         // One vote per mapped place: two Apple listings of one store are one piece of evidence.
         var voted = Set<String>()
-        let offset = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
+        let calibrated = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
             guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty, voted.insert(twin.id).inserted else { return nil }
             return (stated, twin.floors)
         })
+        let offset = VenueFloorSigns.statedOffset(in: venueBoundary, calibrated: calibrated)
         statedFloorOffset = offset
         // Where the ground floor is 0, an address's "Level 2" is the map's 2 (`StatedFloor.level`).
         let countsGroundAsOne = (venueCenter ?? knownVenue?.center).map(VenueFloorSigns.groundIsOne) ?? true

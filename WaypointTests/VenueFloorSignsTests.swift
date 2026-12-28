@@ -7,6 +7,24 @@ import XCTest
 @MainActor struct VenueFloorSignsTests {
     private func at(_ lat: Double, _ lon: Double) -> CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
 
+    @Test func mallOfAmericaKeepsItsSignsWhileDirectoryLoads() {
+        let mall = at(44.8549, -93.2422)
+        let airport = at(44.8820, -93.2120)
+        #expect(VenueFloorSigns.groundIsOne(at: mall))
+        #expect(!VenueFloorSigns.groundIsOne(at: airport))
+        for halfSide in [200.0, 350.0] {
+            let outline = IndoorViewModel.square(around: mall, halfSide: halfSide)
+            for vote in [nil, 0.0, -1.0] as [Double?] {
+                let offset = VenueFloorSigns.statedOffset(in: outline, calibrated: vote)
+                let floors = [0.0, 1, 2]
+                let names = IndoorViewModel.shownNames(signs: [:], floors: floors, countsFromZero: offset == -1)
+                #expect(names == [0: "1", 1: "2", 2: "3"])
+                #expect(StatedFloor.level(forStatedFloor: 2, venueLevels: floors, offset: offset) == 1)
+            }
+        }
+        #expect(VenueFloorSigns.statedOffset(in: IndoorViewModel.square(around: airport, halfSide: 500), calibrated: 0) == 0)
+    }
+
     @Test func countsTheGroundFloorAsTheCountryDoes() {
         for place in [at(40.7527, -73.9772), at(49.2263, -122.9998), at(43.6453, -79.3806), at(21.32, -157.92),
                       at(18.44, -66.0), at(25.9564, -80.1420), at(29.7395, -95.4635), at(32.7338, -117.1933), at(31.80, -106.40), at(61.17, -149.99), at(35.6812, 139.7671), at(37.4602, 126.4407), at(1.3592, 103.9894),

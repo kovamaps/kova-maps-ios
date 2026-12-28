@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Keep indoor cards tied to the selected store and Mall of America floors labeled 1–3 as directory results arrive. Draw unfloored mall outlines as noninteractive background shapes (#184).
 - Added partial OSM indoor coverage for Destiny USA, Cherry Hill Mall, Eastview Mall, Mobile Regional Airport and Portland Union Station (#182).
 - Give indoor stores, dining and services distinct fills and clearer walls, center badges inside mapped units, highlight the selected store, and refine the floor picker on iOS (#184).
 - Added partial OSM indoor coverage for Southdale Center, Glendale Galleria and EUG, SBA, ITO, FAI, ABE, RAP and ROA (#182).

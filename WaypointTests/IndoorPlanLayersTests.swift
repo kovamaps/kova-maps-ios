@@ -179,6 +179,26 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(redraws, 0)
     }
 
+    func testPublishedUnflooredShopIsOnlyBackgroundGeometry() throws {
+        let json = """
+        {"generator":"Scripts/fetch_indoor_venues.py","elements":[
+          {"type":"way","id":81,"tags":{"shop":"department_store","name":"Anchor"},
+           "geometry":[{"lat":40,"lon":-73},{"lat":40.001,"lon":-73},{"lat":40,"lon":-72.999},{"lat":40,"lon":-73}]}
+        ]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        let hood = IndoorViewModel.makeNeighbourhood(from: features, revision: 1)
+        XCTAssertTrue(hood.features.isEmpty)
+        XCTAssertTrue(hood.venues.isEmpty)
+        XCTAssertEqual(hood.planContext.count, 1)
+        let plan = IndoorPlanLayers.content(features: [], pois: [], isAirport: false, isDark: false,
+                                            context: hood.planContext, key: "k", prefix: "p")
+        let shape = try XCTUnwrap(plan.shapes.first)
+        XCTAssertEqual(property(shape, "fill")?.string, IndoorPlanPalette.light.room(for: .shop).fill)
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: shape.properties ?? [:], level: 0))
+        XCTAssertTrue(plan.places.isEmpty)
+    }
+
     func testPlacesAndRoomsWithNoFloorStayOffThePlan() {
         let content = IndoorPlanLayers.content(
             features: [square(1, kind: .footprint, levels: []), square(2, kind: .room, levels: []),

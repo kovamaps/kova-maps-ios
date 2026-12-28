@@ -284,6 +284,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 Self.onFloor(level)
                 Exp(.eq) { Exp(.geometryType); "Polygon" }
                 Exp(.neq) { Exp(.get) { "footprint" }; true }
+                Exp(.neq) { Exp(.get) { "context" }; true }
             })
             // Stacked as the floor is, so the room on top is the one a tap opens.
             .fillSortKey(Exp(.get) { "order" })
@@ -620,7 +621,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// `everyFloor` puts every place on every floor: a mall with no plan, the places around an
     /// airport.
     nonisolated static func content(features: [IndoorFeature], pois: [IndoorPOI], isAirport: Bool,
-                                    isDark: Bool, key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
+                                    isDark: Bool, context: [IndoorFeature] = [], key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
         let palette = isDark ? IndoorPlanPalette.dark : .light
         let units = allFloors ? [] : features.compactMap(Unit.init)
         let (unitOf, primary) = placesInUnits(units, pois: pois)
@@ -645,6 +646,16 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             $0.isArea && !$0.levels.isEmpty && [.room, .shop, .amenity, .corridor].contains($0.kind)
         }
         var shapes: [Feature] = []
+        // A faint base under the actual floor. No place key, extrusion or tap target.
+        for outline in context where outline.isPlanContext && outline.coordinates.count >= 4 {
+            let retail = outline.kind == .shop && outline.subtype != "vacant"
+            let tint = palette.room(for: retail ? .shop : nil)
+            var shape = Feature(geometry: .polygon(Polygon([outline.coordinates])))
+            shape.properties = ["floors": .string(everyFloor), "context": .boolean(true),
+                                "fill": .string(tint.fill), "stroke": .string(tint.stroke),
+                                "width": .number(1.6), "order": .number(0.5)]
+            shapes.append(shape)
+        }
         for feature in features {
             // A room or corridor mapped with no floor could be on any of them: left off, as a shop
             // with no floor is. Only the venue's outline is under every floor.

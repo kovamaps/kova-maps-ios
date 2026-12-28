@@ -34,6 +34,8 @@ struct IndoorFeature: Identifiable, Sendable {
     /// counts toward the plan's floors; the directory shows it as unconfirmed.
     var floorIsGuess = false
     var fromVenueCell = false
+    /// A published outline with no floor can supply building context, never a tenant.
+    var isPlanContext = false
     /// The terminal a place with no mapped floor stands in (`within:terminal`, written by
     /// Scripts/nyc_airport_sync.py). Such a place is for the airport's directory only: it is never
     /// part of a floor plan, and never counts towards a building's floors.
@@ -559,6 +561,12 @@ struct OverpassIndoorResponse: Decodable {
             }
             if Self.isInClosedTerminal(element) { return [] }
             if let place = Self.unflooredPlace(from: element) { return [place] }
+            if fromVenueCell, element.type == "way", tags["shop"] != nil || tags["indoor"] == "room",
+               !IndoorMapParsing.isPrivate(tags), let outline = Self.feature(from: element),
+               outline.isArea, outline.levels.isEmpty, [.shop, .room].contains(outline.kind) {
+                return [IndoorFeature(id: outline.id, kind: outline.kind, name: nil, levels: [],
+                                        coordinates: outline.coordinates, isArea: true, subtype: outline.subtype, isPlanContext: true)]
+            }
             guard Self.wanted(element.type, tags) else { return [] }
             if element.type == "relation" { return Self.footprints(from: element) }
             guard let feature = Self.feature(from: element) else { return [] }
