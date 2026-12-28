@@ -121,6 +121,8 @@ struct MapScreen: View {
     /// Lets a pull that starts on a stop's grip move the stop, not the card (`StopGripRegion`).
     @State private var stopGripRegion = StopGripRegion()
     @State private var screenWidth: CGFloat = 440
+    /// The window's whole width, safe areas included (`isWideLayout`); `screenWidth` leaves them out.
+    @State private var windowWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
     /// Remembered across launches, like Apple Maps' own mode.
@@ -1326,6 +1328,9 @@ struct MapScreen: View {
         // on either screen — a width read once on appear stayed at the inner screen's 950pt on
         // the 466pt outer one and kept the wide layout. This fires on every size change.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) {
+            WideLayout.windowWidth(contentWidth: $0.size.width, safeAreaInsets: $0.safeAreaInsets)
+        } action: { windowWidth = $0 }
         // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
         .onChange(of: screenWidth) { _, _ in
             DuoStatusBar.reassert()
@@ -1509,7 +1514,7 @@ struct MapScreen: View {
     }
 
     /// Wide enough for the search page to sit beside the map rather than over it.
-    private var isWideLayout: Bool { screenWidth >= 600 }
+    private var isWideLayout: Bool { WideLayout.isWide(windowWidth: windowWidth) }
 
     /// Edge margin for floating controls on a wide window, clear of the display's rounded corners.
     private static let wideCornerInset: CGFloat = 28
