@@ -206,6 +206,9 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("UB Commons", "UB Commons", 43.00188, -78.78490, 100),
+        ("George Town Plaza", "George Town Plaza", 34.04174, -118.45942, 80),
+        ("Dairy Block", "Dairy Block", 39.75322, -104.99695, 80),
         ("Woodbridge Center", "Woodbridge Center", 40.55661, -74.29890, 260),
         ("Cielo Vista Mall", "Cielo Vista Mall", 31.77549, -106.37941, 320),
         ("Milwaukee Public Market", "Milwaukee Public Market", 43.03525, -87.90809, 60),
@@ -245,7 +248,7 @@ extension KnownVenue {
         ("NewPark Mall", "NewPark Mall", 37.52642, -122.00205, 240),
         ("The Shops at Wailea", "The Shops at Wailea", 20.68724, -156.44030, 240),
         ("Parkway Place Mall", "Parkway Place Mall", 34.70728, -86.58728, 240),
-        ("Fifth + Broadway", "Fifth + Broadway", 36.16070, -86.77922, 80),
+        ("Fifth + Broadway", "Fifth + Broadway", 36.16098, -86.77939, 120),
         ("Edgewater Public Market", "Edgewater Public Market", 39.74918, -105.05727, 60),
         ("Thornes Marketplace", "Thornes Marketplace", 42.31818, -72.63074, 60),
         ("Town Square Mall Breckenridge", "Town Square Mall Breckenridge", 39.48254, -106.04578, 60),
