@@ -214,6 +214,22 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Village Square at Cross Keys": (39.35482, -76.64715, 39.35621, -76.64513),
+    "Foothill Village": (40.73881, -111.82769, 40.74103, -111.82677),
+    "301 West Valley Boulevard": (34.07965, -118.10449, 34.08029, -118.10381),
+    "227 West Valley Boulevard": (34.07973, -118.10311, 34.08028, -118.1022),
+    "Lion Plaza": (37.32169, -121.82401, 37.32236, -121.82341),
+    "Timonium Crossing": (39.4394, -76.62732, 39.44026, -76.62629),
+    "Carmel Country Plaza": (32.95337, -117.23022, 32.95464, -117.22994),
+    "Mira Mesa Commercial Center": (32.91645, -117.12644, 32.91664, -117.12541),
+    "Mira Mesa Square": (32.919, -117.12147, 32.91923, -117.12077),
+    "Berkeley Square Plano": (33.02733, -96.78923, 33.02757, -96.7883),
+    "Liberty Plaza Naples": (26.20658, -81.80141, 26.20679, -81.80064),
+    "Tottenville Square": (40.51577, -74.23476, 40.51707, -74.23378),
+    "Hylan Shopping Center": (40.59684, -74.08462, 40.59759, -74.08389),
+    "Liberty Square Westminster": (33.74437, -117.95618, 33.74474, -117.95579),
+    "Marina Center": (33.98593, -118.44374, 33.9865, -118.44294),
+    "South Bay Place": (33.87329, -118.35453, 33.8747, -118.35282),
     "King Plaza": (47.53824, -122.28328, 47.5388, -122.28205),
     "The Mercado Rancho Bernardo": (33.02343, -117.07628, 33.02442, -117.07503),
     "The Plaza Rancho Bernardo": (33.01674, -117.07423, 33.01787, -117.07341),
@@ -590,6 +606,9 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Buildings of medical offices (batch 20).
+    "Wendover Medical Center": (36.08834, -79.78638, 36.08906, -79.7855),
+    "Corporate Commons Three": (40.60394, -74.18128, 40.60492, -74.18012),
     # Campus buildings, a hospital and an office park with clinics (batch 19).
     "Kent State University Library": (41.14626, -81.34314, 41.14703, -81.34179),
     "Bowman Hall": (41.14798, -81.34721, 41.14892, -81.34573),
@@ -693,6 +712,26 @@ VENUE_OUTLINES = {
     ("way", 182556863): ((41.37862, -83.63508), {"shop": "mall", "name": "BGSU Health and Human Services"}),
     ("way", 1465268011): ((38.96732, -104.75525), {"shop": "mall", "name": "UCHealth Memorial Hospital North"}),
     ("way", 224673301): ((42.31788, -83.68270), {"shop": "mall", "name": "Domino's Farms"}),
+    # Two-floor plazas (batch 20).
+    ("relation", 4758138): ((39.35550, -76.64652), {"shop": "mall", "name": "Village Square at Cross Keys"}),
+    ("relation", 19558568): ((40.73990, -111.82722), {"shop": "mall", "name": "Foothill Village"}),
+    ("way", 30657626): ((34.08003, -118.10440), {"shop": "mall", "name": "301 West Valley Boulevard"}),
+    ("way", 30657600): ((34.08001, -118.10299), {"shop": "mall", "name": "227 West Valley Boulevard"}),
+    ("way", 366050765): ((37.32193, -121.82369), {"shop": "mall", "name": "Lion Plaza"}),
+    ("way", 52888165): ((39.43966, -76.62699), {"shop": "mall", "name": "Timonium Crossing"}),
+    ("way", 31810248): ((32.95400, -117.23008), {"shop": "mall", "name": "Carmel Country Plaza"}),
+    ("way", 31816677): ((32.91654, -117.12592), {"shop": "mall", "name": "Mira Mesa Commercial Center"}),
+    ("way", 31818683): ((32.91909, -117.12113), {"shop": "mall", "name": "Mira Mesa Square"}),
+    ("way", 221923129): ((33.02745, -96.78876), {"shop": "mall", "name": "Berkeley Square Plano"}),
+    ("way", 522946926): ((26.20669, -81.80103), {"shop": "mall", "name": "Liberty Plaza Naples"}),
+    ("way", 245140748): ((40.51641, -74.23442), {"shop": "mall", "name": "Tottenville Square"}),
+    ("way", 247647796): ((40.59723, -74.08415), {"shop": "mall", "name": "Hylan Shopping Center"}),
+    ("way", 86811072): ((33.74458, -117.95599), {"shop": "mall", "name": "Liberty Square Westminster"}),
+    ("way", 414206396): ((33.98622, -118.44322), {"shop": "mall", "name": "Marina Center"}),
+    ("relation", 6584261): ((33.87400, -118.35369), {"shop": "mall", "name": "South Bay Place"}),
+    # Listed as halls (HALLS).
+    ("way", 412509647): ((36.08870, -79.78585), {"shop": "mall", "name": "Wendover Medical Center"}),
+    ("way", 963761101): ((40.60447, -74.18065), {"shop": "mall", "name": "Corporate Commons Three"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
