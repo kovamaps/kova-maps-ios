@@ -23,18 +23,50 @@ final class IndoorPlanLayersTests: XCTestCase {
 
     private func property(_ feature: Feature, _ key: String) -> JSONValue? { feature.properties?[key] ?? nil }
 
-    func testPointOnlyPlanKeepsTapsAndPlacesWithoutBlankingBasemap() {
-        let outline = square(1, kind: .footprint, levels: [0, 3])
-        func plan(_ features: [IndoorFeature], airport: Bool = false) -> IndoorPlanLayers.Content {
-            IndoorPlanLayers.content(features: features, pois: [place("Ulta", .shop, level: 0)],
-                                     isAirport: airport, isDark: false, key: "k", prefix: "p")
+    /// Southdale, Ridgedale: only points inside, and still a floor under them on every level.
+    func testAPointOnlyMallStandsOnItsBuildingsFloorPlate() throws {
+        let outline = square(1, kind: .footprint, levels: [], subtype: "mall")
+        for isDark in [false, true] {
+            let content = IndoorPlanLayers.content(features: [outline], pois: [place("Ulta", .shop, level: 0), place("Gap", .shop, level: 1)],
+                                                   isAirport: false, isDark: isDark, key: "k", prefix: "p")
+            let plate = try XCTUnwrap(content.shapes.first)
+            XCTAssertEqual(content.shapes.count, 1, "no store walls are made up")
+            XCTAssertEqual(property(plate, "fill")?.string, (isDark ? IndoorPlanPalette.dark : .light).footprint)
+            XCTAssertEqual(property(plate, "floors")?.string, IndoorPlanLayers.everyFloor)
+            XCTAssertEqual(content.venue.compactMap { property($0, "role")?.string }, ["mask", "slab"])
+            XCTAssertEqual(content.places.count, 2)
         }
-        let sparse = plan([outline])
-        XCTAssertTrue(sparse.venue.isEmpty)
-        XCTAssertEqual(sparse.places.count, 1)
-        XCTAssertEqual(property(sparse.shapes[0], "fill")?.string, "rgba(0,0,0,0)")
-        XCTAssertFalse(plan([outline], airport: true).venue.isEmpty)
-        XCTAssertFalse(plan([outline, square(2, kind: .room, levels: [0])]).venue.isEmpty)
+    }
+
+    /// Oakbrook Center's outline is the property, streets and garages included: never a floor.
+    func testAMallsPropertyLineIsNotAFloorPlate() {
+        var site = square(1, kind: .footprint, levels: [], subtype: "mall")
+        site.isSite = true
+        func plan(_ features: [IndoorFeature], buildings: [IndoorFeature] = []) -> IndoorPlanLayers.Content {
+            IndoorPlanLayers.content(features: features, pois: [place("Ulta", .shop, level: 0)], isAirport: false, isDark: false,
+                                     buildings: buildings, key: "k", prefix: "p")
+        }
+        let bare = plan([site])
+        XCTAssertTrue(bare.venue.isEmpty)
+        XCTAssertEqual(bare.shapes.map { property($0, "fill")?.string }, ["rgba(208,221,239,0.4)"])
+        // Aventura and Woodfield: the building mapped inside the line is the floor.
+        let nested = plan([site, square(2, kind: .room, levels: [0])], buildings: [square(3, kind: .footprint, levels: [], subtype: "mall")])
+        XCTAssertTrue(nested.venue.isEmpty)
+        let plates = nested.shapes.filter { property($0, "fill")?.string == IndoorPlanPalette.light.footprint }
+        XCTAssertEqual(plates.count, 1)
+        XCTAssertEqual(plates.first.flatMap { property($0, "context")?.boolean }, true, "the plate takes no taps")
+    }
+
+    /// By day the units are a muted blue-grey, as light as Apple's: no category is a yellow or an orange.
+    func testLightFillsAreMutedBlueGrey() {
+        let palette = IndoorPlanPalette.light
+        let fills = [palette.footprint, palette.plainRoom.fill] + palette.rooms.values.map(\.fill)
+        for fill in fills {
+            let rgb = Int(fill.dropFirst(), radix: 16)!
+            let (red, green, blue) = (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF)
+            XCTAssertLessThanOrEqual(max(red, green, blue) - min(red, green, blue), 26, "\(fill) is muted")
+            XCTAssertGreaterThan(max(blue - red, blue - green), 7, "\(fill) is cool")
+        }
     }
 
     func testEveryFloorIsInTheSourceAndTheFloorIsAFilterToken() {
@@ -224,6 +256,26 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(redraws, 0)
     }
 
+    func testPublishedUnflooredShopIsOnlyBackgroundGeometry() throws {
+        let json = """
+        {"generator":"Scripts/fetch_indoor_venues.py","elements":[
+          {"type":"way","id":81,"tags":{"shop":"department_store","name":"Anchor"},
+           "geometry":[{"lat":40,"lon":-73},{"lat":40.001,"lon":-73},{"lat":40,"lon":-72.999},{"lat":40,"lon":-73}]}
+        ]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        let hood = IndoorViewModel.makeNeighbourhood(from: features, revision: 1)
+        XCTAssertTrue(hood.features.isEmpty)
+        XCTAssertTrue(hood.venues.isEmpty)
+        XCTAssertEqual(hood.planContext.count, 1)
+        let plan = IndoorPlanLayers.content(features: [], pois: [], isAirport: false, isDark: false,
+                                            context: hood.planContext, key: "k", prefix: "p")
+        let shape = try XCTUnwrap(plan.shapes.first)
+        XCTAssertEqual(property(shape, "fill")?.string, IndoorPlanPalette.light.room(for: .shop).fill)
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: shape.properties ?? [:], level: 0))
+        XCTAssertTrue(plan.places.isEmpty)
+    }
+
     func testPlacesAndRoomsWithNoFloorStayOffThePlan() {
         let content = IndoorPlanLayers.content(
             features: [square(1, kind: .footprint, levels: []), square(2, kind: .room, levels: []),
@@ -289,6 +341,15 @@ final class IndoorPlanLayersTests: XCTestCase {
 
     /// A unit mapped on two floors with a different store on each: a tap on the floor shown
     /// opens that floor's store, and a floor with none opens nothing.
+    func testStoreLabelUsesInteriorOfItsUnit() throws {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let shop = place("Store", .shop, at: 40.00001, -72.99999)
+        let plan = IndoorPlanLayers.content(features: [room], pois: [shop], isAirport: false, isDark: false, key: "k", prefix: "p")
+        guard case .point(let point) = plan.places.first?.geometry else { return XCTFail("Missing label") }
+        XCTAssertEqual(point.coordinates.latitude, 40.0001, accuracy: 0.000001)
+        XCTAssertEqual(point.coordinates.longitude, -72.9999, accuracy: 0.000001)
+    }
+
     func testAUnitTapOpensOnlyTheStoreOnTheFloorShown() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0, 1, 2])
         let content = IndoorPlanLayers.content(
@@ -477,7 +538,18 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(Set(mask.coordinates[1].map(\.latitude)), [39.999, 40.002])
     }
 
-    /// Apple's look: units a shade off the corridors, only restrooms and checkpoints tinted.
+    func testIndoorCategoriesHaveDistinctWallsAndFills() {
+        for palette in [IndoorPlanPalette.light, .dark] {
+            let categories: [IndoorPOI.Category] = [.shop, .food, .service, .restroom, .security]
+            let fills = categories.map { palette.room(for: $0).fill }
+            XCTAssertEqual(Set(fills + [palette.plainRoom.fill, palette.corridor]).count, categories.count + 2)
+            for category in categories {
+                let room = palette.room(for: category)
+                XCTAssertNotEqual(room.fill, room.stroke)
+            }
+        }
+    }
+
     func testBothPalettesTellCorridorsUnitsRestroomsAndCheckpointsApart() {
         for palette in [IndoorPlanPalette.light, .dark] {
             XCTAssertNotEqual(palette.corridor, palette.plainRoom.fill)
@@ -486,7 +558,7 @@ final class IndoorPlanLayersTests: XCTestCase {
             for category in [IndoorPOI.Category.restroom, .security] {
                 XCTAssertFalse(bases.contains(palette.room(for: category).fill), "\(category) stands out")
             }
-            for category in [IndoorPOI.Category.food, .shop, .gate] {
+            for category in [IndoorPOI.Category.other, .gate] {
                 XCTAssertEqual(palette.room(for: category).fill, palette.plainRoom.fill, "\(category) is told by its badge")
             }
         }

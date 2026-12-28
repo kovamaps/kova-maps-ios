@@ -34,6 +34,12 @@ struct IndoorFeature: Identifiable, Sendable {
     /// counts toward the plan's floors; the directory shows it as unconfirmed.
     var floorIsGuess = false
     var fromVenueCell = false
+    /// The background shape of a published outline with no floor: never a tenant itself. A named
+    /// indoor one comes with an ordinary feature of the same id, which is.
+    var isPlanContext = false
+    /// A mall outline with no `building` tag: the whole property (Oakbrook Center, the ring around
+    /// Aventura's lots), not a floor (`IndoorPlanLayers.content`).
+    var isSite = false
     /// The terminal a place with no mapped floor stands in (`within:terminal`, written by
     /// Scripts/nyc_airport_sync.py). Such a place is for the airport's directory only: it is never
     /// part of a floor plan, and never counts towards a building's floors.
@@ -396,6 +402,11 @@ enum IndoorMapParsing {
             || ["train_station", "transportation"].contains(tags["building"] ?? ""))
     }
 
+    /// A mall's property line rather than its building: `shop=mall` drawn around the lots too.
+    static func isMallSite(_ tags: [String: String]) -> Bool {
+        tags["shop"] == "mall" && ["", "no"].contains(tags["building"] ?? "")
+    }
+
     /// A roofed stadium, arena or convention centre: drawn like a mall, its concourse stands and
     /// eateries its tenants (`fetch_indoor_venues.is_hall`). A `leisure=stadium` with no
     /// `building` (a school's open-air field) is not one.
@@ -585,6 +596,16 @@ struct OverpassIndoorResponse: Decodable {
             guard let tags = element.tags, element.hasGeometry else { return [] }
             if Self.isInClosedTerminal(element) { return [] }
             if let place = Self.unflooredPlace(from: element) { return [place] }
+            if fromVenueCell, element.type == "way", tags["shop"] != nil || tags["indoor"] == "room",
+               !IndoorMapParsing.isPrivate(tags), let outline = Self.feature(from: element),
+               outline.isArea, outline.levels.isEmpty, [.shop, .room].contains(outline.kind) {
+                let background = IndoorFeature(id: outline.id, kind: outline.kind, name: nil, levels: [],
+                                               coordinates: outline.coordinates, isArea: true, subtype: outline.subtype, isPlanContext: true)
+                // A named indoor shop or room is a place as well, listed with no floor: the shape
+                // alone would take it out of the venue's directory.
+                guard outline.name != nil, Self.wanted(element.type, tags) else { return [background] }
+                return [outline, background]
+            }
             guard Self.wanted(element.type, tags) else { return [] }
             if element.type == "relation" { return Self.footprints(from: element) }
             guard let feature = Self.feature(from: element) else { return [] }
@@ -671,7 +692,7 @@ struct OverpassIndoorResponse: Decodable {
         // member ways all have role "".
         let outers = (element.members ?? []).filter { ["outer", ""].contains($0.role ?? "") }.compactMap(\.geometry)
         return stitch(outers).enumerated().map { index, ring in
-            IndoorFeature(
+            var outline = IndoorFeature(
                 id: element.id * 100 + Int64(index),
                 kind: kind,
                 name: isPlace ? tags["name"] : IndoorMapParsing.placeName(for: tags),
@@ -681,6 +702,8 @@ struct OverpassIndoorResponse: Decodable {
                 subtype: subtype(kind: kind, tags: tags),
                 detail: IndoorMapParsing.transitDetail(for: tags),
                 floorRefs: isPlace || landside != nil ? [:] : IndoorFloorNames.refs(from: tags))
+            outline.isSite = isPlace && IndoorMapParsing.isMallSite(tags)
+            return outline
         }
     }
 
@@ -738,6 +761,7 @@ struct OverpassIndoorResponse: Decodable {
         feature.floorIsGuess = IndoorMapParsing.gateFloorIsGuess(tags, at: feature.centroid)
         if !feature.levels.isEmpty { feature.floorRefs = IndoorFloorNames.refs(from: tags) }
         feature.detail = IndoorMapParsing.transitDetail(for: tags)
+        feature.isSite = kind == .footprint && IndoorMapParsing.isMallSite(tags)
         return feature
     }
 
