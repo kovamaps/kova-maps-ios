@@ -413,7 +413,7 @@ final class IndoorCellBundleTests: XCTestCase {
             switch request.url?.host {
             case "tiles.kovamaps.com": .init(body: Self.body(id: 1, landside: false))
             case "kovamaps.com": .init(status: 503)
-            default: .init(body: #"{"elements":[{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking"}}]}"#)
+            default: .init(body: #"{"elements":[{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking","name":"Garage"}}]}"#)
             }
         }
         let service = makeService()
@@ -840,7 +840,7 @@ final class IndoorCellBundleTests: XCTestCase {
             switch request.url?.host {
             case "tiles.kovamaps.com": .init(status: 503)
             case "kovamaps.com": .init(body: Self.body(id: 3, landside: false))
-            default: .init(body: #"{"elements":[{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking"}}]}"#)
+            default: .init(body: #"{"elements":[{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking","name":"Garage"}}]}"#)
             }
         }
         _ = await makeService().load(cell)
@@ -1025,7 +1025,7 @@ final class IndoorCellBundleTests: XCTestCase {
         let full = try XCTUnwrap(IndoorMapService.cacheURL(for: cell, answersLandside: true))
         let plain = try XCTUnwrap(IndoorMapService.cacheURL(for: cell, answersLandside: false))
         try FileManager.default.createDirectory(at: full.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(#"{"elements":[{"type":"node","id":1,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1","name":"Old"}},{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking"}}]}"#.utf8).write(to: full)
+        try Data(#"{"elements":[{"type":"node","id":1,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1","name":"Old"}},{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking","name":"Garage"}}]}"#.utf8).write(to: full)
         try Data(#"{"elements":[{"type":"node","id":1,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1","name":"New"}}]}"#.utf8).write(to: plain)
         let when = Date().addingTimeInterval(-3600)
         for url in [full, plain] { try FileManager.default.setAttributes([.modificationDate: when], ofItemAtPath: url.path) }
