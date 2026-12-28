@@ -17986,6 +17986,1223 @@
    "radius": null
   },
   {
+   "name": "Whalers Village",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Whalers Village"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "shop": 53,
+    "shop_named": 53,
+    "footprint": 1,
+    "restroom": 3,
+    "food": 9,
+    "food_named": 9,
+    "landside": 1,
+    "amenity": 3,
+    "elevator": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 6,
+     "shop": 13,
+     "amenity": 1,
+     "elevator": 1
+    },
+    "0.0": {
+     "shop": 37,
+     "food": 3,
+     "restroom": 1,
+     "amenity": 2,
+     "elevator": 1
+    },
+    "1.0": {
+     "restroom": 2,
+     "shop": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Gemini Sailing Charters (way/1547789071)",
+    "no floor: shop Sea Maui (way/1547993284)"
+   ],
+   "box": [
+    20.92086,
+    -156.6959,
+    20.92196,
+    -156.69365
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "La Encantada",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "La Encantada"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 36,
+    "shop_named": 36,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 15
+    },
+    "1.0": {
+     "shop": 21,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.32489,
+    -110.93085,
+    32.32562,
+    -110.9288
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Provo Towne Centre",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Provo Towne Centre"
+   ],
+   "levels": [
+    -1.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 5,
+    "restroom": 1,
+    "shop": 14,
+    "shop_named": 14,
+    "amenity_named": 3,
+    "food": 6,
+    "food_named": 6
+   },
+   "per_level": {
+    "-1.0": {
+     "amenity": 1,
+     "restroom": 1
+    },
+    "1.0": {
+     "shop": 14,
+     "amenity": 4,
+     "food": 6
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.21611,
+    -111.66414,
+    40.21805,
+    -111.66234
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Manoa Marketplace",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Manoa Marketplace"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "shop": 13,
+    "shop_named": 10,
+    "landside": 1,
+    "footprint": 1,
+    "stairs": 3,
+    "food": 6,
+    "food_named": 6,
+    "restroom": 5,
+    "amenity": 7,
+    "amenity_named": 7,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 3,
+     "food": 6,
+     "shop": 5,
+     "elevator": 1
+    },
+    "1.0": {
+     "stairs": 2,
+     "restroom": 5,
+     "shop": 6,
+     "amenity": 7,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Safeway (way/38525105)",
+    "no floor: shop Longs Drugs (way/59400195)"
+   ],
+   "box": [
+    21.30716,
+    -157.81173,
+    21.3101,
+    -157.80918
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Witch City Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Witch City Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "food": 4,
+    "food_named": 4,
+    "shop": 5,
+    "shop_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 5,
+     "food": 1
+    },
+    "1.0": {
+     "food": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.52174,
+    -70.89396,
+    42.52274,
+    -70.89233
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Glenbrook Square",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Glenbrook Square"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 1,
+    "food": 5,
+    "food_named": 5,
+    "restroom": 1,
+    "shop": 4,
+    "shop_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3,
+     "restroom": 1,
+     "shop": 1
+    },
+    "1.0": {
+     "room": 1,
+     "food": 2,
+     "shop": 3
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.11382,
+    -85.14073,
+    41.11693,
+    -85.13745
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Tyrone Square Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Tyrone Square Mall"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "corridor": 1,
+    "shop": 3,
+    "shop_named": 3,
+    "food": 7,
+    "food_named": 7
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 3,
+     "food": 7
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    27.79137,
+    -82.73641,
+    27.79535,
+    -82.72959
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Ocean County Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Ocean County Mall"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 20,
+    "shop_named": 19,
+    "room": 5,
+    "food": 5,
+    "food_named": 5,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 10,
+     "restroom": 1,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Boscov's (way/480142527)",
+    "no floor: shop JCPenney (way/480142528)",
+    "no floor: shop Old Navy (way/1013816568)",
+    "no floor: shop H&M (way/1013816569)",
+    "no floor: food P.F. Chang's (way/1013816571)",
+    "no floor: food honeygrow (way/1013816572)",
+    "no floor: shop Macy's (way/1013816573)",
+    "no floor: shop Zales (way/1013816574)",
+    "no floor: food Cinnabon (way/1013816575)",
+    "no floor: shop T-Mobile (way/1014415901)",
+    "no floor: food Sweetberry Bowls (way/1014415903)",
+    "no floor: shop FYE - For Your Entertainment (way/1014415904)",
+    "no floor: room Against All Odds (way/1014415905)",
+    "no floor: room Journey's (way/1014415906)",
+    "no floor: shop Toy Chest (way/1014415907)",
+    "no floor: shop Victoria's Secret (way/1014415908)"
+   ],
+   "box": [
+    39.97887,
+    -74.18029,
+    39.98254,
+    -74.17653
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hilldale",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hilldale"
+   ],
+   "levels": [
+    -1.0,
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 16,
+    "shop_named": 16,
+    "restroom": 1,
+    "room": 6,
+    "area": 1,
+    "amenity": 1,
+    "amenity_named": 1,
+    "stairs": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 3,
+     "restroom": 1,
+     "room": 6,
+     "area": 1,
+     "amenity": 1
+    },
+    "0.0": {
+     "shop": 13
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.07312,
+    -89.45351,
+    43.07441,
+    -89.45235
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "North Market",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "North Market"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 13,
+    "shop_named": 13,
+    "food": 16,
+    "food_named": 16,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 13,
+     "food": 15,
+     "restroom": 1
+    },
+    "1.0": {
+     "food": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.97154,
+    -83.00452,
+    39.97225,
+    -83.00414
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Windward Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Windward Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "room": 2,
+    "corridor": 1,
+    "shop": 13,
+    "shop_named": 12,
+    "amenity": 7,
+    "amenity_named": 4,
+    "food": 15,
+    "food_named": 15,
+    "restroom": 3
+   },
+   "per_level": {
+    "0.0": {
+     "room": 2,
+     "corridor": 1,
+     "shop": 9,
+     "food": 14,
+     "amenity": 6,
+     "restroom": 3
+    },
+    "1.0": {
+     "room": 1,
+     "shop": 6,
+     "amenity": 1,
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'mini ktv' on [0.0]: node/9920101013 and node/9920156217 5 m apart"
+   ],
+   "box": [
+    21.41868,
+    -157.80649,
+    21.42081,
+    -157.80382
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "NewPark Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Newpark Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 1,
+    "amenity_named": 1,
+    "landside": 1,
+    "shop": 6,
+    "shop_named": 6,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 5,
+     "food": 1
+    },
+    "1.0": {
+     "amenity": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.52515,
+    -122.00414,
+    37.52768,
+    -121.99996
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Shops at Wailea",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Shops At Wailea"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 2,
+    "shop": 21,
+    "shop_named": 21,
+    "restroom": 2,
+    "food": 4,
+    "food_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 2,
+     "restroom": 2,
+     "shop": 14,
+     "food": 1
+    },
+    "1.0": {
+     "stairs": 2,
+     "shop": 7,
+     "food": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'tommy bahama' on [1.0]: node/7238125664 and node/7238125665 10 m apart"
+   ],
+   "box": [
+    20.68554,
+    -156.44135,
+    20.68894,
+    -156.43925
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Parkway Place Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 405355113)",
+    "Parkway Place Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 1,
+    "footprint": 2,
+    "restroom": 2,
+    "shop": 11,
+    "shop_named": 11,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 1,
+     "shop": 7,
+     "food": 1
+    },
+    "1.0": {
+     "restroom": 1,
+     "shop": 4,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.7057,
+    -86.58877,
+    34.70887,
+    -86.58579
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Fifth + Broadway",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fifth + Broadway"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 16,
+    "food_named": 16,
+    "shop": 12,
+    "shop_named": 12,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "elevator": 1
+    },
+    "1.0": {
+     "food": 3,
+     "shop": 12,
+     "elevator": 1
+    },
+    "2.0": {
+     "food": 13,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.16025,
+    -86.77973,
+    36.16114,
+    -86.77872
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Edgewater Public Market",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Edgewater Public Market"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "room": 7,
+    "footprint": 1,
+    "restroom": 2,
+    "restroom_named": 2,
+    "shop": 17,
+    "shop_named": 17,
+    "food": 16,
+    "food_named": 16,
+    "wall": 1,
+    "area": 1
+   },
+   "per_level": {
+    "0.0": {
+     "room": 7,
+     "restroom": 2,
+     "shop": 17,
+     "food": 16,
+     "area": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.74892,
+    -105.05776,
+    39.74945,
+    -105.05677
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Thornes Marketplace",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Thornes Marketplace"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop": 7,
+    "shop_named": 7
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 2
+    },
+    "0.0": {
+     "food": 1,
+     "shop": 5
+    },
+    "1.0": {
+     "food": 2,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.31785,
+    -72.63109,
+    42.31851,
+    -72.63039
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Town Square Mall Breckenridge",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Town Square Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop": 10,
+    "shop_named": 9,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1,
+     "shop": 7,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 3,
+     "food": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.48228,
+    -106.04602,
+    39.4828,
+    -106.04555
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "La Cima Mall",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "La Cima Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop": 6,
+    "shop_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 5
+    },
+    "1.0": {
+     "food": 2
+    },
+    "2.0": {
+     "food": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.47712,
+    -106.04484,
+    39.47757,
+    -106.0444
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Sundial St. Pete",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Sundial St. Pete"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 7,
+    "shop_named": 7,
+    "food": 2,
+    "food_named": 2,
+    "restroom": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 7,
+     "elevator": 1
+    },
+    "1.0": {
+     "food": 2,
+     "restroom": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    27.77367,
+    -82.63539,
+    27.77422,
+    -82.63416
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Outlets at Castle Rock",
    "kind": "mall",
    "cells": 4,
