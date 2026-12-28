@@ -214,6 +214,26 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Whalers Village": (20.92086, -156.6959, 20.92196, -156.69365),
+    "La Encantada": (32.32489, -110.93085, 32.32562, -110.9288),
+    "Provo Towne Centre": (40.21611, -111.66414, 40.21805, -111.66234),
+    "Manoa Marketplace": (21.30716, -157.81173, 21.3101, -157.80918),
+    "Witch City Mall": (42.52174, -70.89396, 42.52274, -70.89233),
+    "Glenbrook Square": (41.11382, -85.14073, 41.11693, -85.13745),
+    "Tyrone Square Mall": (27.79137, -82.73641, 27.79535, -82.72959),
+    "Ocean County Mall": (39.97887, -74.18029, 39.98254, -74.17653),
+    "Hilldale": (43.07312, -89.45351, 43.07441, -89.45235),
+    "North Market": (39.97154, -83.00452, 39.97225, -83.00414),
+    "Windward Mall": (21.41868, -157.80649, 21.42081, -157.80382),
+    "NewPark Mall": (37.52515, -122.00414, 37.52768, -121.99996),
+    "The Shops at Wailea": (20.68554, -156.44135, 20.68894, -156.43925),
+    "Parkway Place Mall": (34.7057, -86.58877, 34.70887, -86.58579),
+    "Fifth + Broadway": (36.16025, -86.77973, 36.16114, -86.77872),
+    "Edgewater Public Market": (39.74892, -105.05776, 39.74945, -105.05677),
+    "Thornes Marketplace": (42.31785, -72.63109, 42.31851, -72.63039),
+    "Town Square Mall Breckenridge": (39.48228, -106.04602, 39.4828, -106.04555),
+    "La Cima Mall": (39.47712, -106.04484, 39.47757, -106.0444),
+    "Sundial St. Pete": (27.77367, -82.63539, 27.77422, -82.63416),
     "Outlets at Castle Rock": (39.41232, -104.87705, 39.41863, -104.87042),
     "Tanger Kansas City at Legends": (39.12504, -94.82873, 39.12795, -94.82201),
     "Design Center Santa Fe": (35.68375, -105.94439, 35.68423, -105.9433),
@@ -552,6 +572,15 @@ VENUE_OUTLINES = {
     # The mall is a type=building relation, which carries no outline. This is its main building.
     ("way", 865550856): ((38.4388, -122.7164), {"shop": "mall", "name": "Santa Rosa Plaza"}),
     ("way", 55881881): ((33.5249, -117.1538), {"shop": "mall", "name": "Promenade Temecula"}),  # unnamed in OSM
+    # Shopping buildings OpenStreetMap tags only as retail or a marketplace, some without a name.
+    ("way", 191798128): ((32.32533, -110.92993), {"shop": "mall", "name": "La Encantada"}),
+    ("way", 347678229): ((40.21708, -111.66315), {"shop": "mall", "name": "Provo Towne Centre"}),
+    ("way", 487083430): ((43.07376, -89.45293), {"shop": "mall", "name": "Hilldale"}),
+    ("way", 61479665): ((39.9719, -83.00433), {"shop": "mall", "name": "North Market"}),
+    ("way", 828131424): ((36.16069, -86.77922), {"shop": "mall", "name": "Fifth + Broadway"}),
+    ("way", 301177395): ((39.74919, -105.05726), {"shop": "mall", "name": "Edgewater Public Market"}),
+    ("way", 225418547): ((39.47734, -106.04462), {"shop": "mall", "name": "La Cima Mall"}),
+    ("way", 31667484): ((27.77408, -82.63478), {"shop": "mall", "name": "Sundial St. Pete"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
