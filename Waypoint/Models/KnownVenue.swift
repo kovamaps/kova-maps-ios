@@ -453,6 +453,8 @@ struct KnownVenue: Equatable {
         // An arena whose concourses OSM maps inside (fetch_indoor_venues.HALLS).
         KnownVenue(name: "Capital One Arena", shortName: "Capital One Arena",
                    center: CLLocationCoordinate2D(latitude: 38.8981, longitude: -77.0210), radius: 150, kind: .other),
+        KnownVenue(name: "San Jose McEnery Convention Center", shortName: "San Jose McEnery Convention Center",
+                   center: CLLocationCoordinate2D(latitude: 37.3290, longitude: -121.8888), radius: 220, kind: .other),
         // Outside the US, and two more US halls (#144): the airports, stations and malls whose insides
         // OpenStreetMap maps well enough for a plan. Mapbox draws these airports' plans itself, but for
         // Copenhagen's. Radii as above.
