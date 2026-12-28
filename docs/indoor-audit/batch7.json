@@ -1,0 +1,3957 @@
+{
+  "baseline": "448d51c861734530a30869e80828f128",
+  "new": 0,
+  "updated": 115,
+  "bytes_delta": 167908,
+  "venues": {
+    "MOB": {
+      "levels": [
+        1.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "EUG": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 7,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 14,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SBA": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 21,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 4,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "ITO": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 23,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 16,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "FAI": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 5,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "ABE": {
+      "levels": [
+        1.0
+      ],
+      "raw": 6,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 21,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "RAP": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 6,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "ROA": {
+      "levels": [
+        1.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 5,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MSN": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 2,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 29,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MDT": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 22,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 41,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CID": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 20,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "BTV": {
+      "levels": [
+        0.0,
+        1.0,
+        3.0
+      ],
+      "raw": 11,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "FAR": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 20,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 1,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "BIL": {
+      "levels": [
+        1.0
+      ],
+      "raw": 16,
+      "missing": 2,
+      "level_differences": 0,
+      "excluded": 3,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "PVU": {
+      "levels": [
+        0.0
+      ],
+      "raw": 2,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "BUF": {
+      "levels": [
+        1.0
+      ],
+      "raw": 9,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 3,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CHS": {
+      "levels": [
+        0.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 17,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "RIC": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 7,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 8,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "GSP": {
+      "levels": [
+        3.0
+      ],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "GSO": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 380,
+      "missing": 39,
+      "level_differences": 0,
+      "excluded": 20,
+      "unassigned": 0,
+      "polygons": 4,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 4
+    },
+    "ECP": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 9,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 15,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "LEX": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 5,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CAE": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 6,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "JAN": {
+      "levels": [
+        1.0
+      ],
+      "raw": 8,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 9,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "JFK": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 124,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 287,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "LGA": {
+      "levels": [
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 24,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 203,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "EWR": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 5,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 324,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MCO": {
+      "levels": [
+        0.0,
+        2.0,
+        6.0
+      ],
+      "raw": 8,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 398,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "ATL": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 34,
+      "missing": 3,
+      "level_differences": 0,
+      "excluded": 272,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "LAX": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0
+      ],
+      "raw": 143,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 375,
+      "unassigned": 0,
+      "polygons": 3,
+      "mb": 1,
+      "added": 1,
+      "updated": [
+        "5657_-19734",
+        "5658_-19734"
+      ],
+      "live_shop_shapes": 3
+    },
+    "ORD": {
+      "levels": [
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0
+      ],
+      "raw": 1156,
+      "missing": 3,
+      "level_differences": 42,
+      "excluded": 1111,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 1,
+      "added": 3,
+      "updated": [
+        "6995_-14650",
+        "6995_-14651",
+        "6995_-14652",
+        "6996_-14650",
+        "6996_-14651",
+        "6996_-14652"
+      ],
+      "live_shop_shapes": 2
+    },
+    "SFO": {
+      "levels": [
+        -1.0,
+        0.0,
+        0.5,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0
+      ],
+      "raw": 945,
+      "missing": 38,
+      "level_differences": 35,
+      "excluded": 1174,
+      "unassigned": 0,
+      "polygons": 62,
+      "mb": 1,
+      "added": 30,
+      "updated": [
+        "6268_-20398",
+        "6268_-20399",
+        "6268_-20400",
+        "6269_-20397",
+        "6269_-20398",
+        "6269_-20399",
+        "6269_-20400"
+      ],
+      "live_shop_shapes": 62
+    },
+    "MIA": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 90,
+      "missing": 2,
+      "level_differences": 0,
+      "excluded": 515,
+      "unassigned": 1,
+      "polygons": 1,
+      "mb": 1,
+      "added": 2,
+      "updated": [
+        "4298_-13379",
+        "4298_-13380",
+        "4299_-13379",
+        "4299_-13380"
+      ],
+      "live_shop_shapes": 1
+    },
+    "DFW": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 136,
+      "missing": 9,
+      "level_differences": 0,
+      "excluded": 631,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 9,
+      "updated": [
+        "5482_-16174",
+        "5482_-16175",
+        "5483_-16174",
+        "5483_-16175"
+      ],
+      "live_shop_shapes": 0
+    },
+    "BOS": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 266,
+      "missing": 2,
+      "level_differences": 10,
+      "excluded": 495,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 1,
+      "added": 2,
+      "updated": [
+        "7059_-11837",
+        "7060_-11836",
+        "7060_-11837",
+        "7061_-11836",
+        "7061_-11837"
+      ],
+      "live_shop_shapes": 2
+    },
+    "FLL": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 33,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 192,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "JAX": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 45,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 59,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "PBI": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 114,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "RSW": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 64,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 100,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SFB": {
+      "levels": [],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SRQ": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 30,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 9,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "PIE": {
+      "levels": [
+        0.0,
+        1.0,
+        1.5
+      ],
+      "raw": 33,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 50,
+      "unassigned": 0,
+      "polygons": 3,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 3
+    },
+    "DAB": {
+      "levels": [],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "TPA": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 23,
+      "missing": 3,
+      "level_differences": 0,
+      "excluded": 185,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 1,
+      "updated": [
+        "4662_-13756",
+        "4662_-13757",
+        "4663_-13756",
+        "4663_-13757"
+      ],
+      "live_shop_shapes": 0
+    },
+    "DEN": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0
+      ],
+      "raw": 193,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 895,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "SEA": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        5.0,
+        6.0
+      ],
+      "raw": 263,
+      "missing": 5,
+      "level_differences": 0,
+      "excluded": 507,
+      "unassigned": 0,
+      "polygons": 30,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 30
+    },
+    "MSP": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 53,
+      "missing": 2,
+      "level_differences": 0,
+      "excluded": 512,
+      "unassigned": 0,
+      "polygons": 1,
+      "mb": 1,
+      "added": 2,
+      "updated": [
+        "7478_-15538",
+        "7478_-15539",
+        "7479_-15538",
+        "7479_-15539",
+        "7480_-15536"
+      ],
+      "live_shop_shapes": 1
+    },
+    "IAH": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 43,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 364,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SAN": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 211,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 300,
+      "unassigned": 2,
+      "polygons": 41,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 41
+    },
+    "IAD": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 94,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 387,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "LAS": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 118,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 454,
+      "unassigned": 0,
+      "polygons": 18,
+      "mb": 1,
+      "added": 1,
+      "updated": [
+        "6014_-19189",
+        "6014_-19190"
+      ],
+      "live_shop_shapes": 18
+    },
+    "SLC": {
+      "levels": [
+        1.0,
+        3.0
+      ],
+      "raw": 108,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 119,
+      "unassigned": 0,
+      "polygons": 5,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 5
+    },
+    "DCA": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 143,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "HNL": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 76,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 241,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "DTW": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 68,
+      "missing": 2,
+      "level_differences": 0,
+      "excluded": 285,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 2,
+      "updated": [
+        "7037_-13891",
+        "7037_-13892",
+        "7038_-13891",
+        "7038_-13892"
+      ],
+      "live_shop_shapes": 0
+    },
+    "BWI": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 43,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 209,
+      "unassigned": 3,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SJC": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 112,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 244,
+      "unassigned": 0,
+      "polygons": 4,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 4
+    },
+    "SNA": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 152,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SMF": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 134,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 191,
+      "unassigned": 0,
+      "polygons": 17,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 17
+    },
+    "PHX": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 53,
+      "missing": 4,
+      "level_differences": 0,
+      "excluded": 391,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 4,
+      "updated": [
+        "5571_-18667",
+        "5571_-18668",
+        "5572_-18667",
+        "5572_-18668",
+        "5573_-18667"
+      ],
+      "live_shop_shapes": 0
+    },
+    "AUS": {
+      "levels": [
+        1.0
+      ],
+      "raw": 52,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 369,
+      "unassigned": 0,
+      "polygons": 3,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 3
+    },
+    "BNA": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 29,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 113,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "PDX": {
+      "levels": [
+        0.0,
+        2.0
+      ],
+      "raw": 33,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 115,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "RDU": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 22,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 159,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MCI": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 64,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 128,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CLE": {
+      "levels": [
+        1.0
+      ],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 106,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "PHL": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 1,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 380,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CLT": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 18,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 129,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MDW": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 39,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 99,
+      "unassigned": 3,
+      "polygons": 3,
+      "mb": 1,
+      "added": 1,
+      "updated": [
+        "6964_-14624",
+        "6965_-14624"
+      ],
+      "live_shop_shapes": 3
+    },
+    "STL": {
+      "levels": [
+        1.0
+      ],
+      "raw": 41,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 87,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "PIT": {
+      "levels": [
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 22,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "IND": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 17,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 112,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 1,
+      "updated": [
+        "6618_-14383",
+        "6618_-14384",
+        "6619_-14383",
+        "6619_-14384"
+      ],
+      "live_shop_shapes": 0
+    },
+    "SJU": {
+      "levels": [
+        2.0,
+        3.0
+      ],
+      "raw": 49,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 8,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "CMH": {
+      "levels": [
+        1.0
+      ],
+      "raw": 9,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 100,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "HOU": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 23,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 118,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SDF": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 139,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 24,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 24
+    },
+    "ABQ": {
+      "levels": [
+        2.0
+      ],
+      "raw": 52,
+      "missing": 3,
+      "level_differences": 2,
+      "excluded": 75,
+      "unassigned": 1,
+      "polygons": 12,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 12
+    },
+    "BOI": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 17,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 45,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "TUS": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 50,
+      "missing": 5,
+      "level_differences": 3,
+      "excluded": 18,
+      "unassigned": 0,
+      "polygons": 3,
+      "mb": 1,
+      "added": 5,
+      "updated": [
+        "5353_-18489",
+        "5353_-18490"
+      ],
+      "live_shop_shapes": 3
+    },
+    "TUL": {
+      "levels": [
+        1.0
+      ],
+      "raw": 1,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 45,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "DAL": {
+      "levels": [
+        1.0
+      ],
+      "raw": 1,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 94,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "BHM": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 23,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 33,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MHT": {
+      "levels": [
+        2.0
+      ],
+      "raw": 25,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 8,
+      "unassigned": 6,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "OAK": {
+      "levels": [],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 80,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "SAT": {
+      "levels": [],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 109,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MSY": {
+      "levels": [
+        0.0
+      ],
+      "raw": 1,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 71,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "MKE": {
+      "levels": [
+        2.0
+      ],
+      "raw": 2,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 89,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CVG": {
+      "levels": [
+        2.0
+      ],
+      "raw": 3,
+      "missing": 3,
+      "level_differences": 0,
+      "excluded": 97,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 1,
+      "updated": [
+        "6508_-14109",
+        "6508_-14110",
+        "6509_-14109",
+        "6509_-14110"
+      ],
+      "live_shop_shapes": 0
+    },
+    "ONT": {
+      "levels": [
+        1.0
+      ],
+      "raw": 5,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "BDL": {
+      "levels": [
+        1.0
+      ],
+      "raw": 1,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 59,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "RNO": {
+      "levels": [
+        1.0
+      ],
+      "raw": 21,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 1,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 1
+    },
+    "ANC": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 0,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 32,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "OMA": {
+      "levels": [
+        1.0
+      ],
+      "raw": 9,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 1,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Destiny USA": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 14,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Cherry Hill Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 14,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Eastview Mall": {
+      "levels": [
+        1.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 7,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Southdale Center": {
+      "levels": [
+        0.0,
+        1.0,
+        3.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Glendale Galleria": {
+      "levels": [
+        0.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 3,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Kings Plaza Shopping Center": {
+      "levels": [
+        0.0,
+        3.0
+      ],
+      "raw": 2,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Natick Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 65,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Burlington Mall": {
+      "levels": [
+        0.0
+      ],
+      "raw": 8,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Oakbrook Center": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 9,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Westfield Garden State Plaza": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 6,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "The Galleria": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 7,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Lenox Square": {
+      "levels": [
+        1.0,
+        3.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Woodfield Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 20,
+      "unassigned": 2,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "American Dream": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 12,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "City Point": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        3.0
+      ],
+      "raw": 13,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Queens Place": {
+      "levels": [
+        -1.0,
+        0.0,
+        2.0
+      ],
+      "raw": 3,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Staten Island Mall": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 259,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 126,
+      "unassigned": 0,
+      "polygons": 141,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 141
+    },
+    "Dolphin Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 210,
+      "missing": 16,
+      "level_differences": 0,
+      "excluded": 44,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 14,
+      "updated": [
+        "4297_-13397",
+        "4297_-13398",
+        "4298_-13397",
+        "4298_-13398"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Dadeland Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 58,
+      "missing": 4,
+      "level_differences": 0,
+      "excluded": 24,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 3,
+      "updated": [
+        "4281_-13386",
+        "4282_-13386"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Brickell City Centre": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 55,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 15,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 15
+    },
+    "International Plaza": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 42,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "Altamonte Mall": {
+      "levels": [
+        0.0
+      ],
+      "raw": 59,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 48,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 48
+    },
+    "Aventura Mall": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 267,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 2,
+      "polygons": 5,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 5
+    },
+    "Mall of America": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        4.0
+      ],
+      "raw": 378,
+      "missing": 112,
+      "level_differences": 1,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 1,
+      "mb": 0,
+      "added": 109,
+      "updated": [
+        "7475_-15540",
+        "7475_-15541",
+        "7475_-15542",
+        "7476_-15540",
+        "7476_-15541",
+        "7476_-15542"
+      ],
+      "live_shop_shapes": 1
+    },
+    "King of Prussia": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 76,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "South Coast Plaza": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 230,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 51,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Tysons Corner Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 228,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 4,
+      "polygons": 39,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 39
+    },
+    "Del Amo Fashion Center": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 108,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 84,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "Ala Moana Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 164,
+      "missing": 3,
+      "level_differences": 1,
+      "excluded": 13,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 3,
+      "updated": [
+        "3548_-26307",
+        "3548_-26308"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Fashion Show": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 241,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 50,
+      "unassigned": 5,
+      "polygons": 186,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 186
+    },
+    "NorthPark Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 211,
+      "missing": 10,
+      "level_differences": 0,
+      "excluded": 11,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 10,
+      "updated": [
+        "5477_-16129",
+        "5477_-16130",
+        "5478_-16129",
+        "5478_-16130"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Westfield Valley Fair": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 284,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 67,
+      "unassigned": 0,
+      "polygons": 1,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "6220_-20324",
+        "6220_-20325",
+        "6221_-20324",
+        "6221_-20325"
+      ],
+      "live_shop_shapes": 1
+    },
+    "Westfield Century City": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        4.0
+      ],
+      "raw": 220,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 5,
+      "unassigned": 0,
+      "polygons": 6,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 6
+    },
+    "Prudential Center": {
+      "levels": [
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 123,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 226,
+      "unassigned": 1,
+      "polygons": 1,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "7057_-11846",
+        "7057_-11847",
+        "7057_-11848",
+        "7058_-11846",
+        "7058_-11847",
+        "7058_-11848"
+      ],
+      "live_shop_shapes": 1
+    },
+    "Fashion Centre at Pentagon City": {
+      "levels": [
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 96,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 8,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Somerset Collection": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 164,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 137,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 137
+    },
+    "Bellevue Square": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        20.0,
+        22.0,
+        30.0
+      ],
+      "raw": 227,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 9,
+      "unassigned": 6,
+      "polygons": 10,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 10
+    },
+    "Westfield Southcenter": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 232,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 19,
+      "unassigned": 0,
+      "polygons": 113,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "7909_-20376",
+        "7909_-20377",
+        "7910_-20376",
+        "7910_-20377"
+      ],
+      "live_shop_shapes": 113
+    },
+    "Gurnee Mills": {
+      "levels": [
+        0.0
+      ],
+      "raw": 205,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 1,
+      "polygons": 133,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 133
+    },
+    "The Shops at Santa Anita": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 179,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 6,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Easton Town Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 173,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 1,
+      "polygons": 117,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 117
+    },
+    "Westfield Galleria at Roseville": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 139,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Fashion Outlets of Chicago": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 133,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 54,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Twelve Oaks Mall": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 182,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 135,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 135
+    },
+    "The Mall at Green Hills": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 131,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Chandler Fashion Center": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 120,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Perimeter Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 116,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "5653_-14057",
+        "5653_-14058",
+        "5654_-14057",
+        "5654_-14058"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Memorial City Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 128,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 10,
+      "unassigned": 1,
+      "polygons": 13,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 13
+    },
+    "Mayfair": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 115,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Jordan Creek Town Center": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 120,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 13,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Washington Square": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 157,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 12,
+      "unassigned": 0,
+      "polygons": 52,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "7574_-20464",
+        "7575_-20464"
+      ],
+      "live_shop_shapes": 52
+    },
+    "Galleria Dallas": {
+      "levels": [
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 105,
+      "missing": 2,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Montclair Place": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 97,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Clackamas Town Center": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 106,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "7572_-20429",
+        "7572_-20430"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Rosedale Center": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 105,
+      "missing": 27,
+      "level_differences": 2,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 27,
+      "updated": [
+        "7501_-15529",
+        "7501_-15530",
+        "7502_-15529",
+        "7502_-15530"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Eastridge": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 87,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Springfield Town Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 92,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "The Mall in Columbia": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 187,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 97,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 97
+    },
+    "Short Pump Town Center": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 106,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 6,
+      "unassigned": 1,
+      "polygons": 31,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 31
+    },
+    "City Creek Center": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        9.0
+      ],
+      "raw": 95,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Arden Fair": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 73,
+      "missing": 3,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 3,
+      "updated": [
+        "6433_-20238",
+        "6433_-20239"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Ross Park Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 67,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 8,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Stonestown Galleria": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 68,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 20,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Hillsdale Shopping Center": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 64,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Danbury Fair": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 58,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Fashion Island": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 46,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Westfield Plaza Bonita": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 51,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "San Francisco Ferry Building": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 89,
+      "missing": 0,
+      "level_differences": 1,
+      "excluded": 36,
+      "unassigned": 0,
+      "polygons": 19,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 19
+    },
+    "Westfield Oakridge": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 52,
+      "missing": 3,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 3,
+      "updated": [
+        "6208_-20311",
+        "6208_-20312",
+        "6209_-20311",
+        "6209_-20312"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Westfield Culver City": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 39,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Crabtree Valley Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 38,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Willow Grove Park": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 38,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Scottsdale Fashion Square": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 44,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 9,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CambridgeSide": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 32,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Beverly Center": {
+      "levels": [
+        0.0,
+        2.0,
+        6.0,
+        7.0
+      ],
+      "raw": 34,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "International Market Place": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        4.0
+      ],
+      "raw": 140,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 4,
+      "unassigned": 1,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Santa Monica Place": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 34,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "The Forum Shops at Caesars": {
+      "levels": [
+        0.0,
+        2.0,
+        3.0
+      ],
+      "raw": 38,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 23,
+      "unassigned": 24,
+      "polygons": 28,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 28
+    },
+    "Providence Place": {
+      "levels": [
+        -2.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 25,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Walden Galleria": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 27,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 35,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "The Shops at Crystals": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "raw": 48,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "CoolSprings Galleria": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 28,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 14,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 14
+    },
+    "Flatiron Crossing": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 25,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 15,
+      "unassigned": 4,
+      "polygons": 2,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "Royal Hawaiian Center": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 123,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Coronado Center": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 137,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 20,
+      "unassigned": 1,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Woodland Hills Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 156,
+      "missing": 2,
+      "level_differences": 0,
+      "excluded": 9,
+      "unassigned": 3,
+      "polygons": 97,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 97
+    },
+    "Park City Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 106,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "The Mall at Fairfield Commons": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 104,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 17,
+      "unassigned": 0,
+      "polygons": 4,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 4
+    },
+    "Boise Towne Square": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 144,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 80,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 80
+    },
+    "Pheasant Lane Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 123,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 2,
+      "unassigned": 0,
+      "polygons": 6,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 6
+    },
+    "Dayton Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 98,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 9,
+      "unassigned": 0,
+      "polygons": 7,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 7
+    },
+    "The Mall at Millenia": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 68,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Kahala Mall": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 73,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 17,
+      "unassigned": 1,
+      "polygons": 3,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 3
+    },
+    "Pearlridge Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 69,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 6,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Meadows Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 74,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 22,
+      "unassigned": 0,
+      "polygons": 67,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 67
+    },
+    "SouthPark Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 53,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 7,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Yorktown Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 69,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 45,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 45
+    },
+    "Fairlane Town Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 43,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Pacific Place": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 14,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Palisades Center": {
+      "levels": [
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 21,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Menlo Park Mall": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 15,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Cumberland Mall": {
+      "levels": [
+        1.0,
+        2.0
+      ],
+      "raw": 22,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 10,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 10
+    },
+    "Tysons Galleria": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 14,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 1,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 1
+    },
+    "Portland Union Station": {
+      "levels": [
+        0.0
+      ],
+      "raw": 5,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 22,
+      "unassigned": 1,
+      "polygons": 1,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 1
+    },
+    "Denver Union Station": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 77,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 158,
+      "unassigned": 0,
+      "polygons": 7,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 7
+    },
+    "Washington Union Station": {
+      "levels": [
+        -1.0,
+        0.0
+      ],
+      "raw": 61,
+      "missing": 16,
+      "level_differences": 0,
+      "excluded": 17,
+      "unassigned": 0,
+      "polygons": 1,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "6482_-12835",
+        "6483_-12835"
+      ],
+      "live_shop_shapes": 1
+    },
+    "Los Angeles Union Station": {
+      "levels": [
+        -2.0,
+        0.0
+      ],
+      "raw": 24,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 40,
+      "unassigned": 0,
+      "polygons": 2,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 2
+    },
+    "Ogilvie Transportation Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 70,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 48,
+      "unassigned": 12,
+      "polygons": 14,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 14
+    },
+    "Salesforce Transit Center": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        7.0
+      ],
+      "raw": 120,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 123,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Chicago Union Station": {
+      "levels": [
+        -2.0,
+        -1.0,
+        0.0
+      ],
+      "raw": 70,
+      "missing": 0,
+      "level_differences": 2,
+      "excluded": 153,
+      "unassigned": 0,
+      "polygons": 1,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 1
+    },
+    "South Station": {
+      "levels": [
+        -3.0,
+        -2.0,
+        0.0,
+        1.0,
+        2.0,
+        4.0
+      ],
+      "raw": 30,
+      "missing": 3,
+      "level_differences": 2,
+      "excluded": 13,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "North Station": {
+      "levels": [
+        -3.0,
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 50,
+      "missing": 0,
+      "level_differences": 2,
+      "excluded": 72,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Back Bay Station": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 45,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 121,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 1,
+      "updated": [
+        "7057_-11846",
+        "7057_-11847",
+        "7058_-11846",
+        "7058_-11847"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Capital One Arena": {
+      "levels": [
+        -3.0,
+        -2.0,
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 22,
+      "missing": 0,
+      "level_differences": 1,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Little Caesars Arena": {
+      "levels": [
+        0.0,
+        1.0
+      ],
+      "raw": 27,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Walter E. Washington Convention Center": {
+      "levels": [
+        -2.0,
+        -1.0,
+        0.0,
+        2.0,
+        3.0
+      ],
+      "raw": 181,
+      "missing": 1,
+      "level_differences": 16,
+      "excluded": 0,
+      "unassigned": 1,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Canal Street": {
+      "levels": [
+        -3.0,
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        3.0
+      ],
+      "raw": 20,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 1,
+      "polygons": 1,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 1
+    },
+    "Lexington Avenue\u201359th Street": {
+      "levels": [
+        -4.0,
+        -2.0,
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 41,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Delancey Street\u2013Essex Street": {
+      "levels": [
+        -3.0,
+        -2.0,
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 9,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 15,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Grand Central": {
+      "levels": [
+        -4.0,
+        -2.0,
+        -1.0,
+        -0.5,
+        0.0,
+        1.0
+      ],
+      "raw": 61,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 85,
+      "unassigned": 0,
+      "polygons": 4,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 4
+    },
+    "Oculus": {
+      "levels": [
+        -4.0,
+        -2.0,
+        -1.0,
+        3.0
+      ],
+      "raw": 33,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 9,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Brookfield Place": {
+      "levels": [
+        2.0
+      ],
+      "raw": 14,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Fulton Center": {
+      "levels": [
+        -2.0,
+        -1.0,
+        0.0,
+        2.0
+      ],
+      "raw": 10,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 19,
+      "unassigned": 1,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Penn Station": {
+      "levels": [
+        -2.0,
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 44,
+      "missing": 7,
+      "level_differences": 0,
+      "excluded": 17,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 6,
+      "updated": [
+        "6791_-12332",
+        "6791_-12333",
+        "6792_-12332"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Moynihan Train Hall": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 24,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [
+        "6791_-12333"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Port Authority": {
+      "levels": [
+        -3.0,
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 13,
+      "missing": 1,
+      "level_differences": 0,
+      "excluded": 23,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [
+        "6792_-12332"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Hudson Yards": {
+      "levels": [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        8.0
+      ],
+      "raw": 17,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Roosevelt Field": {
+      "levels": [
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 232,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 1,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Newport Centre": {
+      "levels": [
+        -2.0,
+        0.0,
+        1.0,
+        2.0
+      ],
+      "raw": 12,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 4,
+      "unassigned": 0,
+      "polygons": 7,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 7
+    },
+    "Jamaica Station": {
+      "levels": [
+        -3.0,
+        -2.0,
+        0.0,
+        2.0
+      ],
+      "raw": 1,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 4,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Atlantic Terminal": {
+      "levels": [
+        -3.0,
+        -2.0,
+        -1.0,
+        0.0,
+        1.0
+      ],
+      "raw": 8,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 49,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    },
+    "Macy's Herald Square": {
+      "levels": [
+        -1.0,
+        0.0
+      ],
+      "raw": 1,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 0,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [
+        "6791_-12332"
+      ],
+      "live_shop_shapes": 0
+    },
+    "Columbus Circle": {
+      "levels": [
+        -3.0,
+        -2.0,
+        -1.0,
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        4.0
+      ],
+      "raw": 47,
+      "missing": 0,
+      "level_differences": 0,
+      "excluded": 18,
+      "unassigned": 0,
+      "polygons": 0,
+      "mb": 0,
+      "added": 0,
+      "updated": [],
+      "live_shop_shapes": 0
+    }
+  }
+}

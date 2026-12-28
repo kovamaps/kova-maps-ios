@@ -676,6 +676,15 @@ final class BundledAirportCoverageTests: XCTestCase {
         for clause in clauses {
             XCTAssertTrue(source.contains(clause.hasPrefix("(") ? String(clause.dropFirst()) : clause), clause)
         }
+        // And the other way round: the script asks for nothing the app doesn't, but for the ways a gate stands on.
+        let body = try XCTUnwrap(source.range(of: "def query(box").map { source[$0.upperBound...] })
+        let text = String(body[..<(body.range(of: "\ndef ")?.lowerBound ?? body.endIndex)])
+        let regex = try NSRegularExpression(pattern: #"(?:node|way|rel|nwr)\[[^;]*\(\{b\}\)"#)
+        let asked = regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { String(text[Range($0.range, in: text)!]) }
+        XCTAssertGreaterThanOrEqual(asked.count, clauses.count)
+        for clause in asked where clause != "node[aeroway=gate]({b})" {
+            XCTAssertTrue(query.contains(clause), clause)
+        }
         XCTAssertFalse(IndoorMapService.overpassQuery(box: "{b}", includesLandside: false).contains("car_rental"))
     }
 

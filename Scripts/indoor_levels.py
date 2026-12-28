@@ -9,6 +9,10 @@ _GLUED = re.compile(rf"({_NUMBER})\s*([a-zA-Z_][\w:]*)=([^;=]+)")
 
 def clean_level(raw):
     value = str(raw).strip()
+    # Some lists use an underscore in place of the space after a comma.
+    # Require an entire integer list, preserving 0,_5 as two explicit levels.
+    if re.fullmatch(r"[+-]?\d+(?:,_[+-]?\d+)+", value):
+        value = value.replace(",_", ";")
     glued = _GLUED.fullmatch(value)
     if glued:
         if glued[2].lower() in {"level", "repeat_on", "min_level", "max_level"} or not glued[3].strip():

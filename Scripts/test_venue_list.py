@@ -9,6 +9,16 @@ MODELS = pathlib.Path(__file__).resolve().parent.parent / "Waypoint/Models"
 # Listed by the server's `venues` table, not in the app.
 SERVER = {"FLL", "JAX", "PBI", "RSW", "SFB", "SRQ", "PIE", "DAB", "Dolphin Mall", "Dadeland Mall", "Brickell City Centre",
           "International Plaza", "Altamonte Mall", "Aventura Mall"}
+# Cells built, not listed: OpenStreetMap has too little on their floors (2026-12-28) for the app to
+# open any. List one again once `WorldVenuePlanTests` passes with it.
+TOO_THIN = {
+    "Tacoma Mall",  # two food stands on 0; the four anchor stores have no floor
+    "Glendale Galleria",  # three food stands, all on 0; Macy's and Nordstrom have no floor
+    "Eastview Mall",  # three places, all on 1; Bass Pro Shops and Von Maur have no floor
+    # Five places, all but JCPenney (1-2) on 1. The 82 stores a bot added to OpenStreetMap on
+    # 2026-12-28 came from the mall's own directory and map: not used until that source is cleared.
+    "Ridgedale Center",
+}
 
 
 def venues():
@@ -34,11 +44,15 @@ class VenueListTests(unittest.TestCase):
         self.assertGreater(len(listed), 480)
         for kind, areas in (("airport", fv.AIRPORTS), ("mall", fv.MALLS), ("station", fv.STATIONS), ("other", fv.HALLS)):
             for name, (s, w, n, e) in areas.items():
-                if name in SERVER:
+                if name in SERVER | TOO_THIN:
                     continue
                 lat, lon = (s + n) / 2, (w + e) / 2
                 self.assertTrue(any(k == kind and (metres(lat, lon, a, b) <= r or (s <= a <= n and w <= b <= e)) for _, k, a, b, r in listed),
                                 f"{name} isn't listed")
+
+    def test_thin_malls_are_not_listed(self):
+        self.assertLessEqual(TOO_THIN, set(fv.MALLS))
+        self.assertEqual(TOO_THIN & {row[0] for row in venues()}, set())
 
     def test_no_venue_answers_for_its_neighbour(self):
         """The smallest venue holding a point wins (`KnownVenue.at`), so none may hold a bigger one's middle."""

@@ -8,6 +8,19 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Indoor plans by day use muted blue-gray store fills with white walkways and walls. Malls mapped with few or no store outlines stand on a filled floor plate drawn from their own building outline on every level, in both appearances. A mall outline that is only the property line is not filled as a floor when its buildings are mapped inside it or it holds only points (#184).
 - Keep sparse mall floors available for multi-level stores and overlapping live and published cells. Strengthen indoor store, dining and service colors and outlines in both appearances (#184).
 - Keep indoor cards tied to the selected store and Mall of America floors labeled 1–3 as directory results arrive. Draw unfloored mall outlines as noninteractive background shapes (#184).
+- Took floors with no named place off ORD, SFO, MIA, TPA, MSP, LAS, PHX and TUS, so their floor buttons don't open empty plans (#182).
+- Tacoma Mall, Glendale Galleria, Eastview Mall and Ridgedale Center are no longer listed as venues: OpenStreetMap doesn't have enough on their floors yet (#182).
+- Live indoor plans ask OpenStreetMap for the same rooms, units and store outlines as the published cells (#182).
+- Indoor imports keep a mall, station or terminal outline when its floor tag is unreadable, and drop only the tag (#182).
+- The 29 store outlines kept without a floor are for the coverage inventory only. The app doesn't draw them (#182).
+- Added Hamilton Place, East Towne and West Town malls, filled Southdale’s missing level 2 and retained unassigned OSM polygons at Oakbrook, Glendale and Burlington (#182).
+- Rebuilt the offline indoor cells bundled with the app: 8 New York area cells were missing and 3 were out of date (#182).
+- Named the parking in three saved-plan test fixtures, since live plans now skip unnamed surface lots (#179, #182).
+- Added OSM indoor coverage for 12 US shopping centers and Capital Region International Airport (LAN). Preserve unassigned cinema and restroom polygons inside mall boundaries (#182).
+- Added partial OSM coverage for ten US malls and Quad Cities International Airport. Retain mall dining and unit polygons without assigning unknown floors, and use the Northridge retail building for its indoor plan (#182).
+- Added partial OSM indoor coverage for North Point, Ridgedale and Barton Creek Square. Restored five unassigned store outlines at Lenox Square and Woodfield without assigning floors or closing corridor lines (#182).
+- Added partial OSM coverage for Freehold Raceway Mall, Dulles Town Center and Park Meadows. Preserve store polygons inside malls even when their floor is unknown (#182).
+- Audited 226 US indoor entries and staged 250 additional OSM features. Include indoor relations and explicit room polygons, preserve floor-tagged restroom points and normalize underscore-separated floor lists (#182).
 - Added partial OSM indoor coverage for Destiny USA, Cherry Hill Mall, Eastview Mall, Mobile Regional Airport and Portland Union Station (#182).
 - Give indoor stores, dining and services distinct fills and clearer walls, center badges inside mapped units, highlight the selected store, and refine the floor picker on iOS (#184).
 - Added partial OSM indoor coverage for Southdale Center, Glendale Galleria and EUG, SBA, ITO, FAI, ABE, RAP and ROA (#182).
@@ -19,6 +32,8 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Indoor imports recover numeric floors joined to another OSM tag and report skipped features with invalid floors (#182).
 - Added indoor coverage for eight Southeast airports (#182). GSO includes rooms and corridors. CHS, RIC, GSP, ECP, LEX, CAE and JAN have partial gate or amenity coverage.
 - Indoor floor lists open on the current floor and wait for a valid selection before appearing. Live plans skip unnamed surface lots and broken geometry without losing nearby rooms (#179).
+- A live indoor plan that arrives mostly broken is asked for again instead of being kept for 14 days, and a damaged room or outline no longer replaces a good saved one (#179).
+- Tapping a collapsed directions, place or search card restores its middle height. Drag up to expand it fully (#178).
 - CarPlay regression coverage verifies one toll banner and no speed or red-light banners at presentation (#176).
 - Added regression tests for the iPhone TOLL sign countdown and CarPlay toll banner (#176).
 - Speed and red-light cameras appear as map emblems without countdown banners during iPhone and CarPlay navigation (#176). Lane guidance, speed limits and audio alerts are unchanged.

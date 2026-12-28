@@ -1352,13 +1352,17 @@ actor IndoorMapService {
         nwr[aeroway~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
         nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
         nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
-        way[indoor](\(b));nwr[level][shop](\(b));nwr[level][amenity](\(b));\
+        way[indoor](\(b));rel[indoor](\(b));nwr[level][room](\(b));nwr[repeat_on][room](\(b));\
+        way[room][!level][!repeat_on](\(b));rel[room][!level][!repeat_on](\(b));way[unit](\(b));rel[unit](\(b));\
+        way[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"](\(b));\
+        rel[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"](\(b));\
+        nwr[level][shop](\(b));nwr[level][amenity](\(b));\
         nwr[repeat_on][shop](\(b));nwr[repeat_on][amenity](\(b));\
         way[highway=steps][level](\(b));node[highway=elevator][level](\(b));nwr[aeroway=gate](\(b));\
         way[highway=elevator][level](\(b));node[indoor=yes][craft=electronics_repair][name][level](\(b));\
         way[aeroway=terminal](\(b));way[building=train_station](\(b));way[building=transportation](\(b));\
         rel[aeroway=terminal](\(b));rel[building=train_station](\(b));rel[building=transportation](\(b));\
-        way[shop=mall](\(b));rel[shop=mall](\(b));\
+        way[shop](\(b));rel[shop](\(b));\
         way[leisure=stadium](\(b));way[building=stadium](\(b));rel[leisure=stadium](\(b));\
         way[amenity~"^(conference_centre|exhibition_centre)$"](\(b));
         """
@@ -1407,13 +1411,11 @@ actor IndoorMapService {
     /// unbuilt base (an Overpass answer saved earlier) is merged as `mergeElements`.
     static func mergeSurroundings(_ overpass: Data, into base: Data, landsideOnly: Bool = false) -> Data? {
         guard var top = (try? JSONSerialization.jsonObject(with: base)) as? [String: Any],
-              let kept = top["elements"] as? [[String: Any]],
-              let fresh = ((try? JSONSerialization.jsonObject(with: overpass)) as? [String: Any])?["elements"] as? [[String: Any]]
+              let kept = readableElements(base), let fresh = readableElements(overpass)
         else { return nil }
         guard landsideOnly || isBuilt(top) else { return mergeElements(new: overpass, base: base) }
-        func key(_ element: [String: Any]) -> String { "\(element["type"] ?? "")/\(element["id"] ?? "")" }
-        let have = Set(kept.map(key))
-        top["elements"] = kept + fresh.filter { !have.contains(key($0)) && isLandsideElement($0) }
+        let have = Set(kept.map(\.key))
+        top["elements"] = (kept + fresh.filter { !have.contains($0.key) && isLandsideElement($0.json) }).map(\.json)
         top["landside"] = true
         return try? JSONSerialization.data(withJSONObject: top)
     }
@@ -1426,16 +1428,27 @@ actor IndoorMapService {
             || tags["public_transport"] as? String == "station"
     }
 
+    /// An answer's elements as JSON, without those that can't be read (a `null`, a way with a
+    /// `null` corner). `intact` is false for one that reads but has lost its place or part of its outline.
+    private static func readableElements(_ data: Data) -> [(key: String, json: [String: Any], intact: Bool)]? {
+        guard let all = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["elements"] as? [Any],
+              let conditions = OverpassIndoorResponse.conditions(in: data), conditions.count == all.count else { return nil }
+        return zip(all, conditions).compactMap { element, condition in
+            guard condition != .unreadable, let json = element as? [String: Any] else { return nil }
+            return ("\(json["type"] ?? "")/\(json["id"] ?? "")", json, condition == .intact)
+        }
+    }
+
     /// Overpass JSON with `new`'s elements plus those only `base` had (same type and id: `new`
-    /// wins), keeping `new`'s other keys.
+    /// wins, unless it is damaged and `base`'s is intact), keeping `new`'s other keys.
     static func mergeElements(new: Data, base: Data) -> Data? {
         guard var top = (try? JSONSerialization.jsonObject(with: new)) as? [String: Any],
-              let fresh = top["elements"] as? [[String: Any]],
-              let old = ((try? JSONSerialization.jsonObject(with: base)) as? [String: Any])?["elements"] as? [[String: Any]]
+              let answered = readableElements(new), let old = readableElements(base)
         else { return nil }
-        func key(_ element: [String: Any]) -> String { "\(element["type"] ?? "")/\(element["id"] ?? "")" }
-        let have = Set(fresh.map(key))
-        top["elements"] = fresh + old.filter { !have.contains(key($0)) }
+        let intactOld = Set(old.filter(\.intact).map(\.key))
+        let fresh = answered.filter { $0.intact || !intactOld.contains($0.key) }
+        let have = Set(fresh.map(\.key))
+        top["elements"] = (fresh + old.filter { !have.contains($0.key) }).map(\.json)
         return try? JSONSerialization.data(withJSONObject: top)
     }
 
