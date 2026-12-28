@@ -214,6 +214,26 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Asian Garden Mall": (33.74121, -117.96894, 33.74469, -117.96814),
+    "Governor's Square": (30.43383, -84.25758, 30.43907, -84.24979),
+    "Promenade Temecula": (33.52364, -117.15516, 33.52608, -117.15243),
+    "Westfield Meriden": (41.54958, -72.81052, 41.55218, -72.80516),
+    "Belden Village Mall": (40.85618, -81.43043, 40.85797, -81.42464),
+    "South Hill Mall": (47.15598, -122.30149, 47.16058, -122.29423),
+    "Santa Rosa Plaza": (38.43731, -122.71773, 38.44107, -122.71508),
+    "Wilton Mall": (43.1009, -73.7411, 43.10407, -73.73537),
+    "Stanley Marketplace": (39.75254, -104.87808, 39.75348, -104.87686),
+    "Kentucky Oaks Mall": (37.07752, -88.6916, 37.08069, -88.68566),
+    "Nittany Mall": (40.83124, -77.80367, 40.83474, -77.79759),
+    "Northlake Mall": (33.84851, -84.25672, 33.85145, -84.25309),
+    "Arbor Place": (33.72717, -84.74751, 33.72868, -84.74387),
+    "Rimrock Mall": (45.76377, -108.58121, 45.76731, -108.5773),
+    "Valdosta Mall": (30.84171, -83.32235, 30.84559, -83.3189),
+    "Arnot Mall": (42.15871, -76.87634, 42.16123, -76.86933),
+    "Sugarloaf Mills": (33.979, -84.08475, 33.98255, -84.0769),
+    "Galleria Mall": (36.06622, -115.0449, 36.06847, -115.03946),
+    "City Center Bishop Ranch": (37.76229, -121.9606, 37.76426, -121.95809),
+    "River Park Square": (47.65917, -117.42485, 47.66001, -117.42216),
     "Hamilton Place Mall": (35.03236, -85.16035, 35.03675, -85.15707),
     "East Towne Mall": (43.12302, -89.30776, 43.12741, -89.3029),
     "West Town Mall": (35.92216, -84.04028, 35.92744, -84.03498),
@@ -421,6 +441,7 @@ MALLS = {
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
 # Boxes: the station building plus ~150 m.
 STATIONS = {
+    "Kansas City Union Station": (39.08439, -94.58662, 39.08615, -94.58442),
     "Portland Union Station": (45.5283, -122.6778, 45.5298, -122.6758),
     "Denver Union Station": (39.7512, -105.003, 39.7553, -104.9975),
     "Washington Union Station": (38.8953, -77.0093, 38.8999, -77.003),
@@ -510,6 +531,9 @@ VENUE_OUTLINES = {
     ("way", 431115604): ((34.239, -118.556), {"shop": "mall", "name": "Northridge Fashion Center"}),
     ("way", 264667030): ((40.7515, -73.9958), {"building": "train_station", "name": "Moynihan Train Hall"}),
     ("way", 75309461): ((40.7123, -74.0155), {"shop": "mall", "name": "Brookfield Place"}),  # 225 Liberty Street
+    # The mall is a type=building relation, which carries no outline. This is its main building.
+    ("way", 865550856): ((38.4388, -122.7164), {"shop": "mall", "name": "Santa Rosa Plaza"}),
+    ("way", 55881881): ((33.5249, -117.1538), {"shop": "mall", "name": "Promenade Temecula"}),  # unnamed in OSM
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.

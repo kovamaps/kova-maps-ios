@@ -137,6 +137,7 @@ extension KnownVenue {
     ]
 
     private static let worldStations: [Row] = [
+        ("Kansas City Union Station", "Kansas City Union Station", 39.08527, -94.58552, 140),
         ("Portland Union Station", "Portland Union Station", 45.52905, -122.67680, 200),
         ("Hannover Hauptbahnhof", "Hannover Hbf", 52.3768, 9.7410, 240),
         ("Tokyo Station", "Tokyo Station", 35.6810, 139.7668, 420),
@@ -205,6 +206,26 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Asian Garden Mall", "Asian Garden Mall", 33.74295, -117.96854, 200),
+        ("Governor's Square", "Governor's Square", 30.43645, -84.25369, 480),
+        ("Promenade Temecula", "Promenade Temecula", 33.52486, -117.15380, 190),
+        ("Westfield Meriden", "Westfield Meriden", 41.55088, -72.80784, 270),
+        ("Belden Village Mall", "Belden Village Mall", 40.85708, -81.42754, 270),
+        ("South Hill Mall", "South Hill Mall", 47.15828, -122.29786, 380),
+        ("Santa Rosa Plaza", "Santa Rosa Plaza", 38.43919, -122.71641, 240),
+        ("Wilton Mall", "Wilton Mall", 43.10249, -73.73824, 300),
+        ("Stanley Marketplace", "Stanley Marketplace", 39.75301, -104.87747, 80),
+        ("Kentucky Oaks Mall", "Kentucky Oaks Mall", 37.07910, -88.68863, 320),
+        ("Nittany Mall", "Nittany Mall", 40.83299, -77.80063, 330),
+        ("Northlake Mall", "Northlake Mall", 33.84998, -84.25491, 240),
+        ("Arbor Place", "Arbor Place", 33.72792, -84.74569, 190),
+        ("Rimrock Mall", "Rimrock Mall", 45.76554, -108.57925, 250),
+        ("Valdosta Mall", "Valdosta Mall", 30.84365, -83.32063, 280),
+        ("Arnot Mall", "Arnot Mall", 42.15997, -76.87284, 330),
+        ("Sugarloaf Mills", "Sugarloaf Mills", 33.98078, -84.08083, 420),
+        ("Galleria Mall", "Galleria Mall", 36.06735, -115.04218, 280),
+        ("City Center Bishop Ranch", "City Center Bishop Ranch", 37.76328, -121.95934, 160),
+        ("River Park Square", "River Park Square", 47.65959, -117.42351, 120),
         ("Hamilton Place Mall", "Hamilton Place Mall", 35.03455, -85.15871, 330),
         ("East Towne Mall", "East Towne Mall", 43.12521, -89.30533, 360),
         ("West Town Mall", "West Town Mall", 35.92480, -84.03763, 410),

@@ -5,6 +5,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Added OSM indoor maps for 20 US malls and Kansas City Union Station. The malls are Asian Garden, Governor's Square, Promenade Temecula, Westfield Meriden, Belden Village, South Hill, Santa Rosa Plaza, Wilton, Stanley Marketplace, Kentucky Oaks, Nittany, Northlake (Atlanta), Arbor Place, Rimrock, Valdosta, Arnot, Sugarloaf Mills, Galleria (Henderson), City Center Bishop Ranch and River Park Square (#182).
+- Left out malls whose OpenStreetMap stores were copied from the mall's own directory or map, and The Mall at Rockingham Park, which has one store with a floor (#182).
 - Took floors with no named place off ORD, SFO, MIA, TPA, MSP, LAS, PHX and TUS, so their floor buttons don't open empty plans (#182).
 - Tacoma Mall, Glendale Galleria, Eastview Mall and Ridgedale Center are no longer listed as venues: OpenStreetMap doesn't have enough on their floors yet (#182).
 - Live indoor plans ask OpenStreetMap for the same rooms, units and store outlines as the published cells (#182).
