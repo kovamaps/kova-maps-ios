@@ -298,3 +298,17 @@ private struct ReadableListWidth: ViewModifier {
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
     }
 }
+
+/// Whether a window is wide enough for a card or page to sit beside the map rather than over it.
+enum WideLayout {
+    /// The window's whole width, whatever the status rail or a notch takes from it. The answer
+    /// decides whether the map asks for iPhone Duo's rail, and the rail takes 84pt of the safe
+    /// width: closed and on its side the Duo measured 678pt without it (wide, so ask for the
+    /// rail) and 594pt with it (narrow, so ask for the horizontal bar), and the app froze going
+    /// back and forth between the two (#187).
+    static func windowWidth(contentWidth: CGFloat, safeAreaInsets: EdgeInsets) -> CGFloat {
+        contentWidth + safeAreaInsets.leading + safeAreaInsets.trailing
+    }
+
+    static func isWide(windowWidth: CGFloat) -> Bool { windowWidth >= 600 }
+}
