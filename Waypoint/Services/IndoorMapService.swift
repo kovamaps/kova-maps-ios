@@ -1352,13 +1352,17 @@ actor IndoorMapService {
         nwr[aeroway~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
         nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
         nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"](\(b));\
-        way[indoor](\(b));nwr[level][shop](\(b));nwr[level][amenity](\(b));\
+        way[indoor](\(b));rel[indoor](\(b));nwr[level][room](\(b));nwr[repeat_on][room](\(b));\
+        way[room][!level][!repeat_on](\(b));rel[room][!level][!repeat_on](\(b));way[unit](\(b));rel[unit](\(b));\
+        way[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"](\(b));\
+        rel[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"](\(b));\
+        nwr[level][shop](\(b));nwr[level][amenity](\(b));\
         nwr[repeat_on][shop](\(b));nwr[repeat_on][amenity](\(b));\
         way[highway=steps][level](\(b));node[highway=elevator][level](\(b));nwr[aeroway=gate](\(b));\
         way[highway=elevator][level](\(b));node[indoor=yes][craft=electronics_repair][name][level](\(b));\
         way[aeroway=terminal](\(b));way[building=train_station](\(b));way[building=transportation](\(b));\
         rel[aeroway=terminal](\(b));rel[building=train_station](\(b));rel[building=transportation](\(b));\
-        way[shop=mall](\(b));rel[shop=mall](\(b));\
+        way[shop](\(b));rel[shop](\(b));\
         way[leisure=stadium](\(b));way[building=stadium](\(b));rel[leisure=stadium](\(b));\
         way[amenity~"^(conference_centre|exhibition_centre)$"](\(b));
         """

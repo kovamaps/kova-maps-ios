@@ -43,8 +43,20 @@ class SoutheastAirportTests(unittest.TestCase):
         from fetch_indoor_venues import sanitize_levels
         valid = ["0", "-1", "1.5", "0;1", "0-2", "-1-1"]
         raw = valid + ["2ref=A4", "-1.5name=Lobby", "2level=3", "2 or 3", "1;?", "nan", "2.3.4"]
-        result = sanitize_levels([{"tags": {"level": v}} for v in raw])
+        result = sanitize_levels([{"type": "node", "id": i, "tags": {"level": v}} for i, v in enumerate(raw)])
         self.assertEqual([e["tags"]["level"] for e in result], valid + ["2", "-1.5"])
+
+    def test_outline_keeps_its_place_when_its_floor_is_unreadable(self):
+        """Westfield Vélizy 2's outline is tagged `level=0:1`: without it the mall has no plan."""
+        from fetch_indoor_venues import compact, sanitize_levels
+        ring = [{"lat": 0, "lon": 0}, {"lat": 0, "lon": 1}, {"lat": 1, "lon": 1}, {"lat": 0, "lon": 0}]
+        way = {"type": "way", "id": 1, "geometry": ring}
+        mall = {**way, "tags": {"shop": "mall", "name": "Mall", "level": "0:1", "repeat_on": "0;1"}}
+        shop = {**way, "id": 2, "tags": {"shop": "gift", "name": "Gift", "level": "0:1"}}
+        kept, = sanitize_levels([mall, shop])
+        self.assertEqual(kept["tags"], {"shop": "mall", "name": "Mall", "repeat_on": "0;1"})
+        self.assertEqual(mall["tags"]["level"], "0:1", "the shared answer is not changed")
+        self.assertEqual(compact(kept)["tags"]["name"], "Mall")
 
     def test_bridge_in_both_cells(self):
         for c in (-14100, -14101):

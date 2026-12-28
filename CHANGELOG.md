@@ -5,6 +5,11 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Took floors with no named place off ORD, SFO, MIA, TPA, MSP, LAS, PHX and TUS, so their floor buttons don't open empty plans (#182).
+- Tacoma Mall, Glendale Galleria, Eastview Mall and Ridgedale Center are no longer listed as venues: OpenStreetMap doesn't have enough on their floors yet (#182).
+- Live indoor plans ask OpenStreetMap for the same rooms, units and store outlines as the published cells (#182).
+- Indoor imports keep a mall, station or terminal outline when its floor tag is unreadable, and drop only the tag (#182).
+- The 29 store outlines kept without a floor are for the coverage inventory only. The app doesn't draw them (#182).
 - Added Hamilton Place, East Towne and West Town malls, filled Southdale’s missing level 2 and retained unassigned OSM polygons at Oakbrook, Glendale and Burlington (#182).
 - Rebuilt the offline indoor cells bundled with the app: 8 New York area cells were missing and 3 were out of date (#182).
 - Named the parking in three saved-plan test fixtures, since live plans now skip unnamed surface lots (#179, #182).

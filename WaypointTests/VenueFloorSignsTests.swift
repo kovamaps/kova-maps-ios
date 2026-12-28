@@ -79,6 +79,18 @@ import XCTest
         try await openPlans(venues)
     }
 
+    /// Venues with real floors to pick from, and fewer than four named places on them in
+    /// OpenStreetMap (2026-12-28). They still have to open their floors; one that gains a fourth
+    /// place fails here until it is taken off the list.
+    private static let fewPlaces: Set<String> = [
+        "Kings Plaza Shopping Center",  // Ulta Beauty on 0, Burlington on 3
+        "Portland Union Station",       // the baggage claim and a restroom; the hall's rooms have no names
+        "Barton Creek Square Mall",     // Apple on 1, two eateries on 2
+        "Lenox Square",                 // Macy's and Apple on 3, one eatery on 1
+        "Park Meadows Retail Resort",   // Apple on 0, two stores on 1
+        "Woodfield Mall",               // Uniqlo and Zellano Home on 0, Primark on 1
+    ]
+
     // Two halves, so the two can run side by side.
     // Yokohama's and Salzburg's buildings are mapped in pieces, none with enough in it to be a plan: they
     // have Browse and their places, no floors.
@@ -114,7 +126,12 @@ import XCTest
             let model = try await opened(venue) { !$0.levels.isEmpty }
             model.show(applePlaces: [])
             XCTAssertEqual(model.knownVenue, venue)
-            XCTAssertGreaterThanOrEqual(model.pois.filter { !$0.floors.isEmpty }.count, 4, venue.name)
+            let placed = model.pois.filter { !$0.floors.isEmpty }.count
+            if Self.fewPlaces.contains(venue.shortName) {
+                XCTAssertTrue((2..<4).contains(placed), "\(venue.name): \(placed) places on floors")
+            } else {
+                XCTAssertGreaterThanOrEqual(placed, 4, venue.name)
+            }
             let labels = model.levels.map(\.label)
             XCTAssertFalse(labels.isEmpty, "\(venue.name) has no floors")
             XCTAssertEqual(Set(labels).count, labels.count, "\(venue.name): \(labels)")

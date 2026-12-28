@@ -2317,7 +2317,7 @@
     "gate": 118,
     "gate_with_floor": 97,
     "food_named": 37,
-    "restroom": 18,
+    "restroom": 19,
     "elevator": 33,
     "landside": 21,
     "gate_floor_ways": 78,
@@ -2341,7 +2341,8 @@
      "elevator": 15,
      "stairs": 32,
      "food": 4,
-     "shop": 1
+     "shop": 1,
+     "restroom": 1
     },
     "3.0": {
      "stairs": 57,
@@ -2639,19 +2640,19 @@
     5.0
    ],
    "counts": {
-    "area": 252,
+    "area": 253,
     "landside": 17,
     "footprint": 11,
-    "room": 290,
+    "room": 303,
     "wall": 602,
     "elevator": 135,
     "corridor": 41,
     "restroom": 99,
-    "food": 82,
-    "food_named": 82,
+    "food": 83,
+    "food_named": 83,
     "shop": 72,
     "shop_named": 72,
-    "amenity": 115,
+    "amenity": 117,
     "amenity_named": 37,
     "stairs": 111,
     "gate": 121,
@@ -2671,9 +2672,9 @@
      "elevator": 76,
      "room": 23,
      "stairs": 58,
-     "area": 43,
+     "area": 44,
      "restroom": 5,
-     "amenity": 8,
+     "amenity": 10,
      "corridor": 1
     },
     "0.5": {
@@ -2684,14 +2685,14 @@
     },
     "1.0": {
      "elevator": 125,
-     "room": 175,
+     "room": 188,
      "corridor": 21,
      "restroom": 69,
-     "area": 169,
+     "area": 170,
      "amenity": 73,
      "stairs": 98,
      "shop": 46,
-     "food": 54,
+     "food": 55,
      "gate": 104
     },
     "1.5": {
@@ -2736,8 +2737,10 @@
    },
    "bare_levels": [],
    "stray_levels": [],
-   "duplicates": 0,
-   "issues": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'starbucks' on [1.0]: way/1167439588 and way/1596086011 0 m apart"
+   ],
    "box": [
     37.609,
     -122.396,
@@ -2877,13 +2880,13 @@
     "gate_floor_ways": 125,
     "landside": 28,
     "stairs": 150,
-    "food": 64,
-    "food_named": 64,
+    "food": 65,
+    "food_named": 65,
     "elevator": 85,
-    "shop": 46,
-    "shop_named": 46,
-    "restroom": 14,
-    "amenity": 10,
+    "shop": 50,
+    "shop_named": 50,
+    "restroom": 16,
+    "amenity": 12,
     "gate_floor_inferred": 6,
     "amenity_named": 3
    },
@@ -2904,13 +2907,14 @@
      "stairs": 149,
      "food": 63,
      "elevator": 85,
-     "shop": 46,
-     "restroom": 12,
-     "amenity": 8
+     "shop": 50,
+     "restroom": 14,
+     "amenity": 10
     },
     "2.0": {
      "stairs": 9,
-     "elevator": 4
+     "elevator": 4,
+     "food": 1
     },
     "3.0": {
      "stairs": 78,
@@ -2976,8 +2980,8 @@
     "footprint": 7,
     "room": 36,
     "bridge": 108,
-    "food": 68,
-    "food_named": 68,
+    "food": 69,
+    "food_named": 69,
     "gate": 113,
     "gate_with_floor": 111,
     "shop": 60,
@@ -2989,6 +2993,7 @@
     "elevator": 22,
     "corridor": 15,
     "gate_floor_ways": 4,
+    "area": 1,
     "gate_floor_inferred": 5
    },
    "per_level": {
@@ -3005,6 +3010,7 @@
      "room": 4,
      "restroom": 7,
      "elevator": 17,
+     "food": 1,
      "shop": 1,
      "amenity": 8,
      "gate": 2
@@ -3018,6 +3024,7 @@
      "amenity": 31,
      "stairs": 79,
      "elevator": 17,
+     "area": 1,
      "corridor": 4
     },
     "3.0": {
@@ -4028,7 +4035,7 @@
     "bridge": 1,
     "room": 2,
     "gate_floor_ways": 2,
-    "amenity": 1,
+    "amenity": 2,
     "amenity_named": 1
    },
    "per_level": {
@@ -4058,7 +4065,7 @@
      "food": 14,
      "shop": 8,
      "restroom": 7,
-     "amenity": 1
+     "amenity": 2
     },
     "2.0": {
      "gate": 85,
@@ -4850,7 +4857,7 @@
     "food": 18,
     "food_named": 18,
     "restroom": 15,
-    "amenity": 12,
+    "amenity": 14,
     "amenity_named": 4,
     "gate_floor_inferred": 1,
     "area": 1
@@ -4865,7 +4872,7 @@
      "elevator": 3,
      "restroom": 15,
      "gate": 30,
-     "amenity": 12,
+     "amenity": 14,
      "shop": 12,
      "food": 14,
      "area": 1
@@ -5316,8 +5323,8 @@
     "stairs": 43,
     "restroom": 6,
     "elevator": 38,
-    "shop": 13,
-    "shop_named": 11,
+    "shop": 15,
+    "shop_named": 13,
     "amenity_named": 1
    },
    "per_level": {
@@ -5326,7 +5333,7 @@
      "stairs": 18,
      "restroom": 1,
      "elevator": 29,
-     "shop": 2,
+     "shop": 4,
      "food": 1
     },
     "2.0": {
@@ -6044,13 +6051,13 @@
     "shop_named": 10,
     "food": 22,
     "food_named": 22,
-    "amenity": 3,
+    "amenity": 4,
     "landside": 6,
     "room": 6,
     "stairs": 17,
     "wall": 1,
     "elevator": 5,
-    "amenity_named": 1
+    "amenity_named": 2
    },
    "per_level": {
     "-1.0": {
@@ -6073,7 +6080,7 @@
      "elevator": 3
     },
     "2.0": {
-     "amenity": 1
+     "amenity": 2
     }
    },
    "bare_levels": [
@@ -6267,9 +6274,9 @@
     "gate_with_floor": 40,
     "food": 2,
     "food_named": 2,
+    "amenity": 7,
+    "amenity_named": 7,
     "restroom": 2,
-    "amenity": 6,
-    "amenity_named": 6,
     "shop": 3,
     "shop_named": 3,
     "elevator": 3
@@ -6278,8 +6285,8 @@
     "0.0": {
      "room": 1,
      "stairs": 10,
+     "amenity": 4,
      "shop": 1,
-     "amenity": 3,
      "elevator": 3
     },
     "0.5": {
@@ -7369,11 +7376,13 @@
     "bridge": 49,
     "gate": 47,
     "landside": 7,
+    "room": 1,
     "gate_with_floor": 19,
     "gate_floor_inferred": 1
    },
    "per_level": {
     "2.0": {
+     "room": 1,
      "gate": 19
     }
    },
@@ -20229,6 +20238,9 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    0.0
+   ],
    "name": "Natick Mall",
    "kind": "mall",
    "cells": 2,
@@ -20286,10 +20298,7 @@
     -71.382
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    0.0
-   ]
+   "radius": null
   },
   {
    "name": "Burlington Mall",
@@ -20948,18 +20957,18 @@
     "amenity": 4,
     "amenity_named": 4,
     "stairs": 4,
-    "shop": 156,
-    "shop_named": 156,
-    "food": 38,
-    "food_named": 37,
+    "shop": 167,
+    "shop_named": 167,
+    "food": 41,
+    "food_named": 40,
     "elevator": 2,
     "room": 3
    },
    "per_level": {
     "0.0": {
      "stairs": 2,
-     "shop": 156,
-     "food": 37,
+     "shop": 167,
+     "food": 40,
      "amenity": 3,
      "elevator": 2,
      "room": 3
@@ -21035,17 +21044,17 @@
     "landside": 5,
     "amenity": 2,
     "stairs": 1,
-    "food": 15,
-    "food_named": 15,
-    "shop": 38,
-    "shop_named": 38,
+    "food": 16,
+    "food_named": 16,
+    "shop": 40,
+    "shop_named": 40,
     "amenity_named": 1,
     "elevator": 1
    },
    "per_level": {
     "0.0": {
-     "food": 10,
-     "shop": 38,
+     "food": 11,
+     "shop": 40,
      "amenity": 1,
      "elevator": 1
     },
@@ -21343,6 +21352,11 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
    "name": "Mall of America",
    "kind": "mall",
    "cells": 6,
@@ -21375,14 +21389,14 @@
     "footprint": 1,
     "landside": 5,
     "restroom": 8,
-    "shop": 211,
-    "shop_named": 210,
+    "shop": 300,
+    "shop_named": 299,
     "stairs": 3,
     "room": 8,
-    "food": 51,
-    "food_named": 51,
-    "amenity": 6,
-    "amenity_named": 3
+    "food": 70,
+    "food_named": 70,
+    "amenity": 7,
+    "amenity_named": 4
    },
    "per_level": {
     "-1.0": {
@@ -21391,26 +21405,26 @@
      "amenity": 1
     },
     "0.0": {
-     "shop": 90,
+     "shop": 137,
      "stairs": 2,
      "room": 7,
-     "food": 7,
+     "food": 10,
      "restroom": 2,
      "amenity": 1
     },
     "1.0": {
      "restroom": 2,
      "room": 1,
-     "shop": 72,
-     "food": 6,
+     "shop": 96,
+     "food": 9,
      "amenity": 2
     },
     "2.0": {
      "restroom": 4,
+     "shop": 67,
      "room": 1,
-     "shop": 49,
-     "food": 38,
-     "amenity": 1
+     "food": 51,
+     "amenity": 2
     },
     "4.0": {
      "amenity": 1
@@ -21420,9 +21434,11 @@
    "stray_levels": [
     4.0
    ],
-   "duplicates": 1,
+   "duplicates": 3,
    "issues": [
-    "duplicate 'gnc' on [2.0]: node/5739829603 and node/5739829604 12 m apart"
+    "duplicate 'third degree heat' on [2.0]: node/5739829590 and node/14524502403 23 m apart",
+    "duplicate 'gnc' on [2.0]: node/5739829603 and node/5739829604 12 m apart",
+    "duplicate 'abercrombie & fitch' on [1.0]: node/5739830069 and node/14524500904 9 m apart"
    ],
    "box": [
     44.852,
@@ -21431,12 +21447,7 @@
     -93.238
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    0.0,
-    1.0,
-    2.0
-   ]
+   "radius": null
   },
   {
    "name": "King of Prussia",
@@ -21795,10 +21806,10 @@
    "counts": {
     "landside": 8,
     "footprint": 1,
-    "food": 77,
-    "food_named": 77,
-    "shop": 69,
-    "shop_named": 65,
+    "food": 79,
+    "food_named": 79,
+    "shop": 70,
+    "shop_named": 66,
     "amenity": 6,
     "amenity_named": 4,
     "restroom": 7,
@@ -21812,13 +21823,13 @@
     "0.0": {
      "shop": 22,
      "stairs": 4,
-     "food": 49,
+     "food": 50,
      "restroom": 2,
      "amenity": 2
     },
     "1.0": {
      "food": 18,
-     "shop": 26,
+     "shop": 27,
      "amenity": 3,
      "restroom": 4,
      "room": 2,
@@ -21828,7 +21839,7 @@
     },
     "2.0": {
      "shop": 25,
-     "food": 4,
+     "food": 5,
      "elevator": 3,
      "amenity": 1
     },
@@ -21984,10 +21995,10 @@
    "counts": {
     "footprint": 1,
     "landside": 5,
-    "food": 23,
-    "food_named": 23,
-    "shop": 171,
-    "shop_named": 169,
+    "food": 25,
+    "food_named": 25,
+    "shop": 179,
+    "shop_named": 177,
     "restroom": 3,
     "amenity": 5,
     "amenity_named": 1
@@ -21995,13 +22006,13 @@
    "per_level": {
     "0.0": {
      "food": 9,
-     "shop": 134,
+     "shop": 139,
      "restroom": 3,
      "amenity": 5
     },
     "1.0": {
-     "shop": 42,
-     "food": 15
+     "shop": 45,
+     "food": 17
     },
     "2.0": {
      "shop": 2
@@ -22056,16 +22067,16 @@
    "counts": {
     "landside": 4,
     "footprint": 2,
-    "shop": 223,
-    "shop_named": 222,
+    "shop": 224,
+    "shop_named": 223,
     "amenity": 5,
     "stairs": 10,
+    "overture_named": 1,
     "food": 56,
     "food_named": 56,
     "elevator": 4,
     "amenity_named": 3,
-    "restroom": 2,
-    "overture_named": 1
+    "restroom": 2
    },
    "per_level": {
     "-1.0": {
@@ -22079,7 +22090,7 @@
      "elevator": 4
     },
     "1.0": {
-     "shop": 86,
+     "shop": 87,
      "stairs": 10,
      "amenity": 1,
      "food": 36,
@@ -22200,6 +22211,12 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
    "name": "Prudential Center",
    "kind": "mall",
    "cells": 6,
@@ -22284,7 +22301,7 @@
    "counts": {
     "footprint": 3,
     "landside": 7,
-    "room": 44,
+    "room": 45,
     "wall": 1,
     "stairs": 11,
     "food": 26,
@@ -22304,18 +22321,18 @@
     },
     "-1.0": {
      "stairs": 3,
-     "room": 18,
+     "room": 19,
      "elevator": 8,
-     "shop": 8,
-     "amenity": 6,
-     "food": 1
+     "food": 2,
+     "shop": 9,
+     "amenity": 6
     },
     "0.0": {
      "stairs": 5,
-     "food": 19,
+     "food": 20,
      "room": 25,
      "elevator": 13,
-     "shop": 11,
+     "shop": 12,
      "amenity": 10,
      "restroom": 2
     },
@@ -22522,12 +22539,7 @@
     52.0
    ],
    "duplicates": 0,
-   "issues": [
-    "no floor: food Back Bay Social (node/1356794763)",
-    "unreadable level '0,_-1': Back Bay Social (node/1356794763)",
-    "no floor: shop TB12 Sports (node/7499693354)",
-    "unreadable level '0,_-1': TB12 Sports (node/7499693354)"
-   ],
+   "issues": [],
    "box": [
     42.3442,
     -71.0852,
@@ -22535,15 +22547,15 @@
     -71.0742
    ],
    "center": null,
-   "radius": null,
+   "radius": null
+  },
+  {
    "outline_levels": [
     -1.0,
     0.0,
     1.0,
     2.0
-   ]
-  },
-  {
+   ],
    "name": "Fashion Centre at Pentagon City",
    "kind": "mall",
    "cells": 4,
@@ -22624,13 +22636,7 @@
     -77.0574
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    -1.0,
-    0.0,
-    1.0,
-    2.0
-   ]
+   "radius": null
   },
   {
    "name": "Somerset Collection",
@@ -22972,9 +22978,9 @@
     "corridor": 3,
     "footprint": 1,
     "landside": 3,
-    "shop": 125,
+    "shop": 126,
     "overture_named": 4,
-    "shop_named": 125,
+    "shop_named": 126,
     "room": 49,
     "food": 46,
     "food_named": 46,
@@ -22989,7 +22995,7 @@
     },
     "0.0": {
      "corridor": 1,
-     "shop": 107,
+     "shop": 108,
      "room": 37,
      "food": 33,
      "restroom": 4,
@@ -23150,6 +23156,11 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
    "name": "Easton Town Center",
    "kind": "mall",
    "cells": 15,
@@ -23237,12 +23248,7 @@
     -82.9014
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    0.0,
-    1.0,
-    2.0
-   ]
+   "radius": null
   },
   {
    "name": "Westfield Galleria at Roseville",
@@ -23609,8 +23615,8 @@
    "counts": {
     "footprint": 1,
     "landside": 5,
-    "shop": 95,
-    "shop_named": 95,
+    "shop": 96,
+    "shop_named": 96,
     "food": 20,
     "food_named": 20
    },
@@ -23620,7 +23626,7 @@
      "food": 19
     },
     "1.0": {
-     "shop": 52,
+     "shop": 53,
      "food": 1
     }
    },
@@ -23878,8 +23884,8 @@
    "counts": {
     "corridor": 1,
     "footprint": 1,
-    "shop": 112,
-    "shop_named": 109,
+    "shop": 113,
+    "shop_named": 110,
     "landside": 4,
     "food": 22,
     "food_named": 22,
@@ -23894,7 +23900,7 @@
    "per_level": {
     "0.0": {
      "corridor": 1,
-     "shop": 110,
+     "shop": 111,
      "food": 11,
      "room": 17,
      "stairs": 2,
@@ -24084,15 +24090,15 @@
     "landside": 4,
     "amenity": 4,
     "amenity_named": 4,
-    "food": 19,
-    "food_named": 19,
+    "food": 20,
+    "food_named": 20,
     "restroom": 4
    },
    "per_level": {
     "0.0": {
      "shop": 40,
      "restroom": 3,
-     "food": 3,
+     "food": 4,
      "amenity": 1
     },
     "1.0": {
@@ -24146,19 +24152,19 @@
    "counts": {
     "footprint": 1,
     "landside": 4,
-    "shop": 75,
-    "shop_named": 75,
-    "food": 12,
-    "food_named": 12
+    "shop": 98,
+    "shop_named": 98,
+    "food": 16,
+    "food_named": 16
    },
    "per_level": {
     "0.0": {
-     "shop": 26,
-     "food": 1
+     "shop": 39,
+     "food": 4
     },
     "1.0": {
-     "shop": 49,
-     "food": 11
+     "shop": 59,
+     "food": 12
     }
    },
    "bare_levels": [
@@ -24546,16 +24552,16 @@
    "counts": {
     "landside": 2,
     "footprint": 1,
-    "food": 12,
-    "food_named": 12,
-    "shop": 57,
-    "shop_named": 57,
+    "food": 13,
+    "food_named": 13,
+    "shop": 59,
+    "shop_named": 59,
     "restroom": 2
    },
    "per_level": {
     "0.0": {
-     "food": 4,
-     "shop": 27,
+     "food": 5,
+     "shop": 29,
      "restroom": 1
     },
     "1.0": {
@@ -24990,6 +24996,9 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    0.0
+   ],
    "name": "San Francisco Ferry Building",
    "kind": "mall",
    "cells": 4,
@@ -25073,10 +25082,7 @@
     -122.3908
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    0.0
-   ]
+   "radius": null
   },
   {
    "name": "Westfield Oakridge",
@@ -25104,17 +25110,17 @@
    "counts": {
     "footprint": 1,
     "landside": 2,
-    "shop": 33,
-    "shop_named": 33,
-    "amenity": 12,
+    "shop": 35,
+    "shop_named": 35,
+    "amenity": 13,
     "amenity_named": 12,
     "food": 4,
     "food_named": 4
    },
    "per_level": {
     "0.0": {
-     "shop": 33,
-     "amenity": 5,
+     "shop": 35,
+     "amenity": 6,
      "food": 4
     },
     "1.0": {
@@ -25443,6 +25449,11 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    0.0,
+    6.0,
+    7.0
+   ],
    "name": "Beverly Center",
    "kind": "mall",
    "cells": 4,
@@ -25509,12 +25520,7 @@
     -118.375
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    0.0,
-    6.0,
-    7.0
-   ]
+   "radius": null
   },
   {
    "name": "International Market Place",
@@ -25928,6 +25934,10 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    1.0,
+    2.0
+   ],
    "name": "The Shops at Crystals",
    "kind": "mall",
    "cells": 4,
@@ -26001,11 +26011,7 @@
     -115.1716
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    1.0,
-    2.0
-   ]
+   "radius": null
   },
   {
    "name": "CoolSprings Galleria",
@@ -26124,6 +26130,12 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
    "name": "Royal Hawaiian Center",
    "kind": "mall",
    "cells": 4,
@@ -26223,13 +26235,7 @@
     -157.826
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    0.0,
-    1.0,
-    2.0,
-    3.0
-   ]
+   "radius": null
   },
   {
    "name": "Coronado Center",
@@ -26858,6 +26864,15 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
    "name": "Les 4 Temps",
    "kind": "mall",
    "cells": 2,
@@ -27048,16 +27063,7 @@
     2.2412
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    -2.0,
-    -1.0,
-    0.0,
-    1.0,
-    2.0,
-    3.0,
-    4.0
-   ]
+   "radius": null
   },
   {
    "name": "Metropolis at Metrotown",
@@ -27676,6 +27682,17 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    -1.0,
+    -0.5,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0
+   ],
    "name": "Westfield Stratford City",
    "kind": "mall",
    "cells": 2,
@@ -27822,18 +27839,7 @@
     -0.004
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    -1.0,
-    -0.5,
-    0.0,
-    1.0,
-    2.0,
-    3.0,
-    4.0,
-    5.0,
-    6.0
-   ]
+   "radius": null
   },
   {
    "name": "Meadowhall",
@@ -28298,6 +28304,13 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
    "name": "Z\u0142ote Tarasy",
    "kind": "mall",
    "cells": 2,
@@ -28407,14 +28420,7 @@
     21.0045
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    -1.0,
-    0.0,
-    1.0,
-    2.0,
-    3.0
-   ]
+   "radius": null
   },
   {
    "name": "NorteShopping",
@@ -34277,6 +34283,14 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
    "name": "VivoCity",
    "kind": "mall",
    "cells": 1,
@@ -34382,17 +34396,14 @@
     103.8237
    ],
    "center": null,
-   "radius": null,
+   "radius": null
+  },
+  {
    "outline_levels": [
     -2.0,
     -1.0,
-    0.0,
-    1.0,
-    2.0,
-    3.0
-   ]
-  },
-  {
+    0.0
+   ],
    "name": "The Shoppes at Marina Bay Sands",
    "kind": "mall",
    "cells": 4,
@@ -34471,12 +34482,7 @@
     103.8607
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    -2.0,
-    -1.0,
-    0.0
-   ]
+   "radius": null
   },
   {
    "name": "Harbour City",
@@ -37734,6 +37740,11 @@
    "radius": null
   },
   {
+   "outline_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
    "name": "Westend",
    "kind": "mall",
    "cells": 2,
@@ -37807,12 +37818,7 @@
     19.0612
    ],
    "center": null,
-   "radius": null,
-   "outline_levels": [
-    -1.0,
-    0.0,
-    1.0
-   ]
+   "radius": null
   },
   {
    "name": "Arena Mall",
@@ -40109,8 +40115,8 @@
     "wall": 58,
     "stairs": 15,
     "room": 23,
-    "food": 14,
-    "food_named": 14,
+    "food": 15,
+    "food_named": 15,
     "restroom": 2,
     "shop": 3,
     "overture_named": 1,
@@ -40132,7 +40138,7 @@
      "corridor": 11,
      "stairs": 15,
      "room": 23,
-     "food": 4,
+     "food": 5,
      "restroom": 2,
      "shop": 2,
      "amenity": 1,
@@ -40829,8 +40835,8 @@
    ],
    "counts": {
     "landside": 3,
+    "room": 24,
     "footprint": 2,
-    "room": 23,
     "stairs": 7,
     "food": 6,
     "food_named": 6,
@@ -40843,7 +40849,7 @@
    },
    "per_level": {
     "-1.0": {
-     "room": 17,
+     "room": 18,
      "stairs": 1,
      "shop": 2,
      "elevator": 4,
@@ -51790,10 +51796,10 @@
     "stairs": 17,
     "amenity": 5,
     "amenity_named": 3,
-    "food": 22,
-    "food_named": 22,
-    "shop": 6,
-    "shop_named": 6,
+    "food": 27,
+    "food_named": 26,
+    "shop": 7,
+    "shop_named": 7,
     "elevator": 1
    },
    "per_level": {
@@ -51805,7 +51811,8 @@
      "area": 2,
      "stairs": 11,
      "elevator": 1,
-     "food": 4
+     "food": 9,
+     "shop": 1
     },
     "0.0": {
      "stairs": 13,
@@ -51859,6 +51866,7 @@
     1.0
    ],
    "counts": {
+    "footprint": 1,
     "area": 1,
     "shop": 3,
     "shop_named": 3,
@@ -51866,8 +51874,7 @@
     "food_named": 16,
     "amenity": 3,
     "amenity_named": 2,
-    "restroom": 1,
-    "footprint": 1
+    "restroom": 1
    },
    "per_level": {
     "-1.0": {

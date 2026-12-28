@@ -705,7 +705,10 @@ def is_vacant(tags):
 
 
 def sanitize_levels(elements):
-    """Keep shared Overpass responses intact when cutting overlapping cells."""
+    """Drops what has an unreadable floor. A terminal, station or mall outline loses only the tag:
+    its own floor isn't a plan floor, and without the outline its venue has no plan. The elements
+    are copied, not changed: overlapping cells are cut from one shared Overpass response."""
+    from indoor_inventory import classify
     kept = []
     for element in elements:
         tags = element.get("tags") or {}
@@ -714,8 +717,11 @@ def sanitize_levels(elements):
                 continue
             value = clean_level(tags[key])
             if value is None:
-                break
-            if value != tags[key]:
+                if classify(element) != "footprint" and (element["type"], element["id"]) not in VENUE_OUTLINES:
+                    break
+                tags = {k: v for k, v in tags.items() if k != key}
+                element = {**element, "tags": tags}
+            elif value != tags[key]:
                 tags = {**tags, key: value}
                 element = {**element, "tags": tags}
         else:
