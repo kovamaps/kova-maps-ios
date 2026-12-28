@@ -1,6 +1,70 @@
 {
  "venues": [
   {
+   "name": "MLI",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 104366675)",
+    "Concourse A",
+    "Concourse B"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "bridge": 10,
+    "wall": 1,
+    "corridor": 1,
+    "room": 6,
+    "restroom": 1,
+    "area": 1,
+    "food": 1,
+    "gate": 13,
+    "shop": 4,
+    "shop_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "room": 4,
+     "food": 1
+    },
+    "1.0": {
+     "corridor": 1,
+     "room": 1,
+     "restroom": 1,
+     "area": 1,
+     "shop": 4
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.4521,
+    -90.5084,
+    41.4548,
+    -90.5051
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "MOB",
    "kind": "airport",
    "cells": 1,
@@ -17855,6 +17919,610 @@
     -95.8997,
     41.3017,
     -95.8976
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Northridge Fashion Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Northridge Fashion Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 1,
+    "area": 18,
+    "footprint": 1,
+    "food": 24,
+    "food_named": 24,
+    "room": 21,
+    "wall": 61,
+    "shop": 96,
+    "shop_named": 92,
+    "restroom": 4,
+    "amenity": 2,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "area": 1,
+     "food": 6,
+     "room": 16,
+     "shop": 45,
+     "restroom": 2,
+     "amenity": 2
+    },
+    "1.0": {
+     "shop": 27,
+     "room": 6,
+     "area": 17,
+     "food": 13,
+     "restroom": 2
+    },
+    "2.0": {
+     "shop": 41,
+     "food": 11
+    }
+   },
+   "bare_levels": [
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.2374,
+    -118.5574,
+    34.2405,
+    -118.555
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Mall at Robinson",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Mall at Robinson"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 16,
+    "shop_named": 16,
+    "food": 6,
+    "food_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 6,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 8,
+     "food": 5
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Macy's (way/1257679757)",
+    "no floor: shop Dick's Sporting Goods (way/1257679759)"
+   ],
+   "box": [
+    40.4523,
+    -80.1591,
+    40.4571,
+    -80.1558
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Briarwood Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Briarwood Mall"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 88,
+    "shop_named": 65,
+    "food": 12,
+    "food_named": 11,
+    "room": 3,
+    "restroom": 3,
+    "corridor": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 88,
+     "food": 12,
+     "room": 3,
+     "restroom": 3,
+     "corridor": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'rally house' on [0.0]: way/1278920687 and way/1278920688 7 m apart"
+   ],
+   "box": [
+    42.2391,
+    -83.7488,
+    42.2416,
+    -83.7446
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Oakland Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Oakland Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 25,
+    "shop_named": 12,
+    "stairs": 2,
+    "amenity": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 3,
+     "amenity": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "shop": 9,
+     "elevator": 1
+    },
+    "2.0": {
+     "shop": 12
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop JCPenney (way/1433402685)"
+   ],
+   "box": [
+    42.5359,
+    -83.1143,
+    42.5397,
+    -83.1076
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Fox Valley Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fox Valley Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 5,
+    "shop": 20,
+    "food": 5,
+    "food_named": 5,
+    "shop_named": 18,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "room": 2,
+     "shop": 20,
+     "food": 5,
+     "amenity": 1
+    },
+    "2.0": {
+     "room": 2,
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.7564,
+    -88.2156,
+    41.7594,
+    -88.2108
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hawthorn Mall",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hawthorn Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 4,
+    "shop_named": 4,
+    "corridor": 1,
+    "food": 3,
+    "food_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 2
+    },
+    "1.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Macy's (way/1226980491)",
+    "no floor: shop JCPenney (way/1226980967)"
+   ],
+   "box": [
+    42.2416,
+    -87.953,
+    42.2446,
+    -87.9483
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Valley River Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Valley River Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 1,
+    "food": 6,
+    "food_named": 6,
+    "shop": 7,
+    "shop_named": 7,
+    "amenity": 2,
+    "amenity_named": 1,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 6,
+     "shop": 7,
+     "amenity": 2,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.0662,
+    -123.109,
+    44.0699,
+    -123.1037
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Maplewood Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Maplewood Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 38,
+    "shop_named": 38,
+    "food": 12,
+    "food_named": 12
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 15,
+     "food": 2
+    },
+    "1.0": {
+     "food": 10,
+     "shop": 23
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    45.029,
+    -93.0243,
+    45.0337,
+    -93.0204
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "La Place at Beachwood Place",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "La Place at Beachwood Place"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 1,
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop": 3,
+    "shop_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 1
+    },
+    "1.0": {
+     "food": 3,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.5,
+    -81.4974,
+    41.501,
+    -81.4955
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Tacoma Mall",
+   "kind": "mall",
+   "cells": 3,
+   "cells_expected": 3,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Tacoma Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 4,
+    "shop_named": 4,
+    "food": 2,
+    "food_named": 2,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "restroom": 1
+    },
+    "1.0": {
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Nordstrom (way/453334192)",
+    "no floor: shop Dick's Sporting Goods (way/605939157)",
+    "no floor: shop JCPenney (way/605939156)",
+    "no floor: shop Macy's (way/605939161)"
+   ],
+   "box": [
+    47.2148,
+    -122.4726,
+    47.2171,
+    -122.4651
    ],
    "center": null,
    "radius": null

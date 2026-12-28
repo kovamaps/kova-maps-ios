@@ -64,6 +64,7 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "MLI": (41.4521, -90.5084, 41.4548, -90.5051),
     "MOB": (30.6806, -88.2459, 30.6832, -88.2432),
     "EUG": (44.118, -123.215, 44.1204, -123.211),
     "SBA": (34.424, -119.8372, 34.4257, -119.8357),
@@ -212,6 +213,16 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Northridge Fashion Center": (34.2374, -118.5574, 34.2405, -118.555),
+    "The Mall at Robinson": (40.4523, -80.1591, 40.4571, -80.1558),
+    "Briarwood Mall": (42.2391, -83.7488, 42.2416, -83.7446),
+    "Oakland Mall": (42.5359, -83.1143, 42.5397, -83.1076),
+    "Fox Valley Mall": (41.7564, -88.2156, 41.7594, -88.2108),
+    "Hawthorn Mall": (42.2416, -87.953, 42.2446, -87.9483),
+    "Valley River Center": (44.0662, -123.109, 44.0699, -123.1037),
+    "Maplewood Mall": (45.029, -93.0243, 45.0337, -93.0204),
+    "La Place at Beachwood Place": (41.5, -81.4974, 41.501, -81.4955),
+    "Tacoma Mall": (47.2148, -122.4726, 47.2171, -122.4651),
     "Ridgedale Center": (44.9663, -93.4399, 44.97, -93.4344),
     "North Point Mall": (34.0464, -84.2974, 34.0503, -84.2917),
     "Barton Creek Square Mall": (30.2557, -97.8093, 30.2596, -97.8044),
@@ -479,6 +490,8 @@ HALLS = {
 # the tags they get in our cells, so the app has an outline to draw the plan in. Shapes stay
 # OpenStreetMap's. (type, id) -> (a point in it, tags).
 VENUE_OUTLINES = {
+    # The named retail landuse includes parking. The central building contains the indoor units.
+    ("way", 431115604): ((34.239, -118.556), {"shop": "mall", "name": "Northridge Fashion Center"}),
     ("way", 264667030): ((40.7515, -73.9958), {"building": "train_station", "name": "Moynihan Train Hall"}),
     ("way", 75309461): ((40.7123, -74.0155), {"shop": "mall", "name": "Brookfield Place"}),  # 225 Liberty Street
 }
@@ -535,6 +548,9 @@ def query(box, timeout=25):
             f"nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"way[indoor]({b});rel[indoor]({b});nwr[level][room]({b});nwr[repeat_on][room]({b});"
+            f"way[room][!level][!repeat_on]({b});rel[room][!level][!repeat_on]({b});way[unit]({b});rel[unit]({b});"
+            f'way[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten)$"]({b});'
+            f'rel[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten)$"]({b});'
             f"nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
@@ -726,18 +742,21 @@ def compact(element, *, mall_rings=()):
     if not tags or not wanted(kind, tags):
         # Preserve an unassigned store polygon for inventory. Its floor remains
         # unknown. Avoid pulling unrelated street shops into the indoor bundle.
-        if not (mall_rings and tags.get("shop") and kind != "node"
-                and not {"level", "repeat_on"} & tags.keys()
+        from indoor_inventory import FOOD, centre
+        unit = tags.get("shop") or tags.get("room") or raw.get("unit") or tags.get("amenity") in FOOD
+        if not (mall_rings and unit and kind != "node"
+                and (raw.get("unit") or not {"level", "repeat_on"} & tags.keys())
                 and tags.get("access") not in ("private", "no", "permit")):
             return None
         from indoor_prune import in_ring, outline_rings
         rings = outline_rings(element)
         # Anchor stores often share the outer wall. Use the inventory's
         # center test instead of requiring every wall vertex to be inside.
-        from indoor_inventory import centre
         center = centre(element)
         if not rings or not center or not any(in_ring(center, mall) for mall in mall_rings):
             return None
+    if raw.get("unit") and kind != "node":
+        tags["unit"] = raw["unit"]
     out = {"type": kind, "id": element["id"], "tags": tags}
     if kind == "node":
         out["lat"], out["lon"] = round(element["lat"], 6), round(element["lon"], 6)
@@ -877,9 +896,10 @@ def fetch_postpass(box):
     for a whole venue, for when the Overpass servers are busy. It holds shapes and not node lists, so
     a gate counts as standing on a way when it is one of the way's points."""
     s, w, n, e = box
+    outline_ids = ",".join(str(oid) for kind, oid in VENUE_OUTLINES if kind == "way") or "NULL"
     parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
-             f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND (tags ?| array['indoor','level','repeat_on','aeroway','railway',"
-             f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ? 'shop') OR tags->>'building' IN ('train_station','transportation','stadium'))"
+             f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND ((osm_type = 'W' AND osm_id IN ({outline_ids})) OR tags ?| array['indoor','level','repeat_on','aeroway','railway',"
+             f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ?| array['shop','unit']) OR tags->>'building' IN ('train_station','transportation','stadium'))"
              for table in ("point", "line", "polygon")]
     body = urllib.parse.urlencode({"options[geojson]": "false", "data": " UNION ALL ".join(parts)}).encode()
     for attempt in range(4):
@@ -996,7 +1016,8 @@ def write(row, col, elements, label):
         print(f"{label} {row},{col}: dropped {original - len(elements)} input features with invalid levels")
     record_gate_ways(elements)
     from indoor_prune import outline_rings
-    mall_rings = [ring for e in elements if e.get("tags", {}).get("shop") == "mall"
+    mall_rings = [ring for e in elements if (e.get("tags", {}).get("shop") == "mall"
+                  or VENUE_OUTLINES.get((e["type"], e["id"]), (None, {}))[1].get("shop") == "mall")
                   and e["type"] != "node" for ring in outline_rings(e)]
     kept = [c for c in (compact(e, mall_rings=mall_rings) for e in elements) if c and touches(c, box) and not is_closed(c)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))

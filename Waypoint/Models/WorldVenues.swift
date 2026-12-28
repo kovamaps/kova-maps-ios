@@ -20,6 +20,7 @@ extension KnownVenue {
     }
 
     private static let worldAirports: [Row] = [
+        ("Quad Cities International Airport", "MLI", 41.45345, -90.50675, 280),
         ("Mobile Regional Airport", "MOB", 30.68190, -88.24455, 240),
         ("Eugene Airport", "EUG", 44.11920, -123.21300, 290),
         ("Santa Barbara Airport", "SBA", 34.42485, -119.83645, 240),
@@ -203,6 +204,16 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Northridge Fashion Center", "Northridge Fashion Center", 34.23895, -118.55620, 260),
+        ("The Mall at Robinson", "The Mall at Robinson", 40.45470, -80.15745, 340),
+        ("Briarwood Mall", "Briarwood Mall", 42.24035, -83.74670, 300),
+        ("Oakland Mall", "Oakland Mall", 42.53780, -83.11095, 400),
+        ("Fox Valley Mall", "Fox Valley Mall", 41.75790, -88.21320, 330),
+        ("Hawthorn Mall", "Hawthorn Mall", 42.24310, -87.95065, 330),
+        ("Valley River Center", "Valley River Center", 44.06805, -123.10635, 360),
+        ("Maplewood Mall", "Maplewood Mall", 45.03135, -93.02235, 350),
+        ("La Place at Beachwood Place", "La Place at Beachwood Place", 41.50050, -81.49645, 150),
+        ("Tacoma Mall", "Tacoma Mall", 47.21595, -122.46885, 400),
         ("Ridgedale Center", "Ridgedale Center", 44.96815, -93.43715, 330),
         ("North Point Mall", "North Point Mall", 34.04835, -84.29455, 380),
         ("Barton Creek Square Mall", "Barton Creek Square Mall", 30.25765, -97.80685, 350),
