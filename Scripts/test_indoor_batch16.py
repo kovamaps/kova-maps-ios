@@ -27,8 +27,10 @@ EXPECTED = {
 # Left out: OpenStreetMap edits in these cells cite the venue's website or map, an emergency map, Google, Lyft, a
 # web search or another venue's map. The last four wait for a decision. Coors Field, Woodbridge Center and Cielo
 # Vista Mall were here until batch 17: edits with no source, and updates to live cells, are allowed since 2026-12-28.
+# McCully Shopping Center and The Wharf were here until batch 22: one edit only removed Google data, the other took shop
+# types from a web search.
 LEFT_OUT = {"The Garage", "Wilkes-Barre/Scranton International Airport", "City Center San Francisco", "Southland Mall",
-            "CityScape", "Plaza Mercado", "McCully Shopping Center", "The Wharf at Orange Beach",
+            "CityScape", "Plaza Mercado",
             "Mandalay Bay Convention Center", "KFC Yum! Center", "St. Louis Union Station", "State Farm Center"}
 
 

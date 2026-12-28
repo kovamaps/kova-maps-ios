@@ -20,8 +20,9 @@ EXPECTED = {
 }
 # Left out: too little inside the mall, or places copied from the mall's own directory or map.
 # Nittany and Galleria (Henderson) only show as copies in the changesets that created their stores, and Stanley only in
-# those changesets' imagery_used: photos of the mall's printed map.
-LEFT_OUT = {"The Mall at Rockingham Park", "Meadowbrook Mall", "Vintage Faire Mall", "Crossroads Bellevue", "Trolley Square",
+# those changesets' imagery_used: photos of the mall's printed map. Trolley Square was here until batch 22: its edits
+# cite only "websites", which is allowed since 2026-12-28.
+LEFT_OUT = {"The Mall at Rockingham Park", "Meadowbrook Mall", "Vintage Faire Mall", "Crossroads Bellevue",
             "Nittany Mall", "Galleria Mall", "Stanley Marketplace"}
 
 

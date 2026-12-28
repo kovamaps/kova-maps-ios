@@ -19,8 +19,9 @@ EXPECTED = {
     "Sawtelle Place": [0, 1, 2], "The Outlet Collection at Riverwalk": [0, 1],
 }
 # Left out: OpenStreetMap edits there cite a directory, leasing brochure, emergency map or the venue's own plans.
+# Carousel Mall was here until batch 22: its edits cite only "website", which is allowed since 2026-12-28.
 LEFT_OUT = {"Redmond Town Center", "The Outlet Shoppes at Laredo", "Great Wall Shopping Mall", "West Valley Mall",
-            "Westgate Center", "Carousel Mall", "Caesars Forum", "Oregon Convention Center", "Michelob Ultra Arena",
+            "Westgate Center", "Caesars Forum", "Oregon Convention Center", "Michelob Ultra Arena",
             "City Center Minneapolis", "The District at Northgate", "Santa Fe Arcade",
             "Mandalay Bay Convention Center", "KFC Yum! Center", "St. Louis Union Station", "State Farm Center"}
 

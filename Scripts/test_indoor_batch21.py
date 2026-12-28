@@ -33,11 +33,12 @@ EXPECTED = {
 }
 # Left out for their sources (a floor plan, a mall or campus map or directory, an emergency map), or for a broken shape
 # in their cell (Plaza Walk and Moorings Professional Building share one). The Garage has a floor taken from its
-# landlord's directory. Trolley Square and Vancouver Mall have shop floors taken from "websites", and wait for a decision.
+# landlord's directory. The Avenues, Trolley Square and Vancouver Mall came in with batch 22: their edits
+# cite only websites.
 LEFT_OUT = {"Domino's Farms", "Vintage Faire Mall", "Spokane Valley Mall", "NorthTown Mall", "Mid Rivers Mall",
-            "The Outlet Shoppes at Laredo", "The Avenues", "Vancouver Mall", "The Oaks Mall", "Plaza Mercado",
+            "The Outlet Shoppes at Laredo", "The Oaks Mall", "Plaza Mercado",
             "Paseo de Luz Shops", "CityScape", "Moench Hall", "Hitt Hall", "Moorings Professional Building", "Plaza Walk",
-            "The Garage", "The Garage Harvard Square", "Trolley Square"}
+            "The Garage", "The Garage Harvard Square"}
 # Parking garages by Newport Centre whose floor counts came from Google imagery (batch 17).
 NEWPORT_GARAGES = {27110670, 331072219, 403420233}
 

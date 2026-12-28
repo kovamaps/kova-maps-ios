@@ -214,6 +214,24 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "The Outlet Collection Seattle": (47.29741, -122.249, 47.30096, -122.24282),
+    "The Avenues Jacksonville": (30.18191, -81.55537, 30.18702, -81.553),
+    "Vancouver Mall": (45.65712, -122.58692, 45.65941, -122.58046),
+    "Trolley Square": (40.75648, -111.87376, 40.75831, -111.87131),
+    "Pearl Highlands Center": (21.39564, -157.979, 21.39773, -157.97468),
+    "Pier 57": (47.60587, -122.34236, 47.60626, -122.3406),
+    "Carousel Mall": (45.99322, -123.92678, 45.99373, -123.92606),
+    "Jungle Jim's International Market": (39.33476, -84.52596, 39.33671, -84.52286),
+    "Main Street Promenade": (41.77416, -88.15107, 41.7746, -88.14958),
+    "The Culver Steps": (34.02409, -118.39385, 34.0249, -118.39281),
+    "McCully Shopping Center": (21.28986, -157.83326, 21.29038, -157.83224),
+    "934 3rd Avenue": (40.65586, -74.0083, 40.65738, -74.00614),
+    "5728 Rosemead Boulevard": (34.10433, -118.07338, 34.10483, -118.0731),
+    "711 Fair Oaks Avenue": (34.11707, -118.15107, 34.1177, -118.15052),
+    "Shoppes at Dockside": (26.13993, -81.79209, 26.1408, -81.79183),
+    "The Wharf G Building": (30.29428, -87.62883, 30.29507, -87.62814),
+    "The Wharf L Building": (30.29354, -87.62857, 30.2943, -87.62793),
+    "450 Southwest Powerhouse Drive": (44.04533, -121.31541, 44.04599, -121.31494),
     "5th Street Public Market": (44.05326, -123.08966, 44.05427, -123.0882),
     "Lexington Market": (39.29096, -76.62226, 39.29134, -76.62128),
     "The Boulevard Staten Island": (40.56492, -74.11213, 40.56656, -74.10946),
@@ -622,6 +640,8 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # A student center (batch 22).
+    "Taggart Student Center": (41.7426, -111.81407, 41.74334, -111.81247),
     # Medical and office buildings (batch 21).
     "Meridian Pavilion": (47.70869, -122.33512, 47.70904, -122.33418),
     "Goodlette Medical Park": (26.15648, -81.79198, 26.15706, -81.79139),
@@ -773,6 +793,27 @@ VENUE_OUTLINES = {
     ("way", 523285511): ((26.15677, -81.79185), {"shop": "mall", "name": "Goodlette Medical Park"}),
     ("way", 259940210): ((38.87177, -77.36898), {"shop": "mall", "name": "Fifty West Fairfax"}),
     ("way", 156198305): ((38.95542, -104.73113), {"shop": "mall", "name": "Research One"}),
+    # Malls and plazas (batch 22).
+    ("way", 5876771): ((47.29916, -122.24568), {"shop": "mall", "name": "The Outlet Collection Seattle"}),
+    ("way", 360431652): ((30.18447, -81.55386), {"shop": "mall", "name": "The Avenues Jacksonville"}),
+    ("way", 32894036): ((45.65827, -122.58328), {"shop": "mall", "name": "Vancouver Mall"}),
+    ("way", 148470118): ((40.75739, -111.87253), {"shop": "mall", "name": "Trolley Square"}),
+    ("relation", 18635786): ((21.39669, -157.97666), {"shop": "mall", "name": "Pearl Highlands Center"}),
+    ("way", 166910699): ((47.60608, -122.34155), {"shop": "mall", "name": "Pier 57"}),
+    ("way", 119616172): ((45.99348, -123.92643), {"shop": "mall", "name": "Carousel Mall"}),
+    ("way", 36942971): ((39.33574, -84.52467), {"shop": "mall", "name": "Jungle Jim's International Market"}),
+    ("way", 450446133): ((41.77431, -88.15033), {"shop": "mall", "name": "Main Street Promenade"}),
+    ("way", 839956442): ((34.02445, -118.39336), {"shop": "mall", "name": "The Culver Steps"}),
+    ("way", 301999597): ((21.29013, -157.83275), {"shop": "mall", "name": "McCully Shopping Center"}),
+    ("way", 249605281): ((40.65664, -74.00713), {"shop": "mall", "name": "934 3rd Avenue"}),
+    ("way", 868207358): ((34.10459, -118.07324), {"shop": "mall", "name": "5728 Rosemead Boulevard"}),
+    ("way", 41788985): ((34.11742, -118.15097), {"shop": "mall", "name": "711 Fair Oaks Avenue"}),
+    ("way", 523504114): ((26.14037, -81.79196), {"shop": "mall", "name": "Shoppes at Dockside"}),
+    ("way", 617747395): ((30.29465, -87.62866), {"shop": "mall", "name": "The Wharf G Building"}),
+    ("way", 617747397): ((30.29387, -87.62821), {"shop": "mall", "name": "The Wharf L Building"}),
+    ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
+    # Listed as halls (HALLS).
+    ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
