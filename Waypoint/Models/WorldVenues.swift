@@ -205,6 +205,9 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Hamilton Place Mall", "Hamilton Place Mall", 35.03455, -85.15871, 330),
+        ("East Towne Mall", "East Towne Mall", 43.12521, -89.30533, 360),
+        ("West Town Mall", "West Town Mall", 35.92480, -84.03763, 410),
         ("Mall of Georgia", "Mall of Georgia", 34.06455, -83.98410, 420),
         ("Haywood Mall", "Haywood Mall", 34.84975, -82.33275, 340),
         ("The Streets at Southpoint", "The Streets at Southpoint", 35.90420, -78.94310, 650),

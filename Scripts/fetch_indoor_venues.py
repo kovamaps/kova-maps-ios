@@ -214,6 +214,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Hamilton Place Mall": (35.03236, -85.16035, 35.03675, -85.15707),
+    "East Towne Mall": (43.12302, -89.30776, 43.12741, -89.3029),
+    "West Town Mall": (35.92216, -84.04028, 35.92744, -84.03498),
     "Mall of Georgia": (34.0622, -83.9872, 34.0669, -83.981),
     "Haywood Mall": (34.8479, -82.3352, 34.8516, -82.3303),
     "The Streets at Southpoint": (35.901, -78.949, 35.9074, -78.9372),

@@ -17977,6 +17977,211 @@
    "radius": null
   },
   {
+   "name": "Hamilton Place Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hamilton Place Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "area": 2,
+    "shop": 57,
+    "shop_named": 51,
+    "wall": 11,
+    "amenity": 1,
+    "amenity_named": 1,
+    "room": 68,
+    "restroom": 3,
+    "corridor": 14,
+    "elevator": 1,
+    "food": 4,
+    "food_named": 4,
+    "footprint": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1
+    },
+    "1.0": {
+     "shop": 13,
+     "room": 42,
+     "food": 1
+    },
+    "2.0": {
+     "area": 1,
+     "shop": 46,
+     "amenity": 1,
+     "room": 19,
+     "restroom": 2,
+     "corridor": 6,
+     "elevator": 1,
+     "food": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    0.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Belk Women's & Home (way/1476615044)",
+    "no floor: room Dillard's (way/1476615056)",
+    "no floor: room Dillard's (way/1476615066)",
+    "no floor: room Barnes & Noble (way/1476615083)",
+    "no floor: restroom  (way/1476615090)",
+    "no floor: room JCPenny (way/1476615097)"
+   ],
+   "box": [
+    35.03236,
+    -85.16035,
+    35.03675,
+    -85.15707
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "East Towne Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "East Towne Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 42,
+    "shop_named": 42,
+    "area": 5,
+    "room": 22,
+    "corridor": 6,
+    "amenity": 2,
+    "amenity_named": 2,
+    "food": 7,
+    "food_named": 6,
+    "restroom": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 41,
+     "area": 5,
+     "room": 21,
+     "corridor": 5,
+     "amenity": 2,
+     "food": 7,
+     "restroom": 4
+    },
+    "1.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    1.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Dick's Sporting Goods (way/1135060522)"
+   ],
+   "box": [
+    43.12302,
+    -89.30776,
+    43.12741,
+    -89.3029
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "West Town Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "West Town Mall"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "shop": 36,
+    "shop_named": 34,
+    "footprint": 1,
+    "landside": 1,
+    "food": 15,
+    "food_named": 15
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 31,
+     "food": 15
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Dillard's (way/1054123513)",
+    "no floor: shop Belk (way/1054123514)",
+    "no floor: shop JCPenney (way/1054123515)",
+    "no floor: shop Belk (way/1054123516)",
+    "no floor: shop Dick's House of Sport (way/1054123517)"
+   ],
+   "box": [
+    35.92216,
+    -84.04028,
+    35.92744,
+    -84.03498
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Mall of Georgia",
    "kind": "mall",
    "cells": 2,
@@ -19864,6 +20069,7 @@
    "levels": [
     0.0,
     1.0,
+    2.0,
     3.0
    ],
    "unnamed_levels": [],
@@ -19871,29 +20077,44 @@
    "all_levels": [
     0.0,
     1.0,
+    2.0,
     3.0
    ],
    "counts": {
     "footprint": 1,
     "landside": 3,
-    "shop": 2,
-    "shop_named": 2,
-    "food": 1,
-    "food_named": 1
+    "shop": 55,
+    "shop_named": 55,
+    "food": 8,
+    "food_named": 8,
+    "amenity": 1,
+    "amenity_named": 1
    },
    "per_level": {
     "0.0": {
-     "shop": 1
+     "shop": 17,
+     "food": 4
     },
     "1.0": {
+     "shop": 37,
+     "food": 3,
+     "amenity": 1
+    },
+    "2.0": {
      "shop": 1
     },
     "3.0": {
      "food": 1
     }
    },
-   "bare_levels": [],
-   "stray_levels": [],
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [
+    2.0,
+    3.0
+   ],
    "duplicates": 0,
    "issues": [],
    "box": [
@@ -19930,6 +20151,8 @@
    "counts": {
     "landside": 3,
     "footprint": 2,
+    "shop": 1,
+    "shop_named": 1,
     "food": 3,
     "food_named": 3
    },
@@ -19943,7 +20166,9 @@
    ],
    "stray_levels": [],
    "duplicates": 0,
-   "issues": [],
+   "issues": [
+    "no floor: shop Macy's (way/471867648)"
+   ],
    "box": [
     34.1424,
     -118.2599,
@@ -20089,10 +20314,10 @@
    ],
    "counts": {
     "footprint": 1,
+    "shop": 3,
+    "shop_named": 3,
     "food": 7,
-    "food_named": 7,
-    "shop": 1,
-    "shop_named": 1
+    "food_named": 7
    },
    "per_level": {
     "0.0": {
@@ -20105,7 +20330,10 @@
    ],
    "stray_levels": [],
    "duplicates": 0,
-   "issues": [],
+   "issues": [
+    "no floor: shop Macy's (way/260527463)",
+    "no floor: shop Nordstrom (way/260527467)"
+   ],
    "box": [
     42.4804,
     -71.2157,
@@ -20144,12 +20372,12 @@
    ],
    "counts": {
     "landside": 4,
+    "shop": 7,
+    "shop_named": 7,
     "footprint": 1,
     "stairs": 4,
     "food": 5,
-    "food_named": 5,
-    "shop": 4,
-    "shop_named": 4
+    "food_named": 5
    },
    "per_level": {
     "-1.0": {
@@ -20175,7 +20403,11 @@
    ],
    "stray_levels": [],
    "duplicates": 0,
-   "issues": [],
+   "issues": [
+    "no floor: shop Macy's (way/60007488)",
+    "no floor: shop Nordstrom (way/60007642)",
+    "no floor: shop Neiman Marcus (way/60007720)"
+   ],
    "box": [
     41.8468,
     -87.9575,

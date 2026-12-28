@@ -25,7 +25,7 @@ class BatchFiveTests(unittest.TestCase):
 
     def test_batch_floors(self):
         expected = {
-            "Southdale Center": [0, 1, 3], "Glendale Galleria": [0],
+            "Southdale Center": [0, 1, 2, 3], "Glendale Galleria": [0],
             "EUG": [0, 1, 2], "SBA": [1, 2], "ITO": [0, 1], "FAI": [0, 1],
             "ABE": [1], "RAP": [1, 2], "ROA": [1],
         }
