@@ -17986,6 +17986,950 @@
    "radius": null
   },
   {
+   "name": "Village Square at Cross Keys",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Village Square at Cross Keys"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 13,
+    "shop_named": 13,
+    "amenity": 4,
+    "amenity_named": 4,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 3,
+     "shop": 10,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 3,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.35482,
+    -76.64715,
+    39.35621,
+    -76.64513
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Foothill Village",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Foothill Village"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "stairs": 1,
+    "shop": 8,
+    "shop_named": 8,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 1
+    },
+    "0.0": {
+     "shop": 4,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.73881,
+    -111.82769,
+    40.74103,
+    -111.82677
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "301 West Valley Boulevard",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "301 West Valley Boulevard"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 9,
+    "food_named": 9,
+    "shop": 7,
+    "shop_named": 7,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 9,
+     "shop": 5,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 2,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.07965,
+    -118.10449,
+    34.08029,
+    -118.10381
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "227 West Valley Boulevard",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "227 West Valley Boulevard"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 10,
+    "food_named": 10,
+    "shop": 6,
+    "shop_named": 6,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 10,
+     "shop": 3
+    },
+    "1.0": {
+     "shop": 3,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.07973,
+    -118.10311,
+    34.08028,
+    -118.1022
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Lion Plaza",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Lion Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 2,
+    "amenity": 6,
+    "amenity_named": 5,
+    "shop": 13,
+    "shop_named": 11,
+    "food": 1,
+    "food_named": 1,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 2,
+     "shop": 11,
+     "food": 1,
+     "amenity": 4,
+     "restroom": 2
+    },
+    "1.0": {
+     "stairs": 2,
+     "amenity": 2,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.32169,
+    -121.82401,
+    37.32236,
+    -121.82341
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Timonium Crossing",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Timonium Crossing"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop": 5,
+    "shop_named": 4,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3,
+     "shop": 3
+    },
+    "1.0": {
+     "shop": 2,
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.4394,
+    -76.62732,
+    39.44026,
+    -76.62629
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Carmel Country Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Carmel Country Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 2,
+    "food_named": 2,
+    "shop": 4,
+    "shop_named": 4,
+    "amenity": 8,
+    "amenity_named": 8
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 3,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 7,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.95337,
+    -117.23022,
+    32.95464,
+    -117.22994
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Mira Mesa Commercial Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Mira Mesa Commercial Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "amenity": 3,
+    "amenity_named": 3,
+    "shop": 4,
+    "shop_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "food": 5,
+     "amenity": 1,
+     "shop": 2
+    },
+    "1.0": {
+     "amenity": 2,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.91645,
+    -117.12644,
+    32.91664,
+    -117.12541
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Mira Mesa Square",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Mira Mesa Square"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "amenity": 1,
+    "amenity_named": 1,
+    "shop": 6,
+    "shop_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3,
+     "shop": 5
+    },
+    "1.0": {
+     "amenity": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.919,
+    -117.12147,
+    32.91923,
+    -117.12077
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Berkeley Square Plano",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Berkeley Square Plano"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "shop": 3,
+    "shop_named": 3,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4,
+     "shop": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 2,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.02733,
+    -96.78923,
+    33.02757,
+    -96.7883
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Liberty Plaza Naples",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Liberty Plaza Naples"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "shop": 9,
+    "shop_named": 9,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1,
+     "shop": 6
+    },
+    "1.0": {
+     "shop": 3,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    26.20658,
+    -81.80141,
+    26.20679,
+    -81.80064
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Tottenville Square",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Tottenville Square"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 2,
+    "amenity_named": 2,
+    "food": 4,
+    "food_named": 4,
+    "shop": 8,
+    "shop_named": 7
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 2,
+     "food": 4,
+     "shop": 6
+    },
+    "1.0": {
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.51577,
+    -74.23476,
+    40.51707,
+    -74.23378
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hylan Shopping Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hylan Shopping Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop": 7,
+    "shop_named": 7,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3,
+     "shop": 3,
+     "amenity": 1
+    },
+    "1.0": {
+     "food": 2,
+     "shop": 4
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.59684,
+    -74.08462,
+    40.59759,
+    -74.08389
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Liberty Square Westminster",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Liberty Square Westminster"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 12,
+    "shop_named": 10,
+    "amenity": 2,
+    "amenity_named": 2,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 9,
+     "amenity": 1,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 3,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.74437,
+    -117.95618,
+    33.74474,
+    -117.95579
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Marina Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Marina Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "amenity": 2,
+    "amenity_named": 2,
+    "shop": 5,
+    "shop_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4,
+     "shop": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 1,
+     "shop": 4
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.98593,
+    -118.44374,
+    33.9865,
+    -118.44294
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "South Bay Place",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "South Bay Place"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "amenity": 4,
+    "amenity_named": 4,
+    "shop": 8,
+    "shop_named": 7
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1,
+     "shop": 7,
+     "amenity": 3
+    },
+    "1.0": {
+     "amenity": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.87329,
+    -118.35453,
+    33.8747,
+    -118.35282
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "King Plaza",
    "kind": "mall",
    "cells": 1,
@@ -56839,6 +57783,144 @@
     4.3603,
     50.8613,
     4.3614
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Wendover Medical Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Wendover Medical Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 13,
+    "amenity_named": 13
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 2
+    },
+    "1.0": {
+     "amenity": 3
+    },
+    "2.0": {
+     "amenity": 5
+    },
+    "3.0": {
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.08834,
+    -79.78638,
+    36.08906,
+    -79.7855
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Corporate Commons Three",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Corporate Commons Three"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    5.0,
+    6.0,
+    7.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    5.0,
+    6.0,
+    7.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 2,
+    "shop_named": 2,
+    "amenity": 9,
+    "amenity_named": 9,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1,
+     "amenity": 2,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 1,
+     "amenity": 3
+    },
+    "5.0": {
+     "shop": 1
+    },
+    "6.0": {
+     "amenity": 3
+    },
+    "7.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    6.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.60394,
+    -74.18128,
+    40.60492,
+    -74.18012
    ],
    "center": null,
    "radius": null

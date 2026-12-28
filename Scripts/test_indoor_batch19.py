@@ -35,7 +35,9 @@ LEFT_OUT = {"Mandalay Bay Convention Center", "KFC Yum! Center", "St. Louis Unio
             "Kaiser Permanente Santa Clara Medical Center", "AdventHealth Castle Rock Hospital",
             "Malcolm Grow Medical Clinics and Surgery Center", "Hyatt Regency Minneapolis", "LaSalle Plaza",
             "The Crossings", "LAX Rental Car Center", "Overstreet Mall", "Orange Villa Shopping Center",
-            "Village Square at Cross Keys", "Foothill Village", "Domino's Farms"}
+            "Domino's Farms"}
+# Village Square at Cross Keys and Foothill Village were left out here too, for a Lyft edit to a parking garage beside
+# each. Batch 20 checked those edits (roads only, nothing indoors) and added both.
 
 
 class BatchNineteenTests(unittest.TestCase):

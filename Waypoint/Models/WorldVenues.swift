@@ -206,6 +206,22 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Village Square at Cross Keys", "Village Square at Cross Keys", 39.35551, -76.64614, 140),
+        ("Foothill Village", "Foothill Village", 40.73992, -111.82723, 160),
+        ("301 West Valley Boulevard", "301 West Valley Boulevard", 34.07997, -118.10415, 60),
+        ("227 West Valley Boulevard", "227 West Valley Boulevard", 34.08000, -118.10265, 80),
+        ("Lion Plaza", "Lion Plaza", 37.32202, -121.82371, 60),
+        ("Timonium Crossing", "Timonium Crossing", 39.43983, -76.62681, 80),
+        ("Carmel Country Plaza", "Carmel Country Plaza", 32.95401, -117.23008, 100),
+        ("Mira Mesa Commercial Center", "Mira Mesa Commercial Center", 32.91654, -117.12592, 60),
+        ("Mira Mesa Square", "Mira Mesa Square", 32.91912, -117.12112, 60),
+        ("Berkeley Square Plano", "Berkeley Square Plano", 33.02745, -96.78876, 60),
+        ("Liberty Plaza Naples", "Liberty Plaza Naples", 26.20668, -81.80103, 60),
+        ("Tottenville Square", "Tottenville Square", 40.51642, -74.23427, 100),
+        ("Hylan Shopping Center", "Hylan Shopping Center", 40.59722, -74.08425, 80),
+        ("Liberty Square Westminster", "Liberty Square Westminster", 33.74456, -117.95599, 40),
+        ("Marina Center", "Marina Center", 33.98621, -118.44334, 60),
+        ("South Bay Place", "South Bay Place", 33.87399, -118.35367, 140),
         ("King Plaza", "King Plaza", 47.53852, -122.28267, 80),
         ("The Mercado Rancho Bernardo", "The Mercado Rancho Bernardo", 33.02392, -117.07565, 100),
         ("The Plaza Rancho Bernardo", "The Plaza Rancho Bernardo", 33.01730, -117.07382, 100),
