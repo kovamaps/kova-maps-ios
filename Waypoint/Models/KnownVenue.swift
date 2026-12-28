@@ -455,6 +455,10 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 38.8981, longitude: -77.0210), radius: 150, kind: .other),
         KnownVenue(name: "San Jose McEnery Convention Center", shortName: "San Jose McEnery Convention Center",
                    center: CLLocationCoordinate2D(latitude: 37.3290, longitude: -121.8888), radius: 220, kind: .other),
+        KnownVenue(name: "Coors Field", shortName: "Coors Field",
+                   center: CLLocationCoordinate2D(latitude: 39.7560, longitude: -104.9941), radius: 240, kind: .other),
+        KnownVenue(name: "ArtsQuest Center at SteelStacks", shortName: "ArtsQuest Center at SteelStacks",
+                   center: CLLocationCoordinate2D(latitude: 40.6140, longitude: -75.3676), radius: 60, kind: .other),
         // Outside the US, and two more US halls (#144): the airports, stations and malls whose insides
         // OpenStreetMap maps well enough for a plan. Mapbox draws these airports' plans itself, but for
         // Copenhagen's. Radii as above.

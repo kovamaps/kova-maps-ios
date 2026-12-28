@@ -548,6 +548,7 @@ struct OverpassIndoorResponse: Decodable {
         static let levelFixes: [String: String] = [
             "node/2412802669": "1",   // DEN gate C31
             "node/13522893199": "1",  // ORD gate L28
+            "node/6150664643": "0",   // Coors Field, Famous Dave's by section 149
         ]
     }
     private enum CodingKeys: CodingKey { case elements, landside, remark, generator }
