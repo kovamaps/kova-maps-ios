@@ -206,6 +206,22 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("5th Street Public Market", "5th Street Public Market", 44.05377, -123.08893, 100),
+        ("Lexington Market", "Lexington Market", 39.29115, -76.62177, 60),
+        ("The Boulevard Staten Island", "The Boulevard Staten Island", 40.56574, -74.11079, 180),
+        ("Bell Tower Plaza", "Bell Tower Plaza", 33.62090, -117.70199, 100),
+        ("Powers Ferry Center", "Powers Ferry Center", 33.90652, -84.46553, 120),
+        ("Murrayhill Marketplace", "Murrayhill Marketplace", 45.44203, -122.82856, 60),
+        ("The Bloc", "The Bloc", 34.04763, -118.25891, 160),
+        ("Fremont Town Center", "Fremont Town Center", 37.49006, -121.92660, 80),
+        ("4820 University Drive", "4820 University Drive", 34.73813, -86.65335, 60),
+        ("South Shore Commons", "South Shore Commons", 40.52729, -74.23260, 60),
+        ("900 Hylan Boulevard", "900 Hylan Boulevard", 40.59813, -74.07239, 40),
+        ("5850 Eubank", "5850 Eubank", 35.14683, -106.52650, 120),
+        ("Broadway Alley Building", "Broadway Alley Building", 47.62057, -122.32129, 40),
+        ("660 9th Street North", "660 9th Street North", 26.15499, -81.79625, 40),
+        ("Stow Country Plaza", "Stow Country Plaza", 42.43336, -71.48780, 40),
+        ("Cedar Hills Crossing", "Cedar Hills Crossing", 45.50035, -122.80915, 100),
         ("Village Square at Cross Keys", "Village Square at Cross Keys", 39.35551, -76.64614, 140),
         ("Foothill Village", "Foothill Village", 40.73992, -111.82723, 160),
         ("301 West Valley Boulevard", "301 West Valley Boulevard", 34.07997, -118.10415, 60),

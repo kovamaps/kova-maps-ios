@@ -17986,6 +17986,971 @@
    "radius": null
   },
   {
+   "name": "5th Street Public Market",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "5th Street Public Market"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "counts": {
+    "shop": 16,
+    "shop_named": 16,
+    "room": 1,
+    "food": 9,
+    "food_named": 9,
+    "stairs": 3,
+    "amenity": 3,
+    "amenity_named": 2,
+    "footprint": 1,
+    "restroom": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "room": 1,
+     "stairs": 2,
+     "amenity": 2,
+     "food": 1,
+     "shop": 8,
+     "elevator": 1
+    },
+    "1.0": {
+     "room": 1,
+     "food": 8,
+     "stairs": 3,
+     "shop": 6,
+     "restroom": 1,
+     "elevator": 1,
+     "amenity": 1
+    },
+    "2.0": {
+     "room": 1
+    },
+    "3.0": {
+     "room": 1
+    },
+    "4.0": {
+     "room": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Andrea's Red Dress (way/412513560)",
+    "no floor: shop Will Leather Goods (way/1104817995)"
+   ],
+   "box": [
+    44.05326,
+    -123.08966,
+    44.05427,
+    -123.0882
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Lexington Market",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Lexington Market"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 10,
+    "food_named": 10,
+    "shop": 7,
+    "shop_named": 7
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 6
+    },
+    "1.0": {
+     "food": 10,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.29096,
+    -76.62226,
+    39.29134,
+    -76.62128
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Boulevard Staten Island",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Boulevard Staten Island"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    0.5,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 16,
+    "shop": 9,
+    "shop_named": 9,
+    "food": 3,
+    "food_named": 3,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 9,
+     "shop": 5,
+     "food": 3,
+     "amenity": 1
+    },
+    "0.5": {
+     "stairs": 6
+    },
+    "1.0": {
+     "stairs": 10,
+     "shop": 4
+    },
+    "2.0": {
+     "stairs": 4
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.56492,
+    -74.11213,
+    40.56656,
+    -74.10946
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Bell Tower Plaza",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Bell Tower Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 4,
+    "amenity_named": 3,
+    "food": 3,
+    "food_named": 3,
+    "shop": 15,
+    "shop_named": 13,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 3,
+     "food": 3,
+     "shop": 9
+    },
+    "1.0": {
+     "shop": 6,
+     "amenity": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.62035,
+    -117.70237,
+    33.62144,
+    -117.70161
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Powers Ferry Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Powers Ferry Center"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 2,
+    "food_named": 2,
+    "shop": 8,
+    "amenity": 7,
+    "amenity_named": 7,
+    "shop_named": 6
+   },
+   "per_level": {
+    "1.0": {
+     "food": 2,
+     "shop": 4,
+     "amenity": 5
+    },
+    "2.0": {
+     "shop": 4,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.90581,
+    -84.46611,
+    33.90723,
+    -84.46496
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Murrayhill Marketplace",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Murrayhill Marketplace"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 7,
+    "amenity_named": 6,
+    "shop": 4,
+    "shop_named": 4,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 4,
+     "shop": 1
+    },
+    "2.0": {
+     "amenity": 2,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    45.44173,
+    -122.82898,
+    45.44233,
+    -122.82815
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Bloc",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Bloc"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 3,
+    "footprint": 1,
+    "amenity": 1,
+    "amenity_named": 1,
+    "food": 6,
+    "food_named": 6,
+    "shop": 4,
+    "shop_named": 4,
+    "restroom": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 5,
+     "shop": 1
+    },
+    "0.0": {
+     "food": 1,
+     "shop": 3,
+     "restroom": 1
+    },
+    "1.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    -1.0,
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.04676,
+    -118.25988,
+    34.0485,
+    -118.25795
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Fremont Town Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fremont Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 6,
+    "amenity_named": 6,
+    "shop": 6,
+    "shop_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 3,
+     "shop": 4
+    },
+    "1.0": {
+     "amenity": 3,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.48965,
+    -121.9269,
+    37.49048,
+    -121.9263
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "4820 University Drive",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "4820 University Drive"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 2,
+    "food_named": 2,
+    "shop": 15,
+    "shop_named": 7
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 5
+    },
+    "1.0": {
+     "shop": 10
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.73776,
+    -86.65365,
+    34.73851,
+    -86.65305
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "South Shore Commons",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "South Shore Commons"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 7,
+    "shop_named": 7,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 7
+    },
+    "1.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.5271,
+    -74.23311,
+    40.52747,
+    -74.23209
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "900 Hylan Boulevard",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "900 Hylan Boulevard"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 8,
+    "shop_named": 8,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 6,
+     "food": 1
+    },
+    "1.0": {
+     "food": 1,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.59797,
+    -74.07268,
+    40.59829,
+    -74.07211
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "5850 Eubank",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "5850 Eubank"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 5,
+    "shop_named": 5,
+    "amenity": 4,
+    "amenity_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 2,
+     "shop": 4
+    },
+    "1.0": {
+     "shop": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.14621,
+    -106.52723,
+    35.14744,
+    -106.52577
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Broadway Alley Building",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Broadway Alley Building"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop": 5,
+    "shop_named": 5,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 2
+    },
+    "1.0": {
+     "food": 1,
+     "shop": 3,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    47.62049,
+    -122.32154,
+    47.62066,
+    -122.32104
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "660 9th Street North",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "660 9th Street North"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 10,
+    "shop_named": 10,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 3,
+     "elevator": 1
+    },
+    "1.0": {
+     "elevator": 1,
+     "shop": 3
+    },
+    "2.0": {
+     "elevator": 1,
+     "shop": 4
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    26.15477,
+    -81.79635,
+    26.1552,
+    -81.79615
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Stow Country Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Stow Country Plaza"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 8,
+    "shop_named": 8,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 7
+    },
+    "2.0": {
+     "shop": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.43319,
+    -71.48808,
+    42.43353,
+    -71.48753
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Cedar Hills Crossing",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Cedar Hills Crossing"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 4,
+    "shop_named": 4,
+    "food": 3,
+    "food_named": 3,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 4,
+     "food": 3
+    },
+    "1.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    45.49994,
+    -122.81004,
+    45.50076,
+    -122.80826
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Village Square at Cross Keys",
    "kind": "mall",
    "cells": 1,
@@ -57783,6 +58748,231 @@
     4.3603,
     50.8613,
     4.3614
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Meridian Pavilion",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Meridian Pavilion"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 20,
+    "amenity_named": 20
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 7
+    },
+    "1.0": {
+     "amenity": 7
+    },
+    "2.0": {
+     "amenity": 7
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    47.70869,
+    -122.33512,
+    47.70904,
+    -122.33418
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Goodlette Medical Park",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Goodlette Medical Park"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 9,
+    "amenity_named": 9
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 7
+    },
+    "1.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    26.15648,
+    -81.79198,
+    26.15706,
+    -81.79139
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Fifty West Fairfax",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fifty West Fairfax"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 9,
+    "amenity_named": 9
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 6
+    },
+    "1.0": {
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 2,
+   "issues": [
+    "duplicate 'eye specialists and surgeons of northern virginia' on [0.0]: node/13156154001 and node/13156801133 21 m apart",
+    "duplicate 'eye specialists and surgeons of northern virginia' on [0.0]: node/13156798107 and node/13156801133 22 m apart"
+   ],
+   "box": [
+    38.87151,
+    -77.36937,
+    38.87203,
+    -77.3686
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Research One",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Research One"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 5,
+    "amenity_named": 5,
+    "shop": 3,
+    "shop_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 2,
+     "shop": 1
+    },
+    "1.0": {
+     "amenity": 1,
+     "shop": 2
+    },
+    "2.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.95516,
+    -104.73142,
+    38.95566,
+    -104.73086
    ],
    "center": null,
    "radius": null

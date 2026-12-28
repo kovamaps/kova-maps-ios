@@ -32,10 +32,11 @@ EXPECTED = {
     "Sundial St. Pete": [0, 1],
 }
 # Left out: OpenStreetMap edits in these cells cite a directory, the venue's website, its own map or floor plan,
-# an emergency map or Overture.
+# an emergency map or Overture. 5th Street Public Market and Lexington Market were here until batch 21: website tags
+# next to a survey, and Overture details on two shops, are allowed since 2026-12-28.
 LEFT_OUT = {"Prince Kuhio Plaza", "Pearl Highlands Center", "Manhattan Village", "The Oaks", "Mondawmin Mall",
-            "Denver Pavilions", "Ward Parkway Shopping Center", "Findlay Market", "5th Street Public Market",
-            "Marietta Square Market", "Main + Marketplace", "Savage Mill", "Pier 57", "Lexington Market",
+            "Denver Pavilions", "Ward Parkway Shopping Center", "Findlay Market",
+            "Marietta Square Market", "Main + Marketplace", "Savage Mill", "Pier 57",
             "The Shops at Kenilworth", "Butte Plaza Mall", "The Shops at Sunset Place", "Gies Memorial Stadium",
             "Dobie Twenty21", "Mandalay Bay Convention Center", "KFC Yum! Center", "St. Louis Union Station",
             "State Farm Center"}

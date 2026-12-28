@@ -214,6 +214,22 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "5th Street Public Market": (44.05326, -123.08966, 44.05427, -123.0882),
+    "Lexington Market": (39.29096, -76.62226, 39.29134, -76.62128),
+    "The Boulevard Staten Island": (40.56492, -74.11213, 40.56656, -74.10946),
+    "Bell Tower Plaza": (33.62035, -117.70237, 33.62144, -117.70161),
+    "Powers Ferry Center": (33.90581, -84.46611, 33.90723, -84.46496),
+    "Murrayhill Marketplace": (45.44173, -122.82898, 45.44233, -122.82815),
+    "The Bloc": (34.04676, -118.25988, 34.0485, -118.25795),
+    "Fremont Town Center": (37.48965, -121.9269, 37.49048, -121.9263),
+    "4820 University Drive": (34.73776, -86.65365, 34.73851, -86.65305),
+    "South Shore Commons": (40.5271, -74.23311, 40.52747, -74.23209),
+    "900 Hylan Boulevard": (40.59797, -74.07268, 40.59829, -74.07211),
+    "5850 Eubank": (35.14621, -106.52723, 35.14744, -106.52577),
+    "Broadway Alley Building": (47.62049, -122.32154, 47.62066, -122.32104),
+    "660 9th Street North": (26.15477, -81.79635, 26.1552, -81.79615),
+    "Stow Country Plaza": (42.43319, -71.48808, 42.43353, -71.48753),
+    "Cedar Hills Crossing": (45.49994, -122.81004, 45.50076, -122.80826),
     "Village Square at Cross Keys": (39.35482, -76.64715, 39.35621, -76.64513),
     "Foothill Village": (40.73881, -111.82769, 40.74103, -111.82677),
     "301 West Valley Boulevard": (34.07965, -118.10449, 34.08029, -118.10381),
@@ -606,6 +622,11 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Medical and office buildings (batch 21).
+    "Meridian Pavilion": (47.70869, -122.33512, 47.70904, -122.33418),
+    "Goodlette Medical Park": (26.15648, -81.79198, 26.15706, -81.79139),
+    "Fifty West Fairfax": (38.87151, -77.36937, 38.87203, -77.3686),
+    "Research One": (38.95516, -104.73142, 38.95566, -104.73086),
     # Buildings of medical offices (batch 20).
     "Wendover Medical Center": (36.08834, -79.78638, 36.08906, -79.7855),
     "Corporate Commons Three": (40.60394, -74.18128, 40.60492, -74.18012),
@@ -730,6 +751,28 @@ VENUE_OUTLINES = {
     # Listed as halls (HALLS).
     ("way", 412509647): ((36.08870, -79.78585), {"shop": "mall", "name": "Wendover Medical Center"}),
     ("way", 963761101): ((40.60447, -74.18065), {"shop": "mall", "name": "Corporate Commons Three"}),
+    # Malls, markets and plazas (batch 21).
+    ("way", 1144933735): ((44.05374, -123.08895), {"shop": "mall", "name": "5th Street Public Market"}),
+    ("way", 1113151676): ((39.29115, -76.62177), {"shop": "mall", "name": "Lexington Market"}),
+    ("way", 906960940): ((40.56559, -74.11079), {"shop": "mall", "name": "The Boulevard Staten Island"}),
+    ("way", 138516380): ((33.62091, -117.70221), {"shop": "mall", "name": "Bell Tower Plaza"}),
+    ("way", 294063881): ((33.90659, -84.46546), {"shop": "mall", "name": "Powers Ferry Center"}),
+    ("way", 440714472): ((45.44203, -122.82885), {"shop": "mall", "name": "Murrayhill Marketplace"}),
+    ("way", 428021795): ((34.04766, -118.25890), {"shop": "mall", "name": "The Bloc"}),
+    ("way", 261631716): ((37.48995, -121.92653), {"shop": "mall", "name": "Fremont Town Center"}),
+    ("way", 940832624): ((34.73816, -86.65356), {"shop": "mall", "name": "4820 University Drive"}),
+    ("way", 241852393): ((40.52731, -74.23260), {"shop": "mall", "name": "South Shore Commons"}),
+    ("way", 244063423): ((40.59814, -74.07233), {"shop": "mall", "name": "900 Hylan Boulevard"}),
+    ("way", 170984011): ((35.14673, -106.52641), {"shop": "mall", "name": "5850 Eubank"}),
+    ("way", 206047412): ((47.62057, -122.32129), {"shop": "mall", "name": "Broadway Alley Building"}),
+    ("way", 1499750435): ((26.15500, -81.79619), {"shop": "mall", "name": "660 9th Street North"}),
+    ("way", 46809496): ((42.43336, -71.48780), {"shop": "mall", "name": "Stow Country Plaza"}),
+    ("way", 674864813): ((45.50015, -122.80889), {"shop": "mall", "name": "Cedar Hills Crossing"}),
+    # Listed as halls (HALLS).
+    ("way", 220179252): ((47.70886, -122.33465), {"shop": "mall", "name": "Meridian Pavilion"}),
+    ("way", 523285511): ((26.15677, -81.79185), {"shop": "mall", "name": "Goodlette Medical Park"}),
+    ("way", 259940210): ((38.87177, -77.36898), {"shop": "mall", "name": "Fifty West Fairfax"}),
+    ("way", 156198305): ((38.95542, -104.73113), {"shop": "mall", "name": "Research One"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.

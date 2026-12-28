@@ -498,6 +498,15 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 36.0887, longitude: -79.7859), radius: 80, kind: .other),
         KnownVenue(name: "Corporate Commons Three", shortName: "Corporate Commons Three",
                    center: CLLocationCoordinate2D(latitude: 40.6044, longitude: -74.1807), radius: 100, kind: .other),
+        // Medical and office buildings, listed as halls (#182, batch 21).
+        KnownVenue(name: "Meridian Pavilion", shortName: "Meridian Pavilion",
+                   center: CLLocationCoordinate2D(latitude: 47.7089, longitude: -122.3346), radius: 60, kind: .other),
+        KnownVenue(name: "Goodlette Medical Park", shortName: "Goodlette Medical Park",
+                   center: CLLocationCoordinate2D(latitude: 26.1568, longitude: -81.7917), radius: 60, kind: .other),
+        KnownVenue(name: "Fifty West Fairfax", shortName: "Fifty West Fairfax",
+                   center: CLLocationCoordinate2D(latitude: 38.8718, longitude: -77.3690), radius: 60, kind: .other),
+        KnownVenue(name: "Research One", shortName: "Research One",
+                   center: CLLocationCoordinate2D(latitude: 38.9554, longitude: -104.7311), radius: 60, kind: .other),
         // Outside the US, and two more US halls (#144): the airports, stations and malls whose insides
         // OpenStreetMap maps well enough for a plan. Mapbox draws these airports' plans itself, but for
         // Copenhagen's. Radii as above.
