@@ -23,6 +23,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Indoor imports recover numeric floors joined to another OSM tag and report skipped features with invalid floors (#182).
 - Added indoor coverage for eight Southeast airports (#182). GSO includes rooms and corridors. CHS, RIC, GSP, ECP, LEX, CAE and JAN have partial gate or amenity coverage.
 - Indoor floor lists open on the current floor and wait for a valid selection before appearing. Live plans skip unnamed surface lots and broken geometry without losing nearby rooms (#179).
+- A live indoor plan that arrives mostly broken is asked for again instead of being kept for 14 days, and a damaged room or outline no longer replaces a good saved one (#179).
 - Tapping a collapsed directions, place or search card restores its middle height. Drag up to expand it fully (#178).
 - CarPlay regression coverage verifies one toll banner and no speed or red-light banners at presentation (#176).
 - Added regression tests for the iPhone TOLL sign countdown and CarPlay toll banner (#176).

@@ -1064,6 +1064,59 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertEqual(rawElements.count, 3, "an unbuilt base takes Overpass's answer whole")
     }
 
+    /// A new element that lost its geometry, or part of its outline, doesn't replace the good saved
+    /// one, and a `null` in either answer doesn't undo the merge.
+    func testMergeKeepsTheGoodCopyOfAMalformedElement() throws {
+        let path = #"[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]"#
+        func room(_ id: Int, _ name: String, _ geometry: String) -> String {
+            #"{"type":"way","id":\#(id),"tags":{"indoor":"room","level":"1","name":"\#(name)"},"geometry":\#(geometry)}"#
+        }
+        func mall(_ name: String, _ second: String) -> String {
+            #"{"type":"relation","id":4,"tags":{"shop":"mall","name":"\#(name)"},"members":[{"type":"way","role":"outer","geometry":\#(path)},{"type":"way","role":"outer","geometry":\#(second)}]}"#
+        }
+        let base = Data("{\"elements\":[null,\(room(1, "Old", path)),\(room(2, "Old", path)),\(room(3, "Old", path)),\(mall("Old", path))]}".utf8)
+        let new = Data("""
+        {"elements":[\(room(1, "New", path)),\(room(2, "New", #"[{"lat":0,"lon":0},null]"#)),\(room(3, "New", #"[{"lat":0,"lon":0}]"#)),
+        \(mall("New", #"[null]"#)),null,\(room(5, "New", path))]}
+        """.utf8)
+        let merged = try XCTUnwrap(IndoorMapService.mergeElements(new: new, base: base))
+        let elements = try XCTUnwrap((JSONSerialization.jsonObject(with: merged) as? [String: Any])?["elements"] as? [[String: Any]])
+        let names = Dictionary(uniqueKeysWithValues: elements.map { ($0["id"] as! Int, ($0["tags"] as! [String: Any])["name"] as! String) })
+        XCTAssertEqual(names, [1: "New", 2: "Old", 3: "Old", 4: "Old", 5: "New"])
+        XCTAssertEqual(OverpassIndoorResponse.conditions(in: merged), Array(repeating: .intact, count: 5))
+
+        // A built base keeps its elements and still gains the readable surroundings.
+        let built = Data("{\"generator\":\"Scripts/fetch_indoor_venues.py\",\"elements\":[\(room(1, "Old", path))]}".utf8)
+        let landside = Data(#"{"elements":[null,{"type":"node","id":9,"lat":0,"lon":0,"tags":{"amenity":"parking","name":"Garage"}}]}"#.utf8)
+        let upgraded = try XCTUnwrap(IndoorMapService.mergeSurroundings(landside, into: built))
+        XCTAssertEqual(try JSONDecoder().decode(OverpassIndoorResponse.self, from: upgraded).features.map(\.id), [1, 9])
+    }
+
+    /// An answer that is mostly broken isn't drawn or saved for 14 days: the next server is asked.
+    func testMostlyBrokenOverpassAnswerFallsToTheNextServer() async throws {
+        let cell = Cell(row: 245, column: 245)
+        let good = #"{"type":"node","id":1,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}"#
+        CDNStub.respond = { request in
+            guard request.url?.host?.contains("overpass") == true else { return .init(status: 404) }
+            return request.url?.host == "overpass-api.de"
+                ? .init(body: #"{"elements":[\#(good),null,null,null]}"#)
+                : .init(body: #"{"elements":[\#(good),{"type":"node","id":2,"lat":0,"lon":0,"tags":{"shop":"books","level":"2"}}]}"#)
+        }
+        let service = makeService()
+        let loaded = await service.load(cell)
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(IndoorMapService.stored(cell)?.features.map(\.id), [1, 2], "the second server's answer is the one saved")
+
+        // Broken everywhere: nothing is saved, so it is asked again.
+        let other = Cell(row: 246, column: 246)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("overpass") == true ? .init(body: #"{"elements":[\#(good),null,null,null]}"#) : .init(status: 404)
+        }
+        let failed = await service.load(other)
+        XCTAssertFalse(failed)
+        XCTAssertNil(IndoorMapService.stored(other))
+    }
+
     /// A venue the nightly job builds and R2 doesn't carry (not in R2's list) comes from Pages, as
     /// the final copy: saved fresh, R2 not asked, Overpass not asked; its neighbours too.
     func testCellR2DoesNotCarryLoadsFromPagesAsFinal() async throws {
