@@ -1,5 +1,6 @@
 """Floor and cell checks for the seventeenth US expansion."""
 import pathlib
+import re
 import sys
 import unittest
 
@@ -59,6 +60,13 @@ class BatchSeventeenTests(unittest.TestCase):
                   if (e["type"], e["id"]) == ("node", 6150664643)]
         self.assertTrue(levels)
         self.assertEqual(set(levels), {"0"})
+
+    def test_newport_centre_point_is_on_the_mall(self):
+        swift = (pathlib.Path(__file__).resolve().parents[1] / "Waypoint/Models/KnownVenue.swift").read_text()
+        lat, lon = map(float, re.search(
+            r'name: "Newport Centre".*?latitude: ([-\d.]+), longitude: ([-\d.]+)', swift, re.S).groups())
+        south, west, north, east = fetch_indoor_venues.MALLS["Newport Centre"]
+        self.assertTrue(south < lat < north and west < lon < east, (lat, lon))
 
     def test_left_out_venues_stay_out(self):
         self.assertEqual(LEFT_OUT & {*fetch_indoor_venues.MALLS, *fetch_indoor_venues.STATIONS, *fetch_indoor_venues.HALLS}, set())

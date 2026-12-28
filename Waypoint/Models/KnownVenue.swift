@@ -208,7 +208,7 @@ struct KnownVenue: Equatable {
         KnownVenue(name: "Jamaica Station", shortName: "Jamaica",
                    center: CLLocationCoordinate2D(latitude: 40.6999, longitude: -73.8080), radius: 160, kind: .station),
         KnownVenue(name: "Newport Centre", shortName: "Newport Centre",
-                   center: CLLocationCoordinate2D(latitude: 40.7270, longitude: -74.0355), radius: 180, kind: .mall),
+                   center: CLLocationCoordinate2D(latitude: 40.7270, longitude: -74.0376), radius: 240, kind: .mall),
         KnownVenue(name: "Roosevelt Field", shortName: "Roosevelt Field",
                    center: CLLocationCoordinate2D(latitude: 40.7395, longitude: -73.6130), radius: 320, kind: .mall),
         KnownVenue(name: "City Point", shortName: "City Point",
