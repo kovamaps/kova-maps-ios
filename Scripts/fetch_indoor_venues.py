@@ -596,7 +596,6 @@ HALLS = {
     "BGSU Fine Arts Center": (41.37621, -83.63454, 41.377, -83.63294),
     "BGSU Health and Human Services": (41.37843, -83.63559, 41.37887, -83.63457),
     "UCHealth Memorial Hospital North": (38.96635, -104.756, 38.96829, -104.75441),
-    "Domino's Farms": (42.31389, -83.6832, 42.32185, -83.68235),
     # Student unions and casino resorts (batch 18): their dining halls, shops and rooms are on floors.
     "Kent State Student Center": (41.14694, -81.34417, 41.14819, -81.3421),
     "Bowen-Thompson Student Union": (41.37678, -83.6413, 41.37811, -83.64028),
@@ -692,7 +691,6 @@ VENUE_OUTLINES = {
     ("relation", 2430897): ((41.37660, -83.63351), {"shop": "mall", "name": "BGSU Fine Arts Center"}),
     ("way", 182556863): ((41.37862, -83.63508), {"shop": "mall", "name": "BGSU Health and Human Services"}),
     ("way", 1465268011): ((38.96732, -104.75525), {"shop": "mall", "name": "UCHealth Memorial Hospital North"}),
-    ("way", 224673301): ((42.31788, -83.68270), {"shop": "mall", "name": "Domino's Farms"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.

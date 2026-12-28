@@ -493,8 +493,6 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 41.3786, longitude: -83.6351), radius: 60, kind: .other),
         KnownVenue(name: "UCHealth Memorial Hospital North", shortName: "UCHealth Memorial Hospital North",
                    center: CLLocationCoordinate2D(latitude: 38.9673, longitude: -104.7552), radius: 160, kind: .other),
-        KnownVenue(name: "Domino's Farms", shortName: "Domino's Farms",
-                   center: CLLocationCoordinate2D(latitude: 42.3179, longitude: -83.6828), radius: 500, kind: .other),
         // Outside the US, and two more US halls (#144): the airports, stations and malls whose insides
         // OpenStreetMap maps well enough for a plan. Mapbox draws these airports' plans itself, but for
         // Copenhagen's. Radii as above.
