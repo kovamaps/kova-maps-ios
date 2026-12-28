@@ -43,6 +43,12 @@ extension PresentationDetent {
     /// card for the search bar, which re-measures) could leave the sheet re-laying itself out
     /// in a loop: a frozen app and a hot phone.
     static let collapsedBar = PresentationDetent.custom(CollapsedBarDetent.self)
+
+    var restingAfterTap: PresentationDetent? {
+        if self == .directionsCollapsed { return .directionsRest }
+        if self == .collapsedBar { return .home }
+        return nil
+    }
 }
 
 struct CollapsedBarDetent: CustomPresentationDetent {
@@ -723,6 +729,8 @@ struct SearchSheet: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
             TextField(isAddingFavorite ? "Search to Add Favorite" : "Search Maps", text: $viewModel.queryText)
+                // Let the first tap lift the collapsed card before editing brings up the keyboard.
+                .allowsHitTesting(detent != .collapsedBar)
                 .focused($isFieldFocused)
                 .submitLabel(.search)
                 .accessibilityIdentifier("searchField")
@@ -749,7 +757,7 @@ struct SearchSheet: View {
         // animation, so the TextField only picks up first-responder on a second tap. A
         // simultaneous gesture fires alongside that (never blocking it) and sets focus directly,
         // so the keyboard appears on the very first tap.
-        .simultaneousGesture(TapGesture().onEnded { isFieldFocused = true })
+        .simultaneousGesture(TapGesture().onEnded { isFieldFocused = true }, isEnabled: detent != .collapsedBar)
     }
 
     private var originRegionForAddStop: MKCoordinateRegion? {
