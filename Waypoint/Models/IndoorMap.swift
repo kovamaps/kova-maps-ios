@@ -36,6 +36,9 @@ struct IndoorFeature: Identifiable, Sendable {
     var fromVenueCell = false
     /// A published outline with no floor can supply building context, never a tenant.
     var isPlanContext = false
+    /// A mall outline with no `building` tag: the whole property (Oakbrook Center, the ring around
+    /// Aventura's lots), not a floor (`IndoorPlanLayers.content`).
+    var isSite = false
     /// The terminal a place with no mapped floor stands in (`within:terminal`, written by
     /// Scripts/nyc_airport_sync.py). Such a place is for the airport's directory only: it is never
     /// part of a floor plan, and never counts towards a building's floors.
@@ -398,6 +401,11 @@ enum IndoorMapParsing {
             || ["train_station", "transportation"].contains(tags["building"] ?? ""))
     }
 
+    /// A mall's property line rather than its building: `shop=mall` drawn around the lots too.
+    static func isMallSite(_ tags: [String: String]) -> Bool {
+        tags["shop"] == "mall" && ["", "no"].contains(tags["building"] ?? "")
+    }
+
     /// A roofed stadium, arena or convention centre: drawn like a mall, its concourse stands and
     /// eateries its tenants (`fetch_indoor_venues.is_hall`). A `leisure=stadium` with no
     /// `building` (a school's open-air field) is not one.
@@ -653,7 +661,7 @@ struct OverpassIndoorResponse: Decodable {
         // member ways all have role "".
         let outers = (element.members ?? []).filter { ["outer", ""].contains($0.role ?? "") }.compactMap(\.geometry)
         return stitch(outers).enumerated().map { index, ring in
-            IndoorFeature(
+            var outline = IndoorFeature(
                 id: element.id * 100 + Int64(index),
                 kind: kind,
                 name: isPlace ? tags["name"] : IndoorMapParsing.placeName(for: tags),
@@ -663,6 +671,8 @@ struct OverpassIndoorResponse: Decodable {
                 subtype: subtype(kind: kind, tags: tags),
                 detail: IndoorMapParsing.transitDetail(for: tags),
                 floorRefs: isPlace || landside != nil ? [:] : IndoorFloorNames.refs(from: tags))
+            outline.isSite = isPlace && IndoorMapParsing.isMallSite(tags)
+            return outline
         }
     }
 
@@ -720,6 +730,7 @@ struct OverpassIndoorResponse: Decodable {
         feature.floorIsGuess = IndoorMapParsing.gateFloorIsGuess(tags, at: feature.centroid)
         if !feature.levels.isEmpty { feature.floorRefs = IndoorFloorNames.refs(from: tags) }
         feature.detail = IndoorMapParsing.transitDetail(for: tags)
+        feature.isSite = kind == .footprint && IndoorMapParsing.isMallSite(tags)
         return feature
     }
 

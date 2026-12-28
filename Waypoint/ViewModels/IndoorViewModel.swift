@@ -646,8 +646,11 @@ final class IndoorViewModel {
         // Keep unfloored outlines out of venue selection, floor votes and POI matching.
         let context = features.contains { $0.kind == .footprint && $0.subtype == "mall" }
             ? neighbourhood.planContext.filter { Self.isInside(venueBoundary, $0) } : []
+        // Chosen by its property line: the mall buildings mapped inside it are its floor.
+        let buildings = features.contains { $0.kind == .footprint && $0.isSite }
+            ? neighbourhood.buildings.filter { $0.subtype == "mall" && !$0.isSite && Self.isInside(venueBoundary, $0) } : []
         let content = IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAtAirport, isDark: isDark,
-                                               context: context,
+                                               context: context, buildings: buildings,
                                                key: "\(venueID ?? 0)-\(revision)", prefix: Self.planPrefix)
         planCache = (revision, content)
         return content

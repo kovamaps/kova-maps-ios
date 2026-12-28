@@ -260,20 +260,6 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             // Unlit, like the route line: Standard's night lighting turns a floor plan near black.
             .fillEmissiveStrength(1)
             .slot(.top)
-        // A point-only venue keeps its basemap paths. Wash just the known footprint,
-        // leaving the rest of the street visible without implying any tenant walls.
-        if content.venue.isEmpty && !content.shapes.isEmpty {
-            FillLayer(id: "\(prefix)-wash-\(set)", source: "\(prefix)-shapes")
-                .filter(Exp(.all) {
-                    Self.onFloor(level)
-                    Exp(.eq) { Exp(.get) { "footprint" }; true }
-                })
-                .fillColor(Exp(.toColor) { content.isDark ? "#677FA4" : "#D0DDEF" })
-                .fillOpacity(Self.zoomFade(opacity * 0.40))
-                .fillOpacityTransition(fade)
-                .fillEmissiveStrength(1)
-                .slot(.top)
-        }
         // What a tap on the floor hits (`hitLayerID`): the same rooms, all but invisible (a fully
         // transparent layer can drop out of hit-testing), from where the venue's target hands
         // over (`takesTapsFrom`). Below that the venue's target, place labels and buildings keep
@@ -621,7 +607,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// `everyFloor` puts every place on every floor: a mall with no plan, the places around an
     /// airport.
     nonisolated static func content(features: [IndoorFeature], pois: [IndoorPOI], isAirport: Bool,
-                                    isDark: Bool, context: [IndoorFeature] = [], key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
+                                    isDark: Bool, context: [IndoorFeature] = [], buildings: [IndoorFeature] = [], key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
         let palette = isDark ? IndoorPlanPalette.dark : .light
         let units = allFloors ? [] : features.compactMap(Unit.init)
         let (unitOf, primary) = placesInUnits(units, pois: pois)
@@ -640,12 +626,23 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         for (index, byFloor) in placesByFloor(units, pois: pois) {
             placeOfUnit[units[index].feature.id] = byFloor.mapValues(\.id)
         }
-        // A POI-only plan has no walls to replace the basemap. Keep the outline for
-        // taps and strokes, without covering the entire building with a blank slab.
+        // A mall building is a floor plate under every level, however few of its stores are mapped.
+        // Its property line isn't: that would pave over the lots and streets inside it. With the
+        // buildings mapped they are the floor; with only points the line keeps a faint wash.
         let pointsOnly = !isAirport && !pois.isEmpty && !features.contains {
             $0.isArea && !$0.levels.isEmpty && [.room, .shop, .amenity, .corridor].contains($0.kind)
         }
+        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty)
+        let siteWash = isDark ? "rgba(103,127,164,0.4)" : "rgba(208,221,239,0.4)"
         var shapes: [Feature] = []
+        for building in buildings where building.coordinates.count >= 4 {
+            var plate = Feature(geometry: .polygon(Polygon([building.coordinates])))
+            // No tap or place of its own: the property line it stands in takes the taps.
+            plate.properties = ["floors": .string(everyFloor), "context": .boolean(true),
+                                "fill": .string(palette.footprint), "stroke": .string(palette.footprintEdge),
+                                "width": .number(2.2), "order": .number(0.25)]
+            shapes.append(plate)
+        }
         // A faint base under the actual floor. No place key, extrusion or tap target.
         for outline in context where outline.isPlanContext && outline.coordinates.count >= 4 {
             let retail = outline.kind == .shop && outline.subtype != "vacant"
@@ -675,7 +672,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             shape.properties = [
                 // The footprint is under every floor of its building.
                 "floors": .string(feature.kind == .footprint ? everyFloor : floorsValue(feature.levels)),
-                "fill": .string(pointsOnly && feature.kind == .footprint ? "rgba(0,0,0,0)" : style.fill),
+                "fill": .string(isBareSite && feature.kind == .footprint ? siteWash : style.fill),
                 "stroke": .string(style.stroke),
                 "width": .number(style.width),
                 "order": .number(style.order),
@@ -729,7 +726,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             places.append(place)
         }
         let outlines = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
-        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: pointsOnly ? [] : venueFeatures(outlines),
+        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: isBareSite ? [] : venueFeatures(outlines),
                        images: images.values.sorted { $0.id < $1.id }, isDark: isDark)
     }
 
@@ -954,13 +951,14 @@ struct IndoorPlanPalette {
         plainRoom: ("#5E6C88", "#8A97B2"),
         texts: [:], plainText: "#E4EAF0")
 
-    /// The same by day (`MapboxIndoorLayers.Palette.light`).
+    /// The same by day (`MapboxIndoorLayers.Palette.light`): muted blue-grey units on white
+    /// walkways, a category only a breath of its hue. The badges carry the colour.
     static let light = IndoorPlanPalette(
-        footprint: "#EFF3F7", footprintEdge: "#8597AB", area: "#FEFEFE", corridor: "#FEFEFE",
-        wall: "#FEFEFE", stairs: "#E6DED0", gateHex: "#FFC70D",
-        rooms: [.shop: ("#F3D185", "#B38A40"), .food: ("#F7AD80", "#C57750"),
-                .service: ("#9CD4ED", "#548EAF"), .restroom: ("#D5BDEB", "#9C7FB8"), .security: ("#F5D8D9", "#BD8088")],
-        plainRoom: ("#D8DFE8", "#A4B2C3"),
+        footprint: "#E2E7EF", footprintEdge: "#8E9BB0", area: "#FEFEFE", corridor: "#FEFEFE",
+        wall: "#FEFEFE", stairs: "#C9D1DD", gateHex: "#FFC70D",
+        rooms: [.shop: ("#D3DBE7", "#F8FAFD"), .food: ("#DBDAE3", "#F8FAFD"),
+                .service: ("#CCDAE4", "#F8FAFD"), .restroom: ("#D5D1E6", "#F8FAFD"), .security: ("#E3D6DF", "#F8FAFD")],
+        plainRoom: ("#D9DFE9", "#F8FAFD"),
         texts: [:], plainText: "#5C5C60")
 }
 

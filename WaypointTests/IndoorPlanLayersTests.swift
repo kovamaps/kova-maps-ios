@@ -22,18 +22,50 @@ final class IndoorPlanLayersTests: XCTestCase {
 
     private func property(_ feature: Feature, _ key: String) -> JSONValue? { feature.properties?[key] ?? nil }
 
-    func testPointOnlyPlanKeepsTapsAndPlacesWithoutBlankingBasemap() {
-        let outline = square(1, kind: .footprint, levels: [0, 3])
-        func plan(_ features: [IndoorFeature], airport: Bool = false) -> IndoorPlanLayers.Content {
-            IndoorPlanLayers.content(features: features, pois: [place("Ulta", .shop, level: 0)],
-                                     isAirport: airport, isDark: false, key: "k", prefix: "p")
+    /// Southdale, Ridgedale: only points inside, and still a floor under them on every level.
+    func testAPointOnlyMallStandsOnItsBuildingsFloorPlate() throws {
+        let outline = square(1, kind: .footprint, levels: [], subtype: "mall")
+        for isDark in [false, true] {
+            let content = IndoorPlanLayers.content(features: [outline], pois: [place("Ulta", .shop, level: 0), place("Gap", .shop, level: 1)],
+                                                   isAirport: false, isDark: isDark, key: "k", prefix: "p")
+            let plate = try XCTUnwrap(content.shapes.first)
+            XCTAssertEqual(content.shapes.count, 1, "no store walls are made up")
+            XCTAssertEqual(property(plate, "fill")?.string, (isDark ? IndoorPlanPalette.dark : .light).footprint)
+            XCTAssertEqual(property(plate, "floors")?.string, IndoorPlanLayers.everyFloor)
+            XCTAssertEqual(content.venue.compactMap { property($0, "role")?.string }, ["mask", "slab"])
+            XCTAssertEqual(content.places.count, 2)
         }
-        let sparse = plan([outline])
-        XCTAssertTrue(sparse.venue.isEmpty)
-        XCTAssertEqual(sparse.places.count, 1)
-        XCTAssertEqual(property(sparse.shapes[0], "fill")?.string, "rgba(0,0,0,0)")
-        XCTAssertFalse(plan([outline], airport: true).venue.isEmpty)
-        XCTAssertFalse(plan([outline, square(2, kind: .room, levels: [0])]).venue.isEmpty)
+    }
+
+    /// Oakbrook Center's outline is the property, streets and garages included: never a floor.
+    func testAMallsPropertyLineIsNotAFloorPlate() {
+        var site = square(1, kind: .footprint, levels: [], subtype: "mall")
+        site.isSite = true
+        func plan(_ features: [IndoorFeature], buildings: [IndoorFeature] = []) -> IndoorPlanLayers.Content {
+            IndoorPlanLayers.content(features: features, pois: [place("Ulta", .shop, level: 0)], isAirport: false, isDark: false,
+                                     buildings: buildings, key: "k", prefix: "p")
+        }
+        let bare = plan([site])
+        XCTAssertTrue(bare.venue.isEmpty)
+        XCTAssertEqual(bare.shapes.map { property($0, "fill")?.string }, ["rgba(208,221,239,0.4)"])
+        // Aventura and Woodfield: the building mapped inside the line is the floor.
+        let nested = plan([site, square(2, kind: .room, levels: [0])], buildings: [square(3, kind: .footprint, levels: [], subtype: "mall")])
+        XCTAssertTrue(nested.venue.isEmpty)
+        let plates = nested.shapes.filter { property($0, "fill")?.string == IndoorPlanPalette.light.footprint }
+        XCTAssertEqual(plates.count, 1)
+        XCTAssertEqual(plates.first.flatMap { property($0, "context")?.boolean }, true, "the plate takes no taps")
+    }
+
+    /// By day the units are a muted blue-grey, as light as Apple's: no category is a yellow or an orange.
+    func testLightFillsAreMutedBlueGrey() {
+        let palette = IndoorPlanPalette.light
+        let fills = [palette.footprint, palette.plainRoom.fill] + palette.rooms.values.map(\.fill)
+        for fill in fills {
+            let rgb = Int(fill.dropFirst(), radix: 16)!
+            let (red, green, blue) = (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF)
+            XCTAssertLessThanOrEqual(max(red, green, blue) - min(red, green, blue), 26, "\(fill) is muted")
+            XCTAssertGreaterThan(max(blue - red, blue - green), 7, "\(fill) is cool")
+        }
     }
 
     func testEveryFloorIsInTheSourceAndTheFloorIsAFilterToken() {

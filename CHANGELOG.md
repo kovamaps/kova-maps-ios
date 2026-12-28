@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Indoor plans by day use muted blue-gray store fills with white walkways and walls. Malls mapped with few or no store outlines stand on a filled floor plate drawn from their own building outline on every level, in both appearances. A mall outline that is only the property line is not filled as a floor when its buildings are mapped inside it or it holds only points (#184).
 - Keep sparse mall floors available for multi-level stores and overlapping live and published cells. Strengthen indoor store, dining and service colors and outlines in both appearances (#184).
 - Keep indoor cards tied to the selected store and Mall of America floors labeled 1–3 as directory results arrive. Draw unfloored mall outlines as noninteractive background shapes (#184).
 - Added partial OSM indoor coverage for Destiny USA, Cherry Hill Mall, Eastview Mall, Mobile Regional Airport and Portland Union Station (#182).

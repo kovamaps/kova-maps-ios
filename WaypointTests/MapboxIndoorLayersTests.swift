@@ -116,9 +116,17 @@ final class MapboxIndoorLayersTests: XCTestCase {
         XCTAssertTrue(reads.isLatest(second))
     }
 
-    /// The renderer's own pixels: each kind of room in Apple's night colour, a checkpoint over the
+    /// The renderer's own pixels, by night and by day: each kind of room in its colour, a checkpoint over the
     /// concourse it stands in, and the way out past it a walkway.
-    func testRoomsAreDrawnInApplesNightColours() async throws {
+    func testRoomsAreDrawnInTheirNightColours() async throws {
+        try await checkRoomColours(isDark: true, [0x8A97B2, 0xA77B94, 0x8A97B2, 0x855FAF, 0x5E6C88, 0x4B5465, 0x5E6C88, 0x50699A, 0x965C48, 0x316F7D])
+    }
+
+    func testRoomsAreDrawnInTheirDayColours() async throws {
+        try await checkRoomColours(isDark: false, [0xFEFEFE, 0xE3D6DF, 0xFEFEFE, 0xD5D1E6, 0xD9DFE9, 0xC9D1DD, 0xD9DFE9, 0xD3DBE7, 0xDBDAE3, 0xCCDAE4])
+    }
+
+    private func checkRoomColours(isDark: Bool, _ colours: [UInt32]) async throws {
         func room(_ column: Int, _ properties: [String: String]) -> Feature {
             let west = Self.firstRoomWest + Double(column) * Self.roomWidth, south = 40.6426, north = 40.6434
             var feature = Feature(geometry: .polygon(Polygon([[
@@ -129,25 +137,27 @@ final class MapboxIndoorLayersTests: XCTestCase {
                 .merging(properties.mapValues { .string($0) }) { _, new in new }
             return feature
         }
-        let cases: [(properties: [String: String], colour: UInt32)] = [
-            (["class": "corridor"], 0x8A97B2),
-            (["class": "security", "shape_type": "area", "name": "Security"], 0xA77B94),
-            (["class": "security", "shape_type": "area", "name": "SecurityZoneExit"], 0x8A97B2),
-            (["class": "venue_services", "type": "restrooms"], 0x855FAF),
-            (["class": "travel", "type": "airport_lounges", "shape_type": "occupant"], 0x5E6C88),
-            (["class": "inaccessible", "id": "back"], 0x4B5465),
-            (["class": "inaccessible", "id": "slab"], 0x5E6C88),
-            (["class": "retail"], 0x50699A),
-            (["class": "restaurants"], 0x965C48),
-            (["class": "services"], 0x316F7D),
+        let kinds: [[String: String]] = [
+            ["class": "corridor"],
+            ["class": "security", "shape_type": "area", "name": "Security"],
+            ["class": "security", "shape_type": "area", "name": "SecurityZoneExit"],
+            ["class": "venue_services", "type": "restrooms"],
+            ["class": "travel", "type": "airport_lounges", "shape_type": "occupant"],
+            ["class": "inaccessible", "id": "back"],
+            ["class": "inaccessible", "id": "slab"],
+            ["class": "retail"],
+            ["class": "restaurants"],
+            ["class": "services"],
         ]
+        let cases = zip(kinds, colours).map { (properties: $0, colour: $1) }
+        XCTAssertEqual(cases.count, kinds.count)
         // Listed first, the checkpoints would be painted over by a concourse in the order given.
         let features = cases.indices.map { room($0, cases[$0].properties) } + [1, 2].map { room($0, ["class": "corridor"]) }
         var phase = MapboxIndoorPhase()
         phase.show(["f1"], among: [])
-        _ = try await mounted(MapboxIndoorLayers(phase: phase, isDark: true, backRoomIDs: ["back"]), features: features)
+        _ = try await mounted(MapboxIndoorLayers(phase: phase, isDark: isDark, backRoomIDs: ["back"]), features: features)
         let view = try XCTUnwrap(mapView)
-        func colours() throws -> [UInt32] {
+        func pixels() throws -> [UInt32] {
             let image = try XCTUnwrap(view.snapshot().cgImage)
             return try cases.indices.map { column in
                 try Self.pixel(at: .init(latitude: 40.6428, longitude: Self.firstRoomWest + (Double(column) + 0.5) * Self.roomWidth), in: view, image: image)
@@ -157,10 +167,10 @@ final class MapboxIndoorLayersTests: XCTestCase {
             zip(drawn, cases).map { Self.isNear($0, $1.colour) }
         }
         let deadline = Date().addingTimeInterval(10)
-        var drawn = try colours()
+        var drawn = try pixels()
         while matches(drawn).contains(false), Date() < deadline {
             try await Task.sleep(for: .milliseconds(200))
-            drawn = try colours()
+            drawn = try pixels()
         }
         for (index, isRight) in matches(drawn).enumerated() {
             XCTAssertTrue(isRight, "\(cases[index].properties): \(String(drawn[index], radix: 16)), not \(String(cases[index].colour, radix: 16))")

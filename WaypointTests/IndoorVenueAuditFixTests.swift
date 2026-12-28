@@ -23,6 +23,21 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         """)
     }
 
+    func testAMallWithNoBuildingTagIsItsPropertyLine() throws {
+        func outline(_ tags: String) throws -> IndoorFeature? {
+            try decode("""
+            {"elements":[{"type":"way","id":1,"tags":{\(tags)},"geometry":\(square)}]}
+            """).first
+        }
+        XCTAssertEqual(try outline(#""shop":"mall","name":"Oakbrook Center""#)?.isSite, true)
+        XCTAssertEqual(try outline(#""shop":"mall","building":"retail""#)?.isSite, false)
+        XCTAssertEqual(try outline(#""aeroway":"terminal""#)?.isSite, false)
+        let relation = try decode("""
+        {"elements":[{"type":"relation","id":7,"tags":{"type":"multipolygon","shop":"mall"},"members":[{"type":"way","role":"outer","geometry":\(square)}]}]}
+        """).first
+        XCTAssertEqual(relation?.isSite, true, "Woodfield's outer ring")
+    }
+
     func testRidgedaleDepartmentStoreSuppliesOnlyUpperFloorEvidence() throws {
         let mapped = try sparseMall("""
         {"type":"node","id":3,"lat":40.0005,"lon":-72.9995,"tags":{"shop":"department_store","name":"JCPenney","level":"1-2"}}

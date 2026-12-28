@@ -728,8 +728,8 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         static let light = Palette(
             apron: UIColor(rgb: 0xEBF3F9), runway: UIColor(rgb: 0xDFE9F1), terminal: UIColor(rgb: 0xAED1F1),
             otherFloor: UIColor(rgb: 0xF6F2ED), building: UIColor(rgb: 0xF6F2ED), roadEdge: UIColor(rgb: 0xAAAAAA), outline: UIColor(rgb: 0xAAAAAA), wall: UIColor(rgb: 0xA0ADBC), corridor: UIColor(rgb: 0xFEFEFE),
-            room: UIColor(rgb: 0xD8DFE8), restroom: UIColor(rgb: 0xE5DDEB), backRoom: UIColor(rgb: 0xE6DED0),
-            security: UIColor(rgb: 0xF5D8D9), label: UIColor(rgb: 0x5C5C60), halo: UIColor.white)
+            room: UIColor(rgb: 0xD9DFE9), restroom: UIColor(rgb: 0xD5D1E6), backRoom: UIColor(rgb: 0xC9D1DD),
+            security: UIColor(rgb: 0xE3D6DF), label: UIColor(rgb: 0x5C5C60), halo: UIColor.white)
     }
 
     /// A room's fill, by what it is. The class alone doesn't say: restrooms are "venue_services",
