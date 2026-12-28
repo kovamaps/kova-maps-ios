@@ -267,7 +267,6 @@ extension KnownVenue {
         ("South Hill Mall", "South Hill Mall", 47.15828, -122.29786, 380),
         ("Santa Rosa Plaza", "Santa Rosa Plaza", 38.43919, -122.71641, 240),
         ("Wilton Mall", "Wilton Mall", 43.10249, -73.73824, 300),
-        ("Stanley Marketplace", "Stanley Marketplace", 39.75301, -104.87747, 80),
         ("Kentucky Oaks Mall", "Kentucky Oaks Mall", 37.07910, -88.68863, 320),
         ("Northlake Mall", "Northlake Mall", 33.84998, -84.25491, 240),
         ("Arbor Place", "Arbor Place", 33.72792, -84.74569, 190),
