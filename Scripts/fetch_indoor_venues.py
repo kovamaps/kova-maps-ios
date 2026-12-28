@@ -214,6 +214,26 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Outlets at Castle Rock": (39.41232, -104.87705, 39.41863, -104.87042),
+    "Tanger Kansas City at Legends": (39.12504, -94.82873, 39.12795, -94.82201),
+    "Design Center Santa Fe": (35.68375, -105.94439, 35.68423, -105.9433),
+    "Salem Center North": (44.94304, -123.03692, 44.94418, -123.0353),
+    "Salem Center South": (44.94212, -123.03746, 44.94296, -123.03583),
+    "The Paseo": (34.14458, -118.14586, 34.14575, -118.14154),
+    "Deerbrook Mall": (30.00709, -95.2719, 30.01167, -95.26879),
+    "Eagle Rock Plaza": (34.14062, -118.22649, 34.14153, -118.22364),
+    "Mercado Central": (44.94794, -93.25314, 44.94826, -93.25266),
+    "The Avenue Milwaukee": (43.03752, -87.91618, 43.03874, -87.91103),
+    "Mizner Park": (26.35249, -80.08629, 26.35596, -80.08389),
+    "Reed Opera House": (44.94085, -123.03925, 44.94117, -123.03853),
+    "Gateway Mall": (44.06965, -123.04769, 44.07705, -123.04225),
+    "Ballston Quarter": (38.87824, -77.11176, 38.87977, -77.10939),
+    "Tawa Gateway": (34.07726, -118.10239, 34.07905, -118.10026),
+    "Metreon": (37.78359, -122.40401, 37.78498, -122.40225),
+    "Town Center at Lake Forest Park": (47.75219, -122.28088, 47.75655, -122.27699),
+    "Weller Court": (34.0496, -118.24262, 34.05065, -118.24196),
+    "Sawtelle Place": (34.03879, -118.44209, 34.03955, -118.44126),
+    "The Outlet Collection at Riverwalk": (29.94302, -90.06324, 29.94837, -90.06172),
     "Asian Garden Mall": (33.74121, -117.96894, 33.74469, -117.96814),
     "Governor's Square": (30.43383, -84.25758, 30.43907, -84.24979),
     "Promenade Temecula": (33.52364, -117.15516, 33.52608, -117.15243),
@@ -517,6 +537,7 @@ HALLS = {
     # Probed 2026-12-24 (#144), with some 95 other stadiums, arenas and convention centres in North
     # America and Europe: these are the ones with enough named places on floors inside their outline.
     "The O2": (51.5014, 0.0007, 51.5045, 0.0057), "Little Caesars Arena": (42.3400, -83.0563, 42.3420, -83.0537),
+    "San Jose McEnery Convention Center": (37.32772, -121.8906, 37.3302, -121.88695),
     "Walter E. Washington Convention Center": (38.9031, -77.0238, 38.9071, -77.0221),
 }
 
