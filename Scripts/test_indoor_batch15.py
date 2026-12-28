@@ -18,7 +18,7 @@ EXPECTED = {
     "Glenbrook Square": [0, 1],
     "Tyrone Square Mall": [0],
     "Ocean County Mall": [0],
-    "Hilldale": [-1, 0],
+    "Hilldale": [-1, 0, 1],
     "North Market": [0, 1],
     "Windward Mall": [0, 1],
     "NewPark Mall": [0, 1],

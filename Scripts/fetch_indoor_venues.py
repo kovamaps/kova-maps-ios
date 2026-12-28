@@ -214,6 +214,13 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "King Plaza": (47.53824, -122.28328, 47.5388, -122.28205),
+    "The Mercado Rancho Bernardo": (33.02343, -117.07628, 33.02442, -117.07503),
+    "The Plaza Rancho Bernardo": (33.01674, -117.07423, 33.01787, -117.07341),
+    "Franklin Galleria": (43.19727, -70.87395, 43.19767, -70.87337),
+    "50th and France": (44.91194, -93.3307, 44.91244, -93.33032),
+    "908 Main": (39.97893, -105.13202, 39.97906, -105.13156),
+    "Wintergreen Plaza": (39.07427, -77.13911, 39.07534, -77.13808),
     "UB Commons": (43.00148, -78.78564, 43.00228, -78.78416),
     "George Town Plaza": (34.04137, -118.45979, 34.04211, -118.45905),
     "Dairy Block": (39.75284, -104.99744, 39.7536, -104.99647),
@@ -245,14 +252,14 @@ MALLS = {
     "Sunset Collection": (34.09347, -118.37824, 34.09403, -118.37752),
     "Sunset Plaza Silver Lake": (34.09508, -118.28364, 34.09569, -118.28267),
     "Whalers Village": (20.92086, -156.6959, 20.92196, -156.69365),
-    "La Encantada": (32.32489, -110.93085, 32.32562, -110.9288),
+    "La Encantada": (32.32436, -110.93085, 32.32562, -110.9288),
     "Provo Towne Centre": (40.21611, -111.66414, 40.21805, -111.66234),
     "Manoa Marketplace": (21.30716, -157.81173, 21.3101, -157.80918),
     "Witch City Mall": (42.52174, -70.89396, 42.52274, -70.89233),
     "Glenbrook Square": (41.11382, -85.14073, 41.11693, -85.13745),
     "Tyrone Square Mall": (27.79137, -82.73641, 27.79535, -82.72959),
     "Ocean County Mall": (39.97887, -74.18029, 39.98254, -74.17653),
-    "Hilldale": (43.07312, -89.45351, 43.07441, -89.45235),
+    "Hilldale": (43.07142, -89.45406, 43.07441, -89.45235),
     "North Market": (39.97154, -83.00452, 39.97225, -83.00414),
     "Windward Mall": (21.41868, -157.80649, 21.42081, -157.80382),
     "NewPark Mall": (37.52515, -122.00414, 37.52768, -121.99996),
@@ -262,7 +269,7 @@ MALLS = {
     "Edgewater Public Market": (39.74892, -105.05776, 39.74945, -105.05677),
     "Thornes Marketplace": (42.31785, -72.63109, 42.31851, -72.63039),
     "Town Square Mall Breckenridge": (39.48228, -106.04602, 39.4828, -106.04555),
-    "La Cima Mall": (39.47712, -106.04484, 39.47757, -106.0444),
+    "La Cima Mall": (39.47658, -106.04484, 39.47757, -106.04419),
     "Sundial St. Pete": (27.77367, -82.63539, 27.77422, -82.63416),
     "Outlets at Castle Rock": (39.41232, -104.87705, 39.41863, -104.87042),
     "Tanger Kansas City at Legends": (39.12504, -94.82873, 39.12795, -94.82201),
@@ -583,6 +590,13 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus buildings, a hospital and an office park with clinics (batch 19).
+    "Kent State University Library": (41.14626, -81.34314, 41.14703, -81.34179),
+    "Bowman Hall": (41.14798, -81.34721, 41.14892, -81.34573),
+    "BGSU Fine Arts Center": (41.37621, -83.63454, 41.377, -83.63294),
+    "BGSU Health and Human Services": (41.37843, -83.63559, 41.37887, -83.63457),
+    "UCHealth Memorial Hospital North": (38.96635, -104.756, 38.96829, -104.75441),
+    "Domino's Farms": (42.31389, -83.6832, 42.32185, -83.68235),
     # Student unions and casino resorts (batch 18): their dining halls, shops and rooms are on floors.
     "Kent State Student Center": (41.14694, -81.34417, 41.14819, -81.3421),
     "Bowen-Thompson Student Union": (41.37678, -83.6413, 41.37811, -83.64028),
@@ -661,6 +675,24 @@ VENUE_OUTLINES = {
     ("way", 489712820): ((45.85339, -122.70724), {"shop": "mall", "name": "Ilani Casino Resort"}),
     ("way", 31711600): ((39.52345, -119.77886), {"shop": "mall", "name": "Grand Sierra Resort"}),
     ("relation", 14005266): ((39.36018, -74.42040), {"shop": "mall", "name": "Hard Rock Hotel and Casino Atlantic City"}),
+    # Second buildings of venues already listed (batch 19).
+    ("way", 37570557): ((43.07231, -89.45312), {"shop": "mall", "name": "Hilldale"}),
+    ("way", 191798129): ((32.32471, -110.93025), {"shop": "mall", "name": "La Encantada"}),
+    ("way", 225418545): ((39.47684, -106.04433), {"shop": "mall", "name": "La Cima Mall"}),
+    ("way", 228410219): ((47.53850, -122.28314), {"shop": "mall", "name": "King Plaza"}),
+    ("way", 31817138): ((33.02392, -117.07570), {"shop": "mall", "name": "The Mercado Rancho Bernardo"}),
+    ("way", 31816230): ((33.01730, -117.07383), {"shop": "mall", "name": "The Plaza Rancho Bernardo"}),
+    ("way", 245015221): ((43.19746, -70.87365), {"shop": "mall", "name": "Franklin Galleria"}),
+    ("way", 1311387622): ((44.91221, -93.33051), {"shop": "mall", "name": "50th and France"}),
+    ("way", 142721748): ((39.97899, -105.13179), {"shop": "mall", "name": "908 Main"}),
+    ("way", 1352090350): ((39.07481, -77.13882), {"shop": "mall", "name": "Wintergreen Plaza"}),
+    # Listed as halls (HALLS).
+    ("way", 200738656): ((41.14664, -81.34251), {"shop": "mall", "name": "Kent State University Library"}),
+    ("way", 231973684): ((41.14845, -81.34644), {"shop": "mall", "name": "Bowman Hall"}),
+    ("relation", 2430897): ((41.37660, -83.63351), {"shop": "mall", "name": "BGSU Fine Arts Center"}),
+    ("way", 182556863): ((41.37862, -83.63508), {"shop": "mall", "name": "BGSU Health and Human Services"}),
+    ("way", 1465268011): ((38.96732, -104.75525), {"shop": "mall", "name": "UCHealth Memorial Hospital North"}),
+    ("way", 224673301): ((42.31788, -83.68270), {"shop": "mall", "name": "Domino's Farms"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
