@@ -91,9 +91,18 @@ struct IndoorZoomGateTests {
             MapboxCameraBridge.distance(zoom: fade.start + progress * (fade.end - fade.start), latitude: lat, height: h)
         }
         #expect(!IndoorZoomGate.planShown(distance: at(0.1), latitude: lat, viewportHeight: h, wasShown: false))
-        #expect(IndoorZoomGate.planShown(distance: at(0.25), latitude: lat, viewportHeight: h, wasShown: false))
+        #expect(IndoorZoomGate.planShown(distance: at(0.26), latitude: lat, viewportHeight: h, wasShown: false))
         #expect(IndoorZoomGate.planShown(distance: at(0.1), latitude: lat, viewportHeight: h, wasShown: true))
         #expect(!IndoorZoomGate.planShown(distance: at(0.0), latitude: lat, viewportHeight: h, wasShown: true))
+    }
+
+    @Test func pickerWaitsForVisibleWallsBeforeShopfrontLabels() {
+        let fade = IndoorPlanLayers.fadeIn
+        let entry = fade.start + IndoorZoomGate.pickerShowFade * (fade.end - fade.start)
+        #expect(entry > fade.start)
+        #expect(entry < IndoorPlanLayers.Tier.wanted.minZoom)
+        #expect(fade.end < IndoorPlanLayers.Tier.shopfront.minZoom)
+        #expect(IndoorPlanLayers.Tier.kiosk.minZoom < IndoorPlanLayers.Tier.services.minZoom)
     }
 
     // MARK: Venue matching

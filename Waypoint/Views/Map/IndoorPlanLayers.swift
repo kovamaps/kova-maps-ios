@@ -86,6 +86,26 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         planLayers(set: "a", level: phase.front ? phase.current : phase.previous, shown: phase.front)
         planLayers(set: "b", level: phase.front ? phase.previous : phase.current, shown: !phase.front)
         extrusionLayers
+        // Use the same floor-specific owner as hit testing. A different tenant upstairs
+        // must never inherit the selection when the picker changes floors.
+        if let hiddenID, let level = phase.current {
+            let selected = Exp(.eq) { Exp(.get) { Self.placeKey(level) }; hiddenID }
+            let accent = content.isDark ? UIColor.systemTeal : UIColor.systemBlue
+            FillLayer(id: "\(prefix)-selection", source: "\(prefix)-shapes")
+                .filter(selected)
+                .fillColor(accent)
+                .fillOpacity(Self.zoomFade(0.32))
+                .fillEmissiveStrength(1)
+                .slot(.top)
+            LineLayer(id: "\(prefix)-selection-edge", source: "\(prefix)-shapes")
+                .filter(selected)
+                .lineColor(accent)
+                .lineWidth(2)
+                .lineOpacity(Self.zoomFade(1))
+                .lineJoin(.round)
+                .lineEmissiveStrength(1)
+                .slot(.top)
+        }
         dotLayer
 
         // Places: icon and name, by zoom tier. A place's icon stays when its name doesn't fit.
@@ -140,7 +160,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     /// The plan comes in while you zoom, as Apple's does, rather than switching on: it's mounted
     /// from about zoom 15.6 (`IndoorViewModel.maxCameraDistance`) and fully drawn by 16.4.
-    static let fadeIn: (start: Double, end: Double) = (15.6, 16.4)
+    static let fadeIn: (start: Double, end: Double) = (15.6, 16.25)
     /// From here the plan's floor takes the taps on it: where the venue's own target hands over
     /// (`VenueTapTargets.handOverZoom`), so no zoom leaves a shown plan with nothing to tap.
     /// The floor is still fading in there, but already reads as the plan.
@@ -250,6 +270,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 Self.onFloor(level)
                 Exp(.eq) { Exp(.geometryType); "Polygon" }
                 Exp(.neq) { Exp(.get) { "footprint" }; true }
+                Exp(.neq) { Exp(.get) { "context" }; true }
             })
             // Stacked as the floor is, so the room on top is the one a tap opens.
             .fillSortKey(Exp(.get) { "order" })
@@ -362,10 +383,10 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             switch self {
             case .anchor: 15
             case .wanted: 15.9
-            case .shopfront: 16.6
-            case .amenities: 17
-            case .kiosk: 17.2
-            case .services: 18
+            case .shopfront: 16.4
+            case .amenities: 16.7
+            case .kiosk: 17.1
+            case .services: 17.7
             }
         }
 
@@ -413,21 +434,21 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .minZoom(tier.minZoom)
             .filter(filter)
             .iconImage(Exp(.get) { "icon" })
-            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 0.85 : 0.7; 18; 0.9; 20; 1 })
+            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 0.85 : 0.7; 18; anchor ? 0.9 : 0.78; 20; 0.94 })
             .textField(Exp(.get) { "name" })
             .textFont(anchor ? ["DIN Pro Bold", "Arial Unicode MS Bold"] : ["DIN Pro Medium", "Arial Unicode MS Regular"])
-            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 11.5 : 10; 17; anchor ? 13 : 11; 20; anchor ? 15 : 13 })
+            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 11.5 : 10; 17; anchor ? 13 : 11.5; 20; anchor ? 15 : 13.5 })
             // Beside the icon on whichever side has room, as Apple and Standard place names.
-            .textVariableAnchor([.left, .right, .top, .bottom])
-            .textRadialOffset(1.05)
-            .textMaxWidth(7)
+            .textVariableAnchor([.top, .bottom, .left, .right])
+            .textRadialOffset(0.92)
+            .textMaxWidth(5.8)
             .textJustify(.auto)
             .textColor(Exp(.toColor) { Exp(.get) { "text" } })
             .textHaloColor(content.isDark ? UIColor(red: 0.1, green: 0.11, blue: 0.15, alpha: 0.95)
                                           : UIColor(white: 1, alpha: 0.95))
-            .textHaloWidth(1.4)
+            .textHaloWidth(1.7)
             // Close in, names pack tighter, so a mall's every shopfront has room by zoom 19–20.
-            .textPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
+            .textPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 1.5; 19; 0.75 })
             .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             // A name that doesn't fit leaves its icon, so the place still shows; an icon that
             // doesn't fit takes its name with it.
@@ -586,7 +607,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// `everyFloor` puts every place on every floor: a mall with no plan, the places around an
     /// airport.
     nonisolated static func content(features: [IndoorFeature], pois: [IndoorPOI], isAirport: Bool,
-                                    isDark: Bool, key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
+                                    isDark: Bool, context: [IndoorFeature] = [], buildings: [IndoorFeature] = [], key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
         let palette = isDark ? IndoorPlanPalette.dark : .light
         let units = allFloors ? [] : features.compactMap(Unit.init)
         let (unitOf, primary) = placesInUnits(units, pois: pois)
@@ -605,12 +626,33 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         for (index, byFloor) in placesByFloor(units, pois: pois) {
             placeOfUnit[units[index].feature.id] = byFloor.mapValues(\.id)
         }
-        // A POI-only plan has no walls to replace the basemap. Keep the outline for
-        // taps and strokes, without covering the entire building with a blank slab.
+        // A mall building is a floor plate under every level, however few of its stores are mapped.
+        // Its property line isn't: that would pave over the lots and streets inside it. With the
+        // buildings mapped they are the floor; with only points the line keeps a faint wash.
         let pointsOnly = !isAirport && !pois.isEmpty && !features.contains {
             $0.isArea && !$0.levels.isEmpty && [.room, .shop, .amenity, .corridor].contains($0.kind)
         }
+        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty)
+        let siteWash = isDark ? "rgba(103,127,164,0.4)" : "rgba(208,221,239,0.4)"
         var shapes: [Feature] = []
+        for building in buildings where building.coordinates.count >= 4 {
+            var plate = Feature(geometry: .polygon(Polygon([building.coordinates])))
+            // No tap or place of its own: the property line it stands in takes the taps.
+            plate.properties = ["floors": .string(everyFloor), "context": .boolean(true),
+                                "fill": .string(palette.footprint), "stroke": .string(palette.footprintEdge),
+                                "width": .number(2.2), "order": .number(0.25)]
+            shapes.append(plate)
+        }
+        // A faint base under the actual floor. No place key, extrusion or tap target.
+        for outline in context where outline.isPlanContext && outline.coordinates.count >= 4 {
+            let retail = outline.kind == .shop && outline.subtype != "vacant"
+            let tint = palette.room(for: retail ? .shop : nil)
+            var shape = Feature(geometry: .polygon(Polygon([outline.coordinates])))
+            shape.properties = ["floors": .string(everyFloor), "context": .boolean(true),
+                                "fill": .string(tint.fill), "stroke": .string(tint.stroke),
+                                "width": .number(1.6), "order": .number(0.5)]
+            shapes.append(shape)
+        }
         for feature in features {
             // A room or corridor mapped with no floor could be on any of them: left off, as a shop
             // with no floor is. Only the venue's outline is under every floor.
@@ -630,7 +672,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             shape.properties = [
                 // The footprint is under every floor of its building.
                 "floors": .string(feature.kind == .footprint ? everyFloor : floorsValue(feature.levels)),
-                "fill": .string(pointsOnly && feature.kind == .footprint ? "rgba(0,0,0,0)" : style.fill),
+                "fill": .string(isBareSite && feature.kind == .footprint ? siteWash : style.fill),
                 "stroke": .string(style.stroke),
                 "width": .number(style.width),
                 "order": .number(style.order),
@@ -655,7 +697,15 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                               : discImage(for: poi, prefix: prefix, isDark: isDark)
             guard let icon else { continue }
             images[icon.id] = icon
-            var place = Feature(geometry: .point(Point(poi.coordinate)))
+            // Keep the tap destination unchanged. Center only a confirmed tenant of a
+            // single floor, never an ATM inside a shop or a pin shared by several levels.
+            var anchor = poi.coordinate
+            if let index = unitOf[poi.id], primary[index]?.id == poi.id,
+               poi.floors.count == 1, [.shop, .food, .service].contains(poi.category),
+               let inside = MapboxTapSelection.interiorPoint(of: [units[index].feature.coordinates]) {
+                anchor = inside
+            }
+            var place = Feature(geometry: .point(Point(anchor)))
             place.identifier = .string(poi.id)
             let unitArea = unitOf[poi.id].map { units[$0].area }
             // A unit's size speaks for its own place only, not a restroom or cash machine in it.
@@ -676,7 +726,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             places.append(place)
         }
         let outlines = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
-        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: pointsOnly ? [] : venueFeatures(outlines),
+        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: isBareSite ? [] : venueFeatures(outlines),
                        images: images.values.sorted { $0.id < $1.id }, isDark: isDark)
     }
 
@@ -759,7 +809,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         switch feature.kind {
         case .landside, .gate: return nil
         case .footprint:
-            return ShapeStyle(fill: palette.footprint, stroke: palette.footprintEdge, width: 2.6, order: 0)
+            return ShapeStyle(fill: palette.footprint, stroke: palette.footprintEdge, width: 2.2, order: 0)
         case .area:
             return ShapeStyle(fill: palette.area, stroke: palette.wall, width: 0.8, order: 1)
         case .corridor:
@@ -777,7 +827,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 : IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: feature.name, isAirport: isAirport)
             let category = own.flatMap { [.service, .other].contains($0) ? nil : $0 } ?? placeCategory ?? own
             let tint = palette.room(for: category)
-            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.2, order: unitOrder)
+            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.7, order: unitOrder)
         }
     }
 
@@ -893,20 +943,24 @@ struct IndoorPlanPalette {
     func textHex(for category: IndoorPOI.Category) -> String { texts[category] ?? plainText }
 
     /// Night, sampled from Apple Maps: the same colours as Mapbox's airport plans
-    /// (`MapboxIndoorLayers.Palette.dark`), units plain and only checkpoints and restrooms tinted.
+    /// (`MapboxIndoorLayers.Palette.dark`). The shop, dining and service tints are our own: cool
+    /// retail, warm dining and teal services, distinct from the lighter circulation space.
     static let dark = IndoorPlanPalette(
         footprint: "#5E6C88", footprintEdge: "#8F9EBA", area: "#8A97B2", corridor: "#8A97B2",
         wall: "#8A97B2", stairs: "#4B5465", gateHex: "#CFA416",
-        rooms: [.restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
+        rooms: [.shop: ("#50699A", "#A6BCE2"), .food: ("#965C48", "#E6AD8D"),
+                .service: ("#316F7D", "#90CBD3"), .restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
         plainRoom: ("#5E6C88", "#8A97B2"),
         texts: [:], plainText: "#E4EAF0")
 
-    /// The same by day (`MapboxIndoorLayers.Palette.light`).
+    /// The same by day (`MapboxIndoorLayers.Palette.light`): muted blue-grey units on white
+    /// walkways, a category only a breath of its hue. The badges carry the colour.
     static let light = IndoorPlanPalette(
-        footprint: "#EBEBEB", footprintEdge: "#AAAAAA", area: "#FEFEFE", corridor: "#FEFEFE",
-        wall: "#FEFEFE", stairs: "#E6DED0", gateHex: "#FFC70D",
-        rooms: [.restroom: ("#E5DDEB", "#FEFEFE"), .security: ("#F5D8D9", "#FEFEFE")],
-        plainRoom: ("#EBEBEB", "#FEFEFE"),
+        footprint: "#E2E7EF", footprintEdge: "#8E9BB0", area: "#FEFEFE", corridor: "#FEFEFE",
+        wall: "#FEFEFE", stairs: "#C9D1DD", gateHex: "#FFC70D",
+        rooms: [.shop: ("#D3DBE7", "#F8FAFD"), .food: ("#DBDAE3", "#F8FAFD"),
+                .service: ("#CCDAE4", "#F8FAFD"), .restroom: ("#D5D1E6", "#F8FAFD"), .security: ("#E3D6DF", "#F8FAFD")],
+        plainRoom: ("#D9DFE9", "#F8FAFD"),
         texts: [:], plainText: "#5C5C60")
 }
 

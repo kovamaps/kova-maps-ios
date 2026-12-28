@@ -498,7 +498,7 @@ final class SearchViewModel {
         // The pin of the card already up: selected again as what it is (raising a minimised
         // card), so a building's address card doesn't turn into a billed Google lookup.
         if let current = selectedResult, current.mapItem === item {
-            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true, isFacility: current.isFacility,
+            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true, isIndoors: current.isIndoors, isFacility: current.isFacility,
                               airportSpot: current.airportSpot,
                               isBikeStation: current.isBikeStation))
             return
