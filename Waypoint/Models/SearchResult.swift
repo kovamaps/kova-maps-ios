@@ -33,6 +33,19 @@ struct SearchResult: Identifiable, Equatable {
         lhs.id == rhs.id
     }
 
+    /// An indoor search can return another tenant in the same building. Never attach
+    /// its name, website or directions to the selected unit, even at the same coordinate.
+    func acceptsDetails(name: String?, at point: CLLocationCoordinate2D?) -> Bool {
+        guard isIndoors else { return true }
+        guard let name, let point, IndoorViewModel.sameName(title, name) else { return false }
+        return IndoorViewModel.metres(from: coordinate, to: point) <= 50
+    }
+
+    func cardDetails(_ candidate: DetailedPlace) -> DetailedPlace {
+        acceptsDetails(name: candidate.displayName?.text, at: candidate.coordinate)
+            ? candidate : DetailedPlace(mapItem: mapItem)
+    }
+
     var title: String {
         mapItem.name ?? "Unknown Place"
     }

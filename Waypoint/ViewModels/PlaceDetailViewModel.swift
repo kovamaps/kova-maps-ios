@@ -133,7 +133,7 @@ final class PlaceDetailViewModel {
                 }
                 // A lookup this card moved on from (another place tapped) doesn't overwrite it.
                 guard !Task.isCancelled, generation == loadGeneration else { return }
-                place = found
+                place = result.cardDetails(found)
                 return
             } catch {
                 // Moved on: no fallback lookup for a card nobody is looking at.
@@ -147,10 +147,14 @@ final class PlaceDetailViewModel {
         do {
             let found = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
             guard !Task.isCancelled, generation == loadGeneration else { return }
-            place = found
+            place = result.cardDetails(found)
         } catch {
             guard !Task.isCancelled, generation == loadGeneration else { return }
-            errorMessage = "Couldn't load place details."
+            if result.isIndoors {
+                place = DetailedPlace(mapItem: result.mapItem)
+            } else {
+                errorMessage = "Couldn't load place details."
+            }
         }
     }
 

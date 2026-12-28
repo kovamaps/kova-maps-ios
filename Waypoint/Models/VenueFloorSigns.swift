@@ -62,11 +62,21 @@ enum VenueFloorSigns {
         ("SDF", .init(latitude: 38.1850, longitude: -85.7410)), ("HND", .init(latitude: 35.5500, longitude: 139.7792)),
     ]
 
+    // MSP's coarse airport box also covers Mall of America. Use the mall's own
+    // footprint for its fixed numbering, independent of which tenant matches arrived.
+    static func statedOffset(in outline: [CLLocationCoordinate2D], calibrated: Double?) -> Double? {
+        guard let mall = mallOfAmerica, IndoorViewModel.contains(outline, mall.center) else { return calibrated }
+        return -1
+    }
+
+    private static let mallOfAmerica = KnownVenue.bundled.first { $0.name == "Mall of America" }
+
     /// Whether the floor OpenStreetMap numbers 0 is the first floor to the people in the building.
     /// It is in the US, Canada, Japan, Korea, Singapore, Finland and Estonia (the mapped signs there: 174 of
     /// 182 and 11 of 15 say one more than the floor's number); in the rest of Europe, Mexico, Australia and Hong Kong the
     /// ground floor is 0 or G and the floor above it 1, as mapped.
     static func groundIsOne(at place: CLLocationCoordinate2D) -> Bool {
+        if let mall = mallOfAmerica, IndoorViewModel.metres(from: place, to: mall.center) <= mall.radius { return true }
         if numberedAsSigned.contains(where: {
             abs($0.center.latitude - place.latitude) < 0.04 && abs($0.center.longitude - place.longitude) < 0.05
         }) { return false }

@@ -297,7 +297,7 @@ struct IndoorFloorButton: View {
                                     .foregroundStyle(Color.primary)
                                     .frame(width: 44, height: 44)
                                     // Apple's mark: a paler disc in the glass, not a coloured one.
-                                    .background(isSelected ? Color.primary.opacity(0.18) : Color.clear, in: Circle())
+                                    .background(isSelected ? Color.primary.opacity(0.20) : Color.clear, in: Circle())
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
@@ -309,7 +309,7 @@ struct IndoorFloorButton: View {
                 }
                 // Up to six floors tall, less where the map has less room (the list then
                 // scrolls), so it never runs up under the controls above it.
-                .frame(width: 52)
+                .frame(width: 44)
                 .frame(minHeight: 46, maxHeight: CGFloat(min(levels.count, 6)) * 46)
                 // Opens on the current floor, and stays on it as the floor banner takes some room.
                 .defaultScrollAnchor(Self.listAnchor(levels: levels, selected: selected))
@@ -325,14 +325,14 @@ struct IndoorFloorButton: View {
                     isExpanded = true
                 } label: {
                     Text(currentLabel)
-                        .scaledFont(size: 17, weight: .semibold, design: .rounded, relativeTo: .body)
+                        .scaledFont(size: 17, weight: .medium, design: .default, relativeTo: .body)
                         .lineLimit(1)
                         .minimumScaleFactor(0.4)
                         .padding(.horizontal, 5)
                         .foregroundStyle(.primary)
                         // The new floor's name rolls in, in step with the plan's cross-fade.
                         .contentTransition(.numericText(countsDown: stepDirection < 0))
-                        .frame(width: 48, height: 48)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)

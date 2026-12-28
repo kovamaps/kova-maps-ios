@@ -5,11 +5,14 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Indoor plans by day use muted blue-gray store fills with white walkways and walls. Malls mapped with few or no store outlines stand on a filled floor plate drawn from their own building outline on every level, in both appearances. A mall outline that is only the property line is not filled as a floor when its buildings are mapped inside it or it holds only points (#184).
+- Keep sparse mall floors available for multi-level stores and overlapping live and published cells. Strengthen indoor store, dining and service colors and outlines in both appearances (#184).
+- Keep indoor cards tied to the selected store and Mall of America floors labeled 1–3 as directory results arrive. Draw unfloored mall outlines as noninteractive background shapes; named indoor shops among them stay in the venue's directory with no floor (#184).
 - Took floors with no named place off ORD, SFO, MIA, TPA, MSP, LAS, PHX and TUS, so their floor buttons don't open empty plans (#182).
 - Tacoma Mall, Glendale Galleria, Eastview Mall and Ridgedale Center are no longer listed as venues: OpenStreetMap doesn't have enough on their floors yet (#182).
 - Live indoor plans ask OpenStreetMap for the same rooms, units and store outlines as the published cells (#182).
 - Indoor imports keep a mall, station or terminal outline when its floor tag is unreadable, and drop only the tag (#182).
-- The 29 store outlines kept without a floor are for the coverage inventory only. The app doesn't draw them (#182).
+- The 29 store outlines kept without a floor are drawn only as background shapes, with no name, floor or tap (#182, #184).
 - Added Hamilton Place, East Towne and West Town malls, filled Southdale’s missing level 2 and retained unassigned OSM polygons at Oakbrook, Glendale and Burlington (#182).
 - Rebuilt the offline indoor cells bundled with the app: 8 New York area cells were missing and 3 were out of date (#182).
 - Named the parking in three saved-plan test fixtures, since live plans now skip unnamed surface lots (#179, #182).
@@ -19,6 +22,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Added partial OSM coverage for Freehold Raceway Mall, Dulles Town Center and Park Meadows. Preserve store polygons inside malls even when their floor is unknown (#182).
 - Audited 226 US indoor entries and staged 250 additional OSM features. Include indoor relations and explicit room polygons, preserve floor-tagged restroom points and normalize underscore-separated floor lists (#182).
 - Added partial OSM indoor coverage for Destiny USA, Cherry Hill Mall, Eastview Mall, Mobile Regional Airport and Portland Union Station (#182).
+- Give indoor stores, dining and services distinct fills and clearer walls, center badges inside mapped units, highlight the selected store, and refine the floor picker on iOS (#184).
 - Added partial OSM indoor coverage for Southdale Center, Glendale Galleria and EUG, SBA, ITO, FAI, ABE, RAP and ROA (#182).
 - Keep the basemap visible under point-only indoor plans and distinguish mall outline floors from nearby businesses in the inventory (#182).
 - Sparse published malls can show a floor picker when separate named tenants establish multiple levels. Queens Place retains its three-anchor check (#182).
