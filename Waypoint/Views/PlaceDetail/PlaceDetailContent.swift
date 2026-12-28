@@ -60,7 +60,8 @@ struct PlaceDetailContent: View {
             appleMapItem = nil
             isResolvingAppleCard = false
             menuPhotoNames = []
-            if let knownPlace, knownPlace.isFromGoogle, !result.isParkedCar, !result.isFacility {
+            if let knownPlace, knownPlace.isFromGoogle, !result.isParkedCar, !result.isFacility,
+               result.acceptsDetails(name: knownPlace.displayName?.text, at: knownPlace.coordinate) {
                 viewModel.adopt(knownPlace)
             } else {
                 await viewModel.load(for: result)
@@ -587,7 +588,9 @@ struct PlaceDetailContent: View {
             let matches = try? await MKLocalSearch(request: request).start().mapItems
             // Another place's card by now: its own state was reset when it opened.
             guard asked == cardGeneration else { return }
-            appleMapItem = matches?.first ?? result.mapItem
+            appleMapItem = matches?.first {
+                result.acceptsDetails(name: $0.name, at: $0.location.coordinate)
+            } ?? result.mapItem
             isResolvingAppleCard = false
         }
         isShowingAppleCard = true

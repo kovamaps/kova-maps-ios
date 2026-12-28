@@ -258,6 +258,12 @@ struct MapScreen: View {
     /// The row last picked in a venue directory, marked on the map until the camera moves away
     /// from it (`updateMapCamera`).
     @State private var directoryPick: IndoorPOI?
+    @State private var tappedUnit: (item: MKMapItem, id: String)?
+
+    private var markedUnitID: String? {
+        if let tappedUnit, searchViewModel.selectedResult?.mapItem === tappedUnit.item { return tappedUnit.id }
+        return directoryPick?.id
+    }
     @Environment(\.colorScheme) private var colorScheme
     /// Set when the driver taps the compass mid-trip to stop the map spinning. Apple navigates
     /// course-up by default and keeps north-up only until you ask to be recentred, so this resets
@@ -2013,6 +2019,7 @@ struct MapScreen: View {
         let spot = !indoor.isAtAirport ? nil : AirportSpot(place: poi, airport: indoor.knownVenue?.shortName, directory: indoor.directoryPOIs,
                                                            countsFromZeroSettled: indoor.directoryCountsFromZero)
         searchViewModel.selectMapItem(item, isIndoors: true, isFacility: poi.isFacility, airportSpot: spot)
+        if searchViewModel.selectedResult?.mapItem === item { tappedUnit = (item, id) }
     }
 
     /// The airport place with a marker on it: the open card's, else the directory's pick.
@@ -2047,7 +2054,7 @@ struct MapScreen: View {
         IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
                                       ? indoor.planContent(isDark: dark)
                                       : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D,
+                         phase: indoor.planPhase, hiddenID: markedUnitID, is3D: is3D,
                          onSelect: { id in selectIndoorPlace(id) },
                          onEmptyTap: { searchViewModel.cancelBuildingLookup() })
         // Over both plans, so the names round a marked place make way for its marker's.
