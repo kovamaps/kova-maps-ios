@@ -907,8 +907,9 @@ final class IndoorViewModel {
             guard place.fromVenueCell, !place.floorIsGuess, isMallTenant(place),
                   let name = place.name?.trimmingCharacters(in: .whitespacesAndNewlines),
                   isTenantName(name), tenantCategory(named: name) == .shop,
-                  place.levels.count == 1, let floor = place.levels.first,
-                  (-50...200).contains(floor) else { return false }
+                  !place.levels.isEmpty, place.levels.count <= maxFloorsSpanned,
+                  place.levels.count == 1 || place.kind == .shop,
+                  place.levels.allSatisfy({ (-50...200).contains($0) }) else { return false }
             return seen.insert(place.id).inserted
         }
         guard Set(anchors.flatMap(\.levels)).count >= 2,
@@ -1011,8 +1012,20 @@ final class IndoorViewModel {
     }
 
     nonisolated static func makeNeighbourhood(from all: [IndoorFeature], revision: Int) -> Neighbourhood {
-        var seen = Set<Int64>()
-        let everything = all.filter { seen.insert($0.id).inserted }
+        // A raw camera cell may load before a published neighbour. Keep the published
+        // copy for sparse malls, whose floor evidence must come from venue cells.
+        var positions: [Int64: Int] = [:]
+        var everything: [IndoorFeature] = []
+        for feature in all {
+            if let index = positions[feature.id] {
+                if feature.fromVenueCell && !everything[index].fromVenueCell && feature.kind == everything[index].kind {
+                    everything[index] = feature
+                }
+            } else {
+                positions[feature.id] = everything.count
+                everything.append(feature)
+            }
+        }
         // A place with no floor is the directory's alone: kept away from everything that picks a
         // building, its floors or its plan.
         let unique = everything.filter { $0.unflooredIn == nil && !$0.isPlanContext }

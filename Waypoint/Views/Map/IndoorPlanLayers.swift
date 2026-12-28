@@ -945,12 +945,12 @@ struct IndoorPlanPalette {
 
     func textHex(for category: IndoorPOI.Category) -> String { texts[category] ?? plainText }
 
-    /// Keep category tints close to the slab so badges carry the strongest color.
+    /// Cool retail, warm dining and teal services stay distinct from the lighter circulation space.
     static let dark = IndoorPlanPalette(
         footprint: "#5E6C88", footprintEdge: "#8F9EBA", area: "#8A97B2", corridor: "#8A97B2",
         wall: "#8A97B2", stairs: "#4B5465", gateHex: "#CFA416",
-        rooms: [.shop: ("#697995", "#94A2BB"), .food: ("#856F76", "#A39BB1"),
-                .service: ("#4D7588", "#90A6BB"), .restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
+        rooms: [.shop: ("#50699A", "#A6BCE2"), .food: ("#965C48", "#E6AD8D"),
+                .service: ("#316F7D", "#90CBD3"), .restroom: ("#855FAF", "#8A97B2"), .security: ("#A77B94", "#8A97B2")],
         plainRoom: ("#5E6C88", "#8A97B2"),
         texts: [:], plainText: "#E4EAF0")
 
@@ -958,8 +958,8 @@ struct IndoorPlanPalette {
     static let light = IndoorPlanPalette(
         footprint: "#EFF3F7", footprintEdge: "#8597AB", area: "#FEFEFE", corridor: "#FEFEFE",
         wall: "#FEFEFE", stairs: "#E6DED0", gateHex: "#FFC70D",
-        rooms: [.shop: ("#F6E4B9", "#BBA57D"), .food: ("#FAD1B7", "#CA957B"),
-                .service: ("#CDE5F2", "#87ACC2"), .restroom: ("#E5DDEB", "#FEFEFE"), .security: ("#F5D8D9", "#FEFEFE")],
+        rooms: [.shop: ("#F3D185", "#B38A40"), .food: ("#F7AD80", "#C57750"),
+                .service: ("#9CD4ED", "#548EAF"), .restroom: ("#D5BDEB", "#9C7FB8"), .security: ("#F5D8D9", "#BD8088")],
         plainRoom: ("#D8DFE8", "#A4B2C3"),
         texts: [:], plainText: "#5C5C60")
 }

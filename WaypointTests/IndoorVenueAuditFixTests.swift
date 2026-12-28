@@ -13,6 +13,41 @@ final class IndoorVenueAuditFixTests: XCTestCase {
     [{"lat":40.0,"lon":-73.0},{"lat":40.0,"lon":-72.999},{"lat":40.001,"lon":-72.999},{"lat":40.001,"lon":-73.0},{"lat":40.0,"lon":-73.0}]
     """
 
+    private func sparseMall(_ tenants: String) throws -> [IndoorFeature] {
+        try decode("""
+        {"generator":"Scripts/fetch_indoor_venues.py","elements":[
+          {"type":"way","id":1,"tags":{"shop":"mall","name":"Mall"},"geometry":\(square)},
+          {"type":"node","id":2,"lat":40.0003,"lon":-72.9995,"tags":{"shop":"electronics","name":"Apple Store","level":"1"}},
+          \(tenants)
+        ]}
+        """)
+    }
+
+    func testRidgedaleDepartmentStoreSuppliesOnlyUpperFloorEvidence() throws {
+        let mapped = try sparseMall("""
+        {"type":"node","id":3,"lat":40.0005,"lon":-72.9995,"tags":{"shop":"department_store","name":"JCPenney","level":"1-2"}}
+        """)
+        let plan = try XCTUnwrap(IndoorViewModel.venueOutlines(in: mapped).first)
+        XCTAssertEqual(IndoorViewModel.floorValues(in: plan.contents), [1, 2])
+        XCTAssertNil(IndoorViewModel.sparseMallAnchors(in: mapped.filter { $0.id == 3 }))
+    }
+
+    @MainActor func testBartonCreekFoodFloorSurvivesOverlappingRawCell() throws {
+        let published = try sparseMall("""
+        {"type":"node","id":3,"lat":40.0005,"lon":-72.9995,"tags":{"amenity":"fast_food","name":"Chick-fil-A","level":"2"}},
+        {"type":"node","id":4,"lat":40.0006,"lon":-72.9995,"tags":{"amenity":"restaurant","name":"California Pizza Kitchen","level":"2"}}
+        """)
+        let raw = published.map { var copy = $0; copy.fromVenueCell = false; return copy }
+        for cells in [raw + published, published + raw] {
+            let hood = IndoorViewModel.makeNeighbourhood(from: cells, revision: 1)
+            let plan = try XCTUnwrap(hood.venues.first)
+            let floors = IndoorViewModel.floorValues(in: plan.contents)
+            XCTAssertEqual(floors, [1, 2])
+            XCTAssertEqual(plan.contents.count, 3)
+            XCTAssertTrue(IndoorFloorButton.canShow(levels: floors.map(IndoorLevel.init(value:)), selected: 1))
+        }
+    }
+
     // MARK: Floors
 
     func testCommaListsInsideSemicolonListsAreFloorsNotDecimals() {
