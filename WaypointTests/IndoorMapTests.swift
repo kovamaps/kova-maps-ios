@@ -18,6 +18,36 @@ final class IndoorMapTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(#"{"elements":[null]}"#.utf8)))
     }
 
+    func testMostlyBrokenAnswerIsRefused() throws {
+        func answer(good: Int, broken: Int) -> Data {
+            let elements = (0..<good).map { #"{"type":"node","id":\#($0),"lat":1,"lon":2,"tags":{"shop":"books","level":"1"}}"# }
+                + Array(repeating: "null", count: broken)
+            return Data("{\"elements\":[\(elements.joined(separator: ","))]}".utf8)
+        }
+        XCTAssertThrowsError(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 1, broken: 9)))
+        XCTAssertThrowsError(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 74, broken: 26)))
+        XCTAssertEqual(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 75, broken: 25)).features.count, 75)
+        XCTAssertEqual(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 0, broken: 0)).features.count, 0,
+                       "an empty answer is still an answer")
+    }
+
+    func testRelationWithABrokenMemberKeepsItsOtherOutlines() throws {
+        let ring = #"[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]"#
+        let json = """
+        {"elements":[{"type":"relation","id":7,"tags":{"shop":"mall","name":"Mall"},"members":[
+          {"type":"way","role":"outer","geometry":\(ring)},
+          {"type":"way","role":"outer","geometry":[{"lat":5,"lon":5},null]},
+          {"type":"node","role":"entrance"}]}]}
+        """
+        let data = Data(json.utf8)
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: data)
+        XCTAssertEqual(response.features.count, 1)
+        XCTAssertEqual(response.features.first?.coordinates.count, 4)
+        XCTAssertEqual(OverpassIndoorResponse.conditions(in: data), [.damaged])
+        let whole = Data(json.replacingOccurrences(of: #"[{"lat":5,"lon":5},null]"#, with: ring).utf8)
+        XCTAssertEqual(OverpassIndoorResponse.conditions(in: whole), [.intact], "a node member isn't a lost outline")
+    }
+
     func testRawCellAppliesWriterFiltersBeforeDrawing() throws {
         let json = """
         {"elements":[

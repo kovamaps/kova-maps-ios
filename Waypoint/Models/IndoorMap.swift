@@ -467,6 +467,8 @@ struct OverpassIndoorResponse: Decodable {
         let lat: Double?
         let lon: Double?
         let members: [Member]?
+        /// A member way came without a usable path: the outline is missing a piece.
+        let lostMembers: Bool
 
         private enum CodingKeys: String, CodingKey { case type, id, tags, geometry, lat, lon, members }
 
@@ -486,10 +488,26 @@ struct OverpassIndoorResponse: Decodable {
             geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
             lat = try c.decodeIfPresent(Double.self, forKey: .lat)
             lon = try c.decodeIfPresent(Double.self, forKey: .lon)
-            members = try c.decodeIfPresent([Entry<Member>].self, forKey: .members)?
-                .compactMap(\.value).filter { member in
-                    (member.type == nil || member.type == "way") && member.geometry?.allSatisfy(\.valid) == true
-                }
+            let entries = try c.decodeIfPresent([Entry<Member>].self, forKey: .members)
+            // Node and relation members have no path of their own and aren't drawn.
+            let ways = entries?.filter { $0.value.map { $0.type == nil || $0.type == "way" } ?? true }
+            members = ways?.compactMap(\.value).filter { $0.geometry?.allSatisfy(\.valid) == true }
+            lostMembers = members?.count != ways?.count
+        }
+
+        /// It has a position to draw it at.
+        var hasGeometry: Bool {
+            switch type {
+            case "node":
+                guard let lat, let lon else { return false }
+                return Point(lat: lat, lon: lon).valid
+            case "way":
+                guard let geometry else { return false }
+                return geometry.count >= 2 && geometry.allSatisfy(\.valid)
+            case "relation":
+                return id.magnitude < UInt64(Int64.max / 100) && members?.isEmpty == false
+            default: return false
+            }
         }
 
         /// A unit nobody is in: tagged `shop=vacant` (a name is the last tenant's) or named "Empty", as
@@ -526,12 +544,28 @@ struct OverpassIndoorResponse: Decodable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let entries = try c.decode([Entry<Element>].self, forKey: .elements)
         elements = entries.compactMap(\.value)
-        // A corrupt answer must not be cached as a confirmed empty cell.
-        if !entries.isEmpty && elements.isEmpty {
-            throw DecodingError.dataCorruptedError(forKey: .elements, in: c, debugDescription: "No decodable indoor elements")
+        // A broken element or two costs only itself. An answer that lost more is a failed one: the
+        // next server is asked, and it isn't saved for 14 days or taken for a confirmed empty cell.
+        if Double(elements.count) < Double(entries.count) * Self.minimumDecodableShare {
+            throw DecodingError.dataCorruptedError(forKey: .elements, in: c,
+                                                   debugDescription: "Only \(elements.count) of \(entries.count) indoor elements decode")
         }
         landside = try c.decodeIfPresent(Bool.self, forKey: .landside)
         remark = try c.decodeIfPresent(String.self, forKey: .remark)
+    }
+
+    /// The share of an answer's elements that must decode for it to count as an answer.
+    static let minimumDecodableShare = 0.75
+
+    /// How whole each element of an answer is, in the order of its `elements`.
+    enum Condition { case unreadable, damaged, intact }
+
+    static func conditions(in data: Data) -> [Condition]? {
+        struct Answer: Decodable { let elements: [Entry<Element>] }
+        return (try? JSONDecoder().decode(Answer.self, from: data))?.elements.map { entry in
+            guard let element = entry.value else { return .unreadable }
+            return element.hasGeometry && !element.lostMembers ? .intact : .damaged
+        }
     }
 
     let elements: [Element]
@@ -544,16 +578,7 @@ struct OverpassIndoorResponse: Decodable {
 
     var features: [IndoorFeature] {
         elements.flatMap { element -> [IndoorFeature] in
-            guard let tags = element.tags else { return [] }
-            switch element.type {
-            case "node":
-                guard let lat = element.lat, let lon = element.lon, Point(lat: lat, lon: lon).valid else { return [] }
-            case "way":
-                guard let path = element.geometry, path.count >= 2, path.allSatisfy(\.valid) else { return [] }
-            case "relation":
-                guard element.id.magnitude < UInt64(Int64.max / 100), element.members?.isEmpty == false else { return [] }
-            default: return []
-            }
+            guard let tags = element.tags, element.hasGeometry else { return [] }
             if Self.isInClosedTerminal(element) { return [] }
             if let place = Self.unflooredPlace(from: element) { return [place] }
             guard Self.wanted(element.type, tags) else { return [] }

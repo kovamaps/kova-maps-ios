@@ -1,5 +1,6 @@
 import CoreLocation
 import MapboxMaps
+import SwiftUI
 import XCTest
 @testable import Waypoint
 
@@ -118,6 +119,35 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertFalse(IndoorFloorButton.canShow(levels: [levels[0]], selected: 2))
         XCTAssertTrue(IndoorFloorButton.canShow(levels: levels, selected: 0.5))
         XCTAssertEqual(IndoorFloorButton.neighbour(of: 0.5, in: levels, step: 1), 2)
+    }
+
+    /// A list taller than its six visible rows opens with the current floor in view, wherever it is.
+    func testLongFloorListOpensOnTheSelectedFloor() async throws {
+        let levels = (0..<12).map { IndoorLevel(value: Double($0)) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        for selected in [0.0, 6, 11] {
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: IndoorFloorButton(
+                levels: levels, selected: .constant(selected), openRequested: .constant(true)))
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            func list(in view: UIView) -> UIScrollView? {
+                (view as? UIScrollView) ?? view.subviews.lazy.compactMap(list).first
+            }
+            // Highest first: 44-point rows, 2 apart.
+            let top = (11 - selected) * 46
+            var visible: ClosedRange<CGFloat>?
+            for _ in 0..<200 {
+                if let found = list(in: window), found.contentSize.height > found.bounds.height, found.bounds.height > 0 {
+                    visible = found.bounds.minY...found.bounds.maxY
+                    if found.bounds.minY <= top + 0.5, found.bounds.maxY >= top + 43.5 { break }
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let shown = try XCTUnwrap(visible, "the list is open and scrolls")
+            XCTAssertLessThanOrEqual(shown.lowerBound, top + 0.5, "floor \(selected)")
+            XCTAssertGreaterThanOrEqual(shown.upperBound, top + 43.5, "floor \(selected)")
+        }
     }
 
     func testFloorButtonStepsToTheNextFloor() {

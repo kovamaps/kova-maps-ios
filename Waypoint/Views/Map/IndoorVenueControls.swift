@@ -273,42 +273,42 @@ struct IndoorFloorButton: View {
                 .accessibilityLabel("Close floors")
                 .accessibilityIdentifier("indoorFloorClose")
                 ScrollViewReader { reader in
-                ScrollView {
-                VStack(spacing: 2) {
-                    ForEach(levels.sorted { $0.value > $1.value }) { level in
-                        let isSelected = level.value == selected
-                        Button {
-                            Haptics.select()
-                            stepDirection = (selected ?? level.value) > level.value ? -1 : 1
-                            selected = level.value
-                            isExpanded = false
-                        } label: {
-                            Text(level.label)
-                                .scaledFont(size: 16, weight: .semibold, design: .rounded, relativeTo: .callout)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.4)
-                                .padding(.horizontal, 4)
-                                .foregroundStyle(Color.primary)
-                                .frame(width: 44, height: 44)
-                                // Apple's mark: a paler disc in the glass, not a coloured one.
-                                .background(isSelected ? Color.primary.opacity(0.18) : Color.clear, in: Circle())
-                                .contentShape(Circle())
+                    ScrollView {
+                        VStack(spacing: 2) {
+                            ForEach(levels.sorted { $0.value > $1.value }) { level in
+                                let isSelected = level.value == selected
+                                Button {
+                                    Haptics.select()
+                                    stepDirection = (selected ?? level.value) > level.value ? -1 : 1
+                                    selected = level.value
+                                    isExpanded = false
+                                } label: {
+                                    Text(level.label)
+                                        .scaledFont(size: 16, weight: .semibold, design: .rounded, relativeTo: .callout)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.4)
+                                        .padding(.horizontal, 4)
+                                        .foregroundStyle(Color.primary)
+                                        .frame(width: 44, height: 44)
+                                        // Apple's mark: a paler disc in the glass, not a coloured one.
+                                        .background(isSelected ? Color.primary.opacity(0.18) : Color.clear, in: Circle())
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Floor \(level.label)")
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                .accessibilityIdentifier("indoorLevel-\(level.label)")
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Floor \(level.label)")
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .accessibilityIdentifier("indoorLevel-\(level.label)")
                     }
-                }
-                }
-                // Up to six floors tall, less where the map has less room (the list then
-                // scrolls), so it never runs up under the controls above it.
-                .frame(width: 52)
-                .frame(minHeight: 46, maxHeight: CGFloat(min(levels.count, 6)) * 46)
-                .defaultScrollAnchor(.bottom)
-                .onAppear {
-                    if let selected { reader.scrollTo(selected, anchor: .center) }
-                }
+                    // Up to six floors tall, less where the map has less room (the list then
+                    // scrolls), so it never runs up under the controls above it.
+                    .frame(width: 52)
+                    .frame(minHeight: 46, maxHeight: CGFloat(min(levels.count, 6)) * 46)
+                    .defaultScrollAnchor(.bottom)
+                    .onAppear {
+                        if let selected { reader.scrollTo(selected, anchor: .center) }
+                    }
                 }
                 // Scrolling a tall venue's floors counts as using the list: it stays open.
                 .onScrollPhaseChange { _, _ in listTouches &+= 1 }
