@@ -214,6 +214,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "UB Commons": (43.00148, -78.78564, 43.00228, -78.78416),
+    "George Town Plaza": (34.04137, -118.45979, 34.04211, -118.45905),
+    "Dairy Block": (39.75284, -104.99744, 39.7536, -104.99647),
     # Newport Mall: a whole box since batch 17, as its north end is in a second cell.
     "Newport Centre": (40.72489, -74.03893, 40.72908, -74.03627),
     "Woodbridge Center": (40.55554, -74.3012, 40.55768, -74.29659),
@@ -255,7 +258,7 @@ MALLS = {
     "NewPark Mall": (37.52515, -122.00414, 37.52768, -121.99996),
     "The Shops at Wailea": (20.68554, -156.44135, 20.68894, -156.43925),
     "Parkway Place Mall": (34.7057, -86.58877, 34.70887, -86.58579),
-    "Fifth + Broadway": (36.16025, -86.77973, 36.16114, -86.77872),
+    "Fifth + Broadway": (36.16025, -86.78005, 36.1617, -86.77872),
     "Edgewater Public Market": (39.74892, -105.05776, 39.74945, -105.05677),
     "Thornes Marketplace": (42.31785, -72.63109, 42.31851, -72.63039),
     "Town Square Mall Breckenridge": (39.48228, -106.04602, 39.4828, -106.04555),
@@ -580,6 +583,18 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Student unions and casino resorts (batch 18): their dining halls, shops and rooms are on floors.
+    "Kent State Student Center": (41.14694, -81.34417, 41.14819, -81.3421),
+    "Bowen-Thompson Student Union": (41.37678, -83.6413, 41.37811, -83.64028),
+    "Russell House University Union": (33.99597, -81.02787, 33.997, -81.02649),
+    "Tresidder Memorial Union": (37.42368, -122.17132, 37.42474, -122.1706),
+    "Carlton Union Building": (29.03617, -81.30229, 29.03709, -81.30157),
+    "University Center River Falls": (44.85195, -92.62192, 44.85249, -92.62044),
+    "UCSB University Center": (34.41128, -119.84867, 34.41184, -119.84722),
+    "Cohon University Center": (40.44276, -79.94277, 40.44423, -79.94138),
+    "Ilani Casino Resort": (45.85242, -122.70865, 45.85434, -122.70558),
+    "Grand Sierra Resort": (39.52228, -119.78075, 39.52486, -119.77701),
+    "Hard Rock Hotel and Casino Atlantic City": (39.35853, -74.42192, 39.36174, -74.41783),
     "Coors Field": (39.75474, -104.99582, 39.75734, -104.99231),
     "ArtsQuest Center at SteelStacks": (40.61387, -75.36798, 40.61422, -75.36719),
     "Capital One Arena": (38.8969, -77.0226, 38.8993, -77.0193),
@@ -630,6 +645,22 @@ VENUE_OUTLINES = {
     ("way", 1444787860): ((32.7815, -79.93256), {"shop": "mall", "name": "The Shops at Charleston Place"}),
     # An arts centre, listed as a hall (HALLS).
     ("way", 527943492): ((40.61397, -75.36745), {"shop": "mall", "name": "ArtsQuest Center at SteelStacks"}),
+    ("way", 828131425): ((36.16127, -86.77952), {"shop": "mall", "name": "Fifth + Broadway"}),
+    ("way", 640351229): ((43.00187, -78.78446), {"shop": "mall", "name": "UB Commons"}),
+    ("way", 391067904): ((34.04176, -118.45925), {"shop": "mall", "name": "George Town Plaza"}),
+    ("way", 297240627): ((39.75324, -104.99689), {"shop": "mall", "name": "Dairy Block"}),
+    # Listed as halls (HALLS).
+    ("way", 200742158): ((41.14757, -81.34305), {"shop": "mall", "name": "Kent State Student Center"}),
+    ("way", 182401910): ((41.37743, -83.64079), {"shop": "mall", "name": "Bowen-Thompson Student Union"}),
+    ("way", 255545832): ((33.99648, -81.02696), {"shop": "mall", "name": "Russell House University Union"}),
+    ("way", 26252222): ((37.42419, -122.17083), {"shop": "mall", "name": "Tresidder Memorial Union"}),
+    ("way", 170749361): ((29.03664, -81.30190), {"shop": "mall", "name": "Carlton Union Building"}),
+    ("way", 241532478): ((44.85221, -92.62115), {"shop": "mall", "name": "University Center River Falls"}),
+    ("way", 221234882): ((34.41155, -119.84794), {"shop": "mall", "name": "UCSB University Center"}),
+    ("way", 27574394): ((40.44354, -79.94196), {"shop": "mall", "name": "Cohon University Center"}),
+    ("way", 489712820): ((45.85339, -122.70724), {"shop": "mall", "name": "Ilani Casino Resort"}),
+    ("way", 31711600): ((39.52345, -119.77886), {"shop": "mall", "name": "Grand Sierra Resort"}),
+    ("relation", 14005266): ((39.36018, -74.42040), {"shop": "mall", "name": "Hard Rock Hotel and Casino Atlantic City"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
@@ -1058,9 +1089,10 @@ def fetch_postpass(box):
     for a whole venue, for when the Overpass servers are busy. It holds shapes and not node lists, so
     a gate counts as standing on a way when it is one of the way's points."""
     s, w, n, e = box
-    outline_ids = ",".join(str(oid) for kind, oid in VENUE_OUTLINES if kind == "way") or "NULL"
+    outlines = " OR ".join(f"(osm_type = '{letter}' AND osm_id IN ({','.join(ids)}))" for letter, ids in (
+        (letter, [str(oid) for kind, oid in VENUE_OUTLINES if kind == word]) for letter, word in (("W", "way"), ("R", "relation"))) if ids)
     parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
-             f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND ((osm_type = 'W' AND osm_id IN ({outline_ids})) OR tags ?| array['indoor','level','repeat_on','aeroway','railway',"
+             f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND ({outlines} OR tags ?| array['indoor','level','repeat_on','aeroway','railway',"
              f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ?| array['shop','unit']) OR tags->>'building' IN ('train_station','transportation','stadium'))"
              for table in ("point", "line", "polygon")]
     body = urllib.parse.urlencode({"options[geojson]": "false", "data": " UNION ALL ".join(parts)}).encode()

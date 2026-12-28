@@ -17986,6 +17986,172 @@
    "radius": null
   },
   {
+   "name": "UB Commons",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "UB Commons"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "elevator": 1,
+    "shop": 4,
+    "shop_named": 4,
+    "amenity": 3,
+    "amenity_named": 1,
+    "food": 10,
+    "food_named": 10
+   },
+   "per_level": {
+    "0.0": {
+     "elevator": 1,
+     "shop": 4,
+     "amenity": 3,
+     "food": 10
+    },
+    "1.0": {
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.00148,
+    -78.78564,
+    43.00228,
+    -78.78416
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "George Town Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "George Town Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop": 5,
+    "shop_named": 4,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 5,
+     "shop": 3,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.04137,
+    -118.45979,
+    34.04211,
+    -118.45905
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Dairy Block",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Dairy Block"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "wall": 1,
+    "area": 15,
+    "room": 2,
+    "corridor": 1,
+    "food": 17,
+    "food_named": 17
+   },
+   "per_level": {
+    "0.0": {
+     "area": 15,
+     "room": 2,
+     "corridor": 1,
+     "food": 17
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.75284,
+    -104.99744,
+    39.7536,
+    -104.99647
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Newport Centre",
    "kind": "mall",
    "cells": 2,
@@ -20463,11 +20629,12 @@
     2.0
    ],
    "counts": {
-    "footprint": 1,
-    "food": 16,
-    "food_named": 16,
-    "shop": 12,
-    "shop_named": 12,
+    "footprint": 2,
+    "food": 25,
+    "food_named": 25,
+    "shop": 19,
+    "shop_named": 19,
+    "restroom": 2,
     "elevator": 1
    },
    "per_level": {
@@ -20475,26 +20642,30 @@
      "elevator": 1
     },
     "1.0": {
-     "food": 3,
-     "shop": 12,
+     "food": 5,
+     "shop": 15,
      "elevator": 1
     },
     "2.0": {
-     "food": 13,
-     "elevator": 1
+     "food": 20,
+     "restroom": 2,
+     "elevator": 1,
+     "shop": 4
     }
    },
    "bare_levels": [
     1.0,
     2.0
    ],
-   "stray_levels": [],
+   "stray_levels": [
+    0.0
+   ],
    "duplicates": 0,
    "issues": [],
    "box": [
     36.16025,
-    -86.77973,
-    36.16114,
+    -86.78005,
+    36.1617,
     -86.77872
    ],
    "center": null,
@@ -56233,6 +56404,702 @@
     4.3603,
     50.8613,
     4.3614
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Kent State Student Center",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Kent State Student Center"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 9,
+    "amenity_named": 8,
+    "room": 22,
+    "food": 14,
+    "food_named": 14,
+    "shop": 5,
+    "shop_named": 5,
+    "elevator": 3,
+    "landside": 2,
+    "restroom": 5,
+    "restroom_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "room": 2,
+     "elevator": 2,
+     "food": 2,
+     "amenity": 3
+    },
+    "0.0": {
+     "amenity": 3,
+     "room": 13,
+     "food": 7,
+     "shop": 3,
+     "elevator": 3,
+     "restroom": 4
+    },
+    "1.0": {
+     "room": 13,
+     "elevator": 3,
+     "amenity": 3,
+     "food": 4,
+     "shop": 2
+    },
+    "2.0": {
+     "room": 4,
+     "food": 1,
+     "elevator": 2,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.14694,
+    -81.34417,
+    41.14819,
+    -81.3421
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Bowen-Thompson Student Union",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Bowen-Thompson Student Union"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 10,
+    "food_named": 10,
+    "room": 31,
+    "stairs": 1,
+    "amenity": 12,
+    "amenity_named": 6,
+    "shop": 3,
+    "shop_named": 3,
+    "elevator": 2,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 10,
+     "amenity": 6,
+     "room": 6,
+     "shop": 2,
+     "elevator": 2,
+     "restroom": 2
+    },
+    "1.0": {
+     "room": 14,
+     "amenity": 2,
+     "shop": 1
+    },
+    "2.0": {
+     "room": 6
+    },
+    "3.0": {
+     "room": 7,
+     "amenity": 3,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Hiroko Nakamoto Clocktower (way/400615172)",
+    "no floor: amenity PNC Bank (way/467441087)",
+    "no floor: amenity Stampers (way/610846622)"
+   ],
+   "box": [
+    41.37678,
+    -83.6413,
+    41.37811,
+    -83.64028
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Russell House University Union",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Russell House University Union"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 11,
+    "food_named": 11,
+    "shop": 2,
+    "shop_named": 2,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 1
+    },
+    "0.0": {
+     "food": 6,
+     "shop": 1
+    },
+    "1.0": {
+     "food": 5,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.99597,
+    -81.02787,
+    33.997,
+    -81.02649
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Tresidder Memorial Union",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Tresidder Memorial Union"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 11,
+    "food_named": 11,
+    "shop": 5,
+    "shop_named": 5,
+    "amenity": 4,
+    "amenity_named": 3,
+    "restroom": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 11,
+     "shop": 5,
+     "restroom": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 3,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.42368,
+    -122.17132,
+    37.42474,
+    -122.1706
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Carlton Union Building",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Carlton Union Building"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 1,
+    "shop_named": 1,
+    "food": 4,
+    "food_named": 4,
+    "amenity": 6,
+    "amenity_named": 6
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 1,
+     "food": 4,
+     "amenity": 1
+    },
+    "2.0": {
+     "amenity": 5
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    29.03617,
+    -81.30229,
+    29.03709,
+    -81.30157
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "University Center River Falls",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "University Center River Falls"
+   ],
+   "levels": [
+    -1.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "amenity": 4,
+    "amenity_named": 4,
+    "shop": 2,
+    "shop_named": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 3
+    },
+    "1.0": {
+     "shop": 2,
+     "food": 1,
+     "amenity": 2
+    },
+    "2.0": {
+     "amenity": 1
+    },
+    "3.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    -1.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.85195,
+    -92.62192,
+    44.85249,
+    -92.62044
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "UCSB University Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "UCSB University Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 3,
+    "shop_named": 3,
+    "food": 4,
+    "food_named": 4,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 3,
+     "food": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.41128,
+    -119.84867,
+    34.41184,
+    -119.84722
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Cohon University Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Cohon University Center"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 1,
+    "shop_named": 1,
+    "food": 7,
+    "food_named": 7
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 1,
+     "food": 1
+    },
+    "2.0": {
+     "food": 6
+    }
+   },
+   "bare_levels": [
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.44276,
+    -79.94277,
+    40.44423,
+    -79.94138
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Ilani Casino Resort",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Ilani Casino Resort"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "corridor": 1,
+    "footprint": 1,
+    "room": 4,
+    "restroom": 9,
+    "area": 4,
+    "amenity": 1,
+    "amenity_named": 1,
+    "food": 12,
+    "food_named": 12,
+    "shop": 3,
+    "shop_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "corridor": 1,
+     "room": 3,
+     "restroom": 9,
+     "area": 4,
+     "amenity": 1,
+     "food": 12,
+     "shop": 3
+    },
+    "1.0": {
+     "room": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    45.85242,
+    -122.70865,
+    45.85434,
+    -122.70558
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Grand Sierra Resort",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Grand Sierra Resort"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 13,
+    "food_named": 13,
+    "amenity": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "food": 11,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.52228,
+    -119.78075,
+    39.52486,
+    -119.77701
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hard Rock Hotel and Casino Atlantic City",
+   "kind": "other",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hard Rock Hotel and Casino Atlantic City"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 11,
+    "food_named": 11
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4
+    },
+    "1.0": {
+     "food": 7
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.35853,
+    -74.42192,
+    39.36174,
+    -74.41783
    ],
    "center": null,
    "radius": null
