@@ -206,6 +206,19 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Cordova Mall", "Cordova Mall", 30.47572, -87.20753, 320),
+        ("Northlake Mall Charlotte", "Northlake Mall Charlotte", 35.35214, -80.85120, 320),
+        ("The Pavilion Bainbridge Island", "The Pavilion Bainbridge Island", 47.62725, -122.52161, 60),
+        ("Madison Public Market", "Madison Public Market", 43.09332, -89.36178, 80),
+        ("Santa Monica Plaza", "Santa Monica Plaza", 34.04839, -118.44309, 60),
+        ("The Greenery Mall", "The Greenery Mall", 25.68748, -80.32028, 100),
+        ("Throggs Neck Shopping Center", "Throggs Neck Shopping Center", 40.82357, -73.83765, 160),
+        ("Port Angeles Wharf", "Port Angeles Wharf", 48.12089, -123.43046, 60),
+        ("Solaris Vail", "Solaris Vail", 39.64250, -106.37559, 100),
+        ("9th & Front Shopping Platz", "9th & Front Shopping Platz", 47.59605, -120.66100, 60),
+        ("Del Mar Highlands Town Center", "Del Mar Highlands Town Center", 32.95099, -117.23292, 220),
+        ("Sunset Collection", "Sunset Collection", 34.09375, -118.37788, 60),
+        ("Sunset Plaza Silver Lake", "Sunset Plaza Silver Lake", 34.09539, -118.28315, 60),
         ("Whalers Village", "Whalers Village", 20.92141, -156.69477, 140),
         ("La Encantada", "La Encantada", 32.32525, -110.92982, 120),
         ("Provo Towne Centre", "Provo Towne Centre", 40.21708, -111.66324, 140),
