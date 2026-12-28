@@ -6,6 +6,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 - Added Hamilton Place, East Towne and West Town malls, filled Southdale’s missing level 2 and retained unassigned OSM polygons at Oakbrook, Glendale and Burlington (#182).
+- Rebuilt the offline indoor cells bundled with the app: 8 New York area cells were missing and 3 were out of date (#182).
 - Added OSM indoor coverage for 12 US shopping centers and Capital Region International Airport (LAN). Preserve unassigned cinema and restroom polygons inside mall boundaries (#182).
 - Added partial OSM coverage for ten US malls and Quad Cities International Airport. Retain mall dining and unit polygons without assigning unknown floors, and use the Northridge retail building for its indoor plan (#182).
 - Added partial OSM indoor coverage for North Point, Ridgedale and Barton Creek Square. Restored five unassigned store outlines at Lenox Square and Woodfield without assigning floors or closing corridor lines (#182).
