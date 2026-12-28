@@ -942,7 +942,9 @@ struct IndoorPlanPalette {
 
     func textHex(for category: IndoorPOI.Category) -> String { texts[category] ?? plainText }
 
-    /// Cool retail, warm dining and teal services stay distinct from the lighter circulation space.
+    /// Night, sampled from Apple Maps: the same colours as Mapbox's airport plans
+    /// (`MapboxIndoorLayers.Palette.dark`). The shop, dining and service tints are our own: cool
+    /// retail, warm dining and teal services, distinct from the lighter circulation space.
     static let dark = IndoorPlanPalette(
         footprint: "#5E6C88", footprintEdge: "#8F9EBA", area: "#8A97B2", corridor: "#8A97B2",
         wall: "#8A97B2", stairs: "#4B5465", gateHex: "#CFA416",

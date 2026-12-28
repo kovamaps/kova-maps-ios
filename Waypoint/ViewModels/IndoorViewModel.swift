@@ -1019,8 +1019,13 @@ final class IndoorViewModel {
         // copy for sparse malls, whose floor evidence must come from venue cells.
         var positions: [Int64: Int] = [:]
         var everything: [IndoorFeature] = []
+        // Kept apart, since a background shape can share its id with the place it was drawn from.
+        var planContext: [IndoorFeature] = []
+        var contextIDs = Set<Int64>()
         for feature in all {
-            if let index = positions[feature.id] {
+            if feature.isPlanContext {
+                if contextIDs.insert(feature.id).inserted { planContext.append(feature) }
+            } else if let index = positions[feature.id] {
                 if feature.fromVenueCell && !everything[index].fromVenueCell && feature.kind == everything[index].kind {
                     everything[index] = feature
                 }
@@ -1031,7 +1036,7 @@ final class IndoorViewModel {
         }
         // A place with no floor is the directory's alone: kept away from everything that picks a
         // building, its floors or its plan.
-        let unique = everything.filter { $0.unflooredIn == nil && !$0.isPlanContext }
+        let unique = everything.filter { $0.unflooredIn == nil }
         let unfloored = everything.filter { $0.unflooredIn != nil }
         let venues = venueOutlines(in: unique)
         let buildings = withoutMallCopies(unique.filter { $0.kind == .footprint && $0.coordinates.count >= 4 })
@@ -1097,7 +1102,7 @@ final class IndoorViewModel {
             buildingsKey: keys.map(\.1).joined(separator: "\n"),
             touching: touching, sameBuilding: sameBuilding,
             places: places, terminalLabels: labels, floorNames: floorNames,
-            planContext: everything.filter(\.isPlanContext))
+            planContext: planContext)
     }
 
     /// Each venue's floors by their signs (`IndoorFloorNames`). A terminal mapped as several outlines

@@ -7,12 +7,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 ## [Unreleased]
 - Indoor plans by day use muted blue-gray store fills with white walkways and walls. Malls mapped with few or no store outlines stand on a filled floor plate drawn from their own building outline on every level, in both appearances. A mall outline that is only the property line is not filled as a floor when its buildings are mapped inside it or it holds only points (#184).
 - Keep sparse mall floors available for multi-level stores and overlapping live and published cells. Strengthen indoor store, dining and service colors and outlines in both appearances (#184).
-- Keep indoor cards tied to the selected store and Mall of America floors labeled 1–3 as directory results arrive. Draw unfloored mall outlines as noninteractive background shapes (#184).
+- Keep indoor cards tied to the selected store and Mall of America floors labeled 1–3 as directory results arrive. Draw unfloored mall outlines as noninteractive background shapes; named indoor shops among them stay in the venue's directory with no floor (#184).
 - Took floors with no named place off ORD, SFO, MIA, TPA, MSP, LAS, PHX and TUS, so their floor buttons don't open empty plans (#182).
 - Tacoma Mall, Glendale Galleria, Eastview Mall and Ridgedale Center are no longer listed as venues: OpenStreetMap doesn't have enough on their floors yet (#182).
 - Live indoor plans ask OpenStreetMap for the same rooms, units and store outlines as the published cells (#182).
 - Indoor imports keep a mall, station or terminal outline when its floor tag is unreadable, and drop only the tag (#182).
-- The 29 store outlines kept without a floor are for the coverage inventory only. The app doesn't draw them (#182).
+- The 29 store outlines kept without a floor are drawn only as background shapes, with no name, floor or tap (#182, #184).
 - Added Hamilton Place, East Towne and West Town malls, filled Southdale’s missing level 2 and retained unassigned OSM polygons at Oakbrook, Glendale and Burlington (#182).
 - Rebuilt the offline indoor cells bundled with the app: 8 New York area cells were missing and 3 were out of date (#182).
 - Named the parking in three saved-plan test fixtures, since live plans now skip unnamed surface lots (#179, #182).

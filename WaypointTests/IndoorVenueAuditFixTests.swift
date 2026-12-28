@@ -38,6 +38,48 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(relation?.isSite, true, "Woodfield's outer ring")
     }
 
+    /// Arkaden lost 13 of its 29 shops when their outlines became background shapes alone (#184).
+    func testANamedIndoorShopWithNoFloorStaysInTheDirectory() throws {
+        // Enough floored shops for an ordinary plan: a sparse mall lists only its floored anchors.
+        let floored = (10..<30).map {
+            #"{"type":"node","id":\#($0),"lat":40.0005,"lon":-72.9995,"tags":{"shop":"gift","name":"Shop \#($0)","level":"2"}}"#
+        }.joined(separator: ",")
+        let mapped = try sparseMall("""
+        {"type":"way","id":3,"tags":{"shop":"clothes","indoor":"room","name":"Mango"},"geometry":\(square)},
+        {"type":"way","id":4,"tags":{"shop":"department_store","name":"Plain outline"},"geometry":\(square)},
+        {"type":"way","id":5,"tags":{"indoor":"room"},"geometry":\(square)},
+        \(floored)
+        """)
+        // Twice, as overlapping cells hand it over.
+        let hood = IndoorViewModel.makeNeighbourhood(from: mapped + mapped, revision: 1)
+        let shop = try XCTUnwrap(hood.features.first { $0.id == 3 })
+        XCTAssertEqual(shop.name, "Mango")
+        XCTAssertFalse(shop.isPlanContext)
+        XCTAssertTrue(shop.levels.isEmpty)
+        let venue = try XCTUnwrap(hood.venues.first)
+        XCTAssertEqual(IndoorViewModel.floorValues(in: venue.contents), [1, 2], "it adds no floor")
+        let places = IndoorViewModel.mappedPlaces(in: venue.contents, isAirport: false, isMall: true)
+        XCTAssertFalse(places.contains { $0.name == "Plain outline" })
+        XCTAssertNil(try XCTUnwrap(places.first { $0.name == "Mango" }).level)
+        // Every outline is still drawn, once, as a nameless background.
+        XCTAssertEqual(hood.planContext.map(\.id), [3, 4, 5])
+        XCTAssertTrue(hood.planContext.allSatisfy { $0.name == nil && $0.isPlanContext })
+        XCTAssertFalse(hood.features.contains { [4, 5].contains($0.id) })
+    }
+
+    func testArkadensDirectoryKeepsItsShopsWithNoFloor() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let mapped = try ["9617_1994", "9617_1995"].flatMap { cell in
+            try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(
+                contentsOf: root.appendingPathComponent("IndoorCells/indoor_\(cell).json"))).features
+        }
+        let hood = IndoorViewModel.makeNeighbourhood(from: mapped, revision: 1)
+        let arkaden = try XCTUnwrap(hood.venues.first { $0.footprint.id == 83_732_856 })
+        let places = IndoorViewModel.mappedPlaces(in: arkaden.contents, isAirport: false, isMall: true)
+        XCTAssertEqual(places.count, 29)
+        XCTAssertTrue(Set(places.map(\.name)).isSuperset(of: ["Mango", "Tommy Hilfiger", "Peak Performance"]))
+    }
+
     func testRidgedaleDepartmentStoreSuppliesOnlyUpperFloorEvidence() throws {
         let mapped = try sparseMall("""
         {"type":"node","id":3,"lat":40.0005,"lon":-72.9995,"tags":{"shop":"department_store","name":"JCPenney","level":"1-2"}}
