@@ -482,6 +482,17 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 39.5236, longitude: -119.7789), radius: 240, kind: .other),
         KnownVenue(name: "Hard Rock Hotel and Casino Atlantic City", shortName: "Hard Rock Hotel and Casino Atlantic City",
                    center: CLLocationCoordinate2D(latitude: 39.3601, longitude: -74.4199), radius: 280, kind: .other),
+        // Campus buildings, a hospital and an office park with clinics, listed as halls (#182, batch 19).
+        KnownVenue(name: "Kent State University Library", shortName: "Kent State University Library",
+                   center: CLLocationCoordinate2D(latitude: 41.1466, longitude: -81.3425), radius: 100, kind: .other),
+        KnownVenue(name: "Bowman Hall", shortName: "Bowman Hall",
+                   center: CLLocationCoordinate2D(latitude: 41.1484, longitude: -81.3465), radius: 100, kind: .other),
+        KnownVenue(name: "BGSU Fine Arts Center", shortName: "BGSU Fine Arts Center",
+                   center: CLLocationCoordinate2D(latitude: 41.3766, longitude: -83.6337), radius: 100, kind: .other),
+        KnownVenue(name: "BGSU Health and Human Services", shortName: "BGSU Health and Human Services",
+                   center: CLLocationCoordinate2D(latitude: 41.3786, longitude: -83.6351), radius: 60, kind: .other),
+        KnownVenue(name: "UCHealth Memorial Hospital North", shortName: "UCHealth Memorial Hospital North",
+                   center: CLLocationCoordinate2D(latitude: 38.9673, longitude: -104.7552), radius: 160, kind: .other),
         // Outside the US, and two more US halls (#144): the airports, stations and malls whose insides
         // OpenStreetMap maps well enough for a plan. Mapbox draws these airports' plans itself, but for
         // Copenhagen's. Radii as above.

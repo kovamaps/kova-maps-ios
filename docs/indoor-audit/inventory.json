@@ -17986,6 +17986,429 @@
    "radius": null
   },
   {
+   "name": "King Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "King Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop": 11,
+    "shop_named": 11,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4,
+     "shop": 8
+    },
+    "1.0": {
+     "food": 1,
+     "shop": 3,
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    47.53824,
+    -122.28328,
+    47.5388,
+    -122.28205
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Mercado Rancho Bernardo",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Mercado Rancho Bernardo"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop": 12,
+    "shop_named": 10,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3,
+     "shop": 6,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 2,
+     "shop": 6
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.02343,
+    -117.07628,
+    33.02442,
+    -117.07503
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Plaza Rancho Bernardo",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Plaza Rancho Bernardo"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "shop": 6,
+    "shop_named": 6,
+    "amenity": 5,
+    "amenity_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4,
+     "shop": 5
+    },
+    "1.0": {
+     "amenity": 5,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.01674,
+    -117.07423,
+    33.01787,
+    -117.07341
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Franklin Galleria",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Franklin Galleria"
+   ],
+   "levels": [
+    -1.0,
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 4,
+    "corridor": 2,
+    "shop": 8,
+    "shop_named": 8,
+    "restroom": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "room": 2,
+     "corridor": 1,
+     "restroom": 1,
+     "shop": 5
+    },
+    "0.0": {
+     "room": 4,
+     "corridor": 1,
+     "shop": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.19727,
+    -70.87395,
+    43.19767,
+    -70.87337
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "50th and France",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "50th and France"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 6,
+    "shop_named": 6,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 6,
+    "amenity_named": 5,
+    "restroom": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 1,
+     "restroom": 1
+    },
+    "0.0": {
+     "shop": 4,
+     "food": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 5,
+     "shop": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.91194,
+    -93.3307,
+    44.91244,
+    -93.33032
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "908 Main",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "908 Main"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 5,
+    "shop_named": 5,
+    "corridor": 1,
+    "room": 1,
+    "amenity": 4,
+    "amenity_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 4,
+     "corridor": 1,
+     "room": 1,
+     "amenity": 2
+    },
+    "1.0": {
+     "corridor": 1,
+     "shop": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.97893,
+    -105.13202,
+    39.97906,
+    -105.13156
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Wintergreen Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Wintergreen Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 3,
+    "shop": 10,
+    "shop_named": 9,
+    "amenity": 3,
+    "amenity_named": 3,
+    "food": 1,
+    "food_named": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 3,
+     "shop": 8,
+     "amenity": 1,
+     "food": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "stairs": 3,
+     "shop": 2,
+     "amenity": 2,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.07427,
+    -77.13911,
+    39.07534,
+    -77.13808
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "UB Commons",
    "kind": "mall",
    "cells": 2,
@@ -19843,15 +20266,15 @@
     1.0
    ],
    "counts": {
-    "footprint": 1,
-    "shop": 36,
-    "shop_named": 36,
+    "footprint": 2,
+    "shop": 38,
+    "shop_named": 38,
     "food": 1,
     "food_named": 1
    },
    "per_level": {
     "0.0": {
-     "shop": 15
+     "shop": 17
     },
     "1.0": {
      "shop": 21,
@@ -19866,7 +20289,7 @@
    "duplicates": 0,
    "issues": [],
    "box": [
-    32.32489,
+    32.32436,
     -110.93085,
     32.32562,
     -110.9288
@@ -20240,8 +20663,8 @@
   {
    "name": "Hilldale",
    "kind": "mall",
-   "cells": 2,
-   "cells_expected": 2,
+   "cells": 4,
+   "cells_expected": 4,
    "missing_cells": [],
    "landside_flag": true,
    "generators": [
@@ -20252,46 +20675,55 @@
    ],
    "levels": [
     -1.0,
-    0.0
+    0.0,
+    1.0
    ],
    "unnamed_levels": [],
    "unnamed_outline_levels": [],
    "all_levels": [
     -1.0,
-    0.0
+    0.0,
+    1.0
    ],
    "counts": {
-    "footprint": 1,
-    "shop": 16,
-    "shop_named": 16,
+    "footprint": 2,
+    "shop": 26,
+    "shop_named": 26,
+    "food": 5,
+    "food_named": 5,
+    "area": 2,
     "restroom": 1,
     "room": 6,
-    "area": 1,
     "amenity": 1,
     "amenity_named": 1,
     "stairs": 1
    },
    "per_level": {
     "-1.0": {
-     "shop": 3,
+     "shop": 4,
      "restroom": 1,
      "room": 6,
      "area": 1,
      "amenity": 1
     },
     "0.0": {
-     "shop": 13
+     "shop": 23,
+     "food": 5,
+     "area": 1
+    },
+    "1.0": {
+     "shop": 1
     }
    },
-   "bare_levels": [
-    0.0
+   "bare_levels": [],
+   "stray_levels": [
+    1.0
    ],
-   "stray_levels": [],
    "duplicates": 0,
    "issues": [],
    "box": [
-    43.07312,
-    -89.45351,
+    43.07142,
+    -89.45406,
     43.07441,
     -89.45235
    ],
@@ -20872,36 +21304,39 @@
     2.0
    ],
    "counts": {
-    "footprint": 1,
-    "food": 5,
-    "food_named": 5,
-    "shop": 6,
-    "shop_named": 6
+    "footprint": 2,
+    "food": 12,
+    "food_named": 12,
+    "shop": 7,
+    "shop_named": 7
    },
    "per_level": {
     "0.0": {
-     "food": 2,
+     "food": 5,
      "shop": 5
     },
     "1.0": {
-     "food": 2
+     "food": 5,
+     "shop": 1
     },
     "2.0": {
-     "food": 1,
+     "food": 2,
      "shop": 1
     }
    },
    "bare_levels": [
-    0.0
+    0.0,
+    1.0,
+    2.0
    ],
    "stray_levels": [],
    "duplicates": 0,
    "issues": [],
    "box": [
-    39.47712,
+    39.47658,
     -106.04484,
     39.47757,
-    -106.0444
+    -106.04419
    ],
    "center": null,
    "radius": null
@@ -56404,6 +56839,369 @@
     4.3603,
     50.8613,
     4.3614
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Kent State University Library",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Kent State University Library"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    6.0,
+    7.0,
+    11.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.0,
+    8.0,
+    9.0,
+    10.0,
+    11.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 4,
+    "amenity": 8,
+    "amenity_named": 7,
+    "food": 1,
+    "food_named": 1,
+    "area": 3
+   },
+   "per_level": {
+    "0.0": {
+     "room": 2,
+     "amenity": 2,
+     "food": 1
+    },
+    "1.0": {
+     "room": 2
+    },
+    "2.0": {
+     "room": 1,
+     "amenity": 2
+    },
+    "3.0": {
+     "room": 1,
+     "area": 1,
+     "amenity": 1
+    },
+    "4.0": {
+     "room": 1
+    },
+    "5.0": {
+     "room": 1
+    },
+    "6.0": {
+     "room": 1,
+     "area": 1,
+     "amenity": 1
+    },
+    "7.0": {
+     "room": 1,
+     "area": 1
+    },
+    "8.0": {
+     "room": 1
+    },
+    "9.0": {
+     "room": 1
+    },
+    "10.0": {
+     "room": 1
+    },
+    "11.0": {
+     "room": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room May 4th Resource Room (way/422128269)"
+   ],
+   "box": [
+    41.14626,
+    -81.34314,
+    41.14703,
+    -81.34179
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Bowman Hall",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Bowman Hall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "elevator": 1,
+    "restroom": 8,
+    "room": 54,
+    "stairs": 2,
+    "food": 1,
+    "food_named": 1,
+    "restroom_named": 1,
+    "amenity": 2
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 5,
+     "room": 24,
+     "food": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "room": 20,
+     "restroom": 1,
+     "amenity": 1
+    },
+    "2.0": {
+     "room": 11,
+     "restroom": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.14798,
+    -81.34721,
+    41.14892,
+    -81.34573
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "BGSU Fine Arts Center",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "BGSU Fine Arts Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 8,
+    "amenity_named": 7,
+    "room": 15,
+    "restroom": 4
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 8,
+     "room": 15,
+     "restroom": 4
+    },
+    "1.0": {
+     "amenity": 1,
+     "room": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.37621,
+    -83.63454,
+    41.377,
+    -83.63294
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "BGSU Health and Human Services",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "BGSU Health and Human Services"
+   ],
+   "levels": [
+    -1.0,
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 17,
+    "elevator": 1,
+    "restroom": 2,
+    "amenity": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "elevator": 1,
+     "room": 2
+    },
+    "0.0": {
+     "room": 12,
+     "restroom": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Human Services Lab (way/617240558)",
+    "no floor: room Human Services Lab (way/617242023)"
+   ],
+   "box": [
+    41.37843,
+    -83.63559,
+    41.37887,
+    -83.63457
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "UCHealth Memorial Hospital North",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "UCHealth Memorial Hospital North"
+   ],
+   "levels": [
+    -1.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "amenity": 10,
+    "amenity_named": 10,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 3,
+     "shop": 1
+    },
+    "2.0": {
+     "amenity": 3
+    },
+    "3.0": {
+     "amenity": 2
+    },
+    "4.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.96635,
+    -104.756,
+    38.96829,
+    -104.75441
    ],
    "center": null,
    "radius": null
