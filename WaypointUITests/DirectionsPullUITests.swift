@@ -210,6 +210,35 @@ final class DirectionsPullUITests: XCTestCase {
         XCTAssertTrue(waitForCard(expanded: true))
     }
 
+    // MARK: Rotation (#187)
+
+    /// Closed iPhone Duo: turning to landscape with a card up froze the app, as the status rail
+    /// and the wide layout kept switching each other off.
+    func testSearchCardSurvivesLandscape() throws { try survivesLandscape(search: true) }
+    func testDirectionsCardSurvivesLandscape() throws { try survivesLandscape(search: false) }
+
+    private func survivesLandscape(search: Bool) throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        openFixture(search: search)
+        let card = search ? app.textFields["searchField"] : app.buttons["Close directions"]
+        XCTAssertTrue(card.waitForExistence(timeout: 15))
+        captureCard(name + "-portrait")
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        // The iOS 27.1 Duo simulator ignores the request, so there is nothing to test there.
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.frame.width > self.app.frame.height
+        }, object: nil)
+        try XCTSkipUnless(XCTWaiter().wait(for: [turned], timeout: 10) == .completed, "The simulator did not rotate")
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.isHittable, "The card still answers in landscape")
+        captureCard(name + "-landscape")
+
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.isHittable, "And back upright")
+    }
+
     // MARK: What must keep working
 
     // Exercise the simulator's native layout without the debug window transform.
