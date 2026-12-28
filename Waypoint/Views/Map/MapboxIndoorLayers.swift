@@ -301,7 +301,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
                 Exp(.neq) { Exp(.get) { "shape_type" }; "area" }
             })
             .lineColor(palette.wall)
-            .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 0.5; 17; 1; 18; 1.5; 20; 2.5 })
+            .lineWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 0.5; 17; 1; 18; 1.8; 20; 2.8 })
             .lineOpacity(Self.zoomFade(opacity))
             .lineOpacityTransition(fade)
             .lineEmissiveStrength(1)
@@ -563,7 +563,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .minZoom(tier.minZoom)
             .filter(filter(for: tier))
             .iconImage(isDark ? Self.nightBadge : Self.dayBadge)
-            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.75; 18; 0.9; 20; 1 })
+            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0.75; 18; 0.78; 20; 0.94 })
             .iconOpacity(Self.fadeIn(from: tier.minZoom))
             .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             .iconAllowOverlap(false)
@@ -580,9 +580,9 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .textLetterSpacing(-0.02)
             // Beside the badge on whichever side has room: always on the right, names ran off the
             // right edge of the screen and into the floor and 3D buttons.
-            .textVariableAnchor([.left, .right, .top, .bottom])
-            .textRadialOffset(1.05)
-            .textMaxWidth(7)
+            .textVariableAnchor([.top, .bottom, .left, .right])
+            .textRadialOffset(0.92)
+            .textMaxWidth(5.8)
             .textJustify(.auto)
             .textColor(palette.label)
             .textOpacity(Self.fadeIn(from: tier.minZoom))
@@ -727,16 +727,23 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
         static let light = Palette(
             apron: UIColor(rgb: 0xEBF3F9), runway: UIColor(rgb: 0xDFE9F1), terminal: UIColor(rgb: 0xAED1F1),
-            otherFloor: UIColor(rgb: 0xF6F2ED), building: UIColor(rgb: 0xF6F2ED), roadEdge: UIColor(rgb: 0xAAAAAA), outline: UIColor(rgb: 0xAAAAAA), wall: UIColor(rgb: 0xFEFEFE), corridor: UIColor(rgb: 0xFEFEFE),
-            room: UIColor(rgb: 0xEBEBEB), restroom: UIColor(rgb: 0xE5DDEB), backRoom: UIColor(rgb: 0xE6DED0),
-            security: UIColor(rgb: 0xF5D8D9), label: UIColor(rgb: 0x5C5C60), halo: UIColor.white)
+            otherFloor: UIColor(rgb: 0xF6F2ED), building: UIColor(rgb: 0xF6F2ED), roadEdge: UIColor(rgb: 0xAAAAAA), outline: UIColor(rgb: 0xAAAAAA), wall: UIColor(rgb: 0xA0ADBC), corridor: UIColor(rgb: 0xFEFEFE),
+            room: UIColor(rgb: 0xD9DFE9), restroom: UIColor(rgb: 0xD5D1E6), backRoom: UIColor(rgb: 0xC9D1DD),
+            security: UIColor(rgb: 0xE3D6DF), label: UIColor(rgb: 0x5C5C60), halo: UIColor.white)
     }
 
     /// A room's fill, by what it is. The class alone doesn't say: restrooms are "venue_services",
     /// lounges and the airlines' own rooms are "travel", as a baggage carousel is.
     private var roomColor: Exp {
         func has(_ key: String, _ values: [String]) -> Exp { Exp(.match) { Exp(.get) { key }; values; true; false } }
+        let plan = isDark ? IndoorPlanPalette.dark : .light
         return Exp(.switchCase) {
+            // Only an exact feature match is safe for airport units. Nearby labels
+            // can be on a different floor or across the concourse.
+            Exp(.eq) { Exp(.get) { "id" }; hiddenID ?? "__no_selection__" }; isDark ? UIColor.systemTeal : UIColor.systemBlue
+            has("class", ["retail"]); Exp(.toColor) { plan.room(for: .shop).fill }
+            has("class", ["restaurants"]); Exp(.toColor) { plan.room(for: .food).fill }
+            has("class", ["customer_services", "information", "services"]); Exp(.toColor) { plan.room(for: .service).fill }
             has("type", ["restrooms"]); palette.restroom
             // The way out past a checkpoint is a walkway.
             Exp(.all) { has("class", ["security"]); Exp(.not) { Self.isExit } }; palette.security

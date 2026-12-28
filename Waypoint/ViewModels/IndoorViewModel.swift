@@ -643,7 +643,14 @@ final class IndoorViewModel {
         // An airport tints and names rooms differently, and can be recognised after the plan is set.
         let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
         if let planCache, planCache.revision == revision { return planCache.content }
+        // Keep unfloored outlines out of venue selection, floor votes and POI matching.
+        let context = features.contains { $0.kind == .footprint && $0.subtype == "mall" }
+            ? neighbourhood.planContext.filter { Self.isInside(venueBoundary, $0) } : []
+        // Chosen by its property line: the mall buildings mapped inside it are its floor.
+        let buildings = features.contains { $0.kind == .footprint && $0.isSite }
+            ? neighbourhood.buildings.filter { $0.subtype == "mall" && !$0.isSite && Self.isInside(venueBoundary, $0) } : []
         let content = IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAtAirport, isDark: isDark,
+                                               context: context, buildings: buildings,
                                                key: "\(venueID ?? 0)-\(revision)", prefix: Self.planPrefix)
         planCache = (revision, content)
         return content
@@ -903,8 +910,9 @@ final class IndoorViewModel {
             guard place.fromVenueCell, !place.floorIsGuess, isMallTenant(place),
                   let name = place.name?.trimmingCharacters(in: .whitespacesAndNewlines),
                   isTenantName(name), tenantCategory(named: name) == .shop,
-                  place.levels.count == 1, let floor = place.levels.first,
-                  (-50...200).contains(floor) else { return false }
+                  !place.levels.isEmpty, place.levels.count <= maxFloorsSpanned,
+                  place.levels.count == 1 || place.kind == .shop,
+                  place.levels.allSatisfy({ (-50...200).contains($0) }) else { return false }
             return seen.insert(place.id).inserted
         }
         guard Set(anchors.flatMap(\.levels)).count >= 2,
@@ -999,6 +1007,7 @@ final class IndoorViewModel {
         let terminalLabels: [Int64: String]
         /// What the signs call the floors of each venue outline's building (`floorNames`), by outline id.
         let floorNames: [Int64: [Double: String]]
+        var planContext: [IndoorFeature] = []
 
         static let empty = Neighbourhood(revision: -1, features: [], venues: [], buildings: [], gates: [], ground: [],
                                          hulls: [:], pierGates: [:], shapeKeys: [:], buildingsKey: "", touching: [:], sameBuilding: [:],
@@ -1006,8 +1015,25 @@ final class IndoorViewModel {
     }
 
     nonisolated static func makeNeighbourhood(from all: [IndoorFeature], revision: Int) -> Neighbourhood {
-        var seen = Set<Int64>()
-        let everything = all.filter { seen.insert($0.id).inserted }
+        // A raw camera cell may load before a published neighbour. Keep the published
+        // copy for sparse malls, whose floor evidence must come from venue cells.
+        var positions: [Int64: Int] = [:]
+        var everything: [IndoorFeature] = []
+        // Kept apart, since a background shape can share its id with the place it was drawn from.
+        var planContext: [IndoorFeature] = []
+        var contextIDs = Set<Int64>()
+        for feature in all {
+            if feature.isPlanContext {
+                if contextIDs.insert(feature.id).inserted { planContext.append(feature) }
+            } else if let index = positions[feature.id] {
+                if feature.fromVenueCell && !everything[index].fromVenueCell && feature.kind == everything[index].kind {
+                    everything[index] = feature
+                }
+            } else {
+                positions[feature.id] = everything.count
+                everything.append(feature)
+            }
+        }
         // A place with no floor is the directory's alone: kept away from everything that picks a
         // building, its floors or its plan.
         let unique = everything.filter { $0.unflooredIn == nil }
@@ -1075,7 +1101,8 @@ final class IndoorViewModel {
             shapeKeys: Dictionary(keys, uniquingKeysWith: { a, _ in a }),
             buildingsKey: keys.map(\.1).joined(separator: "\n"),
             touching: touching, sameBuilding: sameBuilding,
-            places: places, terminalLabels: labels, floorNames: floorNames)
+            places: places, terminalLabels: labels, floorNames: floorNames,
+            planContext: planContext)
     }
 
     /// Each venue's floors by their signs (`IndoorFloorNames`). A terminal mapped as several outlines
@@ -1890,10 +1917,11 @@ final class IndoorViewModel {
         // that have both.
         // One vote per mapped place: two Apple listings of one store are one piece of evidence.
         var voted = Set<String>()
-        let offset = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
+        let calibrated = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
             guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty, voted.insert(twin.id).inserted else { return nil }
             return (stated, twin.floors)
         })
+        let offset = VenueFloorSigns.statedOffset(in: venueBoundary, calibrated: calibrated)
         statedFloorOffset = offset
         // Where the ground floor is 0, an address's "Level 2" is the map's 2 (`StatedFloor.level`).
         let countsGroundAsOne = (venueCenter ?? knownVenue?.center).map(VenueFloorSigns.groundIsOne) ?? true
