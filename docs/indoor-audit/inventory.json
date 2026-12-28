@@ -1,6 +1,59 @@
 {
  "venues": [
   {
+   "name": "LAN",
+   "kind": "airport",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 42415178)"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "bridge": 6,
+    "gate": 9,
+    "food": 1,
+    "food_named": 1,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.7745,
+    -84.5913,
+    42.7757,
+    -84.5878
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "MLI",
    "kind": "airport",
    "cells": 2,
@@ -17919,6 +17972,759 @@
     -95.8997,
     41.3017,
     -95.8976
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Mall of Georgia",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Mall of Georgia"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 1,
+    "footprint": 1,
+    "amenity": 1,
+    "amenity_named": 1,
+    "shop": 4,
+    "shop_named": 4,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 2,
+     "food": 1
+    },
+    "2.0": {
+     "amenity": 1,
+     "shop": 2,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.0622,
+    -83.9872,
+    34.0669,
+    -83.981
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Haywood Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Haywood Mall"
+   ],
+   "levels": [
+    0.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 38,
+    "shop_named": 37,
+    "food": 12,
+    "food_named": 12,
+    "landside": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 5
+    },
+    "2.0": {
+     "shop": 33,
+     "food": 12
+    }
+   },
+   "bare_levels": [
+    0.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.8479,
+    -82.3352,
+    34.8516,
+    -82.3303
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Streets at Southpoint",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 28935061)",
+    "(unnamed way 28935062)",
+    "(unnamed way 28935072)",
+    "(unnamed way 28992705)",
+    "(unnamed way 28992706)",
+    "(unnamed way 28992708)",
+    "(unnamed way 28992709)",
+    "(unnamed way 28992710)",
+    "(unnamed way 28992711)",
+    "(unnamed way 28992712)",
+    "The Streets at Southpoint"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 12,
+    "shop": 6,
+    "shop_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 5
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.901,
+    -78.949,
+    35.9074,
+    -78.9372
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hanes Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hanes Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 8,
+    "shop": 58,
+    "shop_named": 52,
+    "restroom": 9,
+    "stairs": 3,
+    "area": 22,
+    "food": 11,
+    "food_named": 11,
+    "wall": 1,
+    "amenity": 11,
+    "elevator": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 1,
+     "shop": 43,
+     "restroom": 3,
+     "stairs": 3,
+     "area": 11,
+     "amenity": 6,
+     "elevator": 2,
+     "food": 3
+    },
+    "1.0": {
+     "room": 8,
+     "shop": 19,
+     "stairs": 3,
+     "restroom": 3,
+     "area": 11,
+     "food": 8,
+     "amenity": 5,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: restroom  (way/771650219)",
+    "no floor: restroom  (way/771650220)",
+    "no floor: restroom  (way/772458640)"
+   ],
+   "box": [
+    36.0664,
+    -80.3025,
+    36.0724,
+    -80.2985
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Four Seasons Town Centre",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Four Seasons Town Centre"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "shop": 8,
+    "shop_named": 8,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "food": 1,
+     "shop": 6
+    },
+    "2.0": {
+     "shop": 2,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.0385,
+    -79.8401,
+    36.0409,
+    -79.8356
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Summit Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Summit Mall"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 79,
+    "shop_named": 79,
+    "corridor": 1,
+    "room": 15,
+    "restroom": 3,
+    "food": 11,
+    "food_named": 10
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 78,
+     "corridor": 1,
+     "room": 15,
+     "restroom": 3,
+     "food": 11
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop LoveSac (way/1501238969)"
+   ],
+   "box": [
+    41.132,
+    -81.6205,
+    41.1356,
+    -81.6153
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "outline_levels": [
+    0.0
+   ],
+   "name": "Southland Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Southland Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 71,
+    "shop_named": 57,
+    "food": 4,
+    "food_named": 4,
+    "room": 11,
+    "corridor": 9,
+    "amenity": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 71,
+     "food": 4,
+     "room": 11,
+     "corridor": 9,
+     "amenity": 2
+    },
+    "1.0": {
+     "shop": 1
+    },
+    "2.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    1.0,
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.1992,
+    -83.2568,
+    42.2014,
+    -83.2521
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Shops at South Town",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Shops at South Town"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "corridor": 2,
+    "footprint": 1,
+    "stairs": 1,
+    "shop": 75,
+    "shop_named": 75,
+    "food": 12,
+    "food_named": 12,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "corridor": 1,
+     "stairs": 1,
+     "shop": 40,
+     "food": 2,
+     "restroom": 1
+    },
+    "1.0": {
+     "stairs": 1,
+     "corridor": 1,
+     "shop": 36,
+     "food": 10,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'journeys' on [1.0]: node/3999586741 and node/3999586742 4 m apart"
+   ],
+   "box": [
+    40.5602,
+    -111.8973,
+    40.564,
+    -111.8928
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Gateway Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Gateway Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 5,
+    "amenity_named": 5,
+    "landside": 2,
+    "food": 19,
+    "food_named": 19,
+    "shop": 8,
+    "shop_named": 8,
+    "restroom": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 12,
+     "amenity": 2,
+     "shop": 7,
+     "restroom": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "amenity": 4,
+     "food": 7,
+     "shop": 1
+    },
+    "2.0": {
+     "amenity": 1
+    },
+    "3.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.765,
+    -111.9052,
+    40.7705,
+    -111.9025
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Superstition Springs Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 28787661)"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 1,
+    "amenity_named": 1,
+    "shop": 44,
+    "shop_named": 42,
+    "food": 10,
+    "food_named": 9
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 26,
+     "food": 2
+    },
+    "2.0": {
+     "food": 8,
+     "shop": 15
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: amenity Picture Show @ Superstition Springs (way/744327664)",
+    "no floor: shop Ross (way/920552426)",
+    "no floor: shop Ulta Beauty (way/920552427)",
+    "no floor: shop JCPenney (way/920552428)"
+   ],
+   "box": [
+    33.3886,
+    -111.6919,
+    33.3925,
+    -111.6874
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Arrowhead Towne Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Arrowhead Towne Center"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "shop": 2,
+    "shop_named": 1,
+    "food": 7,
+    "food_named": 7
+   },
+   "per_level": {
+    "1.0": {
+     "food": 5
+    },
+    "2.0": {
+     "shop": 2,
+     "food": 2
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.6409,
+    -112.2286,
+    33.6434,
+    -112.2219
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Tucson Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Tucson Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "restroom": 1,
+    "food": 1,
+    "food_named": 1,
+    "shop": 13,
+    "shop_named": 13,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 1,
+     "food": 1,
+     "shop": 13,
+     "elevator": 1
+    },
+    "1.0": {
+     "shop": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.2877,
+    -110.9777,
+    32.2906,
+    -110.9707
    ],
    "center": null,
    "radius": null

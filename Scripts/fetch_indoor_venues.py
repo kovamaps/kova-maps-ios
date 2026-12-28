@@ -64,6 +64,7 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "LAN": (42.7745, -84.5913, 42.7757, -84.5878),
     "MLI": (41.4521, -90.5084, 41.4548, -90.5051),
     "MOB": (30.6806, -88.2459, 30.6832, -88.2432),
     "EUG": (44.118, -123.215, 44.1204, -123.211),
@@ -213,6 +214,18 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Mall of Georgia": (34.0622, -83.9872, 34.0669, -83.981),
+    "Haywood Mall": (34.8479, -82.3352, 34.8516, -82.3303),
+    "The Streets at Southpoint": (35.901, -78.949, 35.9074, -78.9372),
+    "Hanes Mall": (36.0664, -80.3025, 36.0724, -80.2985),
+    "Four Seasons Town Centre": (36.0385, -79.8401, 36.0409, -79.8356),
+    "Summit Mall": (41.132, -81.6205, 41.1356, -81.6153),
+    "Southland Center": (42.1992, -83.2568, 42.2014, -83.2521),
+    "Shops at South Town": (40.5602, -111.8973, 40.564, -111.8928),
+    "The Gateway Mall": (40.765, -111.9052, 40.7705, -111.9025),
+    "Superstition Springs Center": (33.3886, -111.6919, 33.3925, -111.6874),
+    "Arrowhead Towne Center": (33.6409, -112.2286, 33.6434, -112.2219),
+    "Tucson Mall": (32.2877, -110.9777, 32.2906, -110.9707),
     "Northridge Fashion Center": (34.2374, -118.5574, 34.2405, -118.555),
     "The Mall at Robinson": (40.4523, -80.1591, 40.4571, -80.1558),
     "Briarwood Mall": (42.2391, -83.7488, 42.2416, -83.7446),
@@ -549,8 +562,8 @@ def query(box, timeout=25):
             f"nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"way[indoor]({b});rel[indoor]({b});nwr[level][room]({b});nwr[repeat_on][room]({b});"
             f"way[room][!level][!repeat_on]({b});rel[room][!level][!repeat_on]({b});way[unit]({b});rel[unit]({b});"
-            f'way[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten)$"]({b});'
-            f'rel[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten)$"]({b});'
+            f'way[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"]({b});'
+            f'rel[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"]({b});'
             f"nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
@@ -743,7 +756,8 @@ def compact(element, *, mall_rings=()):
         # Preserve an unassigned store polygon for inventory. Its floor remains
         # unknown. Avoid pulling unrelated street shops into the indoor bundle.
         from indoor_inventory import FOOD, centre
-        unit = tags.get("shop") or tags.get("room") or raw.get("unit") or tags.get("amenity") in FOOD
+        unit = (tags.get("shop") or tags.get("room") or raw.get("unit")
+                or tags.get("amenity") in FOOD or tags.get("amenity") in ("cinema", "toilets"))
         if not (mall_rings and unit and kind != "node"
                 and (raw.get("unit") or not {"level", "repeat_on"} & tags.keys())
                 and tags.get("access") not in ("private", "no", "permit")):

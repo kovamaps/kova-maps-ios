@@ -20,6 +20,7 @@ extension KnownVenue {
     }
 
     private static let worldAirports: [Row] = [
+        ("Capital Region International Airport", "LAN", 42.77510, -84.58955, 220),
         ("Quad Cities International Airport", "MLI", 41.45345, -90.50675, 280),
         ("Mobile Regional Airport", "MOB", 30.68190, -88.24455, 240),
         ("Eugene Airport", "EUG", 44.11920, -123.21300, 290),
@@ -204,6 +205,18 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Mall of Georgia", "Mall of Georgia", 34.06455, -83.98410, 420),
+        ("Haywood Mall", "Haywood Mall", 34.84975, -82.33275, 340),
+        ("The Streets at Southpoint", "The Streets at Southpoint", 35.90420, -78.94310, 650),
+        ("Hanes Mall", "Hanes Mall", 36.06940, -80.30050, 410),
+        ("Four Seasons Town Centre", "Four Seasons Town Centre", 36.03970, -79.83785, 290),
+        ("Summit Mall", "Summit Mall", 41.13380, -81.61790, 350),
+        ("Southland Center", "Southland Center", 42.20030, -83.25445, 290),
+        ("Shops at South Town", "Shops at South Town", 40.56210, -111.89505, 330),
+        ("The Gateway Mall", "The Gateway Mall", 40.76775, -111.90385, 370),
+        ("Superstition Springs Center", "Superstition Springs Center", 33.39055, -111.68965, 340),
+        ("Arrowhead Towne Center", "Arrowhead Towne Center", 33.64215, -112.22525, 380),
+        ("Tucson Mall", "Tucson Mall", 32.28915, -110.97420, 390),
         ("Northridge Fashion Center", "Northridge Fashion Center", 34.23895, -118.55620, 260),
         ("The Mall at Robinson", "The Mall at Robinson", 40.45470, -80.15745, 340),
         ("Briarwood Mall", "Briarwood Mall", 42.24035, -83.74670, 300),
