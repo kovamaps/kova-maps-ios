@@ -1,4 +1,5 @@
 """Floor and cell checks for the seventeenth US expansion."""
+import json
 import pathlib
 import re
 import sys
@@ -67,6 +68,26 @@ class BatchSeventeenTests(unittest.TestCase):
             r'name: "Newport Centre".*?latitude: ([-\d.]+), longitude: ([-\d.]+)', swift, re.S).groups())
         south, west, north, east = fetch_indoor_venues.MALLS["Newport Centre"]
         self.assertTrue(south < lat < north and west < lon < east, (lat, lon))
+
+    def test_newport_garages_have_no_google_floor_counts(self):
+        garages = {("way", 27110670), ("way", 331072219), ("way", 403420233)}
+        self.assertEqual(set(fetch_indoor_venues.DROPPED_TAGS), garages)
+        ring = [{"lat": 40.7, "lon": -74.0}, {"lat": 40.7, "lon": -74.1}, {"lat": 40.8, "lon": -74.1}, {"lat": 40.7, "lon": -74.0}]
+        tags = {"name": "Garage", "amenity": "parking", "parking": "multi-storey", "building": "yes", "building:levels": "6"}
+        for kind, number in garages:  # a rebuild from OSM leaves the count out
+            self.assertEqual(fetch_indoor_venues.compact({"type": kind, "id": number, "tags": tags, "geometry": ring})["tags"],
+                             {k: v for k, v in tags.items() if k != "building:levels"})
+        other = fetch_indoor_venues.compact({"type": "way", "id": 1, "tags": tags, "geometry": ring})
+        self.assertEqual(other["tags"]["building:levels"], "6")
+        root = pathlib.Path(__file__).resolve().parents[1]
+        for folder in ("IndoorCells", "Waypoint/Resources/IndoorVenues"):  # and so do the built cells
+            found = set()
+            for name in ("indoor_6787_-12340.json", "indoor_6788_-12340.json"):
+                for e in json.loads((root / folder / name).read_text())["elements"]:
+                    if (e["type"], e["id"]) in garages:
+                        found.add((e["type"], e["id"]))
+                        self.assertNotIn("building:levels", e["tags"], (folder, name, e["id"]))
+            self.assertEqual(found, garages, folder)
 
     def test_left_out_venues_stay_out(self):
         self.assertEqual(LEFT_OUT & {*fetch_indoor_venues.MALLS, *fetch_indoor_venues.STATIONS, *fetch_indoor_venues.HALLS}, set())

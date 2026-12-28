@@ -844,6 +844,22 @@ def apply_level_fixes(elements):
     return changed
 
 
+# OSM tags whose value came from a source we can't use, left out of our cells for good.
+# The Newport garages' floor counts are from changesets 71746067 and 71746334: asked for a source,
+# the mapper said they were mainly counted on Google's 3D aerials (the changeset's discussion).
+DROPPED_TAGS = {
+    ("way", 27110670): ("building:levels",),   # West Garage, Jersey City
+    ("way", 331072219): ("building:levels",),  # Newport River Market Garage
+    ("way", 403420233): ("building:levels",),  # the unnamed garage by them
+}
+
+
+def drop_tags(elements):
+    """DROPPED_TAGS on compacted elements, in place; how many tags went."""
+    return sum((e.get("tags") or {}).pop(key, None) is not None
+               for e in elements for key in DROPPED_TAGS.get((e.get("type"), e.get("id")), ()))
+
+
 def is_latin(name):
     """Whether somebody who reads English can read it. Where not, `name:en` comes along for the app."""
     return all("LATIN" in unicodedata.name(c, "") for c in name if c.isalpha())
@@ -896,6 +912,8 @@ def compact(element, *, mall_rings=()):
                 and ((len(ring) >= 4 and ring[0] == ring[-1]) or
                      (element["type"] == "relation" and tags.get("type") == "multipolygon"))):
             tags.setdefault("indoor", "room")
+    for key in DROPPED_TAGS.get((element["type"], element["id"]), ()):
+        tags.pop(key, None)
     if airport_service(raw):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
