@@ -26,7 +26,7 @@ FOOD = {"restaurant", "cafe", "fast_food", "bar", "pub", "food_court", "ice_crea
 POINT_RADIUS = {
     "Grand Central": 230, "Oculus": 170, "Brookfield Place": 200, "Fulton Center": 90, "Penn Station": 220,
     "Moynihan Train Hall": 120, "Port Authority": 160, "Hudson Yards": 140,
-    "Roosevelt Field": 320, "Newport Centre": 180, "Jamaica Station": 160, "Atlantic Terminal": 150,
+    "Roosevelt Field": 320, "Jamaica Station": 160, "Atlantic Terminal": 150,
     "Macy's Herald Square": 110, "Columbus Circle": 110,
 }
 KIND = {**{k: "airport" for k in fv.AIRPORTS}, **{k: "mall" for k in fv.MALLS}, **{k: "station" for k in fv.STATIONS},
@@ -36,7 +36,7 @@ KIND = {**{k: "airport" for k in fv.AIRPORTS}, **{k: "mall" for k in fv.MALLS}, 
         "Delancey Street–Essex Street": "station",
         "Grand Central": "station", "Oculus": "mall", "Brookfield Place": "mall", "Fulton Center": "station",
         "Penn Station": "station", "Moynihan Train Hall": "station", "Port Authority": "station",
-        "Hudson Yards": "mall", "Roosevelt Field": "mall", "Newport Centre": "mall",
+        "Hudson Yards": "mall", "Roosevelt Field": "mall",
         "Jamaica Station": "station", "Atlantic Terminal": "station", "Macy's Herald Square": "mall",
         "Columbus Circle": "mall"}
 

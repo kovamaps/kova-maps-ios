@@ -55,7 +55,7 @@ VENUES = {
     # Cross County, Westchester Airport and the ferry terminals were
     # tried and have no indoor data worth shipping yet.
     "Roosevelt Field": (40.7395, -73.6130),
-    "Newport Centre": (40.7270, -74.0355), "Jamaica Station": (40.6999, -73.8080),
+    "Jamaica Station": (40.6999, -73.8080),
     "Atlantic Terminal": (40.6843, -73.9772), "Macy's Herald Square": (40.7508, -73.9895),
     # Listed (KnownVenue.bundled) but had no bundled cell until the 2026-11-23 audit: 30 shops with floors.
     "Columbus Circle": (40.7684, -73.9827),
@@ -214,6 +214,20 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Newport Mall: a whole box since batch 17, as its north end is in a second cell.
+    "Newport Centre": (40.72489, -74.03893, 40.72908, -74.03627),
+    "Woodbridge Center": (40.55554, -74.3012, 40.55768, -74.29659),
+    "Cielo Vista Mall": (31.77377, -106.38159, 31.77721, -106.37723),
+    "Milwaukee Public Market": (43.03509, -87.90858, 43.03542, -87.90761),
+    "Shops at Canal Place": (29.95064, -90.06587, 29.95214, -90.06411),
+    "Little Tokyo Galleria": (34.04444, -118.23951, 34.04566, -118.23823),
+    "Far East Plaza": (34.06111, -118.24004, 34.0617, -118.23896),
+    "Pier 39": (37.80842, -122.41139, 37.81143, -122.40897),
+    "Mockingbird Commons": (32.83662, -96.75509, 32.83826, -96.75306),
+    "Pioneer Place": (45.51715, -122.67821, 45.51874, -122.67565),
+    "Atlantic Times Square": (34.0669, -118.13421, 34.06969, -118.13319),
+    "Manono Street Marketplace": (19.71268, -155.07002, 19.71321, -155.06873),
+    "The Shops at Charleston Place": (32.78062, -79.93349, 32.78239, -79.93163),
     "Cordova Mall": (30.47375, -87.20963, 30.47768, -87.20543),
     "Northlake Mall Charlotte": (35.3508, -80.85413, 35.35347, -80.84827),
     "The Pavilion Bainbridge Island": (47.62695, -122.52209, 47.62754, -122.52114),
@@ -566,6 +580,8 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    "Coors Field": (39.75474, -104.99582, 39.75734, -104.99231),
+    "ArtsQuest Center at SteelStacks": (40.61387, -75.36798, 40.61422, -75.36719),
     "Capital One Arena": (38.8969, -77.0226, 38.8993, -77.0193),
     # Probed 2026-12-24 (#144), with some 95 other stadiums, arenas and convention centres in North
     # America and Europe: these are the ones with enough named places on floors inside their outline.
@@ -603,6 +619,17 @@ VENUE_OUTLINES = {
     ("way", 31818250): ((32.9519, -117.23241), {"shop": "mall", "name": "Del Mar Highlands Town Center"}),
     ("way", 429386228): ((34.09377, -118.37791), {"shop": "mall", "name": "Sunset Collection"}),
     ("way", 111204655): ((34.09529, -118.28306), {"shop": "mall", "name": "Sunset Plaza Silver Lake"}),
+    ("way", 86300551): ((40.55665, -74.29898), {"shop": "mall", "name": "Woodbridge Center"}),
+    ("way", 173390792): ((31.77549, -106.37941), {"shop": "mall", "name": "Cielo Vista Mall"}),
+    ("way", 53160687): ((43.03527, -87.90812), {"shop": "mall", "name": "Milwaukee Public Market"}),
+    ("way", 427817590): ((34.04505, -118.23887), {"shop": "mall", "name": "Little Tokyo Galleria"}),
+    ("way", 199829618): ((37.80993, -122.41018), {"shop": "mall", "name": "Pier 39"}),
+    ("way", 463892891): ((32.83744, -96.75408), {"shop": "mall", "name": "Mockingbird Commons"}),
+    ("way", 350283328): ((45.51795, -122.67693), {"shop": "mall", "name": "Pioneer Place"}),
+    ("way", 65057053): ((34.06829, -118.1337), {"shop": "mall", "name": "Atlantic Times Square"}),
+    ("way", 1444787860): ((32.7815, -79.93256), {"shop": "mall", "name": "The Shops at Charleston Place"}),
+    # An arts centre, listed as a hall (HALLS).
+    ("way", 527943492): ((40.61397, -75.36745), {"shop": "mall", "name": "ArtsQuest Center at SteelStacks"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
@@ -769,6 +796,7 @@ NAME_FIXES = {
 # answers included (`OverpassIndoorResponse.Element.levelFixes`): keep the two in step.
 LEVEL_FIXES = {
     ("node", 2412802669): "1",   # DEN gate C31: on 2; Concourse C's gates and shops around it are on 1
+    ("node", 6150664643): "0",   # Coors Field, Famous Dave's by section 149: on 20; its three neighbours there are on 0
     ("node", 13522893199): "1",  # ORD gate L28: on 0; the L concourse's rooms and gates around it are on 1
 }
 
@@ -783,6 +811,22 @@ def apply_level_fixes(elements):
             tags["level"] = fixed
             changed += 1
     return changed
+
+
+# OSM tags whose value came from a source we can't use, left out of our cells for good.
+# The Newport garages' floor counts are from changesets 71746067 and 71746334: asked for a source,
+# the mapper said they were mainly counted on Google's 3D aerials (the changeset's discussion).
+DROPPED_TAGS = {
+    ("way", 27110670): ("building:levels",),   # West Garage, Jersey City
+    ("way", 331072219): ("building:levels",),  # Newport River Market Garage
+    ("way", 403420233): ("building:levels",),  # the unnamed garage by them
+}
+
+
+def drop_tags(elements):
+    """DROPPED_TAGS on compacted elements, in place; how many tags went."""
+    return sum((e.get("tags") or {}).pop(key, None) is not None
+               for e in elements for key in DROPPED_TAGS.get((e.get("type"), e.get("id")), ()))
 
 
 def is_latin(name):
@@ -837,6 +881,8 @@ def compact(element, *, mall_rings=()):
                 and ((len(ring) >= 4 and ring[0] == ring[-1]) or
                      (element["type"] == "relation" and tags.get("type") == "multipolygon"))):
             tags.setdefault("indoor", "room")
+    for key in DROPPED_TAGS.get((element["type"], element["id"]), ()):
+        tags.pop(key, None)
     if airport_service(raw):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):

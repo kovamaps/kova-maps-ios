@@ -206,6 +206,18 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Woodbridge Center", "Woodbridge Center", 40.55661, -74.29890, 260),
+        ("Cielo Vista Mall", "Cielo Vista Mall", 31.77549, -106.37941, 320),
+        ("Milwaukee Public Market", "Milwaukee Public Market", 43.03525, -87.90809, 60),
+        ("Shops at Canal Place", "Shops at Canal Place", 29.95139, -90.06499, 140),
+        ("Little Tokyo Galleria", "Little Tokyo Galleria", 34.04505, -118.23887, 120),
+        ("Far East Plaza", "Far East Plaza", 34.06141, -118.23950, 80),
+        ("Pier 39", "Pier 39", 37.80993, -122.41018, 220),
+        ("Mockingbird Commons", "Mockingbird Commons", 32.83744, -96.75408, 160),
+        ("Pioneer Place", "Pioneer Place", 45.51795, -122.67693, 160),
+        ("Atlantic Times Square", "Atlantic Times Square", 34.06829, -118.13370, 180),
+        ("Manono Street Marketplace", "Manono Street Marketplace", 19.71294, -155.06938, 100),
+        ("The Shops at Charleston Place", "The Shops at Charleston Place", 32.78150, -79.93256, 160),
         ("Cordova Mall", "Cordova Mall", 30.47572, -87.20753, 320),
         ("Northlake Mall Charlotte", "Northlake Mall Charlotte", 35.35214, -80.85120, 320),
         ("The Pavilion Bainbridge Island", "The Pavilion Bainbridge Island", 47.62725, -122.52161, 60),
