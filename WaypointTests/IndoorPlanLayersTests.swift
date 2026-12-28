@@ -23,6 +23,20 @@ final class IndoorPlanLayersTests: XCTestCase {
 
     private func property(_ feature: Feature, _ key: String) -> JSONValue? { feature.properties?[key] ?? nil }
 
+    func testPointOnlyPlanKeepsTapsAndPlacesWithoutBlankingBasemap() {
+        let outline = square(1, kind: .footprint, levels: [0, 3])
+        func plan(_ features: [IndoorFeature], airport: Bool = false) -> IndoorPlanLayers.Content {
+            IndoorPlanLayers.content(features: features, pois: [place("Ulta", .shop, level: 0)],
+                                     isAirport: airport, isDark: false, key: "k", prefix: "p")
+        }
+        let sparse = plan([outline])
+        XCTAssertTrue(sparse.venue.isEmpty)
+        XCTAssertEqual(sparse.places.count, 1)
+        XCTAssertEqual(property(sparse.shapes[0], "fill")?.string, "rgba(0,0,0,0)")
+        XCTAssertFalse(plan([outline], airport: true).venue.isEmpty)
+        XCTAssertFalse(plan([outline, square(2, kind: .room, levels: [0])]).venue.isEmpty)
+    }
+
     func testEveryFloorIsInTheSourceAndTheFloorIsAFilterToken() {
         let content = IndoorPlanLayers.content(
             features: [square(1, kind: .footprint, levels: []), square(2, kind: .room, levels: [0, 1]),

@@ -33,6 +33,7 @@ struct IndoorFeature: Identifiable, Sendable {
     /// list just reported floors (`IndoorMapParsing.reportedGateFloorAirports`). The floor still
     /// counts toward the plan's floors; the directory shows it as unconfirmed.
     var floorIsGuess = false
+    var fromVenueCell = false
     /// The terminal a place with no mapped floor stands in (`within:terminal`, written by
     /// Scripts/nyc_airport_sync.py). Such a place is for the airport's directory only: it is never
     /// part of a floor plan, and never counts towards a building's floors.
@@ -538,7 +539,7 @@ struct OverpassIndoorResponse: Decodable {
             "node/13522893199": "1",  // ORD gate L28
         ]
     }
-    private enum CodingKeys: CodingKey { case elements, landside, remark }
+    private enum CodingKeys: CodingKey { case elements, landside, remark, generator }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -550,9 +551,12 @@ struct OverpassIndoorResponse: Decodable {
             throw DecodingError.dataCorruptedError(forKey: .elements, in: c,
                                                    debugDescription: "Only \(elements.count) of \(entries.count) indoor elements decode")
         }
+        fromVenueCell = (try? c.decode(String.self, forKey: .generator)) == "Scripts/fetch_indoor_venues.py"
         landside = try c.decodeIfPresent(Bool.self, forKey: .landside)
         remark = try c.decodeIfPresent(String.self, forKey: .remark)
     }
+
+    private let fromVenueCell: Bool
 
     /// The share of an answer's elements that must decode for it to count as an answer.
     static let minimumDecodableShare = 0.75
@@ -577,7 +581,7 @@ struct OverpassIndoorResponse: Decodable {
     var remark: String? = nil
 
     var features: [IndoorFeature] {
-        elements.flatMap { element -> [IndoorFeature] in
+        var result = elements.flatMap { element -> [IndoorFeature] in
             guard let tags = element.tags, element.hasGeometry else { return [] }
             if Self.isInClosedTerminal(element) { return [] }
             if let place = Self.unflooredPlace(from: element) { return [place] }
@@ -586,6 +590,10 @@ struct OverpassIndoorResponse: Decodable {
             guard let feature = Self.feature(from: element) else { return [] }
             return [feature] + [Self.stationInside(feature, tags: element.tags)].compactMap { $0 }
         }
+        if fromVenueCell {
+            for index in result.indices { result[index].fromVenueCell = true }
+        }
+        return result
     }
 
     /// Match fetch_indoor_venues.wanted before classifying a raw Overpass result.

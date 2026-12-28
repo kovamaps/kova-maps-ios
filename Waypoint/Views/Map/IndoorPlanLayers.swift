@@ -605,6 +605,11 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         for (index, byFloor) in placesByFloor(units, pois: pois) {
             placeOfUnit[units[index].feature.id] = byFloor.mapValues(\.id)
         }
+        // A POI-only plan has no walls to replace the basemap. Keep the outline for
+        // taps and strokes, without covering the entire building with a blank slab.
+        let pointsOnly = !isAirport && !pois.isEmpty && !features.contains {
+            $0.isArea && !$0.levels.isEmpty && [.room, .shop, .amenity, .corridor].contains($0.kind)
+        }
         var shapes: [Feature] = []
         for feature in features {
             // A room or corridor mapped with no floor could be on any of them: left off, as a shop
@@ -625,7 +630,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             shape.properties = [
                 // The footprint is under every floor of its building.
                 "floors": .string(feature.kind == .footprint ? everyFloor : floorsValue(feature.levels)),
-                "fill": .string(style.fill),
+                "fill": .string(pointsOnly && feature.kind == .footprint ? "rgba(0,0,0,0)" : style.fill),
                 "stroke": .string(style.stroke),
                 "width": .number(style.width),
                 "order": .number(style.order),
@@ -671,7 +676,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             places.append(place)
         }
         let outlines = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
-        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: venueFeatures(outlines),
+        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: pointsOnly ? [] : venueFeatures(outlines),
                        images: images.values.sorted { $0.id < $1.id }, isDark: isDark)
     }
 

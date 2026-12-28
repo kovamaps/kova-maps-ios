@@ -29,6 +29,8 @@ which roughly halves the bundle against a raw Overpass response.
 """
 import collections, json, math, pathlib, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
+from indoor_levels import clean_level
+
 CELL, MARGIN = 0.006, 0.002
 OUT = pathlib.Path(__file__).resolve().parent.parent / "IndoorCells"  # all cells; indoor_bundle_core.py picks what ships
 # Public Overpass instances, tried in turn. They are volunteer-run and often busy (504, refused,
@@ -49,8 +51,8 @@ VENUES = {
     "Grand Central": (40.7527, -73.9772), "Oculus": (40.7114, -74.0112), "Brookfield Place": (40.7126, -74.0152),
     "Fulton Center": (40.7102, -74.0091), "Penn Station": (40.7506, -73.9935), "Moynihan Train Hall": (40.7517, -73.9963),
     "Port Authority": (40.7570, -73.9903), "Hudson Yards": (40.7537, -74.0011),
-    # Malls and stations with real floor plans in OSM. Kings Plaza, Queens Center, American Dream,
-    # Garden State Plaza, Palisades, Cross County, Westchester Airport and the ferry terminals were
+    # Malls and stations with real floor plans in OSM. Queens Center,
+    # Cross County, Westchester Airport and the ferry terminals were
     # tried and have no indoor data worth shipping yet.
     "Roosevelt Field": (40.7395, -73.6130),
     "Newport Centre": (40.7270, -74.0355), "Jamaica Station": (40.6999, -73.8080),
@@ -62,6 +64,32 @@ VENUES = {
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
 # cars, rail stations, pick-up curbs), not the airfield. Each is fetched whole and cut into cells.
 AIRPORTS = {
+    "LAN": (42.7745, -84.5913, 42.7757, -84.5878),
+    "MLI": (41.4521, -90.5084, 41.4548, -90.5051),
+    "MOB": (30.6806, -88.2459, 30.6832, -88.2432),
+    "EUG": (44.118, -123.215, 44.1204, -123.211),
+    "SBA": (34.424, -119.8372, 34.4257, -119.8357),
+    "ITO": (19.714, -155.044, 19.7156, -155.037),
+    "FAI": (64.8166, -147.8703, 64.8187, -147.866),
+    "ABE": (40.651, -75.4365, 40.6536, -75.433),
+    "RAP": (44.0376, -103.0617, 44.0399, -103.0595),
+    "ROA": (37.3199, -79.9717, 37.322, -79.9694),
+    "MSN": (43.1335, -89.3466, 43.1379, -89.3451),
+    "MDT": (40.1944, -76.7571, 40.1971, -76.7541),
+    "CID": (41.887, -91.703, 41.8896, -91.6989),
+    "BTV": (44.4677, -73.1559, 44.4708, -73.1537),
+    "FAR": (46.9193, -96.8267, 46.9206, -96.823),
+    "BIL": (45.8032, -108.5389, 45.8049, -108.5356),
+    "PVU": (40.2132, -111.7144, 40.2152, -111.712),
+    "BUF": (42.9325, -78.735, 42.937, -78.729),
+    "CHS": (32.8834, -80.039, 32.8867, -80.035),
+    "RIC": (37.505, -77.334, 37.511, -77.329),
+    "GSP": (34.889, -82.2195, 34.894, -82.215),
+    "GSO": (36.1025, -79.9385, 36.107, -79.933),
+    "ECP": (30.3535, -85.8005, 30.3565, -85.7975),
+    "LEX": (38.0355, -84.6005, 38.0385, -84.597),
+    "CAE": (33.9445, -81.1265, 33.9475, -81.124),
+    "JAN": (32.309, -90.078, 32.312, -90.0735),
     "JFK": (40.636, -73.797, 40.652, -73.771),
     "LGA": (40.767, -73.889, 40.779, -73.858),
     "EWR": (40.684, -74.188, 40.700, -74.172),
@@ -186,6 +214,51 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Hamilton Place Mall": (35.03236, -85.16035, 35.03675, -85.15707),
+    "East Towne Mall": (43.12302, -89.30776, 43.12741, -89.3029),
+    "West Town Mall": (35.92216, -84.04028, 35.92744, -84.03498),
+    "Mall of Georgia": (34.0622, -83.9872, 34.0669, -83.981),
+    "Haywood Mall": (34.8479, -82.3352, 34.8516, -82.3303),
+    "The Streets at Southpoint": (35.901, -78.949, 35.9074, -78.9372),
+    "Hanes Mall": (36.0664, -80.3025, 36.0724, -80.2985),
+    "Four Seasons Town Centre": (36.0385, -79.8401, 36.0409, -79.8356),
+    "Summit Mall": (41.132, -81.6205, 41.1356, -81.6153),
+    "Southland Center": (42.1992, -83.2568, 42.2014, -83.2521),
+    "Shops at South Town": (40.5602, -111.8973, 40.564, -111.8928),
+    "The Gateway Mall": (40.765, -111.9052, 40.7705, -111.9025),
+    "Superstition Springs Center": (33.3886, -111.6919, 33.3925, -111.6874),
+    "Arrowhead Towne Center": (33.6409, -112.2286, 33.6434, -112.2219),
+    "Tucson Mall": (32.2877, -110.9777, 32.2906, -110.9707),
+    "Northridge Fashion Center": (34.2374, -118.5574, 34.2405, -118.555),
+    "The Mall at Robinson": (40.4523, -80.1591, 40.4571, -80.1558),
+    "Briarwood Mall": (42.2391, -83.7488, 42.2416, -83.7446),
+    "Oakland Mall": (42.5359, -83.1143, 42.5397, -83.1076),
+    "Fox Valley Mall": (41.7564, -88.2156, 41.7594, -88.2108),
+    "Hawthorn Mall": (42.2416, -87.953, 42.2446, -87.9483),
+    "Valley River Center": (44.0662, -123.109, 44.0699, -123.1037),
+    "Maplewood Mall": (45.029, -93.0243, 45.0337, -93.0204),
+    "La Place at Beachwood Place": (41.5, -81.4974, 41.501, -81.4955),
+    "Tacoma Mall": (47.2148, -122.4726, 47.2171, -122.4651),
+    "Ridgedale Center": (44.9663, -93.4399, 44.97, -93.4344),
+    "North Point Mall": (34.0464, -84.2974, 34.0503, -84.2917),
+    "Barton Creek Square Mall": (30.2557, -97.8093, 30.2596, -97.8044),
+    "Freehold Raceway Mall": (40.2507, -74.3022, 40.2559, -74.2983),
+    "Dulles Town Center": (39.0301, -77.4266, 39.0343, -77.4205),
+    "Park Meadows Retail Resort": (39.5609, -104.8784, 39.5641, -104.8744),
+    "Destiny USA": (43.0663, -76.1751, 43.0723, -76.1703),
+    "Cherry Hill Mall": (39.9399, -75.0282, 39.9449, -75.0221),
+    "Eastview Mall": (43.027, -77.4486, 43.0315, -77.4411),
+    "Southdale Center": (44.8791, -93.3275, 44.8825, -93.323),
+    "Glendale Galleria": (34.1424, -118.2599, 34.147, -118.255),
+    "Kings Plaza Shopping Center": (40.6088, -73.9221, 40.6115, -73.9183),
+    "Natick Mall": (42.3001, -71.3863, 42.3038, -71.382),
+    "Burlington Mall": (42.4804, -71.2157, 42.4847, -71.2113),
+    "Oakbrook Center": (41.8468, -87.9575, 41.8544, -87.9482),
+    "Westfield Garden State Plaza": (40.9149, -74.0782, 40.9203, -74.0741),
+    "The Galleria": (29.7355, -95.4668, 29.7404, -95.4609),
+    "Lenox Square": (33.8447, -84.3646, 33.8487, -84.3605),
+    "Woodfield Mall": (42.0436, -88.0414, 42.0495, -88.032),
+    "American Dream": (40.8053, -74.0723, 40.8118, -74.0639),
     "City Point": (40.69009, -73.98339, 40.69168, -73.98242),
     "Queens Place": (40.73515, -73.87519, 40.73633, -73.87328),
     "Staten Island Mall": (40.57937, -74.16763, 40.58438, -74.16329),
@@ -348,6 +421,7 @@ MALLS = {
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
 # Boxes: the station building plus ~150 m.
 STATIONS = {
+    "Portland Union Station": (45.5283, -122.6778, 45.5298, -122.6758),
     "Denver Union Station": (39.7512, -105.003, 39.7553, -104.9975),
     "Washington Union Station": (38.8953, -77.0093, 38.8999, -77.003),
     "Los Angeles Union Station": (34.0538, -118.2386, 34.0584, -118.2331),
@@ -432,6 +506,8 @@ HALLS = {
 # the tags they get in our cells, so the app has an outline to draw the plan in. Shapes stay
 # OpenStreetMap's. (type, id) -> (a point in it, tags).
 VENUE_OUTLINES = {
+    # The named retail landuse includes parking. The central building contains the indoor units.
+    ("way", 431115604): ((34.239, -118.556), {"shop": "mall", "name": "Northridge Fashion Center"}),
     ("way", 264667030): ((40.7515, -73.9958), {"building": "train_station", "name": "Moynihan Train Hall"}),
     ("way", 75309461): ((40.7123, -74.0155), {"shop": "mall", "name": "Brookfield Place"}),  # 225 Liberty Street
 }
@@ -487,7 +563,11 @@ def query(box, timeout=25):
             f"nwr[aeroway~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"nwr[amenity~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
             f"nwr[room~\"^(security_check|security_checkpoint|baggage_claim|baggage_reclaim)$\"]({b});"
-            f"way[indoor]({b});nwr[level][shop]({b});nwr[level][amenity]({b});"
+            f"way[indoor]({b});rel[indoor]({b});nwr[level][room]({b});nwr[repeat_on][room]({b});"
+            f"way[room][!level][!repeat_on]({b});rel[room][!level][!repeat_on]({b});way[unit]({b});rel[unit]({b});"
+            f'way[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"]({b});'
+            f'rel[amenity~"^(restaurant|cafe|fast_food|bar|pub|food_court|ice_cream|biergarten|cinema|toilets)$"]({b});'
+            f"nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
             f"way[highway=elevator][level]({b});node[indoor=yes][craft=electronics_repair][name][level]({b});"
@@ -495,7 +575,7 @@ def query(box, timeout=25):
             f"node[aeroway=gate]({b});way(bn)[level];"
             f"way[aeroway=terminal]({b});way[building=train_station]({b});way[building=transportation]({b});"
             f"rel[aeroway=terminal]({b});rel[building=train_station]({b});rel[building=transportation]({b});"
-            f"way[shop=mall]({b});rel[shop=mall]({b});"
+            f"way[shop]({b});rel[shop]({b});"
             f"way[leisure=stadium]({b});way[building=stadium]({b});rel[leisure=stadium]({b});"
             f"way[amenity~\"^(conference_centre|exhibition_centre)$\"]({b});"
             f"nwr[amenity~\"^(parking|car_rental|taxi|bus_station)$\"]({b});nwr[aeroway=passenger_pickup]({b});"
@@ -624,10 +704,46 @@ def is_vacant(tags):
         tags.get("shop") == "vacant" or tags.get("name", "").lower() in ("empty", "vacant", "leerstand"))
 
 
-def compact(element):
+def sanitize_levels(elements):
+    """Drops what has an unreadable floor. A terminal, station or mall outline loses only the tag:
+    its own floor isn't a plan floor, and without the outline its venue has no plan. The elements
+    are copied, not changed: overlapping cells are cut from one shared Overpass response."""
+    from indoor_inventory import classify
+    kept = []
+    for element in elements:
+        tags = element.get("tags") or {}
+        for key in ("level", "repeat_on"):
+            if key not in tags:
+                continue
+            value = clean_level(tags[key])
+            if value is None:
+                if classify(element) != "footprint" and (element["type"], element["id"]) not in VENUE_OUTLINES:
+                    break
+                tags = {k: v for k, v in tags.items() if k != key}
+                element = {**element, "tags": tags}
+            elif value != tags[key]:
+                tags = {**tags, key: value}
+                element = {**element, "tags": tags}
+        else:
+            kept.append(element)
+    return kept
+
+
+def compact(element, *, mall_rings=()):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
     raw = element.get("tags") or {}
+    # Explicit room=* polygons also occur without indoor=room. Do not turn
+    # unrelated unit numbers, open lines or elevators into store polygons.
+    if ("level" in tags or "repeat_on" in tags) and tags.get("access") not in ("private", "no", "permit"):
+        room = tags.get("room")
+        if room in ("toilet", "toilets", "bathroom"):
+            tags.setdefault("amenity", "toilets")
+        ring = element.get("geometry") or []
+        if (room and room not in ("no", "elevator", "stairs") and "highway" not in tags
+                and ((len(ring) >= 4 and ring[0] == ring[-1]) or
+                     (element["type"] == "relation" and tags.get("type") == "multipolygon"))):
+            tags.setdefault("indoor", "room")
     if airport_service(raw):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
@@ -646,7 +762,24 @@ def compact(element):
         tags.pop("name:en", None)
     kind = element["type"]
     if not tags or not wanted(kind, tags):
-        return None
+        # Preserve an unassigned store polygon for inventory. Its floor remains
+        # unknown. Avoid pulling unrelated street shops into the indoor bundle.
+        from indoor_inventory import FOOD, centre
+        unit = (tags.get("shop") or tags.get("room") or raw.get("unit")
+                or tags.get("amenity") in FOOD or tags.get("amenity") in ("cinema", "toilets"))
+        if not (mall_rings and unit and kind != "node"
+                and (raw.get("unit") or not {"level", "repeat_on"} & tags.keys())
+                and tags.get("access") not in ("private", "no", "permit")):
+            return None
+        from indoor_prune import in_ring, outline_rings
+        rings = outline_rings(element)
+        # Anchor stores often share the outer wall. Use the inventory's
+        # center test instead of requiring every wall vertex to be inside.
+        center = centre(element)
+        if not rings or not center or not any(in_ring(center, mall) for mall in mall_rings):
+            return None
+    if raw.get("unit") and kind != "node":
+        tags["unit"] = raw["unit"]
     out = {"type": kind, "id": element["id"], "tags": tags}
     if kind == "node":
         out["lat"], out["lon"] = round(element["lat"], 6), round(element["lon"], 6)
@@ -786,9 +919,10 @@ def fetch_postpass(box):
     for a whole venue, for when the Overpass servers are busy. It holds shapes and not node lists, so
     a gate counts as standing on a way when it is one of the way's points."""
     s, w, n, e = box
+    outline_ids = ",".join(str(oid) for kind, oid in VENUE_OUTLINES if kind == "way") or "NULL"
     parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
-             f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND (tags ?| array['indoor','level','repeat_on','aeroway','railway',"
-             f"'public_transport','amenity','leisure','room'] OR tags->>'shop' = 'mall' OR tags->>'building' IN ('train_station','transportation','stadium'))"
+             f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND ((osm_type = 'W' AND osm_id IN ({outline_ids})) OR tags ?| array['indoor','level','repeat_on','aeroway','railway',"
+             f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ?| array['shop','unit']) OR tags->>'building' IN ('train_station','transportation','stadium'))"
              for table in ("point", "line", "polygon")]
     body = urllib.parse.urlencode({"options[geojson]": "false", "data": " UNION ALL ".join(parts)}).encode()
     for attempt in range(4):
@@ -899,8 +1033,16 @@ def is_closed(element):
 
 def write(row, col, elements, label):
     box = cell_box(row, col)
+    original = len(elements)
+    elements = sanitize_levels(elements)
+    if len(elements) != original:
+        print(f"{label} {row},{col}: dropped {original - len(elements)} input features with invalid levels")
     record_gate_ways(elements)
-    kept = [c for c in (compact(e) for e in elements) if c and touches(c, box) and not is_closed(c)]
+    from indoor_prune import outline_rings
+    mall_rings = [ring for e in elements if (e.get("tags", {}).get("shop") == "mall"
+                  or VENUE_OUTLINES.get((e["type"], e["id"]), (None, {}))[1].get("shop") == "mall")
+                  and e["type"] != "node" for ring in outline_rings(e)]
+    kept = [c for c in (compact(e, mall_rings=mall_rings) for e in elements) if c and touches(c, box) and not is_closed(c)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
     # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
     # doesn't ask Overpass for it again when the cell happens to have none.
