@@ -17986,6 +17986,765 @@
    "radius": null
   },
   {
+   "name": "Cordova Mall",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Cordova Mall"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 1,
+    "shop": 7,
+    "shop_named": 7,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 7,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    30.47375,
+    -87.20963,
+    30.47768,
+    -87.20543
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Northlake Mall Charlotte",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Northlake Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 5,
+    "shop_named": 5,
+    "food": 3,
+    "food_named": 3,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 3
+    },
+    "1.0": {
+     "shop": 2,
+     "food": 3,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.3508,
+    -80.85413,
+    35.35347,
+    -80.84827
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Pavilion Bainbridge Island",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Pavilion"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 2,
+    "amenity_named": 2,
+    "restroom": 2,
+    "food": 4,
+    "food_named": 4,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "food": 3,
+     "shop": 1,
+     "restroom": 1
+    },
+    "1.0": {
+     "amenity": 1,
+     "restroom": 1,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    47.62695,
+    -122.52209,
+    47.62754,
+    -122.52114
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Madison Public Market",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Madison Public Market"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop": 16,
+    "shop_named": 5,
+    "wall": 16,
+    "amenity": 1
+   },
+   "per_level": {
+    "0.0": {
+     "room": 1,
+     "food": 5,
+     "shop": 16,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.09294,
+    -89.36231,
+    43.09369,
+    -89.36125
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Santa Monica Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Santa Monica Plaza"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "amenity": 1,
+    "amenity_named": 1,
+    "shop": 4,
+    "shop_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "shop": 3,
+     "food": 3
+    },
+    "1.0": {
+     "food": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.04815,
+    -118.44356,
+    34.04863,
+    -118.44263
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Greenery Mall",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Greenery Mall"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    0.5,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 8,
+    "room": 2,
+    "food": 4,
+    "food_named": 4,
+    "shop": 8,
+    "shop_named": 8,
+    "amenity": 4,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 4,
+     "room": 2,
+     "food": 4,
+     "shop": 8,
+     "amenity": 4
+    },
+    "0.5": {
+     "stairs": 8
+    },
+    "1.0": {
+     "stairs": 4
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    25.68689,
+    -80.32091,
+    25.68808,
+    -80.31966
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Throggs Neck Shopping Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Throggs Neck Shopping Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "amenity": 1,
+    "amenity_named": 1,
+    "shop": 3,
+    "shop_named": 3,
+    "stairs": 2,
+    "elevator": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1,
+     "stairs": 2,
+     "elevator": 2
+    },
+    "1.0": {
+     "food": 4,
+     "amenity": 1,
+     "shop": 2,
+     "stairs": 2,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.8225,
+    -73.8388,
+    40.82463,
+    -73.8365
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Port Angeles Wharf",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Port Angeles Wharf"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 1,
+    "footprint": 1,
+    "shop": 2,
+    "shop_named": 2,
+    "food": 6,
+    "food_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1,
+     "food": 4
+    },
+    "1.0": {
+     "food": 2,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    48.12051,
+    -123.43088,
+    48.12126,
+    -123.43005
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Solaris Vail",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Solaris Vail"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 3,
+    "amenity_named": 3,
+    "shop": 10,
+    "shop_named": 10,
+    "food": 6,
+    "food_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 2,
+     "shop": 7,
+     "food": 3
+    },
+    "1.0": {
+     "amenity": 1,
+     "food": 3,
+     "shop": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.64206,
+    -106.37638,
+    39.64295,
+    -106.37479
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "9th & Front Shopping Platz",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "9th & Front Shopping Platz"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 9,
+    "shop_named": 9,
+    "food": 4,
+    "food_named": 4,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 4,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 5,
+     "food": 3,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    47.59586,
+    -120.66129,
+    47.59625,
+    -120.66072
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Del Mar Highlands Town Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Del Mar Highlands Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "landside": 1,
+    "food": 23,
+    "food_named": 23,
+    "amenity": 3,
+    "amenity_named": 3,
+    "shop": 25,
+    "shop_named": 25,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 8,
+     "shop": 23,
+     "elevator": 1
+    },
+    "1.0": {
+     "amenity": 3,
+     "food": 12,
+     "shop": 2,
+     "elevator": 1
+    },
+    "2.0": {
+     "food": 3,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.94942,
+    -117.23391,
+    32.95255,
+    -117.23193
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Sunset Collection",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Sunset Collection"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop": 8,
+    "shop_named": 8,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 4
+    },
+    "1.0": {
+     "shop": 4,
+     "food": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.09347,
+    -118.37824,
+    34.09403,
+    -118.37752
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Sunset Plaza Silver Lake",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Sunset Plaza Silver Lake"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "shop": 5,
+    "shop_named": 5,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "food": 4,
+     "shop": 5,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.09508,
+    -118.28364,
+    34.09569,
+    -118.28267
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Whalers Village",
    "kind": "mall",
    "cells": 1,

@@ -214,6 +214,19 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "Cordova Mall": (30.47375, -87.20963, 30.47768, -87.20543),
+    "Northlake Mall Charlotte": (35.3508, -80.85413, 35.35347, -80.84827),
+    "The Pavilion Bainbridge Island": (47.62695, -122.52209, 47.62754, -122.52114),
+    "Madison Public Market": (43.09294, -89.36231, 43.09369, -89.36125),
+    "Santa Monica Plaza": (34.04815, -118.44356, 34.04863, -118.44263),
+    "The Greenery Mall": (25.68689, -80.32091, 25.68808, -80.31966),
+    "Throggs Neck Shopping Center": (40.8225, -73.8388, 40.82463, -73.8365),
+    "Port Angeles Wharf": (48.12051, -123.43088, 48.12126, -123.43005),
+    "Solaris Vail": (39.64206, -106.37638, 39.64295, -106.37479),
+    "9th & Front Shopping Platz": (47.59586, -120.66129, 47.59625, -120.66072),
+    "Del Mar Highlands Town Center": (32.94942, -117.23391, 32.95255, -117.23193),
+    "Sunset Collection": (34.09347, -118.37824, 34.09403, -118.37752),
+    "Sunset Plaza Silver Lake": (34.09508, -118.28364, 34.09569, -118.28267),
     "Whalers Village": (20.92086, -156.6959, 20.92196, -156.69365),
     "La Encantada": (32.32489, -110.93085, 32.32562, -110.9288),
     "Provo Towne Centre": (40.21611, -111.66414, 40.21805, -111.66234),
@@ -581,6 +594,15 @@ VENUE_OUTLINES = {
     ("way", 301177395): ((39.74919, -105.05726), {"shop": "mall", "name": "Edgewater Public Market"}),
     ("way", 225418547): ((39.47734, -106.04462), {"shop": "mall", "name": "La Cima Mall"}),
     ("way", 31667484): ((27.77408, -82.63478), {"shop": "mall", "name": "Sundial St. Pete"}),
+    ("way", 432503873): ((43.09332, -89.36178), {"shop": "mall", "name": "Madison Public Market"}),
+    ("way", 389154836): ((48.12088, -123.43047), {"shop": "mall", "name": "Port Angeles Wharf"}),
+    ("way", 695529234): ((39.6425, -106.37559), {"shop": "mall", "name": "Solaris Vail"}),
+    ("way", 318029103): ((47.59605, -120.66101), {"shop": "mall", "name": "9th & Front Shopping Platz"}),
+    ("way", 958998005): ((32.94968, -117.23357), {"shop": "mall", "name": "Del Mar Highlands Town Center"}),
+    ("way", 31817980): ((32.95078, -117.23292), {"shop": "mall", "name": "Del Mar Highlands Town Center"}),
+    ("way", 31818250): ((32.9519, -117.23241), {"shop": "mall", "name": "Del Mar Highlands Town Center"}),
+    ("way", 429386228): ((34.09377, -118.37791), {"shop": "mall", "name": "Sunset Collection"}),
+    ("way", 111204655): ((34.09529, -118.28306), {"shop": "mall", "name": "Sunset Plaza Silver Lake"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
