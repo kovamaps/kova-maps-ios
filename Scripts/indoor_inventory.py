@@ -54,7 +54,9 @@ def levels(raw):
         for t in (commas if is_list else [piece]):
             t = t.replace(",", ".")
             try:
-                out.add(float(t))
+                value = float(t)
+                if -50 <= value <= 200:
+                    out.add(value)
                 continue
             except ValueError:
                 pass
@@ -65,7 +67,7 @@ def levels(raw):
                 except ValueError:
                     continue
                 lo, hi = min(a, b), max(a, b)
-                if hi - lo <= 60:
+                if -50 <= lo <= hi <= 200 and hi - lo <= 60:
                     v = lo
                     while v <= hi:
                         out.add(v)

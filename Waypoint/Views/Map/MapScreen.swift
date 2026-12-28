@@ -3993,7 +3993,11 @@ struct MapScreen: View {
     /// with a mapped one nearby), else Mapbox's. A plan is kept with its floor while zoomed out past
     /// the fade, but its floors show, and answer, only while it's visibly drawn.
     private var showsFloorButton: Bool {
-        showsStreetControls && indoor.isPlanShown && (indoor.drawsOwnFloorPlan ? indoor.levels : airportIndoor.levels).count > 1
+        guard showsStreetControls, indoor.isPlanShown else { return false }
+        if indoor.drawsOwnFloorPlan {
+            return IndoorFloorButton.canShow(levels: indoor.levels, selected: indoor.selectedLevel)
+        }
+        return IndoorFloorButton.canShow(levels: airportIndoor.levels, selected: airportIndoor.selectedLevel)
     }
 
     /// Inside a venue the compass stays up on a map facing north too, over the floor button, as

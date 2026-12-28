@@ -3,7 +3,67 @@ import XCTest
 @testable import Waypoint
 
 final class IndoorMapTests: XCTestCase {
+    func testRawCellKeepsValidNeighboursAndSkipsBrokenGeometry() throws {
+        let json = """
+        {"elements":[
+          {"type":"way","id":1,"tags":{"indoor":"wall"},"geometry":[{"lat":1,"lon":2},null,{"lat":3,"lon":4}]},
+          {"type":"node","id":2,"tags":{"aeroway":"gate"},"lat":91,"lon":0},
+          {"type":"relation","id":9223372036854775807,"tags":{"shop":"mall"},
+            "members":[{"geometry":[{"lat":0,"lon":0},{"lat":1,"lon":1},{"lat":1,"lon":0},{"lat":0,"lon":0}]}]},
+          {"type":"node","id":4,"tags":{"shop":"books","level":"1"},"lat":1,"lon":2}
+        ]}
+        """
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(response.features.map(\.id), [4])
+        XCTAssertThrowsError(try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(#"{"elements":[null]}"#.utf8)))
+    }
+
+    func testMostlyBrokenAnswerIsRefused() throws {
+        func answer(good: Int, broken: Int) -> Data {
+            let elements = (0..<good).map { #"{"type":"node","id":\#($0),"lat":1,"lon":2,"tags":{"shop":"books","level":"1"}}"# }
+                + Array(repeating: "null", count: broken)
+            return Data("{\"elements\":[\(elements.joined(separator: ","))]}".utf8)
+        }
+        XCTAssertThrowsError(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 1, broken: 9)))
+        XCTAssertThrowsError(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 74, broken: 26)))
+        XCTAssertEqual(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 75, broken: 25)).features.count, 75)
+        XCTAssertEqual(try JSONDecoder().decode(OverpassIndoorResponse.self, from: answer(good: 0, broken: 0)).features.count, 0,
+                       "an empty answer is still an answer")
+    }
+
+    func testRelationWithABrokenMemberKeepsItsOtherOutlines() throws {
+        let ring = #"[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]"#
+        let json = """
+        {"elements":[{"type":"relation","id":7,"tags":{"shop":"mall","name":"Mall"},"members":[
+          {"type":"way","role":"outer","geometry":\(ring)},
+          {"type":"way","role":"outer","geometry":[{"lat":5,"lon":5},null]},
+          {"type":"node","role":"entrance"}]}]}
+        """
+        let data = Data(json.utf8)
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: data)
+        XCTAssertEqual(response.features.count, 1)
+        XCTAssertEqual(response.features.first?.coordinates.count, 4)
+        XCTAssertEqual(OverpassIndoorResponse.conditions(in: data), [.damaged])
+        let whole = Data(json.replacingOccurrences(of: #"[{"lat":5,"lon":5},null]"#, with: ring).utf8)
+        XCTAssertEqual(OverpassIndoorResponse.conditions(in: whole), [.intact], "a node member isn't a lost outline")
+    }
+
+    func testRawCellAppliesWriterFiltersBeforeDrawing() throws {
+        let json = """
+        {"elements":[
+          {"type":"node","id":1,"lat":1,"lon":2,"tags":{"amenity":"parking"}},
+          {"type":"node","id":2,"lat":1,"lon":2,"tags":{"railway":"station"}},
+          {"type":"node","id":3,"lat":1,"lon":2,"tags":{"amenity":"parking","parking":"multi-storey"}},
+          {"type":"node","id":4,"lat":1,"lon":2,"tags":{"amenity":"taxi"}},
+          {"type":"way","id":5,"tags":{"highway":"steps"},"geometry":[{"lat":1,"lon":2},{"lat":1,"lon":3}]}
+        ]}
+        """
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(response.features.map(\.id), [3, 4])
+    }
+
     func testLevelParsing() {
+        XCTAssertEqual(IndoorMapParsing.levels(from: "1 - -2; 3"), [-2, -1, 0, 1, 3])
         XCTAssertEqual(IndoorMapParsing.levels(from: "1"), [1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "-1"), [-1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "0;1"), [0, 1])

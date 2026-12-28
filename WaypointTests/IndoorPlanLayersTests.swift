@@ -1,5 +1,6 @@
 import CoreLocation
 import MapboxMaps
+import SwiftUI
 import XCTest
 @testable import Waypoint
 
@@ -109,6 +110,59 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(a, b)
         let dark = IndoorPlanLayers.content(features: [], pois: [], isAirport: false, isDark: true, key: "same", prefix: "p")
         XCTAssertNotEqual(a, dark)
+    }
+
+    func testFloorButtonNeedsACurrentFloorAndAnAlternative() {
+        let levels = [2.0, -1, 0.5].map(IndoorLevel.init(value:))
+        XCTAssertFalse(IndoorFloorButton.canShow(levels: levels, selected: nil))
+        XCTAssertFalse(IndoorFloorButton.canShow(levels: levels, selected: 0))
+        XCTAssertFalse(IndoorFloorButton.canShow(levels: [levels[0]], selected: 2))
+        XCTAssertTrue(IndoorFloorButton.canShow(levels: levels, selected: 0.5))
+        XCTAssertEqual(IndoorFloorButton.neighbour(of: 0.5, in: levels, step: 1), 2)
+    }
+
+    /// The map screen's column: opening the list brings up the floor banner, which takes some of
+    /// the list's room while it is still growing (iPhone Duo, folded).
+    private struct FloorColumn: View {
+        let levels: [IndoorLevel]
+        let selected: Double
+        let bannerHeight: CGFloat
+        @State private var requested = false
+        @State private var isOpen = false
+
+        var body: some View {
+            VStack(spacing: 8) {
+                Spacer(minLength: 0)
+                IndoorFloorButton(levels: levels, selected: .constant(selected),
+                                  onExpandedChange: { isOpen = $0 }, openRequested: $requested)
+                if isOpen { Color.gray.frame(height: bannerHeight) }
+            }
+            .frame(width: 80, height: 340)
+            .animation(.snappy(duration: 0.25), value: isOpen)
+            .task { requested = true }
+        }
+    }
+
+    /// A list taller than its room opens with the whole of the current floor in view, wherever it is.
+    func testLongFloorListOpensOnTheSelectedFloor() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        func list(in view: UIView) -> UIScrollView? {
+            (view as? UIScrollView) ?? view.subviews.lazy.compactMap(list).first
+        }
+        for (count, selected, banner) in [(5, 4, 90), (6, 5, 90), (5, 0, 90), (8, 4, 90), (8, 7, 90), (8, 0, 90), (12, 6, 90), (12, 11, 0), (12, 6, 0), (3, 2, 90)] {
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(rootView: FloorColumn(
+                levels: (0..<count).map { IndoorLevel(value: Double($0)) }, selected: Double(selected), bannerHeight: CGFloat(banner)))
+            window.makeKeyAndVisible()
+            defer { window.isHidden = true }
+            try await Task.sleep(for: .milliseconds(900))
+            let shown = try XCTUnwrap(list(in: window), "the list is open").bounds
+            // Highest first: 44-point rows, 2 apart.
+            let top = CGFloat(count - 1 - selected) * 46
+            let place = "floor \(selected) of \(count), \(banner)-point banner: showing \(shown.minY)...\(shown.maxY)"
+            XCTAssertLessThanOrEqual(shown.minY, top + 0.5, place)
+            XCTAssertGreaterThanOrEqual(shown.maxY, top + 43.5, place)
+        }
     }
 
     func testFloorButtonStepsToTheNextFloor() {

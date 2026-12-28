@@ -6,6 +6,10 @@ import fetch_indoor_venues as fv
 
 
 class LevelFixTests(unittest.TestCase):
+    def test_inventory_bounds_match_the_app(self):
+        from indoor_inventory import levels
+        self.assertEqual(levels("nan;inf;1e20-1e20;201;-51;1 - -2"), [-2, -1, 0, 1])
+
     def test_compact_applies_fix(self):
         out = fv.compact({"type": "node", "id": 2412802669, "lat": 39.86, "lon": -104.67,
                           "tags": {"aeroway": "gate", "ref": "C31", "level": "2"}})
