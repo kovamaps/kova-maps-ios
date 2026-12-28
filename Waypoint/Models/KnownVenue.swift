@@ -507,6 +507,9 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 38.8718, longitude: -77.3690), radius: 60, kind: .other),
         KnownVenue(name: "Research One", shortName: "Research One",
                    center: CLLocationCoordinate2D(latitude: 38.9554, longitude: -104.7311), radius: 60, kind: .other),
+        // A student center, listed as a hall (#182, batch 22).
+        KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
+                   center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
         // Outside the US, and two more US halls (#144): the airports, stations and malls whose insides
         // OpenStreetMap maps well enough for a plan. Mapbox draws these airports' plans itself, but for
         // Copenhagen's. Radii as above.

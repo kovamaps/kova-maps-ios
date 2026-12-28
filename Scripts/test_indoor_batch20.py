@@ -32,10 +32,11 @@ EXPECTED = {
 # Venues whose live cells also hold a new plaza: their own floors stay as they were.
 NEIGHBOURS = {"Tawa Gateway": [0, 1], "Del Mar Highlands Town Center": [0, 1, 2]}
 # Left out for their sources (a floor plan, a venue map or directory, an emergency map, Google or company websites and
-# PDFs), or for a broken shape in their cell (Plaza Walk). Meridian Pavilion and The Boulevard came in with batch 21.
+# PDFs), or for a broken shape in their cell (Plaza Walk). Meridian Pavilion and The Boulevard came in with batch 21,
+# and an Industry City building with batch 22 (surveys and company websites).
 LEFT_OUT = {"Mandalay Bay Convention Center", "KFC Yum! Center", "St. Louis Union Station", "State Farm Center",
             "Nittany Mall", "Galleria Mall Henderson", "Stanley Marketplace", "J. Wayne Reitz Union",
-            "Paseo de Luz Shops", "Industry City", "Plaza Walk"}
+            "Paseo de Luz Shops", "Plaza Walk"}
 # Parking garages by Newport Centre whose floor counts came from Google imagery (batch 17).
 NEWPORT_GARAGES = {27110670, 331072219, 403420233}
 
