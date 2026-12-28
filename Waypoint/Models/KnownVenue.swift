@@ -493,8 +493,6 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 41.3786, longitude: -83.6351), radius: 60, kind: .other),
         KnownVenue(name: "UCHealth Memorial Hospital North", shortName: "UCHealth Memorial Hospital North",
                    center: CLLocationCoordinate2D(latitude: 38.9673, longitude: -104.7552), radius: 160, kind: .other),
-        KnownVenue(name: "Domino's Farms", shortName: "Domino's Farms",
-                   center: CLLocationCoordinate2D(latitude: 42.3179, longitude: -83.6828), radius: 500, kind: .other),
         // Buildings of medical offices, listed as halls (#182, batch 20).
         KnownVenue(name: "Wendover Medical Center", shortName: "Wendover Medical Center",
                    center: CLLocationCoordinate2D(latitude: 36.0887, longitude: -79.7859), radius: 80, kind: .other),

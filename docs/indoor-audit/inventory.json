@@ -58289,65 +58289,6 @@
    "radius": null
   },
   {
-   "name": "Domino's Farms",
-   "kind": "other",
-   "cells": 2,
-   "cells_expected": 2,
-   "missing_cells": [],
-   "landside_flag": true,
-   "generators": [
-    "Scripts/fetch_indoor_venues.py"
-   ],
-   "outlines": [
-    "Domino's Farms"
-   ],
-   "levels": [
-    0.0,
-    1.0
-   ],
-   "unnamed_levels": [],
-   "unnamed_outline_levels": [],
-   "all_levels": [
-    0.0,
-    1.0
-   ],
-   "counts": {
-    "corridor": 3,
-    "footprint": 1,
-    "room": 26,
-    "shop": 1,
-    "shop_named": 1,
-    "restroom": 3,
-    "amenity": 18,
-    "amenity_named": 18
-   },
-   "per_level": {
-    "0.0": {
-     "corridor": 3,
-     "room": 26,
-     "shop": 1,
-     "restroom": 3,
-     "amenity": 14
-    },
-    "1.0": {
-     "room": 1,
-     "amenity": 4
-    }
-   },
-   "bare_levels": [],
-   "stray_levels": [],
-   "duplicates": 0,
-   "issues": [],
-   "box": [
-    42.31389,
-    -83.6832,
-    42.32185,
-    -83.68235
-   ],
-   "center": null,
-   "radius": null
-  },
-  {
    "name": "Kent State Student Center",
    "kind": "other",
    "cells": 2,
