@@ -31,6 +31,30 @@ enum DebugTrips {
         static let destinationName = "390 Troutman St"
         static var launch: String? { UserDefaults.standard.string(forKey: "WaypointDebugTransitTrip") }
 
+        static func flushingToBroad(now: Date = Date()) -> RouteOption {
+            let start = CLLocationCoordinate2D(latitude: 40.70026, longitude: -73.94113)
+            let broad = CLLocationCoordinate2D(latitude: 40.70648, longitude: -74.01106)
+            let exchange = CLLocationCoordinate2D(latitude: 40.7069, longitude: -74.0113)
+            let path = MTASubwayLines.ridePath(line: "J", from: start, to: broad, referenceLength: 8_000) ?? [start, broad]
+            let formatter = ISO8601DateFormatter()
+            let ride = TransitStep(lineName: "Nassau Street Local", lineShortName: "J", vehicle: "SUBWAY",
+                                   departureStop: "Flushing Av", arrivalStop: "Broad St", numStops: 8,
+                                   headsign: "Broad St", color: "#996633",
+                                   departureISO: formatter.string(from: now.addingTimeInterval(120)),
+                                   arrivalISO: formatter.string(from: now.addingTimeInterval(1320)),
+                                   departureCoordinate: start, agency: "MTA New York City Transit", vehicleName: "Subway")
+            var route = RouteOption(coordinates: path + [exchange], travelTime: 1440, distanceMeters: 8100,
+                                    summary: "J", transitSteps: [ride])
+            route.transitLegs = [.walk(minutes: 2), .transit(ride), .walk(minutes: 2)]
+            route.transitSegments = [
+                TransitSegment(coordinates: path, range: 0..<path.count, isWalk: false, lineLabel: "J",
+                               providerColor: ride.color, isSubway: true, rideIndex: 0, seconds: 1200),
+                TransitSegment(coordinates: [broad, exchange], range: path.count..<(path.count + 1), isWalk: true,
+                               lineLabel: nil, providerColor: nil, isSubway: false, rideIndex: nil, seconds: 120)
+            ]
+            return route
+        }
+
         static func route(now: Date = Date()) -> RouteOption {
             func at(_ latitude: Double, _ longitude: Double) -> CLLocationCoordinate2D { .init(latitude: latitude, longitude: longitude) }
             func iso(_ minutes: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(minutes * 60)) }
