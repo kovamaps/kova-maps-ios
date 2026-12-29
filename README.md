@@ -99,7 +99,8 @@ See [TESTFLIGHT.md](TESTFLIGHT.md) for shipping a beta build to testers.
 
 ```sh
 xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint \
-  -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:WaypointTests
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -destination 'platform=iOS Simulator,name=iPhone Duo' -only-testing:WaypointTests
 ```
 
 A handful of tests talk to live third-party endpoints — MTA Bus Time, Overpass, NYC Open Data.

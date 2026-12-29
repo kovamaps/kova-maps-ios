@@ -20,6 +20,7 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 - Add region-gating tests. Still New York only: the MTA map overlay, bundled indoor venues, and NYC DOT speed limits.
 
 ### Documentation
+- README test command now runs on the iPhone 18 Pro and iPhone Duo simulators instead of iPhone 17.
 - Label this README as the parked MapKit edition and point to the Mapbox edition, which is now the repository's front page.
 
 ### Documentation
