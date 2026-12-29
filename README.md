@@ -46,7 +46,8 @@ Run the `Waypoint` scheme on an iOS simulator. The project and scheme still use 
 
 ```sh
 xcodebuild test -project Waypoint.xcodeproj -scheme Waypoint \
-  -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:WaypointTests
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -destination 'platform=iOS Simulator,name=iPhone Duo' -only-testing:WaypointTests
 ```
 
 Live endpoint tests are opt-in (`TEST_RUNNER_WAYPOINT_LIVE_TESTS=1`). UI tests need simulator location permission and a simulated location.
