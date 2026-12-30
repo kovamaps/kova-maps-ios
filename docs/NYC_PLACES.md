@@ -1,6 +1,6 @@
 # Offline NYC places
 
-[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The derived database [NYCPlaces.sqlite](../Waypoint/NYCPlaces.sqlite) is available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), including attribution and share-alike. Each original row's source is its OSM type and ID, for example [node/6680633193](https://www.openstreetmap.org/node/6680633193). The offline search list and local cards link to the copyright notice. Settings → About → Acknowledgements → OpenStreetMap names NYCPlaces.sqlite as a derivative database (ODbL 4.3) and offers the bundled file itself through the share sheet (ODbL 4.6).
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The derived database [NYCPlaces-full.sqlite](../data/NYCPlaces-full.sqlite), and the copy the app ships without the per-place source records, [NYCPlaces.sqlite](../Waypoint/NYCPlaces.sqlite), are available under [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/), including attribution and share-alike. Each original row's source is its OSM type and ID, for example [node/6680633193](https://www.openstreetmap.org/node/6680633193). The offline search list and local cards link to the copyright notice. Settings → About → Acknowledgements → OpenStreetMap names NYCPlaces.sqlite as a derivative database (ODbL 4.3) and offers the bundled file itself through the share sheet (ODbL 4.6).
 
 [BBBike New York](https://download.bbbike.org/osm/bbbike/NewYork/NewYork.osm.pbf) was downloaded December 14, 2026 UTC, listed as updated December 12 at 16:57:54 UTC. The rolling URL changes. Keep the matching snapshot for regeneration. SHA-256 is `d128278787dc1de8f9abfad52d2768b3051c610d1239236b9059a5c18e7ae7f1`. The listed update date is stored as `PRAGMA user_version` (`20261212`), and the card's attribution line ("© OpenStreetMap contributors · ODbL · Dec 2026") reads its month and year from there.
 
@@ -33,7 +33,7 @@ DuckDB scanned the public Parquet files with a bounding box, followed by exact b
 
 Process descending confidence then GERS ID. Within 80 m, require a unique candidate with the same normalized name and either the same phone or the same category within 30 m. Conflicting phones and ambiguous nearby names are skipped. Distinct spellings and misplaced pins can leave duplicates. Existing values always win. Overture has no hours field in this release.
 
-In SQLite, places.source is the stable OSM ID or overture/ plus GERS ID. Join contributions.place_id to places.source. Each contribution stores GERS, root dataset, upstream ID, version, license, original category and comma-separated fields supplied. Empty fields mean a match with no changes. Other populated fields on OSM rows come from that OSM object. Borough is derived from the selected point and OSM boundaries. snapshots records the OSM SHA-256 and Overture release. Metadata for confidence and status is used only for filtering.
+The app never reads the source records, so they are only in the full database (44 MB); the app's copy (21 MB) drops the `contributions` table and holds the same places. In the full database, places.source is the stable OSM ID or overture/ plus GERS ID. Join contributions.place_id to places.source. Each contribution stores GERS, root dataset, upstream ID, version, license, original category and comma-separated fields supplied. Empty fields mean a match with no changes. Other populated fields on OSM rows come from that OSM object. Borough is derived from the selected point and OSM boundaries. snapshots records the OSM SHA-256 and Overture release. Metadata for confidence and status is used only for filtering.
 
 
 ## Combined coverage
@@ -73,9 +73,9 @@ python -m pip install osmium==4.4.0 shapely==2.0.7 duckdb==1.4.5
 python Scripts/nyc_places.py /path/to/NewYork.osm.pbf
 python Scripts/conflate_places.py /path/to/NewYork.osm.pbf
 python -m unittest discover -s Scripts -p 'test_*places.py'
-sqlite3 Waypoint/NYCPlaces.sqlite 'PRAGMA integrity_check; PRAGMA user_version; SELECT borough,count(*),count(hours),count(phone),count(website),count(chair) FROM places GROUP BY borough;'
+sqlite3 data/NYCPlaces-full.sqlite 'PRAGMA integrity_check; PRAGMA user_version; SELECT borough,count(*),count(hours),count(phone),count(website),count(chair) FROM places GROUP BY borough;'
 ```
 
-Run both passes in order. The second pass reads S3 anonymously with DuckDB httpfs. An optional second argument accepts a local Parquet extract of the same release and bounding box with the original columns except geometry. Keep a copy because older releases expire. To reuse the merger, pass City the prepared area polygons, OSM snapshot digest and bounding box, and provide a fresh v1 index. Contact validation assumes North American numbers.
+Run both passes in order. They write the full database, and the second then writes the app's copy (`python Scripts/conflate_places.py --app-copy` redoes just that). Commit both files. The second pass reads S3 anonymously with DuckDB httpfs. An optional second argument accepts a local Parquet extract of the same release and bounding box with the original columns except geometry. Keep a copy because older releases expire. To reuse the merger, pass City the prepared area polygons, OSM snapshot digest and bounding box, and provide a fresh v1 index. Contact validation assumes North American numbers.
 
 Generate the Xcode project with XcodeGen and run NYCPlacesTests in WaypointTests. The index ships as an app resource and needs no server or migration.

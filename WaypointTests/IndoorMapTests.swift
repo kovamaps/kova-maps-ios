@@ -234,6 +234,42 @@ final class BundledIndoorVenueTests: XCTestCase {
             XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.isInside(venue.footprint.coordinates, $0) })
         }
     }
+
+    /// The bounding-box check only skips work: every answer is what measuring each wall gives,
+    /// above all just inside and just outside the 1.5 m allowance.
+    func testInsideMatchesMeasuringEveryWall() throws {
+        for file in ["indoor_6774_-12298", "indoor_6792_-12330", "indoor_6785_-12336"] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: file, withExtension: "json"))
+            let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).features
+            let rings = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }.map(\.coordinates)
+            let places = features.filter { $0.coordinates.count == 1 }.prefix(300).map(\.centroid)
+            var onWallOnly = 0
+            for ring in rings {
+                let metre: Double = 1 / 111_000
+                let east: Double = metre / cos(ring[0].latitude * .pi / 180)
+                let edges = [ring.max { $0.latitude < $1.latitude }!, ring.min { $0.latitude < $1.latitude }!,
+                             ring.max { $0.longitude < $1.longitude }!, ring.min { $0.longitude < $1.longitude }!]
+                var beside: [CLLocationCoordinate2D] = []
+                for corner in edges {
+                    for away: Double in [0, 1, 1.4, 1.6, 2.1, 2.3, 5] {
+                        let north = away * metre, side = away * east
+                        beside.append(.init(latitude: corner.latitude + north, longitude: corner.longitude))
+                        beside.append(.init(latitude: corner.latitude - north, longitude: corner.longitude))
+                        beside.append(.init(latitude: corner.latitude, longitude: corner.longitude + side))
+                        beside.append(.init(latitude: corner.latitude, longitude: corner.longitude - side))
+                    }
+                }
+                for point in places + beside {
+                    let place = IndoorFeature(id: 1, kind: .shop, name: nil, levels: [0], coordinates: [point], isArea: false)
+                    let within = IndoorViewModel.contains(ring, point)
+                    let onWall = IndoorViewModel.boundaryDistance(ring, to: point) < 1.5
+                    if onWall && !within { onWallOnly += 1 }
+                    XCTAssertEqual(IndoorViewModel.isInside(ring, place), within || onWall, "\(file) \(point)")
+                }
+            }
+            XCTAssertGreaterThan(onWallOnly, 0, "No point tested the wall allowance in \(file)")
+        }
+    }
 }
 
 @MainActor
