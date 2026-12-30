@@ -876,14 +876,21 @@ def cell_box(row, col):
     return s, w, s + CELL + 2 * MARGIN, w + CELL + 2 * MARGIN
 
 
-def query(box, timeout=25):
-    """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause is the bundle's own)."""
-    b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
+def bundle_clauses(box, b):
+    """What only the published cells ask for: outlines OSM doesn't tag as venues, the buildings on a mall's
+    property, and the places `service_kind` files under `amenity`."""
     s, w, n, e = box
-    outlines = "".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
-                       if s <= lat <= n and w <= lon <= e)
-    outlines += f"way(id:{','.join(str(i) for _, i in sorted(SITE_BUILDINGS))})({b});"
-    outlines += "".join(f"nwr[{floor}][name][{key}]({b});" for floor in ("level", "repeat_on") for key in SERVICE_TAGS)
+    return ("".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
+                    if s <= lat <= n and w <= lon <= e)
+            + f"way(id:{','.join(str(i) for _, i in sorted(SITE_BUILDINGS))})({b});"
+            + "".join(f"nwr[{floor}][name][{key}]({b});" for floor in ("level", "repeat_on") for key in SERVICE_TAGS))
+
+
+def query(box, timeout=25):
+    """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause and `bundle_clauses`
+    are the bundle's own)."""
+    b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
+    outlines = bundle_clauses(box, b)
     return (f"[out:json][timeout:{timeout}];("
             f"way[aeroway=jet_bridge][level]({b});"
             f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
