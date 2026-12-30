@@ -17986,6 +17986,246 @@
    "radius": null
   },
   {
+   "name": "The Outlets at Orange",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Outlets at Orange"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "amenity": 1,
+    "amenity_named": 1,
+    "footprint": 1,
+    "shop": 54,
+    "shop_named": 54,
+    "food": 13,
+    "food_named": 13,
+    "landside": 3
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "shop": 54,
+     "food": 13
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.77952,
+    -117.89616,
+    33.78594,
+    -117.8891
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Carlsbad Premium Outlets",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Carlsbad Premium Outlets"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 44,
+    "shop_named": 26,
+    "food": 4,
+    "food_named": 4,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 26,
+     "food": 4,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/1596060193)",
+    "no floor: shop  (way/1596060195)",
+    "no floor: shop  (way/1596060196)",
+    "no floor: shop  (way/1596060197)",
+    "no floor: shop  (way/1596060198)",
+    "no floor: shop  (way/1596060201)",
+    "no floor: shop  (way/1596060202)",
+    "no floor: shop  (way/1596060203)",
+    "no floor: shop  (way/1596060204)",
+    "no floor: shop  (way/1596060205)",
+    "no floor: shop  (way/1596060206)",
+    "no floor: shop  (way/1596060207)",
+    "no floor: shop  (way/1596060221)",
+    "no floor: shop  (way/1596060222)",
+    "no floor: shop  (way/1596060223)",
+    "no floor: shop  (way/1596060224)",
+    "no floor: shop  (way/1596060225)",
+    "no floor: shop  (way/1596060226)"
+   ],
+   "box": [
+    33.12399,
+    -117.32335,
+    33.12885,
+    -117.31895
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "West Village Dallas",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "West Village Dallas"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "food": 8,
+    "food_named": 8,
+    "shop": 30,
+    "shop_named": 27
+   },
+   "per_level": {
+    "0.0": {
+     "food": 8,
+     "shop": 30
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.80761,
+    -96.79824,
+    32.80907,
+    -96.7965
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Platform Culver City",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Platform Culver City"
+   ],
+   "levels": [
+    0.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 2,
+    "footprint": 1,
+    "room": 2,
+    "shop": 10,
+    "shop_named": 10,
+    "food": 3,
+    "food_named": 3,
+    "restroom": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "room": 1,
+     "shop": 10,
+     "food": 2,
+     "restroom": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "elevator": 1
+    },
+    "2.0": {
+     "room": 1,
+     "food": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'bianca' on [0.0]: way/893442165 and way/893442166 17 m apart"
+   ],
+   "box": [
+    34.02612,
+    -118.38939,
+    34.02765,
+    -118.38683
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "The Outlet Collection Seattle",
    "kind": "mall",
    "cells": 4,
@@ -29036,9 +29276,6 @@
    "radius": null
   },
   {
-   "outline_levels": [
-    0.0
-   ],
    "name": "Natick Mall",
    "kind": "mall",
    "cells": 2,
@@ -29064,29 +29301,29 @@
    "counts": {
     "footprint": 1,
     "landside": 5,
-    "shop": 56,
-    "shop_named": 55,
-    "food": 8,
-    "food_named": 8,
-    "restroom": 1
+    "food": 20,
+    "food_named": 20,
+    "shop": 63,
+    "shop_named": 62,
+    "restroom": 2
    },
    "per_level": {
     "0.0": {
-     "shop": 55,
+     "shop": 59,
      "food": 7,
      "restroom": 1
     },
     "1.0": {
-     "shop": 1,
-     "food": 1
+     "food": 13,
+     "shop": 4,
+     "restroom": 1
     }
    },
    "bare_levels": [
-    0.0
-   ],
-   "stray_levels": [
+    0.0,
     1.0
    ],
+   "stray_levels": [],
    "duplicates": 0,
    "issues": [],
    "box": [
@@ -59835,6 +60072,295 @@
     4.3603,
     50.8613,
     4.3614
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "O'Hare Multi-Modal Facility",
+   "kind": "station",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "O'Hare Multi-Modal Facility"
+   ],
+   "levels": [
+    1.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0
+   ],
+   "counts": {
+    "room": 9,
+    "footprint": 1,
+    "stairs": 6,
+    "landside": 13,
+    "elevator": 1,
+    "shop": 1,
+    "shop_named": 1,
+    "restroom": 2,
+    "amenity": 1
+   },
+   "per_level": {
+    "1.0": {
+     "room": 2,
+     "stairs": 6,
+     "elevator": 1,
+     "shop": 1,
+     "restroom": 2,
+     "amenity": 1
+    },
+    "2.0": {
+     "elevator": 1
+    },
+    "3.0": {
+     "room": 8,
+     "stairs": 6,
+     "elevator": 1
+    },
+    "4.0": {
+     "elevator": 1
+    },
+    "5.0": {
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.99238,
+    -87.88264,
+    41.99351,
+    -87.88188
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hinds University Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hinds University Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "corridor": 10,
+    "room": 150,
+    "food": 2,
+    "food_named": 2,
+    "restroom": 12,
+    "wall": 41,
+    "elevator": 4,
+    "area": 5,
+    "amenity": 15,
+    "amenity_named": 2,
+    "stairs": 7,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "corridor": 5,
+     "room": 39,
+     "food": 1,
+     "restroom": 2,
+     "elevator": 4,
+     "area": 1,
+     "stairs": 2,
+     "amenity": 3
+    },
+    "1.0": {
+     "room": 62,
+     "elevator": 4,
+     "corridor": 3,
+     "restroom": 6,
+     "area": 3,
+     "amenity": 4,
+     "stairs": 7
+    },
+    "2.0": {
+     "room": 54,
+     "elevator": 4,
+     "stairs": 2,
+     "restroom": 4,
+     "area": 1,
+     "shop": 1,
+     "food": 1,
+     "amenity": 8,
+     "corridor": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.31089,
+    -83.18315,
+    35.31155,
+    -83.18246
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "UT Dallas Student Union",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "UT Dallas Student Union"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "corridor": 4,
+    "area": 3,
+    "room": 68,
+    "restroom": 8,
+    "elevator": 1,
+    "food": 3,
+    "food_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "room": 56,
+     "elevator": 1,
+     "restroom": 4,
+     "corridor": 2
+    },
+    "1.0": {
+     "area": 3,
+     "room": 13,
+     "restroom": 4,
+     "elevator": 1,
+     "corridor": 1
+    },
+    "2.0": {
+     "corridor": 1,
+     "food": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.98609,
+    -96.7493,
+    32.98724,
+    -96.74846
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "UW-Stout Memorial Student Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "UW-Stout Memorial Student Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 1,
+    "restroom": 3,
+    "shop": 3,
+    "shop_named": 3,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 3,
+     "food": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "room": 1,
+     "restroom": 3,
+     "food": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    44.87257,
+    -91.92696,
+    44.8736,
+    -91.92606
    ],
    "center": null,
    "radius": null

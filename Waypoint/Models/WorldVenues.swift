@@ -137,6 +137,7 @@ extension KnownVenue {
     ]
 
     private static let worldStations: [Row] = [
+        ("O'Hare Multi-Modal Facility", "O'Hare Multi-Modal Facility", 41.99294, -87.88226, 100),
         ("Kansas City Union Station", "Kansas City Union Station", 39.08527, -94.58552, 140),
         ("Portland Union Station", "Portland Union Station", 45.52905, -122.67680, 200),
         ("Hannover Hauptbahnhof", "Hannover Hbf", 52.3768, 9.7410, 240),
@@ -206,6 +207,10 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("The Outlets at Orange", "The Outlets at Orange", 33.78273, -117.89263, 540),
+        ("Carlsbad Premium Outlets", "Carlsbad Premium Outlets", 33.12642, -117.32115, 380),
+        ("West Village Dallas", "West Village Dallas", 32.80834, -96.79737, 140),
+        ("Platform Culver City", "Platform Culver City", 34.02688, -118.38811, 180),
         ("The Outlet Collection Seattle", "The Outlet Collection Seattle", 47.29919, -122.24591, 340),
         ("The Avenues Jacksonville", "The Avenues Jacksonville", 30.18447, -81.55418, 340),
         ("Vancouver Mall", "Vancouver Mall", 45.65827, -122.58369, 320),

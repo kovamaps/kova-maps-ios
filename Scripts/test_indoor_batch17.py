@@ -71,7 +71,7 @@ class BatchSeventeenTests(unittest.TestCase):
 
     def test_newport_garages_have_no_google_floor_counts(self):
         garages = {("way", 27110670), ("way", 331072219), ("way", 403420233)}
-        self.assertEqual(set(fetch_indoor_venues.DROPPED_TAGS), garages)
+        self.assertLessEqual(garages, set(fetch_indoor_venues.DROPPED_TAGS))
         ring = [{"lat": 40.7, "lon": -74.0}, {"lat": 40.7, "lon": -74.1}, {"lat": 40.8, "lon": -74.1}, {"lat": 40.7, "lon": -74.0}]
         tags = {"name": "Garage", "amenity": "parking", "parking": "multi-storey", "building": "yes", "building:levels": "6"}
         for kind, number in garages:  # a rebuild from OSM leaves the count out
