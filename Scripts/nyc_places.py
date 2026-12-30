@@ -131,4 +131,4 @@ def build(path, output):
 
 
 if __name__ == "__main__":
-    build(sys.argv[1], "Waypoint/NYCPlaces.sqlite")
+    build(sys.argv[1], "data/NYCPlaces-full.sqlite")

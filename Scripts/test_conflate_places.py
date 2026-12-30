@@ -1,10 +1,17 @@
+from itertools import zip_longest
+from pathlib import Path
 import sqlite3
 import unittest
 
-from conflate_places import City, eligible, key, match, merge
+from conflate_places import APP, FULL, City, eligible, key, match, merge
 
 ROOT = dict(dataset="Foursquare", record_id="abc", version="2026-04-14",
             license="Apache-2.0", property="")
+
+
+def bundled(name):
+    path = Path(__file__).resolve().parents[1] / name
+    return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
 
 
 def fixture():
@@ -51,9 +58,7 @@ class ConflationTests(unittest.TestCase):
                          [("test", "abc", "phone")])
 
     def test_bundled_index(self):
-        from pathlib import Path
-        path = Path(__file__).resolve().parents[1] / "Waypoint/NYCPlaces.sqlite"
-        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+        with bundled(FULL) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(), ("ok",))
             total, unique, originals = db.execute("""
                 SELECT count(*),count(distinct source),sum(source NOT LIKE 'overture/%')
@@ -69,3 +74,19 @@ class ConflationTests(unittest.TestCase):
                 SELECT count(*) FROM contributions WHERE dataset='Foursquare'
                 AND license='Apache-2.0' AND version IS NOT NULL AND record_id IS NOT NULL
                 AND fields LIKE 'name,%'""").fetchone()[0], 0)
+
+    def test_app_copy_holds_the_same_places_without_sources(self):
+        with bundled(FULL) as full, bundled(APP) as app:
+            self.assertEqual(app.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+            for query in ("PRAGMA user_version", "SELECT * FROM snapshots"):
+                self.assertEqual(app.execute(query).fetchall(), full.execute(query).fetchall())
+            self.assertIsNone(app.execute(
+                "SELECT 1 FROM sqlite_master WHERE name IN ('contributions','by_place')").fetchone())
+            rows = "SELECT rowid,* FROM places ORDER BY rowid"
+            for ours, theirs in zip_longest(app.execute(rows), full.execute(rows)):
+                self.assertEqual(ours, theirs)
+            for words in ('"pizza"*', '"jfk"*', '"star"* "coff"*', '"queens"* "place"*'):
+                found = "SELECT rowid FROM places WHERE places MATCH ? ORDER BY rowid"
+                matches = app.execute(found, [words]).fetchall()
+                self.assertTrue(matches)
+                self.assertEqual(matches, full.execute(found, [words]).fetchall())
