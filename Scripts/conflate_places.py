@@ -12,6 +12,9 @@ import unicodedata
 
 from nyc_places import boundaries, phone, website, SHA, SNAPSHOT
 
+# The full index with every place's sources stays in the repo; the app gets a copy without them.
+FULL = "data/NYCPlaces-full.sqlite"
+APP = "Waypoint/NYCPlaces.sqlite"
 RELEASE = "2026-11-18.0"
 REMOTE = f"s3://overturemaps-us-west-2/release/{RELEASE}/theme=places/type=place/*"
 LICENSES = {"CDLA-Permissive-2.0", "CC0-1.0", "Apache-2.0"}
@@ -158,12 +161,33 @@ def merge(db, city, incoming):
     return counts
 
 
+def write_app_copy(full, app):
+    """Copy the index without the `contributions` table, which the app never reads."""
+    app = Path(app)
+    fresh = app.with_name(app.name + ".tmp")
+    fresh.unlink(missing_ok=True)
+    source, db = sqlite3.connect(Path(full).resolve().as_uri() + "?mode=ro", uri=True), sqlite3.connect(fresh)
+    try:
+        source.backup(db)
+        db.execute("DROP TABLE contributions")
+        db.commit()
+        db.execute("VACUUM")
+    finally:
+        db.close()
+        source.close()
+    fresh.replace(app)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--app-copy"]:
+        write_app_copy(FULL, APP)
+        sys.exit()
     if hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest() != SHA:
         raise ValueError("Unexpected NYC extract")
     city = City(boundaries(sys.argv[1])[0], SHA, (-74.26, 40.49, -73.69, 40.92))
-    with sqlite3.connect("Waypoint/NYCPlaces.sqlite") as db:
+    with sqlite3.connect(FULL) as db:
         counts = merge(db, city, extract(city, sys.argv[2] if len(sys.argv) > 2 else REMOTE))
         db.commit()
         db.execute("VACUUM")
         print(json.dumps(counts, indent=2, sort_keys=True))
+    write_app_copy(FULL, APP)
