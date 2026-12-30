@@ -879,6 +879,8 @@ def query(box, timeout=25):
     s, w, n, e = box
     outlines = "".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
                        if s <= lat <= n and w <= lon <= e)
+    outlines += f"way(id:{','.join(str(i) for _, i in sorted(SITE_BUILDINGS))})({b});"
+    outlines += "".join(f"nwr[level][name][{key}]({b});" for key in SERVICE_TAGS)
     return (f"[out:json][timeout:{timeout}];("
             f"way[aeroway=jet_bridge][level]({b});"
             f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
@@ -1001,6 +1003,12 @@ LEVEL_FIXES = {
     ("node", 2412802669): "1",   # DEN gate C31: on 2; Concourse C's gates and shops around it are on 1
     ("node", 6150664643): "0",   # Coors Field, Famous Dave's by section 149: on 20; its three neighbours there are on 0
     ("node", 13522893199): "1",  # ORD gate L28: on 0; the L concourse's rooms and gates around it are on 1
+    # UT Dallas Student Union, tagged 2 before the building was mapped: all four stand in its later floor 1
+    # outline (way 1283496033), the three eateries in that floor's room 2.208. The union has two floors.
+    ("node", 6823899928): "1",   # Firehouse Subs
+    ("node", 6831403373): "1",   # TeaCo
+    ("node", 6831403374): "1",   # The Halal Shack
+    ("way", 1210809184): "1",    # the corridor by them
 }
 
 
@@ -1033,6 +1041,48 @@ def drop_tags(elements):
     """DROPPED_TAGS on compacted elements, in place; how many tags went."""
     return sum((e.get("tags") or {}).pop(key, None) is not None
                for e in elements for key in DROPPED_TAGS.get((e.get("type"), e.get("id")), ()))
+
+
+# The buildings on an open-air mall's property line. Without them the app washes the whole site, parking
+# included, as one flat floor. OpenStreetMap tags them as plain buildings, so nothing asks for them. In our
+# cells they are `shop=vacant` with no floor: the app draws that as a bare floor shape on every level, with
+# no name, pin or floor of its own. `shop=mall` would make each one with a few stores a venue of its own.
+SITE_BUILDINGS = {
+    *(("way", i) for i in (654084445, 780062785, 653282751, 653282242, 653282757)),  # Carlsbad Premium Outlets
+    *(("way", i) for i in (156217117, 156217118, 156217120, 156217122, 156217124, 156217125, 156217126,  # The Outlets at Orange
+                           156217127, 156217128, 156217129, 156217130, 156217131, 156217133, 156240528, 380036002,
+                           593531979, 593531980, 593532543, 1023699148)),
+    *(("way", i) for i in (693356303, 693356304, 414038033, 414038326, 414038463, 414038642, 414038757)),  # Platform Culver City
+}
+
+
+def is_site_building(element):
+    return (element["type"], element["id"]) in SITE_BUILDINGS
+
+
+# Named places with a floor that OSM tags with neither `shop` nor `amenity`: gyms, arcades, clinics, repair
+# shops and offices the public visits. Everything downstream reads those two keys, so `compact` files the
+# place under `amenity`. Company offices stay out.
+SERVICE_TAGS = {
+    "leisure": {"fitness_centre", "amusement_arcade", "miniature_golf", "bowling_alley", "escape_game", "sauna",
+                "dance", "indoor_play", "trampoline_park", "sports_centre", "ice_rink", "adult_gaming_centre"},
+    "healthcare": None, "craft": None,
+    "office": {"government", "university", "educational_institution", "association", "ngo", "charity", "yes"},
+}
+
+
+def service_kind(tags):
+    """The `amenity` a floored place gets from its leisure, healthcare, craft or office tag, or None."""
+    if (not tags.get("name") or not {"level", "repeat_on"} & tags.keys()
+            or {"shop", "amenity", "aeroway", "highway", "railway", "public_transport", "room"} & tags.keys()
+            or tags.get("access") in ("private", "no", "permit")
+            or (tags.get("craft") == "electronics_repair" and tags.get("indoor") == "yes")):
+        return None
+    for key, kinds in SERVICE_TAGS.items():
+        value = tags.get(key)
+        if value and value != "no" and (kinds is None or value in kinds):
+            return "clinic" if key == "healthcare" else key if value == "yes" else value
+    return None
 
 
 def is_latin(name):
@@ -1087,8 +1137,13 @@ def compact(element, *, mall_rings=()):
                 and ((len(ring) >= 4 and ring[0] == ring[-1]) or
                      (element["type"] == "relation" and tags.get("type") == "multipolygon"))):
             tags.setdefault("indoor", "room")
+    service = service_kind(raw)
+    if service:
+        tags["amenity"] = service
     for key in DROPPED_TAGS.get((element["type"], element["id"]), ()):
         tags.pop(key, None)
+    if is_site_building(element):
+        tags = {"building": tags.get("building", "yes"), "shop": "vacant"}
     if airport_service(raw):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
@@ -1265,7 +1320,7 @@ def fetch_postpass(box):
     a gate counts as standing on a way when it is one of the way's points."""
     s, w, n, e = box
     outlines = " OR ".join(f"(osm_type = '{letter}' AND osm_id IN ({','.join(ids)}))" for letter, ids in (
-        (letter, [str(oid) for kind, oid in VENUE_OUTLINES if kind == word]) for letter, word in (("W", "way"), ("R", "relation"))) if ids)
+        (letter, [str(oid) for kind, oid in [*VENUE_OUTLINES, *SITE_BUILDINGS] if kind == word]) for letter, word in (("W", "way"), ("R", "relation"))) if ids)
     parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
              f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND ({outlines} OR tags ?| array['indoor','level','repeat_on','aeroway','railway',"
              f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ?| array['shop','unit']) OR tags->>'building' IN ('train_station','transportation','stadium'))"

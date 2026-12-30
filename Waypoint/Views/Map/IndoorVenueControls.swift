@@ -110,8 +110,10 @@ enum IndoorPOIStyle {
         case .service, .other:
             switch hint {
             case "lodging": return "bed.double.fill"
-            case "medical": return "cross.fill"
+            case "medical", "clinic", "doctors", "dentist": return "cross.fill"
             case "pets": return "pawprint.fill"
+            case "fitness_centre": return "figure.run"
+            case "amusement_arcade", "miniature_golf", "bowling_alley": return "gamecontroller.fill"
             default: break
             }
             if has("currency", "exchange", "bank", "atm") { return "dollarsign" }

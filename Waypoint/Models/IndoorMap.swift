@@ -549,6 +549,10 @@ struct OverpassIndoorResponse: Decodable {
             "node/2412802669": "1",   // DEN gate C31
             "node/13522893199": "1",  // ORD gate L28
             "node/6150664643": "0",   // Coors Field, Famous Dave's by section 149
+            "node/6823899928": "1",   // UT Dallas Student Union, Firehouse Subs
+            "node/6831403373": "1",   // UT Dallas Student Union, TeaCo
+            "node/6831403374": "1",   // UT Dallas Student Union, The Halal Shack
+            "way/1210809184": "1",    // UT Dallas Student Union, the corridor by them
         ]
     }
     private enum CodingKeys: CodingKey { case elements, landside, remark, generator }

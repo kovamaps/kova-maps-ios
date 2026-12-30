@@ -16,7 +16,7 @@ EXPECTED = {
     "West Village Dallas": [0],
     "Platform Culver City": [0, 2],
     "Hinds University Center": [0, 1, 2],
-    "UT Dallas Student Union": [0, 1, 2],
+    "UT Dallas Student Union": [0, 1],
     "UW-Stout Memorial Student Center": [0, 1],
     "O'Hare Multi-Modal Facility": [1, 3],
 }
@@ -67,6 +67,33 @@ class BatchTwentyThreeTests(unittest.TestCase):
             for e in cell["elements"]:
                 if e["type"] == "way" and e["id"] in CAMPUS_MAP_TAGS:
                     self.assertEqual(CAMPUS_MAP_TAGS[e["id"]] & e["tags"].keys(), set(), e["id"])
+
+    def test_open_air_sites_have_their_buildings(self):
+        """Each is a floorless background shape: no name, and no outline that could take over as the venue."""
+        found = {e["id"]: e for cell in self.cells.values() for e in cell["elements"]
+                 if fetch_indoor_venues.is_site_building(e)}
+        self.assertEqual({("way", i) for i in found}, fetch_indoor_venues.SITE_BUILDINGS)
+        for e in found.values():
+            self.assertEqual(e["tags"].keys(), {"building", "shop"}, e["id"])
+            self.assertEqual(e["tags"]["shop"], "vacant", e["id"])
+            self.assertEqual(e["geometry"][0], e["geometry"][-1], e["id"])
+            self.assertNotEqual(indoor_inventory.classify(e), "footprint", e["id"])
+
+    def test_gyms_arcades_and_public_offices_are_places(self):
+        places = {e["tags"].get("name"): e["tags"] for cell in self.cells.values() for e in cell["elements"]}
+        for name, kind in {"SoulCycle": "fitness_centre", "Rumble": "fitness_centre", "Puttshack": "miniature_golf",
+                           "Style N' Fix": "electronics_repair"}.items():
+            self.assertEqual(places[name].get("amenity"), kind, name)
+
+    def test_only_named_public_floored_services_count(self):
+        kind = fetch_indoor_venues.service_kind
+        gym = {"name": "Gym", "level": "1", "leisure": "fitness_centre"}
+        self.assertEqual(kind(gym), "fitness_centre")
+        self.assertEqual(kind({"name": "Lab", "level": "0", "healthcare": "alternative"}), "clinic")
+        for tags in ({**gym, "name": ""}, {**gym, "access": "private"}, {k: v for k, v in gym.items() if k != "level"},
+                     {**gym, "shop": "sports"}, {"name": "Leasing", "level": "1", "office": "property_management"},
+                     {"name": "Table", "level": "1", "leisure": "picnic_table"}):
+            self.assertIsNone(kind(tags), tags)
 
     def test_natick_food_court_is_upstairs(self):
         places = {e["tags"].get("name"): e["tags"].get("level") for o in self.bundle.outlines if o.name == "Natick Mall"
