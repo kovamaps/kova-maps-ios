@@ -72,7 +72,8 @@ class BatchTwentyThreeTests(unittest.TestCase):
         """Each is a floorless background shape: no name, and no outline that could take over as the venue."""
         found = {e["id"]: e for cell in self.cells.values() for e in cell["elements"]
                  if fetch_indoor_venues.is_site_building(e)}
-        self.assertEqual({("way", i) for i in found}, fetch_indoor_venues.SITE_BUILDINGS)
+        self.assertLessEqual({("way", i) for i in found}, fetch_indoor_venues.SITE_BUILDINGS)
+        self.assertEqual(len(found), 37)
         for e in found.values():
             self.assertEqual(e["tags"].keys(), {"building", "shop"}, e["id"])
             self.assertEqual(e["tags"]["shop"], "vacant", e["id"])

@@ -207,6 +207,17 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("The Village at Meridian", "The Village at Meridian", 43.62305, -116.35065, 480),
+        ("The Palms at Town & Country", "The Palms at Town & Country", 25.68913, -80.38543, 450),
+        ("Wolfchase Galleria", "Wolfchase Galleria", 35.20106, -89.78806, 310),
+        ("Brambleton Town Center", "Brambleton Town Center", 38.98446, -77.53689, 350),
+        ("The Crossroads Carmel", "The Crossroads Carmel", 36.53746, -121.90956, 280),
+        ("Camino Real Marketplace", "Camino Real Marketplace", 34.42836, -119.87371, 400),
+        ("Villa Park Town Center", "Villa Park Town Center", 33.81501, -117.82131, 170),
+        ("Milpitas Square", "Milpitas Square", 37.42227, -121.91733, 270),
+        ("Danville Town & Country", "Danville Town & Country", 37.81340, -121.99716, 270),
+        ("Meadows on the Parkway", "Meadows on the Parkway", 39.99848, -105.23416, 240),
+        ("Lake Washington Square", "Lake Washington Square", 28.14581, -80.67021, 180),
         ("The Outlets at Orange", "The Outlets at Orange", 33.78273, -117.89263, 540),
         ("Carlsbad Premium Outlets", "Carlsbad Premium Outlets", 33.12642, -117.32115, 380),
         ("West Village Dallas", "West Village Dallas", 32.80834, -96.79737, 140),
