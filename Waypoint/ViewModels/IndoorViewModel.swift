@@ -1246,10 +1246,26 @@ final class IndoorViewModel {
     nonisolated static func isInside(_ ring: [CLLocationCoordinate2D], _ feature: IndoorFeature) -> Bool {
         let point = feature.centroid
         if contains(ring, point) { return true }
-        return feature.coordinates.count == 1 && boundaryDistance(ring, to: point) < 1.5
+        return feature.coordinates.count == 1 && isNearBox(of: ring, point) && boundaryDistance(ring, to: point) < 1.5
     }
 
-    nonisolated private static func boundaryDistance(_ ring: [CLLocationCoordinate2D], to point: CLLocationCoordinate2D) -> Double {
+    /// Whether a point is in the ring's bounding box grown by over 2 m. Most points are nowhere near
+    /// most buildings, and this skips measuring every wall for them.
+    nonisolated private static func isNearBox(of ring: [CLLocationCoordinate2D], _ point: CLLocationCoordinate2D) -> Bool {
+        // 0.00002° of latitude is 2.2 m; more degrees of longitude make the same distance.
+        let latPad = 0.00002, lonPad = latPad / max(0.01, cos(point.latitude * .pi / 180))
+        var south = false, north = false, west = false, east = false
+        for corner in ring {
+            if corner.latitude <= point.latitude + latPad { south = true }
+            if corner.latitude >= point.latitude - latPad { north = true }
+            if corner.longitude <= point.longitude + lonPad { west = true }
+            if corner.longitude >= point.longitude - lonPad { east = true }
+            if south, north, west, east { return true }
+        }
+        return false
+    }
+
+    nonisolated static func boundaryDistance(_ ring: [CLLocationCoordinate2D], to point: CLLocationCoordinate2D) -> Double {
         let origin = MKMapPoint(point)
         return zip(ring, ring.dropFirst() + [ring[0]]).map { a, b in
             let start = MKMapPoint(a), end = MKMapPoint(b)
