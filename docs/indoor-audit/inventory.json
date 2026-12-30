@@ -18007,10 +18007,10 @@
     0.0
    ],
    "counts": {
-    "amenity": 1,
-    "amenity_named": 1,
+    "shop": 73,
+    "amenity": 2,
+    "amenity_named": 2,
     "footprint": 1,
-    "shop": 54,
     "shop_named": 54,
     "food": 13,
     "food_named": 13,
@@ -18018,7 +18018,7 @@
    },
    "per_level": {
     "0.0": {
-     "amenity": 1,
+     "amenity": 2,
      "shop": 54,
      "food": 13
     }
@@ -18028,7 +18028,27 @@
    ],
    "stray_levels": [],
    "duplicates": 0,
-   "issues": [],
+   "issues": [
+    "no floor: shop  (way/156217117)",
+    "no floor: shop  (way/156217118)",
+    "no floor: shop  (way/156217122)",
+    "no floor: shop  (way/156217125)",
+    "no floor: shop  (way/156217127)",
+    "no floor: shop  (way/156217128)",
+    "no floor: shop  (way/156217130)",
+    "no floor: shop  (way/156240528)",
+    "no floor: shop  (way/156217120)",
+    "no floor: shop  (way/156217124)",
+    "no floor: shop  (way/156217126)",
+    "no floor: shop  (way/156217129)",
+    "no floor: shop  (way/156217131)",
+    "no floor: shop  (way/156217133)",
+    "no floor: shop  (way/1023699148)",
+    "no floor: shop  (way/380036002)",
+    "no floor: shop  (way/593531979)",
+    "no floor: shop  (way/593531980)",
+    "no floor: shop  (way/593532543)"
+   ],
    "box": [
     33.77952,
     -117.89616,
@@ -18061,7 +18081,7 @@
    ],
    "counts": {
     "footprint": 1,
-    "shop": 44,
+    "shop": 49,
     "shop_named": 26,
     "food": 4,
     "food_named": 4,
@@ -18080,6 +18100,11 @@
    "stray_levels": [],
    "duplicates": 0,
    "issues": [
+    "no floor: shop  (way/653282242)",
+    "no floor: shop  (way/653282751)",
+    "no floor: shop  (way/653282757)",
+    "no floor: shop  (way/654084445)",
+    "no floor: shop  (way/780062785)",
     "no floor: shop  (way/1596060193)",
     "no floor: shop  (way/1596060195)",
     "no floor: shop  (way/1596060196)",
@@ -18135,12 +18160,15 @@
     "food": 8,
     "food_named": 8,
     "shop": 30,
-    "shop_named": 27
+    "shop_named": 27,
+    "amenity": 1,
+    "amenity_named": 1
    },
    "per_level": {
     "0.0": {
      "food": 8,
-     "shop": 30
+     "shop": 30,
+     "amenity": 1
     }
    },
    "bare_levels": [
@@ -18183,10 +18211,10 @@
     2.0
    ],
    "counts": {
+    "shop": 17,
     "landside": 2,
     "footprint": 1,
     "room": 2,
-    "shop": 10,
     "shop_named": 10,
     "food": 3,
     "food_named": 3,
@@ -18214,6 +18242,13 @@
    "stray_levels": [],
    "duplicates": 1,
    "issues": [
+    "no floor: shop  (way/414038033)",
+    "no floor: shop  (way/414038326)",
+    "no floor: shop  (way/414038463)",
+    "no floor: shop  (way/414038642)",
+    "no floor: shop  (way/414038757)",
+    "no floor: shop  (way/693356303)",
+    "no floor: shop  (way/693356304)",
     "duplicate 'bianca' on [0.0]: way/893442165 and way/893442166 17 m apart"
    ],
    "box": [
@@ -29305,17 +29340,21 @@
     "food_named": 20,
     "shop": 63,
     "shop_named": 62,
-    "restroom": 2
+    "restroom": 2,
+    "amenity": 2,
+    "amenity_named": 2
    },
    "per_level": {
     "0.0": {
      "shop": 59,
      "food": 7,
-     "restroom": 1
+     "restroom": 1,
+     "amenity": 2
     },
     "1.0": {
      "food": 13,
      "shop": 4,
+     "amenity": 1,
      "restroom": 1
     }
    },
@@ -60251,15 +60290,13 @@
    ],
    "levels": [
     0.0,
-    1.0,
-    2.0
+    1.0
    ],
    "unnamed_levels": [],
    "unnamed_outline_levels": [],
    "all_levels": [
     0.0,
-    1.0,
-    2.0
+    1.0
    ],
    "counts": {
     "footprint": 1,
@@ -60279,14 +60316,11 @@
      "corridor": 2
     },
     "1.0": {
+     "corridor": 2,
      "area": 3,
      "room": 13,
      "restroom": 4,
      "elevator": 1,
-     "corridor": 1
-    },
-    "2.0": {
-     "corridor": 1,
      "food": 3
     }
    },
@@ -60334,14 +60368,14 @@
     "shop_named": 3,
     "food": 2,
     "food_named": 2,
-    "amenity": 2,
-    "amenity_named": 2
+    "amenity": 3,
+    "amenity_named": 3
    },
    "per_level": {
     "0.0": {
      "shop": 3,
      "food": 1,
-     "amenity": 1
+     "amenity": 2
     },
     "1.0": {
      "room": 1,

@@ -101,6 +101,11 @@ class BatchTwentyThreeTests(unittest.TestCase):
         self.assertEqual({places[n] for n in ("Sbarro", "Taco Bell", "Kung Fu Tea", "Master Wok")}, {"1"})
         self.assertEqual({places[n] for n in ("Gap", "Madewell", "Talbots")}, {"0"})
 
+    def test_natick_covers_its_wings(self):
+        """The building tagged as the mall is one of a dozen: these places stand in the others."""
+        inside = {e["tags"].get("name") for o in self.bundle.outlines if o.name == "Natick Mall" for e in o.contents}
+        self.assertLessEqual({"Puttshack", "Level 99", "Dave & Buster's", "Night Shift Kitchen & Tap", "T Market", "Gap"}, inside)
+
     def test_newport_garages_have_no_floor_count(self):
         seen = set()
         for cell in indoor_enrich.load(self.newport).values():

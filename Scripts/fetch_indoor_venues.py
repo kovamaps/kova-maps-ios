@@ -692,6 +692,9 @@ HALLS = {
 # the tags they get in our cells, so the app has an outline to draw the plan in. Shapes stay
 # OpenStreetMap's. (type, id) -> (a point in it, tags).
 VENUE_OUTLINES = {
+    # The property line. The mall is a dozen touching buildings (`SITE_BUILDINGS`, and the anchors' own),
+    # and the one tagged as the mall leaves out Level 99, Puttshack, Dave & Buster's and T Market.
+    ("way", 336100152): ((42.3018, -71.3840), {"shop": "mall", "name": "Natick Mall"}),
     # The named retail landuse includes parking. The central building contains the indoor units.
     ("way", 431115604): ((34.239, -118.556), {"shop": "mall", "name": "Northridge Fashion Center"}),
     ("way", 264667030): ((40.7515, -73.9958), {"building": "train_station", "name": "Moynihan Train Hall"}),
@@ -880,7 +883,7 @@ def query(box, timeout=25):
     outlines = "".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
                        if s <= lat <= n and w <= lon <= e)
     outlines += f"way(id:{','.join(str(i) for _, i in sorted(SITE_BUILDINGS))})({b});"
-    outlines += "".join(f"nwr[level][name][{key}]({b});" for key in SERVICE_TAGS)
+    outlines += "".join(f"nwr[{floor}][name][{key}]({b});" for floor in ("level", "repeat_on") for key in SERVICE_TAGS)
     return (f"[out:json][timeout:{timeout}];("
             f"way[aeroway=jet_bridge][level]({b});"
             f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
@@ -1043,7 +1046,7 @@ def drop_tags(elements):
                for e in elements for key in DROPPED_TAGS.get((e.get("type"), e.get("id")), ()))
 
 
-# The buildings on an open-air mall's property line. Without them the app washes the whole site, parking
+# The buildings on a mall's property line, where that line is its outline. Without them the app washes the whole site, parking
 # included, as one flat floor. OpenStreetMap tags them as plain buildings, so nothing asks for them. In our
 # cells they are `shop=vacant` with no floor: the app draws that as a bare floor shape on every level, with
 # no name, pin or floor of its own. `shop=mall` would make each one with a few stores a venue of its own.
@@ -1052,6 +1055,7 @@ SITE_BUILDINGS = {
     *(("way", i) for i in (156217117, 156217118, 156217120, 156217122, 156217124, 156217125, 156217126,  # The Outlets at Orange
                            156217127, 156217128, 156217129, 156217130, 156217131, 156217133, 156240528, 380036002,
                            593531979, 593531980, 593532543, 1023699148)),
+    *(("way", i) for i in (214626837, 214626838, 214626839, 214626840, 257087742, 257087760)),  # Natick Mall
     *(("way", i) for i in (693356303, 693356304, 414038033, 414038326, 414038463, 414038642, 414038757)),  # Platform Culver City
 }
 
