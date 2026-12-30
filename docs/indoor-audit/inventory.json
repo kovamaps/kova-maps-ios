@@ -29334,12 +29334,12 @@
     1.0
    ],
    "counts": {
-    "footprint": 1,
+    "shop": 71,
+    "shop_named": 65,
     "landside": 5,
+    "footprint": 1,
     "food": 20,
     "food_named": 20,
-    "shop": 63,
-    "shop_named": 62,
     "restroom": 2,
     "amenity": 2,
     "amenity_named": 2
@@ -29364,7 +29364,16 @@
    ],
    "stray_levels": [],
    "duplicates": 0,
-   "issues": [],
+   "issues": [
+    "no floor: shop  (way/214626838)",
+    "no floor: shop  (way/214626839)",
+    "no floor: shop  (way/214626840)",
+    "no floor: shop Raymour & Flanigan (way/214626841)",
+    "no floor: shop  (way/257087742)",
+    "no floor: shop Crate & Barrel (way/257087750)",
+    "no floor: shop  (way/257087760)",
+    "no floor: shop Nordstrom (way/257087761)"
+   ],
    "box": [
     42.3001,
     -71.3863,
