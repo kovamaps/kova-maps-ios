@@ -168,6 +168,9 @@ final class LiveBusTests: XCTestCase {
         XCTAssertEqual(shared, .init(data: reply, freshFor: 7), "the second screen polls when the first does")
         let next = await answers.answer(about: "M15|a", visits: 4, now: { start.addingTimeInterval(12) }) { .init(data: reply, freshFor: 30) }
         XCTAssertEqual(next?.freshFor, 30)
+        _ = await answers.answer(about: "M15|b", visits: 4, now: { start }) { .init(data: reply, freshFor: 0) }
+        let again = await answers.answer(about: "M15|b", visits: 4, now: { start }) { .init(data: reply, freshFor: 30) }
+        XCTAssertEqual(again?.freshFor, 30, "a no-store answer isn't kept")
     }
 
     func testEachPollLandsJustAfterTheAnswerRunsOut() {

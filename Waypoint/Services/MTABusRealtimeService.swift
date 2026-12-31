@@ -176,7 +176,7 @@ final class MTABusRealtimeService {
             guard underway[stop]?.task == task else { return answer }
             underway[stop] = nil
             // Something that isn't an answer is asked for again.
-            if let answer, MTABusRealtimeService.arrivals(from: answer.data) != nil {
+            if let answer, answer.freshFor > 0, MTABusRealtimeService.arrivals(from: answer.data) != nil {
                 kept[stop] = (visits, now().addingTimeInterval(answer.freshFor), answer.data)
             }
             return answer
