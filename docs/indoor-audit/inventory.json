@@ -17986,6 +17986,779 @@
    "radius": null
   },
   {
+   "name": "The Village at Meridian",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 664013090)",
+    "The Village at Meridian"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "shop": 63,
+    "footprint": 2,
+    "shop_named": 38,
+    "food": 13,
+    "food_named": 13,
+    "amenity": 4,
+    "amenity_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 37,
+     "food": 12,
+     "amenity": 2
+    },
+    "1.0": {
+     "amenity": 2,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/664013093)",
+    "no floor: shop  (way/664013094)",
+    "no floor: shop  (way/664013095)",
+    "no floor: shop  (way/664013104)",
+    "no floor: shop  (way/664013105)",
+    "no floor: shop  (way/666024321)",
+    "no floor: shop  (way/1125075325)",
+    "no floor: shop  (way/1125075326)",
+    "no floor: shop  (way/1242379137)",
+    "no floor: shop  (way/1571863024)",
+    "no floor: shop  (way/664013092)",
+    "no floor: shop  (way/664013096)",
+    "no floor: shop Bodovino (way/664013097)",
+    "no floor: shop  (way/664013099)",
+    "no floor: shop  (way/664013100)",
+    "no floor: shop  (way/664013101)",
+    "no floor: shop  (way/664013102)",
+    "no floor: shop  (way/664013103)",
+    "no floor: shop  (way/681544140)",
+    "no floor: shop  (way/666024378)",
+    "no floor: shop  (way/666024379)",
+    "no floor: shop  (way/666024381)",
+    "no floor: shop  (way/666024385)",
+    "no floor: shop  (way/666024386)",
+    "no floor: shop AT&T (way/666024387)",
+    "no floor: shop  (way/1046043252)"
+   ],
+   "box": [
+    43.61966,
+    -116.35432,
+    43.62645,
+    -116.34699
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Palms at Town & Country",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Palms at Town & Country"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 30,
+    "shop_named": 15,
+    "amenity": 6,
+    "amenity_named": 6,
+    "food": 10,
+    "food_named": 10,
+    "landside": 2,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 14,
+     "amenity": 6,
+     "food": 10,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/264439947)",
+    "no floor: shop  (way/290490907)",
+    "no floor: shop  (way/436037349)",
+    "no floor: shop  (way/436110221)",
+    "no floor: shop  (way/522639546)",
+    "no floor: shop  (way/290490909)",
+    "no floor: shop Kohl's (way/290490911)",
+    "no floor: shop  (way/294719876)",
+    "no floor: shop  (way/435378756)",
+    "no floor: shop  (way/435512717)",
+    "no floor: shop  (way/435809102)",
+    "no floor: shop  (way/436033478)",
+    "no floor: shop  (way/436037347)",
+    "no floor: shop  (way/436037348)",
+    "no floor: shop  (way/436040441)",
+    "no floor: shop  (way/436106829)"
+   ],
+   "box": [
+    25.68644,
+    -80.38867,
+    25.69182,
+    -80.38219
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Wolfchase Galleria",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Wolfchase Galleria"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "shop": 24,
+    "shop_named": 23,
+    "footprint": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 5
+    },
+    "1.0": {
+     "shop": 15
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Macy's (way/1051651759)",
+    "no floor: shop  (way/1051651760)",
+    "no floor: shop JCPenney (way/1051651761)",
+    "no floor: shop Dillard's (way/1051651762)"
+   ],
+   "box": [
+    35.19866,
+    -89.78975,
+    35.20345,
+    -89.78638
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Brambleton Town Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Brambleton Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 2,
+    "shop": 15,
+    "footprint": 1,
+    "shop_named": 6,
+    "stairs": 1,
+    "food": 5,
+    "food_named": 5,
+    "amenity": 10,
+    "amenity_named": 10
+   },
+   "per_level": {
+    "0.0": {
+     "food": 5,
+     "amenity": 3,
+     "shop": 3
+    },
+    "1.0": {
+     "amenity": 5
+    },
+    "2.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/113082110)",
+    "no floor: shop  (way/113082131)",
+    "no floor: shop  (way/430128614)",
+    "no floor: shop  (way/430272734)",
+    "no floor: shop  (way/539937223)",
+    "no floor: shop  (way/539937224)",
+    "no floor: shop  (way/658588896)",
+    "no floor: shop Filling Co. Gas and Grub (way/1023999522)",
+    "no floor: shop  (way/1171003604)",
+    "no floor: shop  (way/1171009390)",
+    "no floor: shop Harris Teeter (way/430131006)",
+    "no floor: shop Restore Hyper Wellness (way/430271455)"
+   ],
+   "box": [
+    38.98219,
+    -77.53968,
+    38.98674,
+    -77.5341
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Crossroads Carmel",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Crossroads Carmel"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 40,
+    "landside": 1,
+    "shop_named": 22,
+    "amenity": 4,
+    "amenity_named": 4,
+    "restroom": 2,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 21,
+     "amenity": 4,
+     "restroom": 2,
+     "food": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/96467653)",
+    "no floor: shop  (way/96467655)",
+    "no floor: shop  (way/96467656)",
+    "no floor: shop Safeway (way/254303342)",
+    "no floor: shop  (way/254303343)",
+    "no floor: shop  (way/254303344)",
+    "no floor: shop  (way/254303348)",
+    "no floor: shop  (way/254303350)",
+    "no floor: shop  (way/254303352)",
+    "no floor: shop  (way/254304080)",
+    "no floor: shop  (way/254304082)",
+    "no floor: shop  (way/254304083)",
+    "no floor: shop  (way/254304088)",
+    "no floor: shop  (way/254304097)",
+    "no floor: shop  (way/254304099)",
+    "no floor: shop  (way/254304100)",
+    "no floor: shop  (way/254304115)",
+    "no floor: shop  (way/254304116)",
+    "no floor: shop  (way/254304118)"
+   ],
+   "box": [
+    36.53591,
+    -121.91191,
+    36.53901,
+    -121.90722
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Camino Real Marketplace",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Camino Real Marketplace"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "shop": 33,
+    "shop_named": 20,
+    "footprint": 1,
+    "amenity": 8,
+    "amenity_named": 7,
+    "food": 17,
+    "food_named": 17
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 7,
+     "food": 17,
+     "shop": 18
+    },
+    "1.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [
+    1.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/50855114)",
+    "no floor: shop  (way/236147810)",
+    "no floor: shop  (way/236147811)",
+    "no floor: shop Costco (way/236857660)",
+    "no floor: shop  (way/238905491)",
+    "no floor: shop  (way/286834331)",
+    "no floor: shop Albertsons (way/613661627)",
+    "no floor: shop  (way/672565804)",
+    "no floor: shop  (way/744388734)",
+    "no floor: shop  (way/236147812)",
+    "no floor: shop  (way/236147814)",
+    "no floor: shop  (way/651565535)",
+    "no floor: shop  (way/651565537)",
+    "no floor: shop The Home Depot (way/672565803)",
+    "no floor: shop  (way/1347409533)"
+   ],
+   "box": [
+    34.42671,
+    -119.87755,
+    34.43001,
+    -119.86987
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Villa Park Town Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Villa Park Town Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 24,
+    "food": 8,
+    "food_named": 8,
+    "shop_named": 13,
+    "amenity": 10,
+    "amenity_named": 10,
+    "room": 4,
+    "footprint": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 8,
+     "shop": 13,
+     "amenity": 10,
+     "room": 4
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/446147605)",
+    "no floor: shop  (way/446147606)",
+    "no floor: shop  (way/446147607)",
+    "no floor: shop  (way/446147608)",
+    "no floor: shop  (way/446147609)",
+    "no floor: shop  (way/446147610)",
+    "no floor: shop  (way/446147611)",
+    "no floor: shop  (way/446147612)",
+    "no floor: shop  (way/607823907)",
+    "no floor: shop  (way/607823912)",
+    "no floor: shop  (way/611689858)"
+   ],
+   "box": [
+    33.81411,
+    -117.82276,
+    33.8159,
+    -117.81987
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Milpitas Square",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Milpitas Square"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 20,
+    "food": 24,
+    "food_named": 24,
+    "shop_named": 15,
+    "amenity": 6,
+    "amenity_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "food": 24,
+     "shop": 15,
+     "amenity": 6
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/129081203)",
+    "no floor: shop  (way/129081204)",
+    "no floor: shop  (way/129081223)",
+    "no floor: shop  (way/129081224)",
+    "no floor: shop  (way/129081225)"
+   ],
+   "box": [
+    37.42038,
+    -121.91912,
+    37.42416,
+    -121.91554
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Danville Town & Country",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Danville Town & Country"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "shop": 29,
+    "footprint": 1,
+    "shop_named": 11,
+    "amenity": 6,
+    "amenity_named": 6,
+    "food": 4,
+    "food_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 7,
+     "amenity": 4,
+     "food": 3
+    },
+    "1.0": {
+     "amenity": 2,
+     "shop": 3,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/688035322)",
+    "no floor: shop  (way/1021404240)",
+    "no floor: shop  (way/1027596496)",
+    "no floor: shop  (way/1027596497)",
+    "no floor: shop  (way/1027596498)",
+    "no floor: shop  (way/1050961153)",
+    "no floor: shop  (way/1050961154)",
+    "no floor: shop  (way/1050961157)",
+    "no floor: shop  (way/1051759719)",
+    "no floor: shop  (way/1051759720)",
+    "no floor: shop  (way/1051759723)",
+    "no floor: shop  (way/1057036169)",
+    "no floor: shop  (way/1057088998)",
+    "no floor: shop  (way/1057088999)",
+    "no floor: shop  (way/1027596495)",
+    "no floor: shop  (way/688035323)",
+    "no floor: shop McCaulou's (way/688035324)",
+    "no floor: shop  (way/1050958660)",
+    "no floor: shop  (way/1050958661)"
+   ],
+   "box": [
+    37.81138,
+    -121.99886,
+    37.81542,
+    -121.99546
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Meadows on the Parkway",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Meadows on the Parkway"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "shop": 26,
+    "footprint": 1,
+    "shop_named": 18,
+    "food": 8,
+    "food_named": 8,
+    "landside": 2,
+    "amenity": 11,
+    "amenity_named": 11
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 21,
+     "food": 8,
+     "amenity": 7
+    },
+    "1.0": {
+     "amenity": 1
+    },
+    "2.0": {
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    0.0,
+    2.0
+   ],
+   "stray_levels": [
+    1.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/130453294)",
+    "no floor: shop  (way/130453299)",
+    "no floor: shop  (way/130453303)",
+    "no floor: shop  (way/130453304)",
+    "no floor: shop  (way/130453313)"
+   ],
+   "box": [
+    39.99706,
+    -105.23628,
+    39.99991,
+    -105.23205
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Lake Washington Square",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Lake Washington Square"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 19,
+    "footprint": 1,
+    "food": 8,
+    "food_named": 8,
+    "shop_named": 12
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 15,
+     "food": 7
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/82956857)",
+    "no floor: shop  (way/1039544381)",
+    "no floor: shop  (way/1443017709)",
+    "no floor: shop  (way/1443017711)",
+    "no floor: food Delicias Conchita (way/1455272930)"
+   ],
+   "box": [
+    28.14495,
+    -80.6717,
+    28.14667,
+    -80.66873
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "The Outlets at Orange",
    "kind": "mall",
    "cells": 4,

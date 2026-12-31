@@ -72,6 +72,8 @@ import XCTest
         let siam = try #require(VenueFloorSigns.venues.first { $0.name == "Siam Paragon" })
         let outline = IndoorViewModel.square(around: siam.center, halfSide: 50)
         #expect(VenueFloorSigns.adding(to: [:], outline: outline, floors: [-1, 0, 1, 2, 4, 6]) == [-1: "BF", 0: "GF", 1: "MF", 2: "1F", 4: "3F", 6: "5F"])
+        let wolfchase = try #require(KnownVenue.bundled.first { $0.name == "Wolfchase Galleria" })
+        #expect(VenueFloorSigns.venue(in: IndoorViewModel.square(around: wolfchase.center, halfSide: 100))?.signs == [0: "LL", 1: "UL"])
         for venue in VenueFloorSigns.venues { #expect(Set(venue.signs.values).count == venue.signs.count, "\(venue.name)") }
     }
 
