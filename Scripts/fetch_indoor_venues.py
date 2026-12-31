@@ -214,6 +214,15 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Batch 26.
+    "Boulevard Shops": (34.24557, -118.53713, 34.24694, -118.53627),
+    "Shoppes at Questover": (38.67477, -90.46535, 38.67623, -90.46309),
+    "Stratham Plaza": (43.00957, -70.91830, 43.01093, -70.91636),
+    "The Marketplace": (37.38417, -121.92874, 37.38577, -121.92691),
+    "Magnolia Shopping Center": (34.43501, -119.80440, 34.43705, -119.80255),
+    "Turnpike Shopping Center": (34.43620, -119.79211, 34.43856, -119.78958),
+    "Prince Frederick Shopping Center": (38.53598, -76.58670, 38.53683, -76.58535),
+    "Emory Walk Shopping Center": (33.78956, -84.30797, 33.79007, -84.30701),
     # Batch 25.
     "The Arbors": (33.61733, -117.70673, 33.62193, -117.70160),
     "The Orchard": (33.61559, -117.70423, 33.61977, -117.69967),
@@ -664,6 +673,9 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus buildings (batch 26).
+    "Life Science Building": (41.37958, -83.64096, 41.38024, -83.64036),
+    "Psychology Building": (41.38020, -83.64004, 41.38075, -83.63954),
     # Campus and public buildings (batch 25).
     "Tarrant County College Southeast": (32.63836, -97.07331, 32.63992, -97.06971),
     "Health, Science, and Technology Building": (40.60939, -75.37706, 40.60979, -75.37605),
@@ -854,6 +866,17 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Campus buildings, listed as halls, and shopping centers (batch 26).
+    ("way", 182407710): ((41.37986, -83.64059), {"shop": "mall", "name": "Life Science Building"}),
+    ("way", 182407707): ((41.38048, -83.63985), {"shop": "mall", "name": "Psychology Building"}),
+    ("way", 1544733085): ((34.24618, -118.53649), {"shop": "mall", "name": "Boulevard Shops"}),
+    ("way", 480688808): ((38.67554, -90.46456), {"shop": "mall", "name": "Shoppes at Questover"}),
+    ("way", 839903415): ((43.01020, -70.91734), {"shop": "mall", "name": "Stratham Plaza"}),
+    ("way", 597611791): ((37.38477, -121.92787), {"shop": "mall", "name": "The Marketplace"}),
+    ("way", 133532951): ((34.43591, -119.80372), {"shop": "mall", "name": "Magnolia Shopping Center"}),
+    ("way", 491946256): ((34.43773, -119.79056), {"shop": "mall", "name": "Turnpike Shopping Center"}),
+    ("way", 285375451): ((38.53663, -76.58623), {"shop": "mall", "name": "Prince Frederick Shopping Center"}),
+    ("way", 51313329): ((33.78977, -84.30760), {"shop": "mall", "name": "Emory Walk Shopping Center"}),
     # Campus and public buildings, listed as halls, and shopping centers (batch 25).
     ("way", 431816266): ((32.63911, -97.07158), {"shop": "mall", "name": "Tarrant County College Southeast"}),
     ("way", 1380858991): ((32.63877, -97.07323), {"shop": "mall", "name": "Tarrant County College Southeast"}),
@@ -1056,6 +1079,102 @@ def rounded(points):
     return [{"lat": round(p["lat"], 6), "lon": round(p["lon"], 6)} for p in points]
 
 
+def self_contacts(ring, only=None):
+    """Where a closed outline touches or crosses itself: pairs of sides that aren't neighbours and meet, and corners
+    where it turns straight back. `ring` holds whole-number points, its last the same as its first. Empty for a sound
+    outline. `only`: just the pairs with one of these sides."""
+    def turn(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    count = len(ring) - 1
+    found = set()
+    for i in range(count) if only is None else only:
+        a, b = ring[i], ring[i + 1]
+        for j in range(count) if only is not None else range(i + 1, count):
+            if i == j:
+                continue
+            c, d = ring[j], ring[j + 1]
+            if (j - i) % count == 1 or (i - j) % count == 1:  # neighbours share a corner: only turning back is a fault
+                p, q, r = (a, b, d) if (j - i) % count == 1 else (c, d, b)
+                if turn(p, q, r) == 0 and (q[0] - p[0]) * (r[0] - q[0]) + (q[1] - p[1]) * (r[1] - q[1]) < 0:
+                    found.add((min(i, j), max(i, j)))
+            elif (max(min(a[0], b[0]), min(c[0], d[0])) <= min(max(a[0], b[0]), max(c[0], d[0]))
+                    and max(min(a[1], b[1]), min(c[1], d[1])) <= min(max(a[1], b[1]), max(c[1], d[1]))
+                    and turn(a, b, c) * turn(a, b, d) <= 0 and turn(c, d, a) * turn(c, d, b) <= 0):
+                found.add((min(i, j), max(i, j)))
+    return found
+
+
+def whole(points, places):
+    """Points as whole numbers of 10^-7 degrees, first rounded to `places` decimals, repeats in a row dropped."""
+    out = []
+    for p in points:
+        q = round(round(p["lon"], places) * 1e7), round(round(p["lat"], places) * 1e7)
+        if not out or q != out[-1]:
+            out.append(q)
+    return out
+
+
+# How far a repair may move a corner, in units of 10^-7 degrees (about 1 cm).
+MEND_REACH = 6
+
+
+def mended(points):
+    """A way's points as the cells store them, repaired where its closed outline touches or crosses itself.
+
+    Rooms and walls traced in detail come back to the same corner (a wall meeting a wall), or cross by a
+    centimetre; rounding to 10 cm folds thin walls too. Such a shape has no clear inside, and may fill wrongly or
+    not at all. First OSM's own precision is tried, then the corners at fault are moved apart, each by at most
+    MEND_REACH. A line drawn out and back becomes the plain line. A fault that needs more than that raises: it is a
+    mapping mistake to look at, not to paper over. OpenStreetMap itself is never changed."""
+    if len(points) % 2 and points == points[::-1]:
+        return rounded(points[:len(points) // 2 + 1])
+    if len(points) < 4 or points[0] != points[-1]:
+        return rounded(points)
+    ring = whole(points, 6)
+    if len(ring) > 3 and not self_contacts(ring):
+        return rounded(points)
+    ring = whole(points, 7)
+    if len(ring) < 4:
+        return rounded(points)
+    faults, original, count = self_contacts(ring), list(ring), len(ring) - 1
+    while faults:
+        at_fault = sorted({n % count for pair in faults for i in pair for n in (i, i + 1)})
+        # One corner first; where that can't help, a whole side.
+        for groups in ([(k,) for k in at_fault], [(i, (i + 1) % count) for i in sorted({i for pair in faults for i in pair})]):
+            best = None
+            for corners in groups:
+                sides = {n % count for k in corners for n in (k - 1, k)}
+                kept = {pair for pair in faults if not sides & set(pair)}
+                for dx, dy in MEND_STEPS:
+                    trial = list(ring)
+                    for k in corners:
+                        trial[k] = original[k][0] + dx, original[k][1] + dy
+                    trial[-1] = trial[0]
+                    left = kept | self_contacts(trial, only=sides)
+                    score = len(left), dx * dx + dy * dy
+                    if best is None or score < best[0]:
+                        best = score, trial, left
+            if best[0][0] < len(faults):
+                break
+        else:
+            # Two sides that truly cross: the stretch between them was traced the wrong way round.
+            turned = [(self_contacts(t), t, u) for t, u in (
+                (r[:i + 1] + r[i + 1:j + 1][::-1] + r[j + 1:], o[:i + 1] + o[i + 1:j + 1][::-1] + o[j + 1:])
+                for r, o in ((ring, original),) for i, j in sorted(faults))]
+            left, trial, turned_original = min(turned, key=lambda t: len(t[0]))
+            if len(left) >= len(faults):
+                raise ValueError(f"outline can't be repaired by moving its corners {MEND_REACH} cm")
+            ring, faults, original = trial, left, turned_original
+            continue
+        _, ring, faults = best
+    return [{"lat": y / 1e7, "lon": x / 1e7} for x, y in ring]
+
+
+MEND_STEPS = [(dx, dy) for dx in (-6, -3, -2, -1, 0, 1, 2, 3, 6) for dy in (-6, -3, -2, -1, 0, 1, 2, 3, 6)
+              if dx * dx + dy * dy <= MEND_REACH ** 2]
+
+
 # Misspelt names in OpenStreetMap that would reach a label ("Gate 1 · Terminl 8"), corrected
 # here until they're fixed upstream: (type, id) -> name.
 NAME_FIXES = {
@@ -1138,6 +1257,8 @@ LEVEL_FIXES = {
     ("node", 6831403373): "1",   # TeaCo
     ("node", 6831403374): "1",   # The Halal Shack
     ("way", 1210809184): "1",    # the corridor by them
+    # Life Science Building, Bowling Green: room 513 on 3. Its other room 513 and every 5xx room are on 4.
+    ("node", 4003375295): "4",
 }
 
 
@@ -1217,6 +1338,12 @@ SITE_BUILDINGS = {
     *(("way", i) for i in (558871100, 558871101, 1312602655, 1312602656, 1582411381)),  # Seabrook Commons
     *(("way", i) for i in (315255689, 315255690, 315255691, 315255693, 315255694, 550367728, 550367729,
                            1206321106)),  # City Square Center
+    *(("way", i) for i in (430541367, 430541432, 430541453)),  # Boulevard Shops
+    *(("way", i) for i in (421580310, 421580311, 421580511)),  # Shoppes at Questover
+    *(("way", i) for i in (362331348,)),  # Stratham Plaza
+    *(("way", i) for i in (205774894, 205774895)),  # The Marketplace
+    *(("way", i) for i in (133530470, 133530475, 622589926)),  # Magnolia Shopping Center
+    *(("way", i) for i in (131525341, 131525342, 623186890, 623189267, 623191540, 623195780, 662532839)),  # Turnpike Shopping Center
 }
 
 
@@ -1391,7 +1518,11 @@ def compact(element, *, mall_rings=()):
     elif kind == "way":
         if len(element.get("geometry") or []) < 2:
             return None
-        out["geometry"] = rounded(element["geometry"])
+        try:
+            out["geometry"] = mended(element["geometry"])
+        except ValueError as error:
+            print(f"  way {element['id']}: {error}", file=sys.stderr)
+            out["geometry"] = rounded(element["geometry"])
         # Preserve exact gate-to-bridge topology without treating the bridge level as a gate floor.
         if tags.get("aeroway") == "jet_bridge" and element.get("nodes"):
             out["nodes"] = element["nodes"]
@@ -1633,7 +1764,6 @@ LEFT_OUT = {
     ("node", 8672345751),   # Matador, The Village at Meridian: renamed from Google Maps
     ("node", 7962371383),   # Vegan Fusion, Meadows on the Parkway: its own mapper's note doubts it exists
     *(("way", i) for i in range(881174951, 881174960)),  # Villa Park: nine unnamed rooms, each on both floors
-    ("way", 1349035133),    # Lehigh's HST building: a wall traced round twice, so its outline crosses itself
 }
 
 

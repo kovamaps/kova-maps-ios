@@ -238,6 +238,53 @@ final class OffsetFloorSignTests: XCTestCase {
         model.cameraChanged(center: lab.coordinate, distance: 5_000)
     }
 
+    /// Apple pins Seabrook Commons' Yankee Candle and Service Credit Union at the shopping center's street address, on
+    /// the Walmart. Each shows once, where OpenStreetMap maps it (#218).
+    func testAStoreApplePinsAtTheMallsAddressShowsOnceWhereItIsMapped() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let cell = try String(contentsOf: root.appendingPathComponent("IndoorCells/indoor_7148_-11812.json"), encoding: .utf8)
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in cell }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        model.cameraChanged(center: CLLocationCoordinate2D(latitude: 42.8935, longitude: -70.8685), distance: 500)
+        let deadline = Date().addingTimeInterval(8)
+        while !model.pois.contains(where: { $0.name == "Yankee Candle" }), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        let mapped = try XCTUnwrap(model.pois.first { $0.name == "Yankee Candle" })
+
+        let address = CLLocationCoordinate2D(latitude: 42.894813, longitude: -70.866851)
+        func apple(_ id: String, _ name: String, at place: CLLocationCoordinate2D) -> IndoorPOI {
+            IndoorPOI(id: "apple:\(id)", name: name, category: .shop, level: nil, coordinate: place)
+        }
+        model.show(applePlaces: [apple("yankee", "Yankee Candle", at: address), apple("lancome", "Lancôme", at: address)])
+        let candles = model.pois.filter { $0.name == "Yankee Candle" }
+        XCTAssertEqual(candles.map(\.id), ["apple:yankee"], "Apple's details, once")
+        XCTAssertEqual(candles.first?.mappedID, mapped.id)
+        XCTAssertEqual(candles.first?.coordinate.latitude, mapped.coordinate.latitude)
+        XCTAssertEqual(candles.first?.coordinate.longitude, mapped.coordinate.longitude)
+        XCTAssertEqual(candles.first?.floors, mapped.floors)
+        XCTAssertEqual(model.pois.first { $0.name == "Lancôme" }?.coordinate.latitude, address.latitude, "nothing mapped to go by")
+        model.cameraChanged(center: mapped.coordinate, distance: 5_000)
+    }
+
+    func testTwoStoresOfOneNameStayTwo() {
+        func poi(_ id: String, _ name: String, _ latitude: Double) -> IndoorPOI {
+            IndoorPOI(id: id, name: name, category: .food, level: 0,
+                      coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: -70.8685), additionalLevels: [0])
+        }
+        func misplaced(_ listed: [IndoorPOI], _ mapped: [IndoorPOI]) -> [Int: String] {
+            let byName = IndoorViewModel.twinsByName(mapped)
+            let near = listed.map { IndoorViewModel.mappedTwin(of: $0, among: mapped) }
+            return IndoorViewModel.misplacedTwins(of: listed, matched: near, among: byName).mapValues(\.id)
+        }
+        let mapped = [poi("osm:1", "Starbucks", 42.8930)]
+        XCTAssertEqual(misplaced([poi("a", "Starbucks", 42.8950)], mapped), [0: "osm:1"])
+        XCTAssertEqual(misplaced([poi("a", "Starbucks", 42.8930)], mapped), [:], "already matched")
+        XCTAssertEqual(misplaced([poi("a", "Starbucks", 42.8950), poi("b", "Starbucks", 42.8930)], mapped), [:], "Apple lists two")
+        XCTAssertEqual(misplaced([poi("a", "Starbucks", 42.8950)], mapped + [poi("osm:2", "Starbucks", 42.8910)]), [:], "two are mapped")
+        XCTAssertEqual(misplaced([poi("a", "Restroom", 42.8950)], [poi("osm:3", "Restroom", 42.8930)]), [:], "many of a kind")
+        XCTAssertEqual(misplaced([poi("a", "Lancôme", 42.8950)], mapped), [:])
+    }
+
     func testAnAppleOnlyStoreOpensOnTheFloorItsAddressSigns() async throws {
         let middle = CLLocationCoordinate2D(latitude: 22.345, longitude: 114.0205)
         let ring = [(-1.0, -1.0), (-1, 1), (1, 1), (1, -1), (-1, -1)]

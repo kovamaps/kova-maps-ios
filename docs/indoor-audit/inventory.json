@@ -17986,6 +17986,449 @@
    "radius": null
   },
   {
+   "name": "Boulevard Shops",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Boulevard Shops"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 11,
+    "footprint": 1,
+    "wall": 17,
+    "food": 7,
+    "food_named": 7,
+    "shop_named": 5,
+    "amenity": 2,
+    "amenity_named": 1,
+    "room": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 7,
+     "shop": 8,
+     "amenity": 2,
+     "room": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/430541367)",
+    "no floor: shop  (way/430541432)",
+    "no floor: shop  (way/430541453)"
+   ],
+   "box": [
+    34.24557,
+    -118.53713,
+    34.24694,
+    -118.53627
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Shoppes at Questover",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Shoppes at Questover"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 13,
+    "footprint": 1,
+    "shop_named": 10,
+    "amenity": 2,
+    "amenity_named": 2,
+    "food": 4,
+    "food_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 10,
+     "amenity": 2,
+     "food": 4
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/421580310)",
+    "no floor: shop  (way/421580311)",
+    "no floor: shop  (way/421580511)"
+   ],
+   "box": [
+    38.67477,
+    -90.46535,
+    38.67623,
+    -90.46309
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Stratham Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Stratham Plaza"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 6,
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "shop_named": 5,
+    "amenity": 9,
+    "amenity_named": 9
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1,
+     "shop": 5,
+     "amenity": 9
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/362331348)"
+   ],
+   "box": [
+    43.00957,
+    -70.9183,
+    43.01093,
+    -70.91636
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Marketplace",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Marketplace"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "food": 10,
+    "food_named": 10,
+    "shop": 3,
+    "footprint": 1,
+    "amenity": 4,
+    "amenity_named": 4,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 10,
+     "amenity": 4,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/205774894)",
+    "no floor: shop  (way/205774895)"
+   ],
+   "box": [
+    37.38417,
+    -121.92874,
+    37.38577,
+    -121.92691
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Magnolia Shopping Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Magnolia Shopping Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 13,
+    "footprint": 1,
+    "food": 3,
+    "food_named": 3,
+    "shop_named": 10,
+    "amenity": 6,
+    "amenity_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "food": 3,
+     "shop": 10,
+     "amenity": 6
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/133530470)",
+    "no floor: shop  (way/133530475)",
+    "no floor: shop  (way/622589926)"
+   ],
+   "box": [
+    34.43501,
+    -119.8044,
+    34.43705,
+    -119.80255
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Turnpike Shopping Center",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Turnpike Shopping Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 13,
+    "shop_named": 6,
+    "footprint": 1,
+    "amenity": 5,
+    "amenity_named": 5,
+    "food": 5,
+    "food_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 5,
+     "shop": 5,
+     "food": 5
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Vons (way/131525336)",
+    "no floor: shop  (way/131525341)",
+    "no floor: shop  (way/131525342)",
+    "no floor: shop  (way/623186890)",
+    "no floor: shop  (way/623189267)",
+    "no floor: shop  (way/623191540)",
+    "no floor: shop  (way/623195780)",
+    "no floor: shop  (way/662532839)"
+   ],
+   "box": [
+    34.4362,
+    -119.79211,
+    34.43856,
+    -119.78958
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Prince Frederick Shopping Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Prince Frederick Shopping Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop": 7,
+    "shop_named": 5,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 5,
+     "shop": 7,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.53598,
+    -76.5867,
+    38.53683,
+    -76.58535
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Emory Walk Shopping Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Emory Walk Shopping Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 2,
+    "amenity_named": 2,
+    "shop": 6,
+    "shop_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "amenity": 2,
+     "shop": 6
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.78956,
+    -84.30797,
+    33.79007,
+    -84.30701
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "The Arbors",
    "kind": "mall",
    "cells": 4,
@@ -61314,6 +61757,120 @@
    "radius": null
   },
   {
+   "name": "Life Science Building",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Life Science Building"
+   ],
+   "levels": [
+    0.0,
+    4.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    4.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 4,
+    "amenity": 11,
+    "amenity_named": 11
+   },
+   "per_level": {
+    "0.0": {
+     "room": 4,
+     "amenity": 4
+    },
+    "4.0": {
+     "amenity": 7
+    }
+   },
+   "bare_levels": [
+    4.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.37958,
+    -83.64096,
+    41.38024,
+    -83.64036
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Psychology Building",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Psychology Building"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 15,
+    "amenity_named": 15
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 2
+    },
+    "1.0": {
+     "amenity": 1
+    },
+    "2.0": {
+     "amenity": 1
+    },
+    "3.0": {
+     "amenity": 11
+    }
+   },
+   "bare_levels": [
+    3.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.3802,
+    -83.64004,
+    41.38075,
+    -83.63954
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Tarrant County College Southeast",
    "kind": "other",
    "cells": 1,
@@ -61420,7 +61977,7 @@
     2.0
    ],
    "counts": {
-    "wall": 56,
+    "wall": 57,
     "room": 186,
     "elevator": 3,
     "restroom": 12,
@@ -62998,10 +63555,10 @@
     "footprint": 1,
     "food": 10,
     "food_named": 10,
-    "room": 31,
+    "room": 29,
     "stairs": 1,
-    "amenity": 12,
-    "amenity_named": 6,
+    "amenity": 15,
+    "amenity_named": 9,
     "shop": 3,
     "shop_named": 3,
     "elevator": 2,
@@ -63010,8 +63567,8 @@
    "per_level": {
     "0.0": {
      "food": 10,
-     "amenity": 6,
-     "room": 6,
+     "amenity": 9,
+     "room": 4,
      "shop": 2,
      "elevator": 2,
      "restroom": 2

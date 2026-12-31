@@ -147,12 +147,10 @@ class BatchTwentyFiveTests(unittest.TestCase):
         self.assertEqual(kept, {"The Arbors": False, "Foundation Hall": True})
 
     def test_outlines_do_not_cross_themselves(self):
-        """All but eight at Lehigh, which touch or cross themselves at a corner in OpenStreetMap, and a corridor at
-        Tarrant drawn as a line out and back (1392828431), which the app doesn't draw."""
+        """Nine at Lehigh and Tarrant did until batch 26 repaired them (#224)."""
         crossed = {key[1] for key, e in self.elements.items()
                    if crosses_itself([(round(p["lon"] * 1e7), round(p["lat"] * 1e7)) for p in e.get("geometry", [])])}
-        self.assertEqual(crossed, {1484468561, 1349033281, 1349035132, 1430814054, 1431897870, 1432654577, 1432763970, 1432767495,
-                                   1392828431})
+        self.assertEqual(crossed, set())
 
     def test_boards_maps_and_company_offices_are_not_places(self):
         kind = fetch_indoor_venues.service_kind

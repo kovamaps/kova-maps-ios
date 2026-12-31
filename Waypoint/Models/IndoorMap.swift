@@ -555,6 +555,7 @@ struct OverpassIndoorResponse: Decodable {
             "node/6831403373": "1",   // UT Dallas Student Union, TeaCo
             "node/6831403374": "1",   // UT Dallas Student Union, The Halal Shack
             "way/1210809184": "1",    // UT Dallas Student Union, the corridor by them
+            "node/4003375295": "4",   // Life Science Building, Bowling Green, room 513
         ]
     }
     private enum CodingKeys: CodingKey { case elements, landside, remark, generator }
@@ -965,7 +966,7 @@ struct IndoorPOI: Identifiable, Sendable {
             && !Self.genericNames.contains(name.lowercased())
     }
 
-    private static let genericNames: Set<String> = ["escalator", "stairs", "elevator", "restroom", "check-in desk"]
+    static let genericNames: Set<String> = ["escalator", "stairs", "elevator", "restroom", "check-in desk"]
 
     /// Apple's category for a place, falling back to its name for the many indoor places
     /// (escalators, check-in desks) that come back without one.

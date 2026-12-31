@@ -619,6 +619,21 @@ final class IndoorViewModel {
             .min { $0.distance < $1.distance }?.poi
     }
 
+    /// The mapped stores a mall's listings stand for when Apple pins them more than 60 m away: Seabrook Commons'
+    /// Yankee Candle is listed at the shopping center's street address, on the Walmart, 250 m from the store (#218).
+    /// Only where the name is listed once and mapped once: two Starbucks are two. By the listing's index.
+    nonisolated static func misplacedTwins(of places: [IndoorPOI], matched: [IndoorPOI?],
+                                           among mappedByName: [String: [IndoorPOI]]) -> [Int: IndoorPOI] {
+        let listed = Dictionary(grouping: places.indices) { nameKey(places[$0].name) }
+        var twins: [Int: IndoorPOI] = [:]
+        for (key, indices) in listed where !key.isEmpty && indices.count == 1 {
+            guard matched[indices[0]] == nil, let mapped = mappedByName[key], mapped.count == 1,
+                  !IndoorPOI.genericNames.contains(places[indices[0]].name.lowercased()) else { continue }
+            twins[indices[0]] = mapped[0]
+        }
+        return twins
+    }
+
     /// "Gate 1 · Terminal 7" is Apple's "Gate 1".
     nonisolated private static func unqualified(_ name: String) -> String {
         name.components(separatedBy: " · ").first ?? name
@@ -1943,7 +1958,9 @@ final class IndoorViewModel {
         var matchedOSM = Set<String>()
         var merged: [IndoorPOI] = []
         let osmByName = Self.twinsByName(osm)
-        let twins = applePlaces.map { Self.mappedTwin(of: $0, among: osmByName[Self.nameKey($0.name)] ?? []) }
+        let near = applePlaces.map { Self.mappedTwin(of: $0, among: osmByName[Self.nameKey($0.name)] ?? []) }
+        let far = isMall && !isAirport ? Self.misplacedTwins(of: applePlaces, matched: near, among: osmByName) : [:]
+        let twins = applePlaces.indices.map { near[$0] ?? far[$0] }
         // How this venue numbers its floors against the addresses' "Level 2", from the places
         // that have both.
         // One vote per mapped place: two Apple listings of one store are one piece of evidence.
@@ -1959,7 +1976,7 @@ final class IndoorViewModel {
         let statedOffset = offset ?? (countsGroundAsOne ? nil : 0)
         // A mall's stores with no outline round them have only each other to go by.
         let floorNames = venueID.map { neighbourhood.floorNames[$0] ?? [:] } ?? IndoorFloorNames.names(in: mapped, floors: venueLevels)
-        for (place, twin) in zip(applePlaces, twins) {
+        for (index, (place, twin)) in zip(applePlaces, twins).enumerated() {
             if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: statedOffset, names: floorNames) { continue }
             if let twin { matchedOSM.insert(twin.id) }
             let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
@@ -1974,7 +1991,7 @@ final class IndoorViewModel {
             if let twin, isRoom || ![.service, .other].contains(twin.category),
                !twin.categoryIsGuess || [.service, .other].contains(category) { category = twin.category }
             var poi = IndoorPOI(id: place.id, name: place.name, category: category,
-                                level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
+                                level: floors.first, coordinate: far[index]?.coordinate ?? place.coordinate, additionalLevels: floors,
                                 hint: place.hint ?? twin?.hint)
             poi.floorIsGuess = resolved.source == .mainFloor && venueLevels.count > 1
             poi.mappedID = twin?.id

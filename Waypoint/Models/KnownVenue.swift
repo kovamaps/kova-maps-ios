@@ -566,6 +566,11 @@ struct KnownVenue: Equatable {
         // A student center, listed as a hall (#182, batch 22).
         KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
                    center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
+        // Campus buildings at Bowling Green State University, listed as halls (#182, batch 26).
+        KnownVenue(name: "Life Science Building", shortName: "Life Science Building",
+                   center: CLLocationCoordinate2D(latitude: 41.3799, longitude: -83.6407), radius: 50, kind: .other),
+        KnownVenue(name: "Psychology Building", shortName: "Psychology Building",
+                   center: CLLocationCoordinate2D(latitude: 41.3805, longitude: -83.6398), radius: 40, kind: .other),
         // Campus and public buildings, listed as halls (#182, batch 25).
         KnownVenue(name: "Tarrant County College Southeast", shortName: "TCC Southeast",
                    center: CLLocationCoordinate2D(latitude: 32.6391, longitude: -97.0715), radius: 200, kind: .other),

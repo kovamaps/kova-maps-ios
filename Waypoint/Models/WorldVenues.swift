@@ -207,6 +207,14 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        ("Boulevard Shops", "Boulevard Shops", 34.24625, -118.53670, 90),
+        ("Shoppes at Questover", "Shoppes at Questover", 38.67550, -90.46422, 110),
+        ("Stratham Plaza", "Stratham Plaza", 43.01025, -70.91733, 100),
+        ("The Marketplace", "The Marketplace", 37.38497, -121.92782, 110),
+        ("Magnolia Shopping Center", "Magnolia Shopping Center", 34.43603, -119.80347, 150),
+        ("Turnpike Shopping Center", "Turnpike Shopping Center", 34.43738, -119.79084, 180),
+        ("Prince Frederick Shopping Center", "Prince Frederick Shopping Center", 38.53640, -76.58603, 80),
+        ("Emory Walk Shopping Center", "Emory Walk Shopping Center", 33.78982, -84.30749, 50),
         // The Lake Forest centers touch, so each radius stops short of the next one's middle.
         ("The Arbors", "The Arbors", 33.61963, -117.70416, 265),
         ("The Orchard", "The Orchard", 33.61768, -117.70195, 270),
