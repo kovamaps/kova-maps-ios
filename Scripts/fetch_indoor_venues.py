@@ -1115,6 +1115,12 @@ def whole(points, places):
     return out
 
 
+def twice_area(ring):
+    """Twice what a closed ring of whole-number points encloses, by its direction."""
+    x, y = ring[0]
+    return sum((a[0] - x) * (b[1] - y) - (b[0] - x) * (a[1] - y) for a, b in zip(ring, ring[1:]))
+
+
 # How far a repair may move a corner, in units of 10^-7 degrees (about 1 cm).
 MEND_REACH = 6
 
@@ -1125,8 +1131,9 @@ def mended(points):
     Rooms and walls traced in detail come back to the same corner (a wall meeting a wall), or cross by a
     centimetre; rounding to 10 cm folds thin walls too. Such a shape has no clear inside, and may fill wrongly or
     not at all. First OSM's own precision is tried, then the corners at fault are moved apart, each by at most
-    MEND_REACH. A line drawn out and back becomes the plain line. A fault that needs more than that raises: it is a
-    mapping mistake to look at, not to paper over. OpenStreetMap itself is never changed."""
+    MEND_REACH. A line drawn out and back becomes the plain line, and an outline traced round twice is taken once. A
+    fault that needs more than that, or a repair that would shrink the shape, raises: it is a mapping mistake to look
+    at, not to paper over. OpenStreetMap itself is never changed."""
     if len(points) % 2 and points == points[::-1]:
         return rounded(points[:len(points) // 2 + 1])
     if len(points) < 4 or points[0] != points[-1]:
@@ -1137,7 +1144,11 @@ def mended(points):
     ring = whole(points, 7)
     if len(ring) < 4:
         return rounded(points)
+    lap = (len(ring) - 1) // 2
+    if lap > 2 and ring[:lap] == ring[lap:-1]:
+        ring = ring[lap:]
     faults, original, count = self_contacts(ring), list(ring), len(ring) - 1
+    enclosed = abs(twice_area(ring))
     while faults:
         at_fault = sorted({n % count for pair in faults for i in pair for n in (i, i + 1)})
         # One corner first; where that can't help, a whole side.
@@ -1168,6 +1179,8 @@ def mended(points):
             ring, faults, original = trial, left, turned_original
             continue
         _, ring, faults = best
+    if abs(twice_area(ring)) < enclosed * 0.8:
+        raise ValueError("outline can't be repaired without flattening it")
     return [{"lat": y / 1e7, "lon": x / 1e7} for x, y in ring]
 
 
@@ -1647,6 +1660,26 @@ def fetch_osm_api(row, col):
     return elements
 
 
+# Walls drawn as one line with loops inside them, joined by a stretch traced both ways: Lehigh's HST building, floor 1.
+# Postpass gives back only the outside of such a way, so their corners are read from OpenStreetMap itself.
+LOOPED_WALLS = {1430814054, 1431897870, 1432654577, 1432763970}
+
+
+def restore_loops(elements, read=None):
+    """Gives LOOPED_WALLS among Postpass's elements the corners OpenStreetMap has. Raises when it can't be read: a
+    cell without the loops mustn't quietly replace one that has them."""
+    def ask(way):
+        request = urllib.request.Request(f"https://api.openstreetmap.org/api/0.6/way/{way}/full.json", headers={"User-Agent": USER_AGENT})
+        return json.loads(urllib.request.urlopen(request, timeout=60).read())["elements"]
+
+    for e in elements:
+        if e["type"] == "way" and e["id"] in LOOPED_WALLS:
+            found = (read or ask)(e["id"])
+            at = {n["id"]: {"lat": n["lat"], "lon": n["lon"]} for n in found if n["type"] == "node"}
+            e["geometry"] = [at[n] for w in found if w["type"] == "way" for n in w["nodes"]]
+    return elements
+
+
 POSTPASS = "https://postpass.geofabrik.de/api/interpreter"
 
 
@@ -1665,7 +1698,7 @@ def fetch_postpass(box):
     for attempt in range(4):
         try:
             request = urllib.request.Request(POSTPASS, data=body, headers={"User-Agent": USER_AGENT})
-            return postpass_elements(json.loads(urllib.request.urlopen(request, timeout=120).read())["result"])
+            return restore_loops(postpass_elements(json.loads(urllib.request.urlopen(request, timeout=120).read())["result"]))
         except (OSError, ValueError, KeyError) as error:
             print(f"  postpass failed: {error}", file=sys.stderr)
             time.sleep(10 * (attempt + 1))

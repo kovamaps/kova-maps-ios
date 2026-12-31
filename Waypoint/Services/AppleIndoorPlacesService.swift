@@ -204,7 +204,8 @@ enum AppleIndoorPlacesService {
                 coordinate: coordinate,
                 hint: item.pointOfInterestCategory?.rawValue,
                 statedFloor: StatedFloor.floor(in: item.address?.fullAddress, groundIsOne: groundIsOne)
-                    ?? StatedFloor.floor(in: name, groundIsOne: groundIsOne))
+                    ?? StatedFloor.floor(in: name, groundIsOne: groundIsOne),
+                address: ListedAddress(item.address?.fullAddress))
         }
     }
 }

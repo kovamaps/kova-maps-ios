@@ -621,14 +621,19 @@ final class IndoorViewModel {
 
     /// The mapped stores a mall's listings stand for when Apple pins them more than 60 m away: Seabrook Commons'
     /// Yankee Candle is listed at the shopping center's street address, on the Walmart, 250 m from the store (#218).
-    /// Only where the name is listed once and mapped once: two Starbucks are two. By the listing's index.
-    nonisolated static func misplacedTwins(of places: [IndoorPOI], matched: [IndoorPOI?],
+    /// Only where the name is listed once and mapped once (two Starbucks are two), the pin is an address's and not
+    /// a store's own (`addressPins`), and the listing's address doesn't name another floor: what Apple pins at a
+    /// spot of its own may be a second branch OpenStreetMap doesn't have (#228). By the listing's index.
+    nonisolated static func misplacedTwins(of places: [IndoorPOI], matched: [IndoorPOI?], addressPins: Set<Int>,
                                            among mappedByName: [String: [IndoorPOI]]) -> [Int: IndoorPOI] {
         let listed = Dictionary(grouping: places.indices) { nameKey(places[$0].name) }
         var twins: [Int: IndoorPOI] = [:]
         for (key, indices) in listed where !key.isEmpty && indices.count == 1 {
-            guard matched[indices[0]] == nil, let mapped = mappedByName[key], mapped.count == 1,
+            guard matched[indices[0]] == nil, addressPins.contains(indices[0]), let mapped = mappedByName[key], mapped.count == 1,
                   !IndoorPOI.genericNames.contains(places[indices[0]].name.lowercased()) else { continue }
+            // Floors 1 and up in an address are 0 and up or 1 and up on the map, so off by more than one is another floor.
+            if let stated = places[indices[0]].statedFloor, !mapped[0].floors.isEmpty,
+               !mapped[0].floors.contains(where: { abs($0 - Double(stated)) <= 1 }) { continue }
             twins[indices[0]] = mapped[0]
         }
         return twins
@@ -1791,10 +1796,13 @@ final class IndoorViewModel {
     /// upstairs. Not when the street floor has under a quarter as much mapped, nor when the mall is
     /// mostly underground (the Oculus, the Forum des Halles).
     /// A public building opens on its ground floor too when the basement has more mapped but less than
-    /// twice as much: a courthouse's jury rooms fill its basement, and its door is upstairs.
+    /// twice as much: a courthouse's jury rooms fill its basement, and its door is upstairs. It never opens
+    /// upstairs, however little of the ground floor is mapped: Bowling Green's Psychology Building has 11 of
+    /// its 15 rooms on the top floor (#229).
     static func openingLevel(in features: [IndoorFeature], isMall: Bool, isHall: Bool = false) -> Double? {
         let fullest = fullestLevel(in: features)
         if isHall, let main = fullest.level, main < 0, fullest.counts[0, default: 0] * 2 > fullest.counts[main, default: 0] { return 0 }
+        if isHall, let main = fullest.level, main > 0 { return fullest.counts.keys.filter { $0 >= 0 }.min() }
         guard isMall, let main = fullest.level, main > 0, let street = fullest.counts.keys.filter({ $0 >= 0 }).min(), street < main,
               fullest.counts[street, default: 0] * 4 >= fullest.counts[main, default: 0] else { return fullest.level }
         return street
@@ -1958,8 +1966,13 @@ final class IndoorViewModel {
         var matchedOSM = Set<String>()
         var merged: [IndoorPOI] = []
         let osmByName = Self.twinsByName(osm)
+        let fixesListings = isMall && !isAirport
+        // One store Apple lists twice is dropped here, not in `applePlaces`: the next answer may bring the better one.
+        let repeated = fixesListings && venueLevels.count < 2 ? Self.repeatedListings(in: self.applePlaces, mappedByName: osmByName) : []
+        let applePlaces = self.applePlaces.indices.filter { !repeated.contains($0) }.map { self.applePlaces[$0] }
         let near = applePlaces.map { Self.mappedTwin(of: $0, among: osmByName[Self.nameKey($0.name)] ?? []) }
-        let far = isMall && !isAirport ? Self.misplacedTwins(of: applePlaces, matched: near, among: osmByName) : [:]
+        let addressPins = fixesListings ? Self.addressPins(of: applePlaces, stores: mapped) : []
+        let far = fixesListings ? Self.misplacedTwins(of: applePlaces, matched: near, addressPins: addressPins, among: osmByName) : [:]
         let twins = applePlaces.indices.map { near[$0] ?? far[$0] }
         // How this venue numbers its floors against the addresses' "Level 2", from the places
         // that have both.
@@ -1981,7 +1994,9 @@ final class IndoorViewModel {
             if let twin { matchedOSM.insert(twin.id) }
             let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
                                                venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: statedOffset, names: floorNames)
-            let floors = resolved.floors
+            // A brand's counter pinned at the center's address goes in the store that has it, on that store's floors.
+            let host = twin == nil && addressPins.contains(index) ? Self.counterHost(of: place, among: osmByName) : nil
+            let floors = host?.floors ?? resolved.floors
             // At an airport Apple's parking, rental cars and named checkpoints get their traveller
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
             var category = isAirport && place.category == .service
@@ -1991,9 +2006,10 @@ final class IndoorViewModel {
             if let twin, isRoom || ![.service, .other].contains(twin.category),
                !twin.categoryIsGuess || [.service, .other].contains(category) { category = twin.category }
             var poi = IndoorPOI(id: place.id, name: place.name, category: category,
-                                level: floors.first, coordinate: far[index]?.coordinate ?? place.coordinate, additionalLevels: floors,
+                                level: floors.first, coordinate: far[index]?.coordinate ?? host.map { Self.counterSpot(in: $0, outlines: mapped) } ?? place.coordinate,
+                                additionalLevels: floors,
                                 hint: place.hint ?? twin?.hint)
-            poi.floorIsGuess = resolved.source == .mainFloor && venueLevels.count > 1
+            poi.floorIsGuess = host == nil && resolved.source == .mainFloor && venueLevels.count > 1
             poi.mappedID = twin?.id
             poi.categoryIsGuess = isRoom
             merged.append(poi)

@@ -170,6 +170,25 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(12, on: -1) + shops(8, on: 0), isMall: true, isHall: true), 0,
                        "a courthouse's jury rooms are in its basement, its door isn't")
         XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(12, on: -1) + shops(6, on: 0), isMall: true, isHall: true), -1)
+        XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(2, on: 0) + shops(12, on: 3), isMall: true, isHall: true), 0, "a hall never opens upstairs")
+        XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(2, on: 1) + shops(12, on: 3), isMall: true, isHall: true), 1, "floors counted from 1")
+    }
+
+    /// Bowling Green's Psychology Building has most of its rooms mapped on the top floor (#229).
+    @MainActor
+    func testThePsychologyBuildingOpensOnItsGroundFloor() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let cell = try String(contentsOf: root.appendingPathComponent("IndoorCells/indoor_6896_-13940.json"), encoding: .utf8)
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in cell }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let middle = CLLocationCoordinate2D(latitude: 41.3805, longitude: -83.6398)
+        model.cameraChanged(center: middle, distance: 300)
+        let deadline = Date().addingTimeInterval(8)
+        while model.selectedLevel == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(model.levels.map(\.value), [0, 1, 2, 3])
+        XCTAssertEqual(model.selectedLevel, 0)
+        model.cameraChanged(center: middle, distance: 5_000)
     }
 
     // MARK: Malls
