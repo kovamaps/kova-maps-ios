@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- The turn banner is the same clear glass as the trip card at the bottom, with the same corners and no dark tint. Its text, "Then" line and step list are dark on a light phone and white on a dark one, so they stay easy to read (#237).
 - A campus building whose ground floor has no room mapped opens on the floor that does. The Tarrant County College Southeast building with the study rooms no longer opens on a floor with only a book box (#182).
 - Labels from Apple's search are moved more carefully in shopping centers: two branches of a chain on different floors both show, a store is never moved to another floor, a café inside a big store like Target stays there, and a beauty counter is placed only when neither map has a second store that sells it (#182).
 - In public and campus buildings, named open areas get labels as rooms do: the Shedd Aquarium's exhibits and gift stores, Brentwood Library's Teen Area. A mall's open areas stay unlabeled (#182).
