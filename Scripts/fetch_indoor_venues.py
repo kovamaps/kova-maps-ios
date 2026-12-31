@@ -682,6 +682,18 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus and public buildings (batch 29).
+    "Home2 Suites Shepherdsville": (38.06631, -85.69490, 38.06671, -85.69413),
+    "Hampton Inn Louisville I-65 @ Brooks Rd.": (38.06258, -85.70435, 38.06307, -85.70367),
+    "Durham Technical Community College Orange Campus": (36.04085, -79.09321, 36.04131, -79.09245),
+    "Santiago Canyon College Humanities": (33.79576, -117.76644, 33.79652, -117.76528),
+    "Driftmier Engineering Center": (33.93853, -83.37589, 33.93910, -83.37402),
+    "Santiago Canyon College Science": (33.79505, -117.76598, 33.79596, -117.76518),
+    "Comfort Inn Humboldt Bay": (40.76772, -124.19262, 40.76799, -124.19185),
+    "Gateway Technical College IMET Center": (42.70783, -87.91435, 42.70890, -87.91362),
+    "Good Shepherd Hyland Center": (40.59235, -75.46417, 40.59295, -75.46338),
+    "Arrabelle at Vail": (39.64304, -106.38870, 39.64373, -106.38814),
+    "The Lodge at Vail": (39.63964, -106.37543, 39.64070, -106.37416),
     # Campus and public buildings (batch 28).
     "Braille Institute": (33.83886, -117.98543, 33.83928, -117.98504),
     "DTCC Wynn Student Services Center": (35.97286, -78.88147, 35.97361, -78.88100),
@@ -890,6 +902,18 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Campus and public buildings, listed as halls (batch 29).
+    ("way", 1456990605): ((38.06651, -85.69452), {"shop": "mall", "name": "Home2 Suites Shepherdsville"}),
+    ("way", 921906675): ((38.06287, -85.70410), {"shop": "mall", "name": "Hampton Inn Louisville I-65 @ Brooks Rd."}),
+    ("way", 616807390): ((36.04107, -79.09291), {"shop": "mall", "name": "Durham Technical Community College Orange Campus"}),
+    ("way", 407454028): ((33.79622, -117.76615), {"shop": "mall", "name": "Santiago Canyon College Humanities"}),
+    ("relation", 17249577): ((33.93879, -83.37507), {"shop": "mall", "name": "Driftmier Engineering Center"}),
+    ("way", 184681708): ((33.79532, -117.76562), {"shop": "mall", "name": "Santiago Canyon College Science"}),
+    ("way", 926129901): ((40.76786, -124.19227), {"shop": "mall", "name": "Comfort Inn Humboldt Bay"}),
+    ("way", 375860519): ((42.70832, -87.91398), {"shop": "mall", "name": "Gateway Technical College IMET Center"}),
+    ("way", 1436194394): ((40.59274, -75.46374), {"shop": "mall", "name": "Good Shepherd Hyland Center"}),
+    ("way", 224014276): ((39.64347, -106.38857), {"shop": "mall", "name": "Arrabelle at Vail"}),
+    ("way", 224523137): ((39.64012, -106.37465), {"shop": "mall", "name": "The Lodge at Vail"}),
     # Campus and public buildings, listed as halls, and shopping centers (batch 28).
     ("relation", 14548427): ((33.83905, -117.98519), {"shop": "mall", "name": "Braille Institute"}),
     ("way", 204985084): ((35.97327, -78.88121), {"shop": "mall", "name": "DTCC Wynn Student Services Center"}),
@@ -1859,6 +1883,8 @@ CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 # Way 626938188 (Cal Poly's Parking Structure 131) stays, though it was first drawn from "Cal Poly Planroom datasets"
 # (changeset 62766159): a garage's outside shape, its corners adjusted in 2021, with nothing of the dining complex's inside.
 LEFT_OUT = {
+    ("way", 1457886487),  # a named person's office, Good Shepherd Hyland Center
+    ("way", 1283806609),  # parking beside Good Shepherd Hyland Center: an edit cites Lyft
     # Neighbors of batch 28's venues, no part of them. Beside the Wyndham Grand Pittsburgh: edits citing Lyft's
     # imagery and a downtown investment map. By the Shedd Aquarium: Soldier Field has a version nobody can read.
     ("way", 554742423), ("way", 226606698), ("way", 554734924), ("relation", 2947501), ("node", 4149829696),

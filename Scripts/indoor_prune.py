@@ -262,6 +262,12 @@ def mall_tenant(el, kind):
     return kind in ("shop", "food", "amenity", "restroom") and not fv.landside(t)
 
 
+def numbered_room(el, kind):
+    """IndoorViewModel.isNumberedRoom: a hall's room known by its number alone ("207", "2117A")."""
+    t = el.get("tags", {})
+    return kind == "room" and bool(re.fullmatch(r"\d{3,}[A-Za-z]?", (t.get("name") or t.get("ref") or "").strip()))
+
+
 class Bundle:
     """Which floors each venue lists and keeps, as the app works them out.
 
@@ -311,7 +317,8 @@ class Bundle:
         for o in outlines:
             dense = sum(self.kinds[(e["type"], e["id"])] != "elevator" for e in o.contents) >= MIN_CONTENTS
             if ((dense or queens_place(o)) and
-                    (not o.is_mall or sum(mall_tenant(e, self.kinds[(e["type"], e["id"])])
+                    (not o.is_mall or sum(mall_tenant(e, kind := self.kinds[(e["type"], e["id"])])
+                                          or (o.name in fv.HALLS and numbered_room(e, kind))
                                           for e in o.contents) >= MIN_TENANTS)):
                 self.outlines.append(o)
                 continue
