@@ -24,7 +24,7 @@ extension IndoorViewModel {
     /// The listings to leave out because Apple has one store twice: Magnolia Shopping Center's Starbucks is listed at
     /// its own address, in the Ralphs, and 19 m away at the liquor store's (#228). Only where every place is on one
     /// floor, within `twinListingReach`, and OpenStreetMap doesn't map two. Two branches are kept when each one's
-    /// street number is also that of another place beside it, or when they give different units. The one kept is the
+    /// street number is also that of another place beside it, or when they give different units or floors. The one kept is the
     /// one whose street number the places beside it share. By index.
     nonisolated static func repeatedListings(in places: [IndoorPOI], mappedByName: [String: [IndoorPOI]]) -> Set<Int> {
         func number(_ index: Int) -> String? { places[index].address?.number }
@@ -47,6 +47,8 @@ extension IndoorViewModel {
                 let isRepeat = kept.contains { other in
                     guard metres(from: places[index].coordinate, to: places[other].coordinate) < twinListingReach else { return false }
                     if let a = places[index].address?.unit, let b = places[other].address?.unit, a != b { return false }
+                    // OpenStreetMap having one floor here doesn't mean the building does.
+                    if let a = places[index].statedFloor, let b = places[other].statedFloor, a != b { return false }
                     if number(index) != number(other), company(index) > 0, company(other) > 0 { return false }
                     return true
                 }
@@ -61,6 +63,29 @@ extension IndoorViewModel {
     /// How near another place has to be for its street number to back a listing's (`repeatedListings`), in metres.
     nonisolated private static let neighbourReach = 50.0
 
+    /// Stores with room for other businesses inside.
+    nonisolated private static let bigStores: Set<String> = ["supermarket", "department_store", "wholesale", "general", "variety_store"]
+    /// Shops that have branches inside another store, beside the cafés, banks and the like that any big one may have.
+    nonisolated private static let branchHosts: [String: [String]] = [
+        "Ulta Beauty": ["Target"], "CVS Pharmacy": ["Target"], "CVS": ["Target"], "Sephora": ["Kohl's", "JCPenney"]
+    ]
+
+    /// Listings that may be a branch inside the store they're pinned on: the Starbucks in a Target is not the one
+    /// across the car park, even when that is the only one OpenStreetMap has. A plain shop's isn't: Seabrook
+    /// Commons' Yankee Candle on the Walmart is an address pin (#218). By index.
+    nonisolated static func branchesInside(of places: [IndoorPOI], stores: [IndoorFeature]) -> Set<Int> {
+        let hosts = stores.filter { $0.isArea && $0.kind == .shop && $0.name != nil }
+        return Set(places.indices.filter { index in
+            let place = places[index]
+            return hosts.contains { host in
+                guard let name = host.name, !sameName(name, place.name) else { return false }
+                let known = branchHosts.contains { sameName($0.key, place.name) && $0.value.contains { sameName($0, name) } }
+                return (known || (place.category != .shop && bigStores.contains(host.subtype ?? "")))
+                    && contains(host.coordinates, place.coordinate)
+            }
+        })
+    }
+
     /// Brands sold at a counter inside another store, and the stores that have them.
     nonisolated private static let counterHosts: [String: [String]] = [
         // Lancôme's own list of US retailers (lancome-usa.com, customer service FAQs).
@@ -68,11 +93,16 @@ extension IndoorViewModel {
     ]
 
     /// Where a brand's counter is when Apple pins it at the center's address: in the one mapped store there that sells
-    /// it. Seabrook Commons' Lancôme is in its Ulta, not on the Walmart (#227). Nil where none or several could have it.
-    nonisolated static func counterHost(of place: IndoorPOI, among mappedByName: [String: [IndoorPOI]]) -> IndoorPOI? {
+    /// it. Seabrook Commons' Lancôme is in its Ulta, not on the Walmart (#227). Nil where none or several could have
+    /// it, counting stores only Apple lists: OpenStreetMap may be missing the Macy's.
+    nonisolated static func counterHost(of place: IndoorPOI, among mappedByName: [String: [IndoorPOI]], listed: [IndoorPOI] = []) -> IndoorPOI? {
         guard let stores = counterHosts.first(where: { sameName($0.key, place.name) })?.value else { return nil }
         let hosts = stores.flatMap { mappedByName[nameKey($0), default: []] }
-        return hosts.count == 1 ? hosts[0] : nil
+        guard hosts.count == 1 else { return nil }
+        let another = listed.contains { listing in
+            !sameName(listing.name, hosts[0].name) && stores.contains { sameName($0, listing.name) }
+        }
+        return another ? nil : hosts[0]
     }
 
     /// A spot for a counter inside its host, off the host's own label: halfway from the middle to the corner furthest

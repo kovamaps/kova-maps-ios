@@ -90,6 +90,8 @@ MTA_BUS_TIME_API_KEY = YOUR_KEY"
 expect fail "conditional MTA key" "MTA_BUS_TIME_API_KEY[sdk=iphoneos*] = sample"
 expect fail "multiple Google conditions" "GOOGLE_PLACES_API_KEY [ config = Release ] [arch=arm64] = sample"
 expect fail "conditional proxy route" "KOVA_SERVICE_ROUTE[sdk=iphoneos*] = direct"
+expect pass "conditional route that agrees with proxy" "KOVA_SERVICE_ROUTE[sdk=iphoneos*] = Proxy"
+expect fail "blank conditional route in a proxy config" "KOVA_SERVICE_ROUTE[sdk=iphoneos*] ="
 expect pass "blank and placeholder conditions" "MTA_BUS_TIME_API_KEY [sdk=*] =
 GOOGLE_PLACES_API_KEY[arch=*] = YOUR_KEY"
 expect pass "comments without keys" "// Delete GOOGLE_PLACES_API_KEY and MTA_BUS_TIME_API_KEY
@@ -98,6 +100,11 @@ expect pass "comments without keys" "// Delete GOOGLE_PLACES_API_KEY and MTA_BUS
 expect fail "commented Google assignment" "// GOOGLE_PLACES_API_KEY = sample"
 expect fail "commented MTA assignment" "// MTA_BUS_TIME_API_KEY = sample"
 expect fail "assignment behind extra slashes" "/// MTA_BUS_TIME_API_KEY = sample"
+expect fail "assignment commented out twice" "// // MTA_BUS_TIME_API_KEY = sample"
+expect fail "assignment commented out three times" "//  // // GOOGLE_PLACES_API_KEY = sample"
+expect fail "assignment after another comment" "KOVA = 1 // was // MTA_BUS_TIME_API_KEY = sample"
+expect pass "doubly commented blank and placeholder" "// // MTA_BUS_TIME_API_KEY =
+// // GOOGLE_PLACES_API_KEY = YOUR_KEY"
 expect fail "commented approved Google key" "// GOOGLE_PLACES_API_KEY = $allowed_google"
 expect fail "commented approved MTA key" "// MTA_BUS_TIME_API_KEY = $allowed_mta"
 expect fail "commented unapproved Google key" "// GOOGLE_PLACES_API_KEY = $fake_google"
@@ -107,12 +114,61 @@ expect fail "another Google key under the allowed name" "GOOGLE_PLACES_API_KEY =
 route="KOVA_SERVICE_ROUTE = direct
 GOOGLE_PLACES_API_KEY = $allowed_google"
 expect fail "conditional direct route" "KOVA_SERVICE_ROUTE [ config = Release ][arch=*] = proxy"
+expect pass "conditional route that agrees with direct" "KOVA_SERVICE_ROUTE[sdk=iphoneos*] = Direct"
+expect pass "blank conditional route means direct" "KOVA_SERVICE_ROUTE [ config = Release ][arch=*] ="
+expect fail "one conditional route agrees, another doesn't" "KOVA_SERVICE_ROUTE[sdk=iphoneos*] = direct
+KOVA_SERVICE_ROUTE[sdk=iphonesimulator*] = proxy"
+expect fail "conditional route that can't be read" "KOVA_SERVICE_ROUTE[sdk=iphoneos*] = \$(ROUTE)"
 expect pass "direct ignores conditional and commented settings" "GOOGLE_PLACES_API_KEY[sdk=*] = sample
-// MTA_BUS_TIME_API_KEY = sample"
+// MTA_BUS_TIME_API_KEY = sample
+// // MTA_BUS_TIME_API_KEY = sample"
 expect fail "another MTA key under the allowed name" "MTA_BUS_TIME_API_KEY = real-looking-key"
 expect fail "allowed Google key under another name" "OTHER_API_KEY = $allowed_google"
 expect fail "allowed key next to a second Google key" "SOMETHING = $fake_google"
 expect fail "allowlist doesn't excuse a service role key" "SUPABASE_SERVICE_ROLE_KEY = $allowed_mta"
+route='KOVA_SERVICE_ROUTE = proxy'
+
+# Files a config includes are read where Xcode reads them (checked against xcodebuild -showBuildSettings):
+# beside the including file, then in the config's own folder, with or without `.xcconfig`.
+mkdir -p "$dir/more/deep"
+include() { printf '%s\n' "$2" > "$dir/more/$1.xcconfig"; }
+include plain "KOVA_NOTE = 1"
+include mta "MTA_BUS_TIME_API_KEY = sample"
+include commented "// // GOOGLE_PLACES_API_KEY = sample"
+include leaky "SOMETHING = $fake_google"
+include server "SUPABASE_SERVICE_ROLE_KEY = sample"
+include direct "KOVA_SERVICE_ROUTE = direct"
+include conditional "KOVA_SERVICE_ROUTE[sdk=*] = direct"
+include outer '#include "deep/inner"'
+include deep/inner '#include "../mta.xcconfig"'
+include loop '#include "loop.xcconfig"
+#include "../Secrets.xcconfig"
+KOVA_NOTE = 1'
+include from-root '#include "at-root.xcconfig"'
+printf 'MTA_BUS_TIME_API_KEY = sample\n' > "$dir/at-root.xcconfig"
+expect pass "include with nothing wrong in it" '#include "more/plain.xcconfig"'
+expect fail "included MTA key" '#include "more/mta.xcconfig"'
+expect fail "optional include, no extension, then a comment" '  #include?  "more/mta"  // keys'
+expect fail "included commented key" '#include "more/commented.xcconfig"'
+expect fail "included Google key under any name" '#include "more/leaky.xcconfig"'
+expect fail "included server key" '#include "more/server.xcconfig"'
+expect fail "include by absolute path" "#include \"$dir/more/mta.xcconfig\""
+expect fail "include inside an include" '#include "more/outer.xcconfig"'
+expect fail "include found in the config's folder" '#include "more/from-root.xcconfig"'
+expect fail "included route needs its Google key" '#include "more/direct.xcconfig"'
+expect fail "included conditional route" '#include "more/conditional.xcconfig"'
+expect fail "missing include" '#include "more/missing.xcconfig"'
+expect pass "missing optional include" '#include? "more/missing.xcconfig"'
+expect pass "includes that loop" '#include "more/loop.xcconfig"'
+expect pass "include in a comment" '// #include "more/mta.xcconfig"'
+expect pass "a setting after the include wins" '#include "more/direct.xcconfig"
+KOVA_SERVICE_ROUTE = proxy'
+route='#include "more/direct.xcconfig"'
+include keys "GOOGLE_PLACES_API_KEY = $allowed_google
+MTA_BUS_TIME_API_KEY = $allowed_mta"
+expect pass "direct with its route and keys included" '#include "more/keys.xcconfig"'
+expect fail "direct with an included server key" '#include "more/keys.xcconfig"
+#include "more/server.xcconfig"'
 route='KOVA_SERVICE_ROUTE = proxy'
 
 expect_app() { # expect_app pass|fail <name>
@@ -158,7 +214,8 @@ expect_app fail ProxyExtension
 expect_app fail ProxyBytes
 
 # Change only the route to check the same files in direct builds.
-for app in ConditionalGoogle ConditionalMTA NonString EmptyConditions Nested Binary Text Unrelated; do
+for app in ConditionalGoogle ConditionalMTA NonString EmptyConditions Nested Binary Text Unrelated \
+    UTF16LittleGoogle UTF16BigMTA UTF16Odd UTF16Plist UTF16Unrelated; do
     bundle="$dir/$app.app"
     mkdir -p "$bundle"
     plist="$bundle/Info.plist"
@@ -182,6 +239,16 @@ for app in ConditionalGoogle ConditionalMTA NonString EmptyConditions Nested Bin
         Text)
             # The approved UUID overlaps the end of an unrelated one.
             printf 'aaaaaaaa-bbbb-cccc-dddd-eeee%sffff' "$allowed_mta" > "$bundle/config.txt" ;;
+        UTF16LittleGoogle) printf 'key: %s.' "$allowed_google" | iconv -f UTF-8 -t UTF-16LE > "$bundle/config.txt" ;;
+        UTF16BigMTA) printf '%s' "$allowed_mta" | iconv -f UTF-8 -t UTF-16BE > "$bundle/config.bin" ;;
+        UTF16Odd) { printf 'x'; printf '%s' "$upper_mta" | iconv -f UTF-8 -t UTF-16LE; printf 'y'; } > "$bundle/config.bin" ;;
+        UTF16Plist)
+            # A binary plist stores a string as UTF-16 when any of it isn't ASCII.
+            plutil -create binary1 "$bundle/Settings.plist"
+            plutil -insert value -string "é $allowed_google" "$bundle/Settings.plist" ;;
+        UTF16Unrelated)
+            printf 'aaaaaaaa-bbbb-cccc-dddd-eeeeffffffff' | iconv -f UTF-8 -t UTF-16LE > "$bundle/config.txt"
+            want=pass ;;
         Unrelated)
             printf 'aaaaaaaa-bbbb-cccc-dddd-eeeeffffffff' > "$bundle/config.txt"
             want=pass ;;
