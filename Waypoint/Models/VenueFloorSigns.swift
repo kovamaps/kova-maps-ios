@@ -39,6 +39,8 @@ enum VenueFloorSigns {
         Venue(name: "Brent Cross Shopping Centre", center: .init(latitude: 51.57660, longitude: -0.22349), signs: [0: "LM", 1: "UM", 2: "L3"]),
         // OpenStreetMap tags its floors with these letters, which the importer turns into 0 and 1 (#182).
         Venue(name: "Wolfchase Galleria", center: .init(latitude: 35.20103, longitude: -89.78828), signs: [0: "LL", 1: "UL"]),
+        // Lehigh University. Its room numbers name the floors: L101 is on OpenStreetMap's 0, 101 on 1 and 201 on 2 (#182).
+        Venue(name: "Health, Science, and Technology Building", center: .init(latitude: 40.60965, longitude: -75.37659), signs: [0: "L", 1: "1", 2: "2"]),
     ]
 
     static func venue(in outline: [CLLocationCoordinate2D]) -> Venue? {

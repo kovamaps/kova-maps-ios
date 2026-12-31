@@ -510,6 +510,23 @@ struct KnownVenue: Equatable {
         // A student center, listed as a hall (#182, batch 22).
         KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
                    center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
+        // Campus and public buildings, listed as halls (#182, batch 25).
+        KnownVenue(name: "Tarrant County College Southeast", shortName: "TCC Southeast",
+                   center: CLLocationCoordinate2D(latitude: 32.6391, longitude: -97.0715), radius: 200, kind: .other),
+        KnownVenue(name: "Health, Science, and Technology Building", shortName: "Health, Science, and Technology Building",
+                   center: CLLocationCoordinate2D(latitude: 40.6096, longitude: -75.3766), radius: 50, kind: .other),
+        KnownVenue(name: "Southwest Justice Center", shortName: "Southwest Justice Center",
+                   center: CLLocationCoordinate2D(latitude: 33.5821, longitude: -117.1209), radius: 70, kind: .other),
+        KnownVenue(name: "Cedar Point Center", shortName: "Cedar Point Center",
+                   center: CLLocationCoordinate2D(latitude: 41.3968, longitude: -82.5948), radius: 50, kind: .other),
+        KnownVenue(name: "Foundation Hall", shortName: "Foundation Hall",
+                   center: CLLocationCoordinate2D(latitude: 41.3975, longitude: -82.5942), radius: 40, kind: .other),
+        KnownVenue(name: "Hayes Hall", shortName: "Hayes Hall",
+                   center: CLLocationCoordinate2D(latitude: 41.3779, longitude: -83.6396), radius: 40, kind: .other),
+        KnownVenue(name: "Central Hall", shortName: "Central Hall",
+                   center: CLLocationCoordinate2D(latitude: 41.3771, longitude: -83.6377), radius: 60, kind: .other),
+        KnownVenue(name: "Vista Grande Dining Complex", shortName: "Vista Grande Dining Complex",
+                   center: CLLocationCoordinate2D(latitude: 35.2993, longitude: -120.6559), radius: 60, kind: .other),
         // Student centers, listed as halls (#182, batch 23).
         KnownVenue(name: "Hinds University Center", shortName: "Hinds University Center",
                    center: CLLocationCoordinate2D(latitude: 35.3112, longitude: -83.1828), radius: 60, kind: .other),

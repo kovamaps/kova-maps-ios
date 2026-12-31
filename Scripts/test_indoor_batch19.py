@@ -20,7 +20,7 @@ EXPECTED = {
     "Kent State University Library": [0, 1, 2, 3, 6, 7, 11],
     "Bowman Hall": [0, 1, 2],
     "BGSU Fine Arts Center": [0, 1],
-    "BGSU Health and Human Services": [-1, 0],
+    "BGSU Health and Human Services": [-1, 0, 1],  # upstairs departments came in with batch 25
     "UCHealth Memorial Hospital North": [-1, 1, 2, 3, 4],
     "Hilldale": [-1, 0, 1],
     "La Encantada": [0, 1],

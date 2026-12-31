@@ -1,0 +1,113 @@
+"""Floor and cell checks for the twenty-fifth US expansion."""
+import pathlib
+import re
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import fetch_indoor_venues
+import indoor_enrich
+import indoor_inventory
+import indoor_prune
+
+TARRANT = "Tarrant County College Southeast"
+LEHIGH = "Health, Science, and Technology Building"
+EXPECTED = {
+    TARRANT: [0, 1, 2],
+    LEHIGH: [-1, 0, 1, 2],
+    "Southwest Justice Center": [-1, 0, 1, 2],
+    "Cedar Point Center": [-1, 0, 1],
+    "Foundation Hall": [0, 1],
+    "Hayes Hall": [-1, 0, 1, 2],
+    "Central Hall": [0, 1, 2, 3],
+    "Vista Grande Dining Complex": [0, 1],
+    "The Arbors": [0, 1],
+    "The Orchard": [0],
+    "Lake Forest Marketplace": [0],
+    "Seabrook Commons": [0],
+    "City Square Center": [0],
+}
+# Left out because their floors contradict each other: nearly every shop is on both floors at the Georgia centers,
+# and ground-floor shops are split between 0 and 1 at Roosevelt Center and Belvedere Square. Then the held venues.
+LEFT_OUT = {"Avenue East Cobb", "Barrett Pavilion", "Pavilions at Eastlake", "Town Center Market", "East Lake Shopping Center",
+            "Woodlawn Square Shopping Center", "Main Street At Town Center", "Akers Mill Square", "Roosevelt Center",
+            "Belvedere Square", "The Shops at Tanforan",
+            "Mandalay Bay Convention Center", "KFC Yum! Center", "St. Louis Union Station", "State Farm Center",
+            "Nittany Mall", "Galleria Mall", "Stanley Marketplace", "Domino's Farms", "Excalibur Hotel & Casino",
+            "Kent Station", "Kent Station Shopping Center", "Kent Regional Library", "Paseo Nuevo"}
+
+
+class BatchTwentyFiveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.areas = {n: a for n, a in indoor_inventory.venue_areas().items() if n in EXPECTED}
+        cls.keys = {rc for area in cls.areas.values() for rc in area[2]}
+        cls.cells = indoor_enrich.load(cls.keys)
+        cls.elements = {(e["type"], e["id"]): e for cell in cls.cells.values() for e in cell["elements"]}
+        cls.bundle = indoor_prune.Bundle(cls.cells, cls.areas)
+
+    def places(self, venue):
+        return [e for o in self.bundle.outlines if o.name == venue for e in o.contents
+                if indoor_prune.named_place(e) and indoor_inventory.floors(e["tags"])]
+
+    def test_batch_floors(self):
+        self.assertEqual(set(self.areas), set(EXPECTED))
+        self.assertEqual(set(self.cells), self.keys)
+        self.assertEqual(self.bundle.problems(), [])
+        self.assertEqual({name: self.bundle.listed(name) for name in self.areas}, EXPECTED)
+
+    def test_every_venue_draws_its_own_plan(self):
+        """One outline each with at least 10 named places on floors; Tarrant's campus has six buildings."""
+        for name in EXPECTED:
+            outlines = [o for o in self.bundle.outlines if o.name == name]
+            self.assertEqual(len(outlines), 6 if name == TARRANT else 1, name)
+            self.assertGreaterEqual(len(self.places(name)), 10, name)
+
+    def test_tarrants_third_floor_is_in_one_building(self):
+        upper = [o for o in self.bundle.outlines if o.name == TARRANT
+                 and any(2 in indoor_inventory.floors(e["tags"]) for e in o.contents)]
+        self.assertEqual([o.key for o in upper], [("way", 431816489)])
+
+    def test_left_out_venues_stay_out(self):
+        self.assertEqual(LEFT_OUT & {*fetch_indoor_venues.MALLS, *fetch_indoor_venues.STATIONS, *fetch_indoor_venues.HALLS}, set())
+
+    def test_objects_left_out_stay_out(self):
+        self.assertEqual(fetch_indoor_venues.LEFT_OUT & self.elements.keys(), set())
+
+    def test_no_room_is_named_after_a_person(self):
+        """OpenStreetMap names Lehigh's offices and three of Tarrant's after whoever works there."""
+        owner = re.compile(r"\w['’]s? (Office|Research Area|Lab)\b|\b(Dr|Prof(essor)?)\b")
+        for name in (LEHIGH, TARRANT):
+            for e in self.places(name):
+                label = e["tags"].get("name", "")
+                self.assertTrue(label == "President's Office" or not owner.search(label), label)
+        offices = {e["tags"].get("name") for e in self.places(LEHIGH)}
+        self.assertLessEqual({"Office 175", "Office L128", "Research Area 236", "Lab L132"}, offices)
+
+    def test_lehighs_room_numbers_match_its_floors(self):
+        """What `VenueFloorSigns` relies on: L101 is on 0, 101 on 1 and 201 on 2."""
+        for e in self.places(LEHIGH):
+            room = re.search(r" (L|\d)\d\d[A-Z]?$", e["tags"].get("name", ""))
+            if room:
+                self.assertEqual(e["tags"]["level"], {"0": "-1", "L": "0"}.get(room[1], room[1]), e["tags"]["name"])
+
+    def test_open_air_sites_have_their_buildings(self):
+        found = {k for k, e in self.elements.items() if fetch_indoor_venues.is_site_building(e)}
+        self.assertEqual(len(found), 45)
+        for key in found:
+            self.assertEqual(self.elements[key]["tags"].keys(), {"building", "shop"}, key)
+
+    def test_floored_buildings_stay_named_stores(self):
+        stores = {e["tags"].get("name") for name in ("The Arbors", "Seabrook Commons") for e in self.places(name)}
+        self.assertLessEqual({"The Home Depot", "El Pollo Loco", "Walmart Supercenter", "Panera Bread"}, stores)
+
+    def test_departments_tagged_as_rooms_are_kept(self):
+        places = {e["tags"].get("name"): e["tags"].get("level") for e in self.places("Central Hall")}
+        self.assertEqual([places[f"Department of {n}"] for n in ("Finance", "Marketing", "Economics")], ["1", "1", "2"])
+        point = {"type": "node", "id": 1, "lat": 0, "lon": 0,
+                 "tags": {"name": "Advising", "level": "1", "room": "office", "indoor": "room", "office": "university"}}
+        self.assertEqual(fetch_indoor_venues.compact(point)["tags"].get("amenity"), "university")
+
+
+if __name__ == "__main__":
+    unittest.main()
