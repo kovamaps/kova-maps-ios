@@ -967,7 +967,13 @@ final class IndoorViewModel {
     nonisolated static func isNamedArea(_ name: String) -> Bool {
         let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
         let passages: Set<String> = ["stairs", "stairwell", "staircase", "ramp", "corridor", "hallway", "walkway", "loading", "concourse", "seating"]
-        return isTenantName(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
+        return isTenantName(name) && !isAreaCode(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
+    }
+
+    /// "1.1.04", "LL22.6": what San Jose's convention center calls its open areas on paper. A numbered room keeps its
+    /// label, which is on its door; an open area has no door.
+    nonisolated static func isAreaCode(_ name: String) -> Bool {
+        name.contains(where: \.isNumber) && !name.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 3 }
     }
 
     /// An open area is a room unless its name says it sells things: the Shedd Aquarium's "Gift Store".

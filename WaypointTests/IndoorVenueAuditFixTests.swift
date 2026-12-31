@@ -332,6 +332,18 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertTrue(IndoorViewModel.mappedPlaces(in: areas, isAirport: false, isMall: true).isEmpty, "a mall's areas are its halls")
     }
 
+    /// San Jose's convention center numbers its open areas, and the numbers showed as labels.
+    @MainActor
+    func testAHallsOpenAreaNumbersArentLabels() {
+        let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 37.329, longitude: -121.889), halfSide: 5)
+        func places(_ kind: IndoorFeature.Kind, _ names: [String]) -> [String] {
+            let shapes = names.enumerated().map { IndoorFeature(id: Int64($0.offset + 1), kind: kind, name: $0.element, levels: [0], coordinates: ring, isArea: true) }
+            return IndoorViewModel.mappedPlaces(in: shapes, isAirport: false, isMall: true, isHall: true).map(\.name)
+        }
+        XCTAssertEqual(places(.area, ["1.1.04", "1.2.01", "LL22.6", "B-12", "Hall 2", "Lobby 1.1", "TV"]), ["Hall 2", "Lobby 1.1", "TV"])
+        XCTAssertEqual(places(.room, ["LL22.6", "SE05.1706"]), ["LL22.6", "SE05.1706"], "a numbered room keeps its label")
+    }
+
     @MainActor
     func testAMallsNamedRoomsAreItsTenants() {
         let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 25.957, longitude: -80.143), halfSide: 20)

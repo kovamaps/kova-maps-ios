@@ -149,6 +149,9 @@ printf 'MTA_BUS_TIME_API_KEY = sample\n' > "$dir/at-root.xcconfig"
 expect pass "include with nothing wrong in it" '#include "more/plain.xcconfig"'
 expect fail "included MTA key" '#include "more/mta.xcconfig"'
 expect fail "optional include, no extension, then a comment" '  #include?  "more/mta"  // keys'
+expect fail "include with no space" '#include"more/mta.xcconfig"'
+expect fail "optional include with no space" '#include?"more/mta.xcconfig"'
+expect fail "include with a space after the #" '# include "more/mta.xcconfig"'
 expect fail "included commented key" '#include "more/commented.xcconfig"'
 expect fail "included Google key under any name" '#include "more/leaky.xcconfig"'
 expect fail "included server key" '#include "more/server.xcconfig"'
@@ -215,7 +218,7 @@ expect_app fail ProxyBytes
 
 # Change only the route to check the same files in direct builds.
 for app in ConditionalGoogle ConditionalMTA NonString EmptyConditions Nested Binary Text Unrelated \
-    UTF16LittleGoogle UTF16BigMTA UTF16Odd UTF16Plist UTF16Unrelated; do
+    UTF16LittleGoogle UTF16BigMTA UTF16Odd UTF16Plist UTF16DashGoogle UTF16DashMTA UTF16Emoji UTF16Unrelated; do
     bundle="$dir/$app.app"
     mkdir -p "$bundle"
     plist="$bundle/Info.plist"
@@ -246,6 +249,16 @@ for app in ConditionalGoogle ConditionalMTA NonString EmptyConditions Nested Bin
             # A binary plist stores a string as UTF-16 when any of it isn't ASCII.
             plutil -create binary1 "$bundle/Settings.plist"
             plutil -insert value -string "é $allowed_google" "$bundle/Settings.plist" ;;
+        # The key first, then straight to a character that isn't ASCII.
+        UTF16DashGoogle)
+            plutil -create binary1 "$bundle/Settings.plist"
+            plutil -insert value -string "${allowed_google}—note" "$bundle/Settings.plist" ;;
+        UTF16DashMTA)
+            plutil -create binary1 "$bundle/Settings.plist"
+            plutil -insert value -string "${allowed_mta}—" "$bundle/Settings.plist" ;;
+        UTF16Emoji)
+            plutil -create binary1 "$bundle/Settings.plist"
+            plutil -insert value -string "${upper_mta}🔑" "$bundle/Settings.plist" ;;
         UTF16Unrelated)
             printf 'aaaaaaaa-bbbb-cccc-dddd-eeeeffffffff' | iconv -f UTF-8 -t UTF-16LE > "$bundle/config.txt"
             want=pass ;;

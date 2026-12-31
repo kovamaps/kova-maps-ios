@@ -102,8 +102,11 @@ PRIVATE_KEY_FILE = re.compile(r'\.(p8|pem|key|p12)$', re.I)
 
 # Text stored as UTF-16, little and big endian (a binary plist keeps a string with an accent or an
 # emoji in it that way). Long enough for the shortest key looked for.
-UTF16_TEXT = re.compile(rb'(?:[\x20-\x7e]\x00){16,}|(?:\x00[\x20-\x7e]){16,}')
-INCLUDE = re.compile(r'^\s*#include(\?)?\s+"([^"]+)"')
+# One pattern per byte order: a big-endian string's length byte can look like the start of a
+# little-endian one, which would then take the string and lose its last character.
+UTF16_TEXT = (re.compile(rb'(?:[\x20-\x7e]\x00){16,}'), re.compile(rb'(?:\x00[\x20-\x7e]){16,}'))
+# Xcode follows `# include "x"` too. Whether it follows `#include"x"` may depend on its version, so that is read as well.
+INCLUDE = re.compile(r'^\s*#\s*include(\?)?\s*"([^"]+)"')
 
 def jwt_role(token):
     try:
@@ -217,8 +220,9 @@ def scan_bytes(data, where):
             problems.append(f'{where}: contains a JWT with role {role!r}')
 
 def scan_utf16(data, where):
-    for match in UTF16_TEXT.finditer(data):
-        scan_bytes(match.group().replace(b'\x00', b''), where)
+    for pattern in UTF16_TEXT:
+        for match in pattern.finditer(data):
+            scan_bytes(match.group().replace(b'\x00', b''), where)
 
 if mode == '--config':
     settings = {}
