@@ -102,6 +102,15 @@ import XCTest
         try await openPlans(venues)
     }
 
+    /// Campus and public buildings listed as halls in batch 25 (#182).
+    func testEveryCampusBuildingInBatch25HasAPlan() async throws {
+        let names: Set<String> = ["TCC Southeast", "Health, Science, and Technology Building", "Southwest Justice Center",
+                                  "Cedar Point Center", "Foundation Hall", "Hayes Hall", "Central Hall", "Vista Grande Dining Complex"]
+        let venues = KnownVenue.bundled.filter { names.contains($0.shortName) }
+        XCTAssertEqual(venues.count, names.count)
+        try await openPlans(venues)
+    }
+
     /// Venues with real floors to pick from, and fewer than four named places on them in
     /// OpenStreetMap (2026-12-28). They still have to open their floors; one that gains a fourth
     /// place fails here until it is taken off the list.

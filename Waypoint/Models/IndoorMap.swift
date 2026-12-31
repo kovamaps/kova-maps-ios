@@ -891,8 +891,8 @@ struct IndoorPOI: Identifiable, Sendable {
     /// so it isn't left off the plan (`IndoorViewModel.FloorSource.mainFloor` in a venue with
     /// more than one floor). The directory then states no floor, and picking it doesn't switch.
     var floorIsGuess = false
-    /// True when the category is the mall-tenant default (`.shop` for a bare named room): a
-    /// twin's real category (Apple's "Restaurant") is kept over it.
+    /// True when the category is the mall-tenant default (`.shop` for a bare named room, or
+    /// `.service` for a hall's lab or office): a twin's real category (Apple's "Restaurant") is kept over it.
     var categoryIsGuess = false
     /// The terminal it's in at an airport, as signs name it ("Terminal 4"): the directory's second line.
     var terminal: String? = nil
@@ -960,7 +960,8 @@ struct IndoorPOI: Identifiable, Sendable {
 
     /// Named food, shops and stations get an icon and a label; the rest are dots, as in Apple Maps.
     var isProminent: Bool {
-        [.food, .shop, .lounge, .attraction, .transit, .security, .baggage, .checkIn, .ground, .parking].contains(category)
+        ([.food, .shop, .lounge, .attraction, .transit, .security, .baggage, .checkIn, .ground, .parking].contains(category)
+            || (category == .service && categoryIsGuess))
             && !Self.genericNames.contains(name.lowercased())
     }
 

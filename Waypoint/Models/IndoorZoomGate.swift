@@ -64,6 +64,8 @@ nonisolated struct IndoorZoomGate: Equatable, Sendable {
         if let fresh, fresh != current, fresh.radius < current.radius { return fresh }
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let away = CLLocation(latitude: current.center.latitude, longitude: current.center.longitude).distance(from: here)
+        // Past its own edge and inside another listed venue (shopping centers side by side): the other's.
+        if away > current.radius, let fresh, fresh != current { return fresh }
         return away <= current.radius * venueExitScale ? current : fresh
     }
 }

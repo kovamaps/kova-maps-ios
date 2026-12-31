@@ -131,6 +131,13 @@ struct IndoorZoomGateTests {
         #expect(IndoorZoomGate.venue(at: east(200 * IndoorZoomGate.venueExitScale + 20), current: mall, in: [mall]) == nil)
     }
 
+    @Test func theVenueNextDoorTakesOverPastTheEdge() {
+        let next = KnownVenue(name: "Next", shortName: "Next", center: east(300), radius: 210)
+        #expect(IndoorZoomGate.venue(at: east(195), current: mall, in: [mall, next]) == mall, "both hold it: no flicker")
+        #expect(IndoorZoomGate.venue(at: east(230), current: mall, in: [mall, next]) == next)
+        #expect(IndoorZoomGate.venue(at: east(230), current: next, in: [mall, next]) == next)
+    }
+
     @Test func aSmallerVenueInsideStillWins() {
         #expect(IndoorZoomGate.venue(at: east(10), current: mall, in: [mall, kiosk]) == kiosk)
     }

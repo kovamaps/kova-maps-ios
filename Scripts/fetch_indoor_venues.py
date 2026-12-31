@@ -1114,6 +1114,13 @@ NAME_FIXES = {
     ("way", 1444728313): "SE03.1313D",
     ("way", 1444728314): "SE03.1313C",
     ("way", 1444728316): "SE03.1313B",
+    # Tarrant again: inside the college, a label doesn't need to say it's the college's.
+    ("way", 1442881893): "Gym",
+    ("way", 1443532023): "Toro's Food Pantry",
+    ("way", 1443532436): "Bookstore",
+    ("way", 1443542141): "Learning Commons (First Floor)",
+    ("way", 1444275265): "Main Commons Hall",
+    ("way", 1444305491): "Learning Commons (Second Floor)",
 }
 
 # Floors OSM states wrongly, found by the 2026-11-28 floor audit (a gate on a different floor from
@@ -1156,6 +1163,8 @@ DROPPED_TAGS = {
     # Hospital parking by The Outlets at Orange: changeset 149932878 set these from UCI's campus maps.
     ("way", 184314146): ("access",),
     ("way", 289663954): ("amenity", "parking"),
+    # Cedar Point Center's staircase, whose number read as a room "2" and gave the basement a floor button.
+    ("way", 413177047): ("ref",),
 }
 
 
@@ -1223,16 +1232,25 @@ SERVICE_TAGS = {
                 "dance", "indoor_play", "trampoline_park", "sports_centre", "ice_rink", "adult_gaming_centre"},
     "healthcare": None, "craft": None,
     "office": {"government", "university", "educational_institution", "association", "ngo", "charity", "yes"},
+    "tourism": {"information"},
 }
+# A college's Financial Aid or research lab is an office OSM maps as a room. A mall's financial adviser isn't.
+ROOM_OFFICES = {"financial", "research"}
+# Desks and screens that answer a visitor. Notice boards, posted maps and signposts aren't places.
+INFORMATION_KINDS = {"office", "visitor_centre", "terminal"}
 
 
 def service_kind(tags):
-    """The `amenity` a floored place gets from its leisure, healthcare, craft or office tag, or None."""
+    """The `amenity` a floored place gets from its leisure, healthcare, craft, office or tourism tag, or None."""
     if (not tags.get("name") or not {"level", "repeat_on"} & tags.keys()
             or {"shop", "amenity", "aeroway", "highway", "railway", "public_transport", "room"} & tags.keys()
             or tags.get("access") in ("private", "no", "permit")
             or (tags.get("craft") == "electronics_repair" and tags.get("indoor") == "yes")):
         return None
+    if tags.get("tourism") == "information" and tags.get("information") not in INFORMATION_KINDS:
+        return None
+    if tags.get("indoor") == "room" and tags.get("office") in ROOM_OFFICES:
+        return tags["office"]
     for key, kinds in SERVICE_TAGS.items():
         value = tags.get(key)
         if value and value != "no" and (kinds is None or value in kinds):

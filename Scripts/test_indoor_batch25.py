@@ -16,7 +16,7 @@ EXPECTED = {
     TARRANT: [0, 1, 2],
     LEHIGH: [-1, 0, 1, 2],
     "Southwest Justice Center": [-1, 0, 1, 2],
-    "Cedar Point Center": [-1, 0, 1],
+    "Cedar Point Center": [0, 1],  # its basement holds only a staircase
     "Foundation Hall": [0, 1],
     "Hayes Hall": [-1, 0, 1, 2],
     "Central Hall": [0, 1, 2, 3],
@@ -107,6 +107,29 @@ class BatchTwentyFiveTests(unittest.TestCase):
         point = {"type": "node", "id": 1, "lat": 0, "lon": 0,
                  "tags": {"name": "Advising", "level": "1", "room": "office", "indoor": "room", "office": "university"}}
         self.assertEqual(fetch_indoor_venues.compact(point)["tags"].get("amenity"), "university")
+
+    def test_visitor_desks_and_campus_offices_are_places(self):
+        places = {e["tags"].get("name"): e["tags"].get("amenity") for e in self.elements.values()}
+        for name, kind in {"TCC Southeast SE04 Information Desk": "information", "Case Docket Board": "information",
+                           "Clasen Welcome Center": "information", "Financial Aid": "financial",
+                           "Student Accounts": "financial", "Software Engineering Lab": "research"}.items():
+            self.assertEqual(places.get(name), kind, name)
+
+    def test_college_rooms_drop_the_college_name(self):
+        names = {e["tags"].get("name", "") for e in self.places(TARRANT)}
+        self.assertLessEqual({"Gym", "Bookstore", "Learning Commons (First Floor)"}, names)
+        self.assertEqual([n for n in names if "TCC SE |" in n], [])
+
+    def test_boards_maps_and_company_offices_are_not_places(self):
+        kind = fetch_indoor_venues.service_kind
+        base = {"name": "X", "level": "0"}
+        self.assertEqual(kind({**base, "tourism": "information", "information": "office"}), "information")
+        self.assertEqual(kind({**base, "indoor": "room", "office": "financial"}), "financial")
+        for tags in ({"tourism": "information", "information": "map"}, {"tourism": "information", "information": "board"},
+                     {"tourism": "information"}, {"tourism": "hotel"}, {"office": "financial"}, {"office": "research"},
+                     {"indoor": "room", "office": "lawyer"},
+                     {"indoor": "room", "office": "financial", "access": "private"}):
+            self.assertIsNone(kind({**base, **tags}), tags)
 
 
 if __name__ == "__main__":

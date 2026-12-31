@@ -116,6 +116,16 @@ enum IndoorPOIStyle {
             case "amusement_arcade", "miniature_golf", "bowling_alley": return "gamecontroller.fill"
             default: break
             }
+            // A hall's room, told by its name alone. First: "Rejuvenation Space" isn't a spa.
+            if poi.categoryIsGuess {
+                if has("stair") { return "stairs" }
+                if has("theater", "theatre") { return "theatermasks.fill" }
+                if has("classroom", "lecture") { return "graduationcap.fill" }
+                if has("laborator", "research") || name.split(whereSeparator: { !$0.isLetter }).contains("lab") { return "flask.fill" }
+                if has("office") { return "briefcase.fill" }
+                if has("study", "library") { return "book.fill" }
+                return "door.left.hand.closed"
+            }
             if has("currency", "exchange", "bank", "atm") { return "dollarsign" }
             if has("spa", "xwell", "massage", "salon", "beauty") { return "leaf.fill" }
             if has("lounge") { return "sofa.fill" }
