@@ -117,7 +117,7 @@ enum MTASubwayData {
     /// The bundle publishes bus stops as "SEAVIEW AV/PENNSYLVANIA AV" — all caps, cross streets
     /// joined with a slash. Title-cased with an ampersand, it reads the way Apple's own bus stop
     /// labels do ("Seaview Av & Pennsylvania Av") instead of shouting the intersection.
-    private static func displayName(forBusStop rawName: String) -> String {
+    static func displayName(forBusStop rawName: String) -> String {
         rawName.replacingOccurrences(of: "/", with: " & ").capitalized
     }
 
@@ -188,6 +188,64 @@ enum MTASubwayData {
         return nil
     }
 
+    /// A bus ride's line and stops as Bus Time knows them.
+    struct BusRide: Equatable {
+        let line: String
+        let boarding: String
+        let exit: String
+        /// GTFS's direction id, which Bus Time gives as `DirectionRef`. A few stops are shared by
+        /// both ways of a line.
+        let direction: String?
+    }
+
+    /// Finds a bus ride by where its two stops are, falling back to their names. The stops on
+    /// either side of a two-way street are a few metres apart and often share a name; only one
+    /// direction calls at the first before the second, and it wins. Nil for a line that isn't one
+    /// of the bundled New York City Transit routes.
+    static func busRide(line: String, from boardingStop: String, to exitStop: String,
+                        departure: CLLocationCoordinate2D?, arrival: CLLocationCoordinate2D?) -> BusRide? {
+        guard let route = busRoute(for: line), let directions = patterns[route] else { return nil }
+        if let departure, let arrival {
+            var best: (ride: BusRide, metres: Double)?
+            for (direction, pattern) in directions {
+                let starts = near(departure, in: pattern.stops), ends = near(arrival, in: pattern.stops)
+                for start in starts {
+                    for end in ends where start.index < end.index && start.metres + end.metres < best?.metres ?? .infinity {
+                        best = (BusRide(line: route, boarding: pattern.stops[start.index].id, exit: pattern.stops[end.index].id, direction: direction),
+                                start.metres + end.metres)
+                    }
+                }
+            }
+            if let best { return best.ride }
+        }
+        return stationIDs(line: route, from: boardingStop, to: exitStop)
+            .map { ends in
+                let ways = directions.filter { _, pattern in
+                    guard let start = pattern.stops.firstIndex(where: { $0.id == ends.boarding }),
+                          let end = pattern.stops.lastIndex(where: { $0.id == ends.exit }) else { return false }
+                    return start < end
+                }
+                return BusRide(line: route, boarding: ends.boarding, exit: ends.exit, direction: ways.count == 1 ? ways.first?.key : nil)
+            }
+    }
+
+    /// Google and the MTA place a stop within a bus's length or two of each other.
+    private static let busStopMetres = 75.0
+
+    private static func near(_ place: CLLocationCoordinate2D, in stops: [Stop]) -> [(index: Int, metres: Double)] {
+        stops.indices.compactMap { index in
+            let metres = RadarGeometry.distance(from: place, to: stops[index].coordinate)
+            return metres <= busStopMetres ? (index, metres) : nil
+        }
+    }
+
+    /// The bundled id of a bus line, however it was written: "M15+", "M15 SBS" and
+    /// "M15-SBS" are the Select Bus, which calls at other stops than the "M15".
+    static func busRoute(for line: String) -> String? {
+        let id = normalizedLine(line)
+        return patterns[id] != nil && !subwayRoutes.contains(id) ? id : nil
+    }
+
     /// A partial station name can be useful for drawing a route but is too weak
     /// for a transfer verdict. Allow reordered words, never a subset or a tie.
     static func connectionStations(line: String, from: String, to: String) -> (boarding: String, exit: String)? {
@@ -244,6 +302,10 @@ enum MTASubwayData {
             .replacingOccurrences(of: "Subway", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
+        // Select Bus Service: "-SBS" in the bundle, "+" or " SBS" elsewhere.
+        for suffix in ["+", " SBS"] where cleaned.hasSuffix(suffix) {
+            return cleaned.dropLast(suffix.count).trimmingCharacters(in: .whitespaces) + "-SBS"
+        }
         return cleaned
     }
 

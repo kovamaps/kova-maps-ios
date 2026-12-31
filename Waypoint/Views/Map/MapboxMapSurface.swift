@@ -190,6 +190,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var transit: () -> TransitMapContent = { TransitMapContent() }
     /// The transit trip or itinerary drawn on the map (`MapboxTransitRouteLayers`).
     var transitRoute: () -> TransitRouteContent = { TransitRouteContent() }
+    /// The buses on the ride under way, where they last reported (`MapboxLiveBusLayers`).
+    var liveBuses: () -> LiveBusContent = { LiveBusContent() }
     /// Neighbourhood names off: the map gives them the room before a station's lines.
     var hidesPlaceLabels = false
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
@@ -702,6 +704,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         puckFeed.cameraPins.set(cameraPins())
         puckFeed.transit.set(transit())
         puckFeed.transitRoute.set(transitRoute())
+        puckFeed.liveBuses.set(liveBuses())
         restartGlide(proxy: proxy, geometry: geometry)
         guard !appliedInitialCamera else { return }
         appliedInitialCamera = true
@@ -829,6 +832,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             ObservedChange(value: cameraPins) { _, value in puckFeed.cameraPins.set(value) }
             ObservedChange(value: transit) { _, value in puckFeed.transit.set(value) }
             ObservedChange(value: transitRoute) { _, value in puckFeed.transitRoute.set(value) }
+            ObservedChange(value: liveBuses) { _, value in puckFeed.liveBuses.set(value) }
         }
         .onChange(of: glide) { _, value in
             if value {
@@ -1364,6 +1368,7 @@ final class MapboxPuckFeed {
     let cameraPins = MapboxCameraPins()
     let transit = MapboxTransitLayers()
     let transitRoute = MapboxTransitRouteLayers()
+    let liveBuses = MapboxLiveBusLayers()
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
@@ -1371,6 +1376,7 @@ final class MapboxPuckFeed {
         cameraPins.install(on: proxy.map)
         transit.install(on: proxy.map)
         transitRoute.install(on: proxy.map)
+        liveBuses.install(on: proxy.map)
     }
 
     /// For a map held directly, as the car's is.
@@ -2842,6 +2848,22 @@ enum MapOrnamentLayout {
         if let transitCardTop { return transitCardTop + 8 }
         return buttonColumnTop.map { $0 + 8 }
     }
+
+    /// Whether the trip buttons stand in the corner beside the trip bar or transit card, not on
+    /// top of it: a phone on its side has no height for them there, but width to spare.
+    static func tripButtonsBesideBar(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat,
+                                     buttonColumnWidth: CGFloat) -> Bool {
+        isWide && windowWidth >= tripBarWidth + buttonColumnWidth + 12
+    }
+
+    /// Their trailing margin there: the usual one, or what the closed Duo's 594pt leaves.
+    static func tripButtonsBesideBarTrailing(windowWidth: CGFloat, tripBarWidth: CGFloat, buttonColumnWidth: CGFloat) -> CGFloat {
+        min(buttonColumnMargin, max(0, windowWidth - tripBarWidth - buttonColumnWidth))
+    }
+
+    /// Room under trip buttons standing beside the bar: over the credits where those share the
+    /// corner (8pt up and 44pt tall), else a margin.
+    static func tripButtonsBesideBarBottom(creditsBeside: Bool) -> CGFloat { creditsBeside ? 60 : 16 }
 
     /// Whether the trip credits fit in the corner beside the trip bar or transit card.
     static func tripCreditsBesideBar(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat) -> Bool {

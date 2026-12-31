@@ -392,7 +392,10 @@ private struct ParsedTransitStep: Codable {
                 departureLng.map { CLLocationCoordinate2D(latitude: lat, longitude: $0) }
             },
             agency: agency,
-            vehicleName: vehicleName
+            vehicleName: vehicleName,
+            arrivalCoordinate: arrivalLat.flatMap { lat in
+                arrivalLng.map { CLLocationCoordinate2D(latitude: lat, longitude: $0) }
+            }
         )
     }
 

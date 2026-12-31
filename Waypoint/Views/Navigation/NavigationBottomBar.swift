@@ -26,20 +26,26 @@ struct NavigationBottomBar: View {
     var onAddStop: () -> Void = {}
     var onReportIncident: () -> Void = {}
     var onToggleMute: () -> Void = {}
-    /// Reports the card's rendered height so the floating map buttons can sit right above it.
+    /// Reports the lowered card's height so the floating map buttons can sit right above it. Never
+    /// a height on the way up or down: the road camera is framed by it, and moved with every one.
     var onHeightChange: (CGFloat) -> Void = { _ in }
+    /// How far a finger has the card from where it rests: negative upwards. Observed by the few
+    /// views that move with it, so a pull lays out the card and nothing else.
+    var pull = LiveLength()
     /// Pulled up or not. The map screen owns it: the turn banner steps aside while the list is
     /// up, as Apple's does, so the list has the whole screen.
     @Binding var isExpanded: Bool
 
-    @State private var expandedContentHeight: CGFloat = 300
-    /// How far a finger has pulled the card. Goes back by itself however the pull ends.
-    @GestureState(resetTransaction: Transaction(animation: .smooth(duration: 0.3))) private var pulled: CGFloat = 0
+    @State private var expandedContentHeight: CGFloat = 420
+    @State private var slop = PullSlop()
+    /// True while a finger is on the card. Goes back by itself however the pull ends.
+    @GestureState private var isPulling = false
     /// The list swaps to the three voice choices when Voice Controls is tapped.
     @State private var isChoosingVoice = false
 
-    /// The full-size list is about 420pt tall; under that the rows tighten up.
-    private var usesCompactRows: Bool { maxExpandedHeight < 425 }
+    /// The full-size list is about 420pt tall, 80 more with Live Share ETA; under that the rows
+    /// tighten up.
+    private var usesCompactRows: Bool { maxExpandedHeight < (FeatureFlags.liveETA && isDriving ? 505 : 425) }
 
     /// What the voice says, as Apple's three choices.
     enum Voice: CaseIterable {
@@ -81,35 +87,33 @@ struct NavigationBottomBar: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        TripCardReveal(pull: pull, isExpanded: isExpanded, listHeight: listHeight + Self.listBottom) {
             summaryRow
                 .padding(.horizontal, 18)
                 // Apple's trip bar is a tall, thumb-sized slab: the numbers sit in its middle
                 // with plenty of glass above and below.
-                .padding(.top, 30)
-                .padding(.bottom, isExpanded ? 12 : 24)
-
-            if isExpanded {
-                // Full-size rows where there's room; tighter rows on a short screen (closed
-                // iPhone Duo) so the whole list and End Route show at once. The height is set
-                // outright from the measured list rather than left to the layout to negotiate:
-                // negotiated, the card came out shorter than its contents and End Route hung
-                // out past the bottom of the glass. Scrolling is the last resort, at very
-                // large text sizes.
-                ScrollView {
-                    expandedContent(compact: usesCompactRows)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { expandedContentHeight = $0 }
-                }
-                    .scrollIndicators(.hidden)
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(expandedContentHeight, maxExpandedHeight))
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 16)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                .padding(.top, Self.summaryTop)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0 + TripCardPlace.loweredBottom) }
+        } list: {
+            // Always there, and measured before it is wanted: made when the pull ended, it came
+            // in at a guessed height and grew again once laid out. Full-size rows where there's
+            // room; tighter rows on a short screen (closed iPhone Duo) so the whole list and End
+            // Route show at once. Scrolling is the last resort, at very large text sizes.
+            ScrollView {
+                expandedContent(compact: usesCompactRows)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height in
+                        withAnimation(isExpanded && !reduceMotion ? .smooth(duration: 0.25) : nil) { expandedContentHeight = height }
+                    }
             }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDisabled(!listScrolls)
+                .frame(height: listHeight)
+                .padding(.horizontal, 14)
+                .padding(.bottom, Self.listBottom)
+                .allowsHitTesting(isExpanded)
+                .accessibilityHidden(!isExpanded)
         }
-        .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 46))
         .overlay(alignment: .top) {
             Button {
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
@@ -124,7 +128,7 @@ struct NavigationBottomBar: View {
             }
             .buttonStyle(.plain)
             // It lies over the summary, so where the card itself can't be pulled it needs its own.
-            .simultaneousGesture(pull, isEnabled: listScrolls)
+            .highPriorityGesture(pullGesture, including: listScrolls ? .all : .subviews)
             .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
             .accessibilityIdentifier("navigationBottomBarToggle")
         }
@@ -132,35 +136,63 @@ struct NavigationBottomBar: View {
         .contentShape(Rectangle())
         // Dragging can start anywhere on the card, but tap-to-expand belongs only to the
         // summary/grabber. Tapping a voice or route action must not also collapse its parent.
+        // High priority: the rows now stay under the finger as the card moves, and a pull that
+        // began on End Route ended the trip when it let go there.
         // Not over a list long enough to scroll: scrolling it back up closed the whole card.
-        .simultaneousGesture(pull, isEnabled: !listScrolls)
-        // The card gives under the finger, so a pull is felt before it is far enough to count.
-        .offset(y: reduceMotion ? 0 : RubberBand.give(pulled))
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { newValue in
-            onHeightChange(newValue)
+        .highPriorityGesture(pullGesture, including: listScrolls ? .subviews : .all)
+        // A pull the system takes away (a call, Control Center, a second finger) never ends.
+        .onChange(of: isPulling) { _, pulling in
+            guard !pulling else { return }
+            slop.start = nil
+            if pull.value != 0 { settle(open: nil) }
         }
+        .onDisappear { pull.value = 0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigationBottomBar")
     }
 
+    private static let summaryTop: CGFloat = 30
+    private static let listBottom: CGFloat = 16
+
+    private var listHeight: CGFloat { min(expandedContentHeight, maxExpandedHeight) }
     private var listScrolls: Bool { isExpanded && expandedContentHeight > maxExpandedHeight }
 
-    private var pull: some Gesture {
+    /// Where the finger was when the pull was recognised, so the card starts from rest under it
+    /// rather than jumping the few points it took. Not observed.
+    private final class PullSlop { var start: CGFloat? }
+
+    private var pullGesture: some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .updating($pulled) { value, pulled, _ in pulled = value.translation.height }
+            .updating($isPulling) { _, pulling, _ in pulling = true }
+            .onChanged { value in
+                let start = slop.start ?? value.translation.height
+                slop.start = start
+                // Tracked, so the spring that settles the card leaves at the speed of the finger.
+                var tracking = Transaction()
+                tracking.tracksVelocity = true
+                withTransaction(tracking) { pull.value = value.translation.height - start }
+            }
             .onEnded { value in
-                guard let open = Self.opens(translation: value.translation.height,
-                                            predicted: value.predictedEndTranslation.height) else { return }
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded = open }
+                slop.start = nil
+                settle(open: Self.opens(translation: value.translation.height,
+                                        predicted: value.predictedEndTranslation.height))
             }
     }
 
-    /// Up opens (true), down closes: 40 points of it, or a flick that would have gone well past.
+    /// One animation from under the finger to rest, open or closed; nil goes back where it was.
+    private func settle(open: Bool?) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
+            pull.value = 0
+            if let open { isExpanded = open }
+        }
+    }
+
+    /// Up opens (true), down closes. A flick goes the way it was flicked, even at the end of a
+    /// pull the other way; without one it takes 40 points.
     nonisolated static func opens(translation: CGFloat, predicted: CGFloat) -> Bool? {
-        guard abs(translation) > 40 || (abs(predicted) > 120 && translation * predicted > 0) else { return nil }
-        return translation < 0
+        let flick = predicted - translation
+        if abs(flick) > 120 { return flick < 0 }
+        return abs(translation) > 40 ? translation < 0 : nil
     }
 
     private var summaryRow: some View {
@@ -174,7 +206,7 @@ struct NavigationBottomBar: View {
             stat(value: distanceValue, label: distanceUnit).frame(maxWidth: .infinity)
         }
         .contentShape(Rectangle())
-        .simultaneousGesture(pull, isEnabled: listScrolls)
+        .highPriorityGesture(pullGesture, including: listScrolls ? .all : .subviews)
         .onTapGesture {
             withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
         }
@@ -249,7 +281,7 @@ struct NavigationBottomBar: View {
                     .accessibilityValue(voice.title)
                 }
             }
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
+            .background(Self.rowFill, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
 
             Button {
                 Haptics.commit()
@@ -269,6 +301,10 @@ struct NavigationBottomBar: View {
             if !expanded { isChoosingVoice = false }
         }
     }
+
+    /// Flat, not a material: a blur inside the card's glass was worked out afresh for every step
+    /// of a pull.
+    private static let rowFill = Color(uiColor: .tertiarySystemBackground).opacity(0.72)
 
     private func rowDivider(compact: Bool) -> some View {
         Divider().padding(.leading, compact ? 56 : 74).padding(.trailing, compact ? 0 : 16)
@@ -336,7 +372,7 @@ struct NavigationBottomBar: View {
         }
         .padding(.horizontal, compact ? 12 : 16)
         .padding(.vertical, compact ? 6 : 14)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
+        .background(Self.rowFill, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
     }
 
     /// One-time text includes the destination. Live links contain only an estimate.
@@ -381,5 +417,80 @@ struct NavigationBottomBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// The trip card at any height between its summary alone and its whole list. Bottom-anchored by
+/// whoever places it, so its top edge keeps to the finger point for point; past either end it
+/// gives a little. The pull is read here, so a drag runs this and not the card's contents.
+struct TripCardReveal<Summary: View, List: View>: View {
+    let pull: LiveLength
+    let isExpanded: Bool
+    let listHeight: CGFloat
+    @ViewBuilder let summary: Summary
+    @ViewBuilder let list: List
+
+    init(pull: LiveLength, isExpanded: Bool, listHeight: CGFloat,
+         @ViewBuilder summary: () -> Summary, @ViewBuilder list: () -> List) {
+        self.pull = pull
+        self.isExpanded = isExpanded
+        self.listHeight = listHeight
+        self.summary = summary()
+        self.list = list()
+    }
+
+    var body: some View {
+        let place = TripCardPlace(pull: pull.value, isExpanded: isExpanded, listHeight: listHeight)
+        VStack(spacing: 0) {
+            summary
+                .padding(.bottom, TripCardPlace.loweredBottom - TripCardPlace.slack * place.progress)
+            list
+                .opacity(min(1, place.progress * 4))
+                .frame(height: place.list, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 46))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 46))
+        .offset(y: place.sink)
+    }
+}
+
+/// Where a pulled trip card stands, kept apart from the view so it can be tested.
+struct TripCardPlace: Equatable {
+    /// Glass under the numbers with the card lowered, and with the list beneath them.
+    static let loweredBottom: CGFloat = 24, raisedBottom: CGFloat = 12
+
+    /// 0 lowered, 1 with the whole list up.
+    let progress: CGFloat
+    /// How much of the list shows.
+    let list: CGFloat
+    /// How far a lowered card gives when pulled further down.
+    let sink: CGFloat
+
+    /// What the summary's own foot loses on the way up. The list makes up for it, so the card's
+    /// height changes by exactly what the finger moved.
+    static let slack = loweredBottom - raisedBottom
+
+    init(pull: CGFloat, isExpanded: Bool, listHeight: CGFloat) {
+        let travel: CGFloat = max(1, listHeight - Self.slack)
+        let raised: CGFloat = RubberBand.height((isExpanded ? travel : 0) - pull, in: 0...travel)
+        progress = min(max(raised / travel, 0), 1)
+        list = max(0, raised) + Self.slack * progress
+        sink = max(0, -raised)
+    }
+}
+
+/// Fades what stands above the trip card as the card is pulled up over it.
+struct FadesUnderTripList: ViewModifier {
+    let pull: LiveLength
+    let isExpanded: Bool
+
+    func body(content: Content) -> some View {
+        content.opacity(Self.opacity(pull: pull.value, isExpanded: isExpanded))
+    }
+
+    /// Gone by the time the card is 140 points up, and until it is lowered again.
+    static func opacity(pull: CGFloat, isExpanded: Bool) -> Double {
+        isExpanded ? 0 : 1 - Double(min(1, max(0, -pull) / CGFloat(140)))
     }
 }
