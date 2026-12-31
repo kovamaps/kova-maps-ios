@@ -112,6 +112,7 @@ enum IndoorPOIStyle {
             case "lodging": return "bed.double.fill"
             case "medical", "clinic", "doctors", "dentist": return "cross.fill"
             case "pets": return "pawprint.fill"
+            case "atm", "bank": return "dollarsign"
             case "fitness_centre": return "figure.run"
             case "amusement_arcade", "miniature_golf", "bowling_alley": return "gamecontroller.fill"
             default: break

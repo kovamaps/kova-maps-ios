@@ -32,19 +32,21 @@ struct KnownVenue: Equatable {
     /// ours is the only one there is and must draw.
     var usesMapboxPlan: Bool { isAirport && (hasMapboxPlan ?? true) }
 
-    /// The venue under `coordinate`. Where circles overlap: the one whose own ground holds the point
-    /// (`outlines`), else the smallest if one venue stands inside the other (Jewel in Changi Airport), else
-    /// the nearest centre (malls side by side). Reads the live directory: bundled venues plus whatever
-    /// the `venues` table has added since.
+    /// The venue under `coordinate`: the one whose own ground holds the point (`outlines`), else the one whose
+    /// circle does. Where circles overlap, the smallest if one venue stands inside the other (Jewel in Changi
+    /// Airport), else the nearest centre (malls side by side). Reads the live directory: bundled venues plus
+    /// whatever the `venues` table has added since.
     @MainActor
     static func at(_ coordinate: CLLocationCoordinate2D) -> KnownVenue? {
         at(coordinate, in: VenueDirectory.shared.venues)
     }
 
     nonisolated static func at(_ coordinate: CLLocationCoordinate2D, in venues: [KnownVenue]) -> KnownVenue? {
-        let held = venues.filter { $0.distance(to: coordinate) <= $0.radius }
+        // Its own ground can reach past a venue's circle (the station gallery in Warsaw).
+        let near = venues.filter { $0.distance(to: coordinate) <= $0.radius * 2 }
+        if let owner = near.first(where: { $0.ownsGround(at: coordinate) }) { return owner }
+        let held = near.filter { $0.distance(to: coordinate) <= $0.radius }
         guard held.count > 1, let smallest = held.min(by: { $0.radius < $1.radius }) else { return held.first }
-        if let owner = held.first(where: { $0.ownsGround(at: coordinate) }) { return owner }
         return held.filter { $0 == smallest || !$0.nests(with: smallest) }
             .min { $0.distance(to: coordinate) < $1.distance(to: coordinate) }
     }
@@ -60,8 +62,12 @@ struct KnownVenue: Equatable {
         distance(to: other.center) + min(radius, other.radius) / 2 <= max(radius, other.radius)
     }
 
-    /// Where shopping centers touch, circles can't tell them apart: each one's own ground, from
-    /// OpenStreetMap's retail areas (ways 344004792, 64622193, 64622187 and 367870683), within 4 m.
+    /// Where two venues touch, circles can't tell them apart: each one's own ground. From OpenStreetMap's
+    /// retail areas (ways 344004792, 64622193, 64622187, 367870683 and 365218045) and Warszawa Centralna's
+    /// railway land (way 575701389) with the end of its northern gallery (134703241), within 4 m along the lines
+    /// between them.
+    /// The corners of 365218045 and 575701389 on Aleja Jana Pawła II are left out: a road project's drawings are
+    /// their source.
     nonisolated private static let outlines: [String: [CLLocationCoordinate2D]] = [
         "The Arbors": [(33.62092, -117.70272), (33.62193, -117.70388), (33.61908, -117.70673), (33.61861, -117.70612),
                        (33.61734, -117.70490), (33.61737, -117.70475), (33.61993, -117.70160)],
@@ -72,6 +78,13 @@ struct KnownVenue: Equatable {
                                     (33.61625, -117.70620), (33.61802, -117.70779), (33.61892, -117.70693)],
         "Bell Tower Plaza": [(33.62092, -117.70272), (33.61993, -117.70160), (33.62051, -117.70091), (33.62061, -117.70088),
                              (33.62105, -117.70128), (33.62179, -117.70166)],
+        "Warszawa Centralna": [(52.22909, 21.00155), (52.22874, 21.00182), (52.22836, 21.00203), (52.22823, 21.00227),
+                               (52.22815, 21.00255), (52.22839, 21.00396), (52.22852, 21.00453), (52.22869, 21.00487),
+                               (52.22884, 21.00493), (52.22951, 21.00453), (52.22971, 21.00530), (52.22981, 21.00522),
+                               (52.22971, 21.00441), (52.22968, 21.00420), (52.22964, 21.00422)],
+        "Złote Tarasy": [(52.22948, 21.00133), (52.22909, 21.00155), (52.22964, 21.00422), (52.22968, 21.00420),
+                         (52.22971, 21.00431), (52.23013, 21.00408), (52.23018, 21.00417), (52.23062, 21.00392),
+                         (52.23057, 21.00368), (52.23103, 21.00342), (52.23048, 21.00090)],
     ].mapValues { $0.map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) } }
 
     nonisolated var hasOutline: Bool { Self.outlines[name] != nil }

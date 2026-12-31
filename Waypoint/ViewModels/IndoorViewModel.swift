@@ -1969,14 +1969,16 @@ final class IndoorViewModel {
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
             var category = isAirport && place.category == .service
                 ? IndoorPOI.category(appleRawCategory: place.hint, name: place.name, isAirport: true) : place.category
+            let isRoom = twin.map { Self.isGuessedRoom($0, listedAs: category) } ?? false
             // A twin's guessed shop doesn't override Apple's own category, only a generic one.
-            if let twin, ![.service, .other].contains(twin.category),
+            if let twin, isRoom || ![.service, .other].contains(twin.category),
                !twin.categoryIsGuess || [.service, .other].contains(category) { category = twin.category }
             var poi = IndoorPOI(id: place.id, name: place.name, category: category,
                                 level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
                                 hint: place.hint ?? twin?.hint)
             poi.floorIsGuess = resolved.source == .mainFloor && venueLevels.count > 1
             poi.mappedID = twin?.id
+            poi.categoryIsGuess = isRoom
             merged.append(poi)
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }
@@ -1989,6 +1991,12 @@ final class IndoorViewModel {
         pois = merged
         venueName = Self.venueName(from: applePlaces, osm: features, near: venueCenter)
         nameLevels()
+    }
+
+    /// Whether an Apple place is a hall's room (`isRoomName`) that Apple lists under nothing better: it keeps
+    /// the room's icon and label. A room Apple knows as a café or a museum is that.
+    nonisolated static func isGuessedRoom(_ twin: IndoorPOI, listedAs category: IndoorPOI.Category) -> Bool {
+        twin.categoryIsGuess && twin.category == .service && [.service, .other].contains(category)
     }
 
     /// The mapped (OpenStreetMap) places in a plan, gates aside: named shops, eateries and

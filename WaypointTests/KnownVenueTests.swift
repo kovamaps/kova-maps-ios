@@ -191,6 +191,42 @@ final class KnownVenueTests: XCTestCase {
         }
     }
 
+    /// Warsaw's central station and the mall across the street touch underground: the shops in the station's
+    /// northern gallery are nearer the mall's centre, and Multikino in the mall is nearer the station's.
+    /// The last station place, Costa, is in its western passage, on neither one's ground.
+    func testWarsawsStationShopsAreNotTheMalls() {
+        let places: [(String, String, Double, Double)] = [
+            ("Warszawa Centralna", "PKP Intercity", 52.22941, 21.00337),
+            ("Warszawa Centralna", "top press", 52.22944, 21.00357),
+            ("Warszawa Centralna", "Pawłowicz", 52.22947, 21.00369),
+            ("Warszawa Centralna", "Fryzurka", 52.22949, 21.00378),
+            ("Warszawa Centralna", "Warszawska Garmażerka", 52.22942, 21.00389),
+            ("Warszawa Centralna", "U Anny", 52.22946, 21.00408),
+            ("Warszawa Centralna", "Nostalgia", 52.22947, 21.00417),
+            ("Warszawa Centralna", "Lotto", 52.22937, 21.00322),
+            ("Warszawa Centralna", "Teleakces.com", 52.22925, 21.00258),
+            ("Warszawa Centralna", "Galeria północna", 52.22956, 21.00438),
+            ("Warszawa Centralna", "iSmoking", 52.22963, 21.00454),
+            ("Warszawa Centralna", "tanifilm.pl", 52.22976, 21.00516),
+            ("Warszawa Centralna", "Costa", 52.22896, 21.00144),
+            ("Złote Tarasy", "Rossmann", 52.22955, 21.00310),
+            ("Złote Tarasy", "Krakowski kredens", 52.22959, 21.00300),
+            ("Złote Tarasy", "So! coffee", 52.22965, 21.00294),
+            ("Złote Tarasy", "Max", 52.22943, 21.00257),
+            ("Złote Tarasy", "Multikino", 52.22938, 21.00183),
+            ("Złote Tarasy", "Empik", 52.22953, 21.00276),
+        ]
+        let venues = KnownVenue.bundled
+        let both = ["Warszawa Centralna", "Złote Tarasy"].map { name in venues.first { $0.name == name }! }
+        for (venue, place, latitude, longitude) in places {
+            let here = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+            XCTAssertEqual(KnownVenue.at(here, in: venues)?.name, venue, place)
+            for from in both {
+                XCTAssertEqual(IndoorZoomGate.venue(at: here, current: from, in: venues)?.name, venue, "\(place), coming from \(from.name)")
+            }
+        }
+    }
+
     /// Side by side the nearest centre wins, not the smaller circle, and whichever venue the map came
     /// from. All of these are inside a smaller neighbour's circle too.
     func testNeighboursAreToldApartByTheirCentres() {

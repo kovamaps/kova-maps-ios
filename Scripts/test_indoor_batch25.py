@@ -28,21 +28,22 @@ EXPECTED = {
     "City Square Center": [0],
 }
 # Left out because their floors contradict each other: nearly every shop is on both floors at the Georgia centers,
-# and ground-floor shops are split between 0 and 1 at Roosevelt Center and Belvedere Square. Then the held venues.
+# and ground-floor shops are split between 0 and 1 at Roosevelt Center and Belvedere Square. An edit to Westridge's
+# buildings cites a leasing company's site plan. Then the held venues.
 LEFT_OUT = {"Avenue East Cobb", "Barrett Pavilion", "Pavilions at Eastlake", "Town Center Market", "East Lake Shopping Center",
             "Woodlawn Square Shopping Center", "Main Street At Town Center", "Akers Mill Square", "Roosevelt Center",
-            "Belvedere Square", "The Shops at Tanforan",
+            "Belvedere Square", "The Shops at Tanforan", "Westridge", "Westridge Shopping Center",
             "Mandalay Bay Convention Center", "KFC Yum! Center", "St. Louis Union Station", "State Farm Center",
             "Nittany Mall", "Galleria Mall", "Stanley Marketplace", "Domino's Farms", "Excalibur Hotel & Casino",
             "Kent Station", "Kent Station Shopping Center", "Kent Regional Library", "Paseo Nuevo"}
 
 
 def crosses_itself(ring):
-    """Whether a closed outline visits a corner twice, or two sides that aren't neighbours meet."""
+    """Whether a closed outline has no inside (out and back), visits a corner twice, or two sides that aren't neighbours meet."""
     ring = [p for i, p in enumerate(ring) if i == 0 or p != ring[i - 1]]  # corners centimetres apart round to one
-    if len(ring) < 4 or ring[0] != ring[-1]:
+    if len(ring) < 3 or ring[0] != ring[-1]:
         return False
-    if len(set(ring)) < len(ring) - 1:
+    if len(ring) == 3 or len(set(ring)) < len(ring) - 1:
         return True
 
     def turn(a, b, c):
@@ -146,10 +147,12 @@ class BatchTwentyFiveTests(unittest.TestCase):
         self.assertEqual(kept, {"The Arbors": False, "Foundation Hall": True})
 
     def test_outlines_do_not_cross_themselves(self):
-        """All but these eight at Lehigh, which touch or cross themselves at a corner in OpenStreetMap."""
+        """All but eight at Lehigh, which touch or cross themselves at a corner in OpenStreetMap, and a corridor at
+        Tarrant drawn as a line out and back (1392828431), which the app doesn't draw."""
         crossed = {key[1] for key, e in self.elements.items()
                    if crosses_itself([(round(p["lon"] * 1e7), round(p["lat"] * 1e7)) for p in e.get("geometry", [])])}
-        self.assertEqual(crossed, {1484468561, 1349033281, 1349035132, 1430814054, 1431897870, 1432654577, 1432763970, 1432767495})
+        self.assertEqual(crossed, {1484468561, 1349033281, 1349035132, 1430814054, 1431897870, 1432654577, 1432763970, 1432767495,
+                                   1392828431})
 
     def test_boards_maps_and_company_offices_are_not_places(self):
         kind = fetch_indoor_venues.service_kind

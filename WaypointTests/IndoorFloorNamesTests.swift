@@ -209,6 +209,35 @@ final class OffsetFloorSignTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Apple lists some of a public building's rooms too. Merged with a plain service, a lab keeps its icon and
+    /// label; where Apple knows better (a café), that wins.
+    func testAHallsRoomKeepsItsIconWhenAppleListsItToo() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let cell = try String(contentsOf: root.appendingPathComponent("IndoorCells/indoor_6768_-12563.json"), encoding: .utf8)
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in cell }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        model.cameraChanged(center: CLLocationCoordinate2D(latitude: 40.60959, longitude: -75.37655), distance: 250)
+        let deadline = Date().addingTimeInterval(8)
+        while !model.pois.contains(where: { $0.name == "Lab L132" }), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        let lab = try XCTUnwrap(model.pois.first { $0.name == "Lab L132" }), office = try XCTUnwrap(model.pois.first { $0.name == "Office L128" })
+        XCTAssertEqual(IndoorPOIStyle.symbol(for: lab), "flask.fill")
+
+        model.show(applePlaces: [IndoorPOI(id: "apple:lab", name: lab.name, category: .other, level: nil, coordinate: lab.coordinate),
+                                 IndoorPOI(id: "apple:office", name: office.name, category: .food, level: nil, coordinate: office.coordinate)])
+        let merged = try XCTUnwrap(model.pois.first { $0.id == "apple:lab" })
+        XCTAssertNotNil(merged.mappedID, "matched with the mapped room")
+        XCTAssertEqual(merged.category, .service)
+        XCTAssertEqual(IndoorPOIStyle.symbol(for: merged), "flask.fill")
+        XCTAssertTrue(merged.isProminent, "it keeps its label")
+        XCTAssertEqual(model.pois.first { $0.id == "apple:office" }?.category, .food)
+
+        let atm = IndoorPOI(id: "apple:lab", name: lab.name, category: .service, level: nil, coordinate: lab.coordinate, hint: "MKPOICategoryATM")
+        model.show(applePlaces: [atm])
+        XCTAssertEqual(IndoorPOIStyle.symbol(for: try XCTUnwrap(model.pois.first { $0.id == "apple:lab" })), "dollarsign", "Apple says what it is")
+        model.cameraChanged(center: lab.coordinate, distance: 5_000)
+    }
+
     func testAnAppleOnlyStoreOpensOnTheFloorItsAddressSigns() async throws {
         let middle = CLLocationCoordinate2D(latitude: 22.345, longitude: 114.0205)
         let ring = [(-1.0, -1.0), (-1, 1), (1, 1), (1, -1), (-1, -1)]

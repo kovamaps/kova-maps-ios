@@ -56,8 +56,10 @@ nonisolated struct IndoorZoomGate: Equatable, Sendable {
 
     /// How much nearer a neighbour's centre must be, in metres, before it takes over.
     static let neighbourLead = 20.0
-    /// How far off its own ground a venue with an outline is kept, in metres. Its neighbours' stores stand further in.
-    static let groundMargin = 8.0
+    /// How far off its own ground a venue with an outline is kept, in metres: onto a neighbour's ground, whose
+    /// nearest stores stand 5 m in, and onto ground that is neither's.
+    static let groundMargin = 4.0
+    static let openGroundMargin = 10.0
 
     /// The venue the camera is over, keeping `current` while the camera is still near it. Every way
     /// of handing over to another venue has some slack, so panning along a line between two can't
@@ -69,12 +71,15 @@ nonisolated struct IndoorZoomGate: Equatable, Sendable {
         let away = current.distance(to: coordinate)
         guard away <= current.radius * venueExitScale else { return fresh }
         guard let fresh, fresh != current else { return current }
-        // Touching shopping centers: the street between them is neither's.
+        let isNearer = fresh.distance(to: coordinate) + neighbourLead <= away
+        // Touching venues: a street or passage outside both goes to the nearer one, a little later.
         if current.hasOutline, fresh.hasOutline {
-            return fresh.ownsGround(at: coordinate) && !current.ownsGround(at: coordinate, margin: groundMargin) ? fresh : current
+            let isFreshs = fresh.ownsGround(at: coordinate)
+            let isLeft = !current.ownsGround(at: coordinate, margin: isFreshs ? groundMargin : openGroundMargin)
+            return isLeft && (isFreshs || isNearer) ? fresh : current
         }
         // One inside the other: the smaller wins, and is left only past its own exit distance.
         if current.nests(with: fresh) { return fresh.radius < current.radius ? fresh : current }
-        return fresh.distance(to: coordinate) + neighbourLead <= away ? fresh : current
+        return isNearer ? fresh : current
     }
 }
