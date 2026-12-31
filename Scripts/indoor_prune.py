@@ -263,9 +263,9 @@ def mall_tenant(el, kind):
 
 
 def numbered_room(el, kind):
-    """IndoorViewModel.isNumberedRoom: a hall's room known by its number alone ("207", "2117A")."""
+    """IndoorViewModel.isNumberedRoom: a hall's room known by its number alone ("207", "2117A", "203;204")."""
     t = el.get("tags", {})
-    return kind == "room" and bool(re.fullmatch(r"\d{3,}[A-Za-z]?", (t.get("name") or t.get("ref") or "").strip()))
+    return kind == "room" and bool(re.fullmatch(r"\d{3,}[A-Za-z]?(\s*;\s*\d{3,}[A-Za-z]?)*", (t.get("name") or t.get("ref") or "").strip()))
 
 
 class Bundle:

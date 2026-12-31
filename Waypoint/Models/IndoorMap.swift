@@ -50,6 +50,8 @@ struct IndoorFeature: Identifiable, Sendable {
     var detail: String? = nil
     /// What the building's signs call each of its floors (`level:ref`): 3.5 is "3A".
     var floorRefs: [Double: String] = [:]
+    /// Mapped with a number and no name: `name` is its `ref`.
+    var nameIsRef = false
 
     var centroid: CLLocationCoordinate2D {
         guard !coordinates.isEmpty else { return CLLocationCoordinate2D(latitude: 0, longitude: 0) }
@@ -299,7 +301,7 @@ enum IndoorMapParsing {
         if let name = tags["name"]?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
             if tags["highway"] == "bus_stop" { return busStopName(name) }
             if name.allSatisfy(\.isNumber), [.railStation, .busStation].contains(landside(for: tags)) { return "Station \(name)" }
-            return name
+            return joined(name)
         }
         if let service = airportService(tags) {
             let label = service == "security_check" ? "Security Checkpoint"
@@ -308,7 +310,22 @@ enum IndoorMapParsing {
         }
         if tags["amenity"] == "toilets" || ["toilets", "toilet", "bathroom"].contains(tags["room"] ?? "") { return "Restroom" }
         if tags["highway"] == "elevator" { return "Elevator" }
-        return tags["ref"]
+        return tags["ref"].map(joined)
+    }
+
+    /// One place's several names or numbers, which OpenStreetMap writes with a ";" between them: "Fab Lab / Industrial
+    /// Design Fab Lab", and "203/204" for a room's two numbers.
+    static func joined(_ text: String) -> String {
+        guard text.contains(";") else { return text }
+        var parts: [String] = []
+        for part in text.split(separator: ";").map({ $0.trimmingCharacters(in: .whitespaces) }) where !part.isEmpty && !parts.contains(part) {
+            parts.append(part)
+        }
+        return parts.joined(separator: parts.allSatisfy { $0.count <= 6 && $0.contains(where: \.isNumber) } ? "/" : " / ")
+    }
+
+    static func hasOnlyRef(_ tags: [String: String]) -> Bool {
+        tags["name"]?.trimmingCharacters(in: .whitespaces).isEmpty ?? true
     }
 
     /// "LGA Terminal B" is a bus stop's name in OpenStreetMap, and "Terminal C" both a terminal and
@@ -714,6 +731,7 @@ struct OverpassIndoorResponse: Decodable {
                 detail: IndoorMapParsing.transitDetail(for: tags),
                 floorRefs: isPlace || landside != nil ? [:] : IndoorFloorNames.refs(from: tags))
             outline.isSite = isPlace && IndoorMapParsing.isMallSite(tags)
+            outline.nameIsRef = IndoorMapParsing.hasOnlyRef(tags)
             return outline
         }
     }
@@ -773,6 +791,7 @@ struct OverpassIndoorResponse: Decodable {
         if !feature.levels.isEmpty { feature.floorRefs = IndoorFloorNames.refs(from: tags) }
         feature.detail = IndoorMapParsing.transitDetail(for: tags)
         feature.isSite = kind == .footprint && IndoorMapParsing.isMallSite(tags)
+        feature.nameIsRef = IndoorMapParsing.hasOnlyRef(tags)
         return feature
     }
 

@@ -686,11 +686,16 @@ HALLS = {
     "Home2 Suites Shepherdsville": (38.06631, -85.69490, 38.06671, -85.69413),
     "Hampton Inn Louisville I-65 @ Brooks Rd.": (38.06258, -85.70435, 38.06307, -85.70367),
     "Durham Technical Community College Orange Campus": (36.04085, -79.09321, 36.04131, -79.09245),
+    # Changeset 165014983, on the edge of both Santiago Canyon buildings, cites the college's parking rules page
+    # (Campus-Parking.aspx) beside a survey and aerial photos. In these cells it moved corners and tagged walkways; no
+    # room or name comes from it.
     "Santiago Canyon College Humanities": (33.79576, -117.76644, 33.79652, -117.76528),
     "Driftmier Engineering Center": (33.93853, -83.37589, 33.93910, -83.37402),
     "Santiago Canyon College Science": (33.79505, -117.76598, 33.79596, -117.76518),
     "Comfort Inn Humboldt Bay": (40.76772, -124.19262, 40.76799, -124.19185),
     "Gateway Technical College IMET Center": (42.70783, -87.91435, 42.70890, -87.91362),
+    # Its mapper says some tags are a research team's own and temporary (discussion of 177500808): "Front Desk", "Lobby",
+    # "Waiting area". Compare the labels before rebuilding this cell.
     "Good Shepherd Hyland Center": (40.59235, -75.46417, 40.59295, -75.46338),
     "Arrabelle at Vail": (39.64304, -106.38870, 39.64373, -106.38814),
     "The Lodge at Vail": (39.63964, -106.37543, 39.64070, -106.37416),
