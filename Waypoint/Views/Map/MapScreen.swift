@@ -171,7 +171,7 @@ struct MapScreen: View {
     /// (`FadesUnderTripList`), never by this screen's body.
     @State private var tripListPull = LiveLength()
     /// Where iPhone Duo's status column ends, from the top of the window (`StatusColumnReader`).
-    @State private var statusColumnBottom: CGFloat?
+    @State private var statusColumn: StatusColumnReader.Reading?
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
     @State private var bottomSafeArea: CGFloat = 34
@@ -1514,7 +1514,7 @@ struct MapScreen: View {
     /// against its signal ring. They stay as the least, for before it has been read.
     private var railButtonsTop: CGFloat {
         let least = usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight
-        return max(0, StatusColumnReader.buttonsTop(measured: statusColumnBottom, least: least) - topSafeArea)
+        return max(0, StatusColumnReader.buttonsTop(measured: statusColumn?.bottom, least: least) - topSafeArea)
     }
     private static let railContentHeight: CGFloat = 172
     private static let openRailContentHeight: CGFloat = 124
@@ -4576,7 +4576,7 @@ struct MapScreen: View {
             GeometryReader { overlayProxy in
             ZStack(alignment: .top) {
                 if buttonsOnStatusColumn {
-                    StatusColumnReader(bottom: $statusColumnBottom)
+                    StatusColumnReader(column: $statusColumn)
                 }
                 // Floating controls sit above the card and ride up/down with it as it expands.
                 VStack(spacing: 0) {

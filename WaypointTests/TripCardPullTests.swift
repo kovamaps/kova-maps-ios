@@ -67,6 +67,15 @@ final class TripCardPullTests: XCTestCase {
         XCTAssertNil(bottom([], 402, 874))
     }
 
+    func testTheLastReadingStandsUntilTheWindowChangesShape() {
+        let closed = CGSize(width: 466, height: 678)
+        let last = StatusColumnReader.reading(174, window: closed, last: nil)
+        XCTAssertEqual(last?.bottom, 174)
+        XCTAssertEqual(StatusColumnReader.reading(nil, window: closed, last: last), last, "the column is a bar while the card is up")
+        XCTAssertEqual(StatusColumnReader.reading(210, window: closed, last: last)?.bottom, 210)
+        XCTAssertNil(StatusColumnReader.reading(nil, window: .init(width: 678, height: 466), last: last))
+    }
+
     func testButtonsStandBelowTheColumnButNeverRunAway() {
         XCTAssertEqual(StatusColumnReader.buttonsTop(measured: nil, least: 172), 172)
         XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 120, least: 172), 172)

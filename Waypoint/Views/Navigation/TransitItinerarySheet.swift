@@ -122,7 +122,7 @@ struct TransitItinerarySheet: View {
                service.departures.isEmpty, service.status == .idle,
                let stops = MTASubwayData.busRide(line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop,
                                                  departure: ride.departureCoordinate, arrival: ride.arrivalCoordinate) {
-                await busRealtime.load(line: stops.line, boardingStopID: "MTA_\(stops.boarding)", force: isReturning)
+                await busRealtime.load(line: stops.line, boardingStopID: "MTA_\(stops.boarding)", direction: stops.direction, force: isReturning)
             }
             first = false
             isReturning = false
@@ -152,7 +152,7 @@ struct TransitItinerarySheet: View {
                       detail: TransitItinerary.departureChipDetail(time: $0.time, stopsAway: nil))
             }
         }
-        return busRealtime.arrivals.map {
+        return busRealtime.arrivals.filter(\.isLive).map {
             .init(minutes: $0.minutesAway,
                   detail: TransitItinerary.departureChipDetail(time: $0.time, stopsAway: $0.stopsAway))
         }

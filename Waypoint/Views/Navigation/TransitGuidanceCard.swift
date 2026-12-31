@@ -32,8 +32,8 @@ struct TransitGuidanceCard: View {
         guard let ride = boarding ?? riding, ride.usesMTAData, !ride.isSubway,
               let stops = MTASubwayData.busRide(line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop,
                                                 departure: ride.departureCoordinate, arrival: ride.arrivalCoordinate) else { return nil }
-        return boarding != nil ? .init(line: stops.line, stopID: stops.boarding, visits: 4)
-            : .init(line: stops.line, stopID: stops.exit, visits: 10)
+        return boarding != nil ? .init(line: stops.line, stopID: stops.boarding, direction: stops.direction, visits: 4)
+            : .init(line: stops.line, stopID: stops.exit, direction: stops.direction, visits: 10)
     }
 
     var body: some View {
@@ -150,9 +150,10 @@ struct TransitGuidanceCard: View {
 
     @ViewBuilder
     private func departures(of ride: TransitStep) -> some View {
-        let live = ride.isSubway ? liveMinutes : bus.arrivals.prefix(3).map(\.minutesAway)
+        let coming = bus.arrivals.filter(\.isLive)
+        let live = ride.isSubway ? liveMinutes : coming.prefix(3).map(\.minutesAway)
         // How far the first bus is, which its minutes in traffic say less well.
-        let away = ride.isSubway ? nil : bus.arrivals.first?.stopsAway.map { TransitItinerary.stopsAway($0) }
+        let away = ride.isSubway ? nil : coming.first?.stopsAway.map { TransitItinerary.stopsAway($0) }
         if !live.isEmpty {
             HStack(spacing: 5) {
                 // One line when it fits, else the distance goes under the minutes.

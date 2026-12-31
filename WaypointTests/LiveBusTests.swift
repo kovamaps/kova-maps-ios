@@ -53,6 +53,31 @@ final class LiveBusTests: XCTestCase {
         XCTAssertEqual(arrivals?.map(\.stopsAway), [3])
     }
 
+    func testATimetableOrAnOldReportIsNotCalledLive() {
+        func isLive(_ visit: String) -> Bool? { MTABusRealtimeService.arrivals(from: feed([visit]), now: now)?.first?.isLive }
+        XCTAssertEqual(isLive(visit("a", at: nil)), true)
+        XCTAssertEqual(isLive(visit("a", at: nil, monitored: false)), false)
+        XCTAssertEqual(isLive(visit("a", at: nil, age: 121)), false)
+        XCTAssertEqual(isLive(visit("a", at: nil).replacingOccurrences(of: "ExpectedArrivalTime", with: "AimedArrivalTime")), false)
+    }
+
+    func testABusOnItsLastTripIsTimedButNotDrawn() {
+        let here = #"{"Latitude":40.746,"Longitude":-73.972}"#
+        let earlier = feed([visit("a", at: here).replacingOccurrences(of: #""Bearing""#, with: #""ProgressStatus":["layover","prevTrip"],"Bearing""#)])
+        XCTAssertTrue(MTABusRealtimeService.buses(from: earlier, now: now).isEmpty)
+        XCTAssertEqual(MTABusRealtimeService.arrivals(from: earlier, now: now)?.map(\.stopsAway), [nil])
+    }
+
+    func testAStopBothWaysShareGivesOnlyTheRidersWay() {
+        let here = #"{"Latitude":40.746,"Longitude":-73.972}"#
+        let both = feed(["0", "1"].map { way in
+            visit(way, at: here).replacingOccurrences(of: #""Bearing""#, with: #""DirectionRef":"\#(way)","Bearing""#)
+        })
+        XCTAssertEqual(MTABusRealtimeService.buses(from: both, direction: "1", now: now).map(\.id), ["1"])
+        XCTAssertEqual(MTABusRealtimeService.arrivals(from: both, direction: "1", now: now)?.count, 1)
+        XCTAssertEqual(MTABusRealtimeService.buses(from: both, now: now).count, 2)
+    }
+
     func testBusTimeBearingsBecomeCompassHeadings() {
         for (east, north) in [(0.0, 90.0), (90, 0), (180, 270), (270, 180), (235, 215)] {
             XCTAssertEqual(LiveBus.compass(fromEast: east), north, accuracy: 0.001)
@@ -104,9 +129,9 @@ final class LiveBusTests: XCTestCase {
         let ride = try step(DebugTrips.Transit.bus())
         let stops = try XCTUnwrap(MTASubwayData.rideStops(line: "M15", from: "2 AV/E 89 ST", to: "2 AV/E 28 ST"))
         let waiting = try XCTUnwrap(TransitGuidanceCard.busWatch(boarding: ride, riding: nil))
-        XCTAssertEqual(waiting, .init(line: "M15", stopID: try XCTUnwrap(stops.first).id, visits: 4))
+        XCTAssertEqual(waiting, .init(line: "M15", stopID: try XCTUnwrap(stops.first).id, direction: "1", visits: 4))
         let riding = try XCTUnwrap(TransitGuidanceCard.busWatch(boarding: nil, riding: ride))
-        XCTAssertEqual(riding, .init(line: "M15", stopID: try XCTUnwrap(stops.last).id, visits: 10))
+        XCTAssertEqual(riding, .init(line: "M15", stopID: try XCTUnwrap(stops.last).id, direction: "1", visits: 10))
         XCTAssertNil(TransitGuidanceCard.busWatch(boarding: nil, riding: nil))
         XCTAssertNil(TransitGuidanceCard.busWatch(boarding: try step(DebugTrips.Transit.route()), riding: nil), "a train")
     }
@@ -115,7 +140,7 @@ final class LiveBusTests: XCTestCase {
         let stops = try XCTUnwrap(MTASubwayData.rideStops(line: "M15", from: "2 AV/E 89 ST", to: "2 AV/E 28 ST"))
         let first = try XCTUnwrap(stops.first), last = try XCTUnwrap(stops.last)
         let found = MTASubwayData.busRide(line: "M15", from: "Anything", to: "Else", departure: first.coordinate, arrival: last.coordinate)
-        XCTAssertEqual(found, .init(line: "M15", boarding: first.id, exit: last.id))
+        XCTAssertEqual(found, .init(line: "M15", boarding: first.id, exit: last.id, direction: "1"))
         XCTAssertNil(MTASubwayData.busRide(line: "M15", from: "Anything", to: "Else", departure: last.coordinate, arrival: first.coordinate),
                      "the M15 comes back up 1st Avenue")
     }

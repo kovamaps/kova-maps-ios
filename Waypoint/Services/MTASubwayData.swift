@@ -193,6 +193,9 @@ enum MTASubwayData {
         let line: String
         let boarding: String
         let exit: String
+        /// GTFS's direction id, which Bus Time gives as `DirectionRef`. A few stops are shared by
+        /// both ways of a line.
+        let direction: String?
     }
 
     /// Finds a bus ride by where its two stops are, falling back to their names. The stops on
@@ -204,11 +207,11 @@ enum MTASubwayData {
         guard let route = busRoute(for: line), let directions = patterns[route] else { return nil }
         if let departure, let arrival {
             var best: (ride: BusRide, metres: Double)?
-            for pattern in directions.values {
+            for (direction, pattern) in directions {
                 let starts = near(departure, in: pattern.stops), ends = near(arrival, in: pattern.stops)
                 for start in starts {
                     for end in ends where start.index < end.index && start.metres + end.metres < best?.metres ?? .infinity {
-                        best = (BusRide(line: route, boarding: pattern.stops[start.index].id, exit: pattern.stops[end.index].id),
+                        best = (BusRide(line: route, boarding: pattern.stops[start.index].id, exit: pattern.stops[end.index].id, direction: direction),
                                 start.metres + end.metres)
                     }
                 }
@@ -216,7 +219,14 @@ enum MTASubwayData {
             if let best { return best.ride }
         }
         return stationIDs(line: route, from: boardingStop, to: exitStop)
-            .map { BusRide(line: route, boarding: $0.boarding, exit: $0.exit) }
+            .map { ends in
+                let ways = directions.filter { _, pattern in
+                    guard let start = pattern.stops.firstIndex(where: { $0.id == ends.boarding }),
+                          let end = pattern.stops.lastIndex(where: { $0.id == ends.exit }) else { return false }
+                    return start < end
+                }
+                return BusRide(line: route, boarding: ends.boarding, exit: ends.exit, direction: ways.count == 1 ? ways.first?.key : nil)
+            }
     }
 
     /// Google and the MTA place a stop within a bus's length or two of each other.

@@ -22,11 +22,13 @@ final class MTABusRealtimeService {
         let time: Date
         /// Stops away, when SIRI reports it — "2 stops away" is what riders actually look at.
         let stopsAway: Int?
+        /// A prediction from a bus that is reporting, not a timetable's time.
+        var isLive = true
 
         var minutesAway: Int { max(0, Int(time.timeIntervalSinceNow / 60)) }
 
         static func == (lhs: Arrival, rhs: Arrival) -> Bool {
-            lhs.time == rhs.time && lhs.stopsAway == rhs.stopsAway
+            lhs.time == rhs.time && lhs.stopsAway == rhs.stopsAway && lhs.isLive == rhs.isLive
         }
     }
 
@@ -94,6 +96,7 @@ final class MTABusRealtimeService {
     struct Watch: Equatable {
         let line: String
         let stopID: String
+        var direction: String?
         /// How many buses to ask for. At the stop being waited at the next few are enough; at the
         /// exit, the rider's own may be behind several others.
         let visits: Int
@@ -103,9 +106,11 @@ final class MTABusRealtimeService {
     func follow(_ watch: Watch?) async {
         guard let watch, isConfigured else { return stop() }
         while !Task.isCancelled {
-            dropStale()
-            await load(line: watch.line, boardingStopID: "MTA_\(watch.stopID)", visits: watch.visits, force: true)
-            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            await load(line: watch.line, boardingStopID: "MTA_\(watch.stopID)", direction: watch.direction, visits: watch.visits, force: true)
+            for _ in 0..<3 {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                dropStale()
+            }
         }
     }
 
@@ -123,25 +128,35 @@ final class MTABusRealtimeService {
         return URLSession(configuration: configuration)
     }
 
+    /// The last answer, whichever screen asked, so the same stop isn't asked about twice within
+    /// the MTA's 30 seconds.
+    private static var lastAnswer: (asked: String, visits: Int, at: Date, data: Data)?
+    private static let minimumInterval: TimeInterval = 29
+
     /// `force` asks even where the last answer is recent, for a board coming back on screen.
-    func load(line: String, boardingStopID: String, visits: Int = 4, force: Bool = false) async {
+    func load(line: String, boardingStopID: String, direction: String? = nil, visits: Int = 4, force: Bool = false) async {
         guard let proxy, isConfigured else { return }
 
-        let key = "\(line)|\(boardingStopID)"
+        let key = "\(line)|\(boardingStopID)|\(direction ?? "")"
         if !force, key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
         let request = beginRequest(key: key)
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
-        guard let data = await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID, visits: visits) else {
+        // The trip card and its sheet can both be asking about one stop.
+        let asked = "\(line)|\(boardingStopID)"
+        let shared = Self.lastAnswer.flatMap { $0.asked == asked && $0.visits >= visits && Date().timeIntervalSince($0.at) < Self.minimumInterval ? $0.data : nil }
+        let fetched: Data? = if let shared { shared } else { await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID, visits: visits) }
+        guard let data = fetched else {
             Logger.navigation.error("Bus Time unreachable for \(line)")
             return
         }
 
-        guard let parsed = Self.arrivals(from: data) else {
+        guard let parsed = Self.arrivals(from: data, direction: direction) else {
             Logger.navigation.error("Bus Time response didn't decode for \(line)")
             return
         }
-        accept(parsed, buses: Self.buses(from: data), key: key, request: request)
+        if shared == nil { Self.lastAnswer = (asked, visits, Date(), data) }
+        accept(parsed, buses: Self.buses(from: data, direction: direction), key: key, request: request)
     }
 
     /// Split out from `load` so the part that can actually be wrong — SIRI's nesting, its two
@@ -149,7 +164,7 @@ final class MTABusRealtimeService {
     /// recorded response instead of only against whatever the MTA happens to be returning today.
     /// Returns nil for a body that isn't SIRI at all, which is different from a stop with no
     /// buses due: the first is a bug, the second is 11pm on a Sunday.
-    static func arrivals(from data: Data, now: Date = Date()) -> [Arrival]? {
+    static func arrivals(from data: Data, direction: String? = nil, now: Date = Date()) -> [Arrival]? {
         guard let delivery = delivery(from: data) else { return nil }
 
         let visits = delivery.StopMonitoringDelivery?
@@ -160,22 +175,30 @@ final class MTABusRealtimeService {
         return visits.compactMap { visit -> Arrival? in
             let journey = visit.MonitoredVehicleJourney
             let call = journey?.MonitoredCall
+            guard journey?.goes(direction) != false else { return nil }
             guard let raw = call?.ExpectedArrivalTime ?? call?.AimedArrivalTime,
                   let date = dates.parse(raw),
                   date > now.addingTimeInterval(-60) else { return nil }
-            return Arrival(time: date, stopsAway: call?.stopsAway)
+            // The proxy sends no report time; what it passes on is a minute old at most.
+            let isRecent = dates.parse(visit.RecordedAtTime).map { now.timeIntervalSince($0) <= LiveBus.staleAfter } ?? true
+            return Arrival(time: date,
+                           // Counted along this trip, which a bus still on its last one isn't on.
+                           stopsAway: journey?.isOnEarlierTrip == true ? nil : call?.stopsAway,
+                           isLive: call?.ExpectedArrivalTime != nil && journey?.Monitored != false && isRecent)
         }
         .sorted { $0.time < $1.time }
     }
 
     /// The buses in the same answer that say where they are, soonest first. Kova's proxy sends no
     /// positions, so through it there are none and the card shows times alone.
-    static func buses(from data: Data, now: Date = Date()) -> [LiveBus] {
+    static func buses(from data: Data, direction: String? = nil, now: Date = Date()) -> [LiveBus] {
         guard let delivery = delivery(from: data) else { return [] }
         let dates = BusDates()
         var seen = Set<String>()
         return (delivery.StopMonitoringDelivery?.flatMap { $0.MonitoredStopVisit ?? [] } ?? []).compactMap { visit in
-            guard let journey = visit.MonitoredVehicleJourney, journey.Monitored != false,
+            guard let journey = visit.MonitoredVehicleJourney, journey.Monitored != false, journey.goes(direction),
+                  // Still finishing the trip before, often on another street going the other way.
+                  !journey.isOnEarlierTrip,
                   let id = journey.VehicleRef, let place = journey.VehicleLocation,
                   let latitude = place.Latitude, let longitude = place.Longitude,
                   let recorded = dates.parse(visit.RecordedAtTime) else { return nil }
@@ -261,17 +284,29 @@ final class MTABusRealtimeService {
             let VehicleRef: String?
             let VehicleLocation: Place?
             let Bearing: Double?
+            let DirectionRef: String?
+            /// "prevTrip", "layover"… A list in v2, a string in v1.
+            let ProgressStatus: [String]
+
+            var isOnEarlierTrip: Bool { ProgressStatus.contains { $0.contains("prevTrip") } }
+            func goes(_ direction: String?) -> Bool {
+                guard let direction, let DirectionRef else { return true }
+                return direction == DirectionRef
+            }
 
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 VehicleRef = try? c.decodeIfPresent(String.self, forKey: .VehicleRef)
                 VehicleLocation = try? c.decodeIfPresent(Place.self, forKey: .VehicleLocation)
+                DirectionRef = try? c.decodeIfPresent(String.self, forKey: .DirectionRef)
+                ProgressStatus = (try? c.decode([String].self, forKey: .ProgressStatus))
+                    ?? (try? c.decode(String.self, forKey: .ProgressStatus)).map { [$0] } ?? []
                 Bearing = try? c.decodeIfPresent(Double.self, forKey: .Bearing)
                 Monitored = try? c.decodeIfPresent(Bool.self, forKey: .Monitored)
                 DestinationName = try? c.decodeIfPresent(Text.self, forKey: .DestinationName)
                 MonitoredCall = try c.decodeIfPresent(Call.self, forKey: .MonitoredCall)
             }
-            private enum CodingKeys: String, CodingKey { case Monitored, DestinationName, MonitoredCall, VehicleRef, VehicleLocation, Bearing }
+            private enum CodingKeys: String, CodingKey { case Monitored, DestinationName, MonitoredCall, VehicleRef, VehicleLocation, Bearing, DirectionRef, ProgressStatus }
         }
 
         struct Place: Decodable {
