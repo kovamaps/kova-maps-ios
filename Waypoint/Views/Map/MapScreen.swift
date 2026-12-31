@@ -1524,7 +1524,7 @@ struct MapScreen: View {
     /// Not when the column has grown so far that they no longer fit in line with it: they then
     /// stand beside it, in the safe area, if they fit there.
     private var buttonsOnStatusColumn: Bool {
-        lineUpWithStatusColumn && !(columnCrowdsButtons && fitBesideStatusColumn)
+        lineUpWithStatusColumn && !(railButtonsSpot.isCrowded && fitBesideStatusColumn)
     }
 
     private var lineUpWithStatusColumn: Bool {
@@ -1532,16 +1532,6 @@ struct MapScreen: View {
             && layoutDirection == .leftToRight
             && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
     }
-
-    /// It is the column's growth, not a raised trip card, that leaves the buttons no room there.
-    private var columnCrowdsButtons: Bool {
-        if railButtonsInTopCorner { return topCornerButtonsTop == nil }
-        return railButtonsFit(from: max(0, leastRailButtonsTop - topSafeArea))
-            && !railButtonsFit(from: railButtonsBelowColumn + Self.railCreditsRoom)
-    }
-
-    /// What the Mapbox credits over the trip card take from the foot of the rail's column.
-    private static let railCreditsRoom: CGFloat = 24
 
     private var fitBesideStatusColumn: Bool {
         fitsAboveTripCard(navSideButtonsHeight + 4) || MapOrnamentLayout.tripButtonsBesideBar(
@@ -1554,22 +1544,12 @@ struct MapScreen: View {
     /// or a Live Activity in the Dynamic Island, a location arrow, a recording dot), and fixed
     /// heights left the buttons against its signal ring. They stay as the least, for before it
     /// has been read.
-    private var railButtonsTop: CGFloat {
-        railButtonsInTopCorner ? topCornerButtonsTop ?? Self.topCornerMargin : railButtonsBelowColumn
+    private var railButtonsTop: CGFloat { railButtonsSpot.top }
+    private var railButtonsSpot: StatusColumnReader.TripButtonsSpot {
+        StatusColumnReader.tripButtons(
+            column: statusColumn, least: usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight,
+            safeTop: topSafeArea, height: navSideButtonsHeight, foot: screenHeight - bottomControlClearance, isWide: isWideLayout)
     }
-    private var railButtonsBelowColumn: CGFloat {
-        max(0, StatusColumnReader.buttonsTop(under: statusColumn, least: leastRailButtonsTop) - topSafeArea)
-    }
-    private var leastRailButtonsTop: CGFloat { usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight }
-    private var topCornerButtonsTop: CGFloat? {
-        StatusColumnReader.buttonsTop(above: statusColumn, height: navSideButtonsHeight, margin: Self.topCornerMargin)
-    }
-    /// The closed Duo on its side with the column at the foot of the window: nothing stands in
-    /// the corner above it, and the three driving buttons have no room lower down.
-    private var railButtonsInTopCorner: Bool {
-        isWideLayout && statusColumn?.isAtTop != true && !railButtonsFit(from: railButtonsBelowColumn)
-    }
-    private static let topCornerMargin: CGFloat = 12
     private static let railContentHeight: CGFloat = 172
     private static let openRailContentHeight: CGFloat = 124
 
@@ -1593,12 +1573,7 @@ struct MapScreen: View {
         return Self.navSideButtonSize * count + Self.navSideButtonGap * (count - 1)
     }
 
-    private var railButtonsFit: Bool {
-        !isTripListExpanded && (railButtonsInTopCorner || railButtonsFit(from: railButtonsTop))
-    }
-    private func railButtonsFit(from top: CGFloat) -> Bool {
-        top + navSideButtonsHeight + 8 <= screenHeight - bottomControlClearance
-    }
+    private var railButtonsFit: Bool { !isTripListExpanded && railButtonsSpot.fits }
 
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
     /// hidden behind the card's top edge.

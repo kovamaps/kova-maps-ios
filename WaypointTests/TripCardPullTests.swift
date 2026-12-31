@@ -120,6 +120,42 @@ final class TripCardPullTests: XCTestCase {
         XCTAssertEqual(StatusColumnReader.buttonsTop(above: reading(0, 174), height: 198, margin: 12), 12)
     }
 
+    private func spot(_ column: StatusColumnReader.Reading?, least: CGFloat = 124, buttons: CGFloat = 2,
+                      foot: CGFloat, isWide: Bool = true) -> StatusColumnReader.TripButtonsSpot {
+        StatusColumnReader.tripButtons(column: column, least: least, safeTop: 0, height: buttons * 69 - 9, foot: foot, isWide: isWide)
+    }
+
+    /// The closed Duo on its side on a transit trip: no column is reported, and the card is within
+    /// the credits' 24pt of the buttons. They moved in over the destination's name (#245 review).
+    func testButtonsStayWhereTheColumnHasNotGrown() {
+        XCTAssertEqual(spot(nil, foot: 280), .init(top: 124))
+        XCTAssertEqual(spot(reading(0, 124), foot: 280), .init(top: 124))
+        // Upright and idle: 174 reported for the 172 they always kept, whatever the card does.
+        for foot: CGFloat in stride(from: 340, through: 440, by: 1) {
+            XCTAssertFalse(spot(reading(0, 174), least: 172, buttons: 3, foot: foot, isWide: false).isCrowded, "card at \(foot)")
+        }
+    }
+
+    func testOnlyAGrownColumnMovesTheButtonsAside() {
+        func upright(_ bottom: CGFloat, foot: CGFloat = 510) -> StatusColumnReader.TripButtonsSpot {
+            spot(reading(0, bottom), least: 172, buttons: 3, foot: foot, isWide: false)
+        }
+        XCTAssertEqual(upright(259), .init(top: 259))
+        XCTAssertEqual(upright(290), .init(top: 290, isCrowded: true), "fits, but on the Mapbox credits")
+        XCTAssertEqual(upright(330), .init(top: 330, fits: false, isCrowded: true))
+        XCTAssertEqual(upright(259, foot: 390), .init(top: 259, fits: false, isCrowded: true),
+                       "the card already within the credits' room: aside, not hidden")
+        XCTAssertEqual(upright(259, foot: 300), .init(top: 259, fits: false), "the raised card's doing, not the column's")
+    }
+
+    func testButtonsGoToTheCornerRatherThanReachAColumnAtTheFoot() {
+        XCTAssertEqual(spot(reading(266, 466), foot: 280), .init(top: 124), "idle: where they always stood")
+        XCTAssertEqual(spot(reading(207, 466), foot: 280), .init(top: 12))
+        XCTAssertEqual(spot(reading(207, 466), buttons: 3, foot: 280), .init(top: 5))
+        XCTAssertEqual(spot(nil, buttons: 3, foot: 280), .init(top: 12), "driving, camera only")
+        XCTAssertTrue(spot(reading(130, 466), foot: 280).isCrowded, "no room left in the corner")
+    }
+
     func testControlsInLineWithTheColumnStopUnderIt() {
         XCTAssertEqual(StatusColumnReader.topClearance(under: reading(0, 209), safeTop: 0), 217)
         XCTAssertEqual(StatusColumnReader.topClearance(under: reading(0, 209), safeTop: 62), 155)

@@ -389,6 +389,45 @@ struct StatusColumnReader: View {
     }
     private static let cornerGap: CGFloat = 4
 
+    /// Where the trip buttons stand in line with the column, in the trip overlay's (safe-area) space.
+    struct TripButtonsSpot: Equatable {
+        let top: CGFloat
+        /// Clear of the trip card.
+        var fits = true
+        /// The column's growth, not a raised trip card, leaves them no room here.
+        var isCrowded = false
+    }
+
+    /// - Parameters:
+    ///   - least: where they stand with nothing in the island, from the top of the window.
+    ///   - foot: the trip card's top edge, the lowest they may reach.
+    static func tripButtons(column: Reading?, least: CGFloat, safeTop: CGFloat, height: CGFloat,
+                            foot: CGFloat, isWide: Bool) -> TripButtonsSpot {
+        let top = max(0, buttonsTop(under: column, least: least) - safeTop)
+        func fits(_ top: CGFloat, spare: CGFloat = 0) -> Bool { top + height + 8 + spare <= foot }
+
+        // The closed Duo on its side with the column at the foot of the window: nothing stands in
+        // the corner above it, for buttons that have no room lower down or would reach the column.
+        if isWide, column?.isAtTop != true {
+            let reachesColumn = column.map { safeTop + top + height + cornerGap > $0.top } ?? false
+            if reachesColumn || !fits(top) {
+                let corner = buttonsTop(above: column, height: height, margin: cornerMargin)
+                return TripButtonsSpot(top: corner ?? cornerMargin, isCrowded: corner == nil)
+            }
+        }
+        // Only a column that has grown moves them aside: where it is as it always was, so are
+        // they. It has when they fitted before and don't now, with or without the credits' room.
+        let rest = max(0, least - safeTop)
+        let hasGrown = top > rest + restingSlack
+        let isCrowded = hasGrown && [0, creditsRoom].contains { fits(rest, spare: $0) && !fits(top, spare: $0) }
+        return TripButtonsSpot(top: top, fits: fits(top), isCrowded: isCrowded)
+    }
+    private static let cornerMargin: CGFloat = 12
+    /// What the Mapbox credits over the trip card take from the foot of the column.
+    private static let creditsRoom: CGFloat = 24
+    /// An idle column reads a couple of points off `least` (174 for 172 on the closed Duo).
+    private static let restingSlack: CGFloat = 8
+
     /// How much further down a column of controls in line with the status column must stop, so
     /// that growing (a floor list opening) it never reaches the clock. `safeTop` is where the
     /// controls' own room starts, from the top of the window.
