@@ -214,6 +214,18 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Batch 24.
+    "The Village at Meridian": (43.61966, -116.35432, 43.62645, -116.34699),
+    "The Palms at Town & Country": (25.68644, -80.38867, 25.69182, -80.38219),
+    "Wolfchase Galleria": (35.19866, -89.78975, 35.20345, -89.78638),
+    "Brambleton Town Center": (38.98219, -77.53968, 38.98674, -77.53410),
+    "The Crossroads Carmel": (36.53591, -121.91191, 36.53901, -121.90722),
+    "Camino Real Marketplace": (34.42671, -119.87755, 34.43001, -119.86987),
+    "Villa Park Town Center": (33.81411, -117.82276, 33.81590, -117.81987),
+    "Milpitas Square": (37.42038, -121.91912, 37.42416, -121.91554),
+    "Danville Town & Country": (37.81138, -121.99886, 37.81542, -121.99546),
+    "Meadows on the Parkway": (39.99706, -105.23628, 39.99991, -105.23205),
+    "Lake Washington Square": (28.14495, -80.67170, 28.14667, -80.66873),
     "The Outlets at Orange": (33.77952, -117.89616, 33.78594, -117.8891),
     "Carlsbad Premium Outlets": (33.12399, -117.32335, 33.12885, -117.31895),
     "West Village Dallas": (32.80761, -96.79824, 32.80907, -96.7965),
@@ -827,6 +839,18 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Shopping centers (batch 24).
+    ("way", 673420266): ((43.62278, -116.35031), {"shop": "mall", "name": "The Village at Meridian"}),
+    ("relation", 15749047): ((25.68895, -80.38542), {"shop": "mall", "name": "The Palms at Town & Country"}),
+    ("way", 1051651764): ((35.20103, -89.78828), {"shop": "mall", "name": "Wolfchase Galleria"}),
+    ("way", 950188205): ((38.98564, -77.53633), {"shop": "mall", "name": "Brambleton Town Center"}),
+    ("way", 36858088): ((36.53716, -121.90935), {"shop": "mall", "name": "The Crossroads Carmel"}),
+    ("way", 672565797): ((34.42864, -119.87306), {"shop": "mall", "name": "Camino Real Marketplace"}),
+    ("way", 663975837): ((33.81474, -117.82220), {"shop": "mall", "name": "Villa Park Town Center"}),
+    ("way", 26448796): ((37.42323, -121.91780), {"shop": "mall", "name": "Milpitas Square"}),
+    ("way", 885643827): ((37.81332, -121.99705), {"shop": "mall", "name": "Danville Town & Country"}),
+    ("way", 134064182): ((39.99821, -105.23392), {"shop": "mall", "name": "Meadows on the Parkway"}),
+    ("way", 1443017727): ((28.14588, -80.67026), {"shop": "mall", "name": "Lake Washington Square"}),
     # Outlet centers and shopping streets (batch 23).
     ("way", 289960977): ((33.78209, -117.89228), {"shop": "mall", "name": "The Outlets at Orange"}),
     ("way", 33990121): ((33.12654, -117.32016), {"shop": "mall", "name": "Carlsbad Premium Outlets"}),
@@ -1064,6 +1088,28 @@ SITE_BUILDINGS = {
                            593531979, 593531980, 593532543, 1023699148)),
     *(("way", i) for i in (214626837, 214626838, 214626839, 214626840, 257087742, 257087760)),  # Natick Mall
     *(("way", i) for i in (693356303, 693356304, 414038033, 414038326, 414038463, 414038642, 414038757)),  # Platform Culver City
+    *(("way", i) for i in (130453294, 130453299, 130453303, 130453304, 130453313)),  # Meadows on the Parkway
+    *(("way", i) for i in (82956857, 1039544381, 1443017709, 1443017711)),  # Lake Washington Square
+    *(("way", i) for i in (664013092, 664013093, 664013094, 664013095, 664013096, 664013099, 664013100,
+                           664013101, 664013102, 664013103, 664013104, 664013105, 666024321, 666024378,
+                           666024379, 666024381, 666024385, 666024386, 681544140, 1046043252, 1125075325,
+                           1125075326, 1242379137, 1571863024)),  # The Village at Meridian
+    *(("way", i) for i in (264439947, 290490907, 290490909, 294719876, 435378756, 435512717, 435809102,
+                           436033478, 436037347, 436037348, 436037349, 436040441, 436106829, 436110221,
+                           522639546)),  # The Palms at Town & Country
+    *(("way", i) for i in (113082110, 113082131, 430128614, 430272734, 539937223, 539937224, 658588896,
+                           1171003604, 1171009390)),  # Brambleton Town Center
+    *(("way", i) for i in (96467653, 96467655, 96467656, 254303343, 254303344, 254303348, 254303350, 254303352,
+                           254304080, 254304082, 254304083, 254304088, 254304097, 254304099, 254304100,
+                           254304115, 254304116, 254304118)),  # The Crossroads Carmel
+    *(("way", i) for i in (50855114, 236147810, 236147811, 236147812, 236147814, 238905491, 286834331,
+                           651565535, 651565537, 672565804, 744388734)),  # Camino Real Marketplace
+    *(("way", i) for i in (446147605, 446147606, 446147607, 446147608, 446147609, 446147610, 446147611,
+                           446147612, 607823907, 607823912, 611689858)),  # Villa Park Town Center
+    *(("way", i) for i in (129081203, 129081204, 129081223, 129081224, 129081225)),  # Milpitas Square
+    *(("way", i) for i in (688035322, 688035323, 1021404240, 1027596495, 1027596496, 1027596497, 1027596498,
+                           1050958660, 1050958661, 1050961153, 1050961154, 1050961157, 1051759719, 1051759720,
+                           1051759723, 1057036169, 1057088998, 1057088999)),  # Danville Town & Country
 }
 
 
@@ -1094,6 +1140,29 @@ def service_kind(tags):
         if value and value != "no" and (kinds is None or value in kinds):
             return "clinic" if key == "healthcare" else key if value == "yes" else value
     return None
+
+
+# Malls whose OSM floors are the signs' own letters: outline -> tag -> level.
+SIGNED_LEVELS = {
+    ("way", 1051651764): {"LL": "0", "UL": "1"},  # Wolfchase Galleria: two floors, tagged Lower and Upper Level
+}
+
+
+def read_signed_levels(elements):
+    """SIGNED_LEVELS for what stands inside each outline, as copies: cells are cut from one shared answer."""
+    from indoor_inventory import centre
+    from indoor_prune import in_ring, outline_rings
+    found = [(outline_rings(e), SIGNED_LEVELS[(e["type"], e["id"])]) for e in elements
+             if (e["type"], e["id"]) in SIGNED_LEVELS]
+    out = []
+    for e in elements:
+        level = (e.get("tags") or {}).get("level")
+        for rings, floors in found:
+            point = level in floors and centre(e)
+            if point and any(in_ring(point, ring) for ring in rings):
+                e = {**e, "tags": {**e["tags"], "level": floors[level]}}
+        out.append(e)
+    return out
 
 
 def is_latin(name):
@@ -1432,6 +1501,18 @@ def level_text(value):
 CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 
 
+# Single objects kept out of our cells.
+LEFT_OUT = {
+    ("node", 8672345751),   # Matador, The Village at Meridian: renamed from Google Maps
+    ("node", 7962371383),   # Vegan Fusion, Meadows on the Parkway: its own mapper's note doubts it exists
+    *(("way", i) for i in range(881174951, 881174960)),  # Villa Park: nine unnamed rooms, each on both floors
+}
+
+
+def is_left_out(element):
+    return (element.get("type"), element.get("id")) in LEFT_OUT or is_closed(element)
+
+
 def is_closed(element):
     """A gate, shop, room or terminal wholly inside a closed terminal."""
     tags = element.get("tags", {})
@@ -1446,7 +1527,7 @@ def is_closed(element):
 def write(row, col, elements, label):
     box = cell_box(row, col)
     original = len(elements)
-    elements = sanitize_levels(elements)
+    elements = sanitize_levels(read_signed_levels(elements))
     if len(elements) != original:
         print(f"{label} {row},{col}: dropped {original - len(elements)} input features with invalid levels")
     record_gate_ways(elements)
@@ -1454,7 +1535,7 @@ def write(row, col, elements, label):
     mall_rings = [ring for e in elements if (e.get("tags", {}).get("shop") == "mall"
                   or VENUE_OUTLINES.get((e["type"], e["id"]), (None, {}))[1].get("shop") == "mall")
                   and e["type"] != "node" for ring in outline_rings(e)]
-    kept = [c for c in (compact(e, mall_rings=mall_rings) for e in elements) if c and touches(c, box) and not is_closed(c)]
+    kept = [c for c in (compact(e, mall_rings=mall_rings) for e in elements) if c and touches(c, box) and not is_left_out(c)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
     # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
     # doesn't ask Overpass for it again when the cell happens to have none.
