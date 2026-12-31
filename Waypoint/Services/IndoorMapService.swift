@@ -56,6 +56,8 @@ actor IndoorMapService {
         /// against, so its answer is recorded as checked against that list, not one that arrived
         /// while it was in flight (`decidedAgainst`).
         let manifestStamp: Date?
+        /// That manifest's revision (`listRevs`).
+        let manifestRev: String?
     }
     private var operations: [Cell: Operation] = [:]
     /// Every operation's task until it has finished, registered or not (an abandoned one winds
@@ -138,6 +140,11 @@ actor IndoorMapService {
     /// The manifest a Pages-final copy was last fetched against (as `emptyCheckedAgainst`): R2's
     /// edge may 404 for a while after the list names a cell, so it is asked once per manifest.
     private var pagesCheckedAgainst: [Cell: Date] = [:]
+    /// The revision of R2's list (`Manifest.rev`, new at every publish) each downloaded copy was fetched
+    /// under, saved in its snapshot. Once a list of another revision names the cell, the copy is asked for
+    /// again: a raw OpenStreetMap copy saved before the venue was published gives way to its plan, and a
+    /// published cell that has changed is replaced, instead of either being kept for its 14 days (#199).
+    private var listRevs: [Cell: String] = [:]
     /// Called with cells a refreshed manifest now answers differently, so the map asks again.
     private var retry: (@Sendable (Set<Cell>) -> Void)?
     /// Cells the manifest was asked about since it was last refreshed, and what it said.
@@ -149,6 +156,7 @@ actor IndoorMapService {
     /// Empty cells in the manifest built without the airport query (`indoorOnly`).
     private var manifestIndoorOnly: Set<String> = []
     private var manifestSavedAt: Date?
+    private var manifestRev: String?
     private var manifestReadFromDisk = false
     private var manifestFetch: Task<Void, Never>?
     private var manifestRetryAfter: Date?
@@ -251,6 +259,7 @@ actor IndoorMapService {
         pagesSourced.remove(cell)
         pagesFinal.remove(cell)
         pagesCheckedAgainst[cell] = nil
+        listRevs[cell] = nil
         manifestAnswers[cell] = nil
         // The pictures worked out from it hold its features too.
         if lastNeighbourhood?.key[cell] != nil { lastNeighbourhood = nil }
@@ -309,8 +318,20 @@ actor IndoorMapService {
            pagesCheckedAgainst[cell] != stamp {
             return .download
         }
-        return nil
+        return listHasMovedOn(from: cell) ? .download : nil
     }
+
+    /// Whether R2's list names the cell and has been published again since this downloaded copy was fetched.
+    /// A copy that landed before the first list did (a new install) counts as fetched under it.
+    private func listHasMovedOn(from cell: Cell) -> Bool {
+        guard expiresAt[cell] != nil, manifestEntry(cell) == .listed, let rev = manifestRev, listRevs[cell] != rev else { return false }
+        if listRevs[cell] == nil, let fetched = fetchedAt[cell], let listed = manifestSavedAt,
+           listed.timeIntervalSince(fetched) < Self.firstListGrace { return false }
+        return true
+    }
+
+    /// How long after a copy landed the first list may arrive and still be the one it came with.
+    static let firstListGrace: TimeInterval = 5 * 60
 
     /// The current manifest lists the cell as having something, and no empty copy has been
     /// fetched against this manifest yet (R2's edge may still serve the old empty one for a day).
@@ -344,6 +365,7 @@ actor IndoorMapService {
         if stored.provisional { pagesSourced.insert(cell) } else { pagesSourced.remove(cell) }
         if stored.fromPages, !stored.provisional { pagesFinal.insert(cell) } else { pagesFinal.remove(cell) }
         fetchedAt[cell] = stored.fetched
+        listRevs[cell] = stored.listRev
     }
 
     private func remember(_ features: [IndoorFeature], for cell: Cell, askedForLandside: Bool, source: Source?) {
@@ -357,6 +379,7 @@ actor IndoorMapService {
         provisionalOwners[cell] = nil
         standIns[cell] = nil
         fetchedAt[cell] = nil
+        listRevs[cell] = nil
         revisionCounter += 1
         revisions[cell] = revisionCounter
         changed?()
@@ -371,20 +394,23 @@ actor IndoorMapService {
     /// owed that stays owed. `provisional`: a Pages stand-in for R2's copy, saved as such.
     /// `fromPages`: Pages' final copy of a cell R2 lacked, saved as such (`pagesFinal`).
     /// `fetched`: when its plan was fetched, if earlier than now (`fetchedAt`).
+    /// `upgraded`: only the airport's surroundings were added, so the plan keeps the list revision it came under.
     @discardableResult
     private func commit(_ data: Data, features: [IndoorFeature], answersLandside: Bool, for cell: Cell,
                         expires: Date? = nil, retryAt: Date? = nil, provisional: Bool = false,
-                        fromPages: Bool = false, fetched: Date? = nil) -> Bool {
+                        fromPages: Bool = false, fetched: Date? = nil, upgraded: Bool = false) -> Bool {
         guard owns(cell) else { return false }
+        let listRev = upgraded ? listRevs[cell] : decidedAgainstRev(cell)
         // The copy a stand-in was drawn over is kept until a final copy lands (or it's restored).
         if !provisional { displacedStandIns[cell] = nil }
         let expires = expires ?? Self.now().addingTimeInterval(Self.downloadLifetime)
         let fetched = fetched ?? Self.now()
         let fromPages = fromPages && !provisional
         let saved = Self.save(data, for: cell, answersLandside: answersLandside, expires: expires, provisional: provisional,
-                              fromPages: fromPages, fetched: fetched)
+                              fromPages: fromPages, fetched: fetched, listRev: listRev)
         remember(features, for: cell, askedForLandside: answersLandside, source: saved ? .snapshot : .data(data))
         fetchedAt[cell] = fetched
+        listRevs[cell] = listRev
         expiresAt[cell] = expires
         retryAfter[cell] = retryAt
         if provisional { pagesSourced.insert(cell) } else { pagesSourced.remove(cell) }
@@ -550,6 +576,13 @@ actor IndoorMapService {
         return running.manifestStamp
     }
 
+    /// The same manifest's revision.
+    private func decidedAgainstRev(_ cell: Cell) -> String? {
+        guard let operation = Self.currentOperation else { return manifestRev }
+        guard let running = operations[cell], running.id == operation else { return nil }
+        return running.manifestRev
+    }
+
     /// An attempt that got no answer (not one that was cancelled): with a copy drawn, it stays
     /// and is tried again after `retryDelay`; with nothing drawn, after a growing back-off.
     /// `cdnOnly`: a neighbour's CDN request, which holds back the CDN only.
@@ -630,7 +663,7 @@ actor IndoorMapService {
             self.finished(cell, id)
         }
         if Self.usesManifest { refreshManifestIfDue() }
-        operations[cell] = Operation(id: id, work: work, task: task, manifestStamp: manifestSavedAt)
+        operations[cell] = Operation(id: id, work: work, task: task, manifestStamp: manifestSavedAt, manifestRev: manifestRev)
         // Let go as its last load ended, while a waiter was about to ask again: what lands now must
         // be there to let go too.
         if lastUsed[cell] == nil { touch([cell]) }
@@ -938,13 +971,13 @@ actor IndoorMapService {
         if let base, let mergedData = Self.mergeSurroundings(result.data, into: base),
            let merged = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: mergedData) {
             commit(mergedData, features: merged.features, answersLandside: true, for: cell,
-                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages, fetched: fetched)
+                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages, fetched: fetched, upgraded: true)
         } else {
             // No base to merge with, or the merge failed: the answer itself is complete. When its
             // save fails the answer is held (`commit`): any cell can turn out to be at an airport
             // as the camera moves, and the upgrade must merge into what's drawn.
             commit(result.data, features: result.features, answersLandside: true, for: cell,
-                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages)
+                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages, upgraded: true)
         }
     }
 
@@ -1050,7 +1083,11 @@ actor IndoorMapService {
             // A saved stand-in stays too (its CDN retry is still owed): Overpass isn't asked again.
             // Asked again after `retryDelay`, or once a 404 is old enough to ask about again.
             // (An Overpass stand-in older than a download lasts is refreshed from Overpass.)
-            if cache[cell] != nil, !rawOld, pagesSourced.contains(cell) || drawnData(cell).map(Self.isBuilt) == true {
+            // An Overpass copy still within its 14 days, asked about only because R2's list has changed,
+            // stays too: Overpass would only answer the same again.
+            let isCurrent = expiresAt[cell].map { Self.now() < $0 } ?? false
+            if cache[cell] != nil, !rawOld,
+               pagesSourced.contains(cell) || isCurrent || drawnData(cell).map(Self.isBuilt) == true {
                 let now = Self.now()
                 // R2 not asked yet (the list named the cell only once this load was under way): soon.
                 if cdnFailed || !r2MissIsKnown(cell) { return .kept(until: now.addingTimeInterval(Self.retryDelay)) }
@@ -1204,13 +1241,13 @@ actor IndoorMapService {
     nonisolated static let runningTests = NSClassFromString("XCTestCase") != nil
     /// The manifest format this build reads; any other is ignored.
     static let manifestVersion = 1
-    private struct Manifest: Decodable { let version: Int; let cells: [String: Bool]; var indoorOnly: [String]? = nil }
+    private struct Manifest: Decodable { let version: Int; let cells: [String: Bool]; var indoorOnly: [String]? = nil; var rev: String? = nil }
     private enum ManifestEntry { case unknown, absent, empty, listed }
 
-    private static func decodeManifest(_ data: Data) -> (cells: [String: Bool], indoorOnly: Set<String>)? {
+    private static func decodeManifest(_ data: Data) -> (cells: [String: Bool], indoorOnly: Set<String>, rev: String?)? {
         guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               manifest.version == manifestVersion else { return nil }
-        return (manifest.cells, Set(manifest.indoorOnly ?? []))
+        return (manifest.cells, Set(manifest.indoorOnly ?? []), manifest.rev)
     }
 
     /// The empty copy R2's list stands for: one answering the airport query unless the list says
@@ -1255,6 +1292,7 @@ actor IndoorMapService {
                let saved = Self.decodeManifest(data) {
                 manifest = saved.cells
                 manifestIndoorOnly = saved.indoorOnly
+                manifestRev = saved.rev
                 manifestSavedAt = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
             }
         }
@@ -1277,10 +1315,13 @@ actor IndoorMapService {
         }
         manifest = fetched.cells
         manifestIndoorOnly = fetched.indoorOnly
+        manifestRev = fetched.rev
         manifestSavedAt = Self.now()
         // Cells it was asked about that it now answers differently: their misses are forgotten and
         // the map asks again (a venue published since the last list shows without a pan).
+        // So are those on screen whose copy is from before this list.
         let changedCells = Set(manifestAnswers.filter { Self.entry(in: fetched.cells, for: $0.key) != $0.value }.keys)
+            .union(onScreen.filter { listHasMovedOn(from: $0) })
         manifestAnswers = [:]
         // Every changed cell is asked at once: its back-offs (drawn or not) were about the old list.
         for cell in changedCells { misses[cell] = nil; retryAfter[cell] = nil; cdnRetryAfter[cell] = nil; failureCounts[cell] = nil }
@@ -1303,6 +1344,9 @@ actor IndoorMapService {
         let url = base.appendingPathComponent("indoor_\(cell.row)_\(cell.column).json")
         var request = URLRequest(url: url)
         request.timeoutInterval = Self.publishedDeadline
+        // Asked only when there is no current copy, so the system's own cache, which may hold a cell for a day,
+        // checks with the server first.
+        request.cachePolicy = .reloadRevalidatingCacheData
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, !Task.isCancelled else { return .failed }
         if http.statusCode == 404 { return .missing }
@@ -1398,6 +1442,8 @@ actor IndoorMapService {
         var fromSnapshot = false
         /// When a saved copy's plan was fetched (`IndoorMapService.fetchedAt`).
         var fetched: Date? = nil
+        /// The revision of R2's list it was fetched under (`IndoorMapService.listRevs`).
+        var listRev: String? = nil
         var source: Source { fromSnapshot ? .snapshot : url.map(Source.file) ?? .data(data) }
     }
 
@@ -1550,7 +1596,7 @@ actor IndoorMapService {
             decode(snap.data).map {
                 Stored(features: $0.features, answersLandside: snap.landside, data: snap.data,
                        url: snapshotURL(for: cell), provisional: snap.provisional, fromPages: snap.fromPages,
-                       expires: snap.expires, fromSnapshot: true, fetched: snap.fetched)
+                       expires: snap.expires, fromSnapshot: true, fetched: snap.fetched, listRev: snap.listRev)
             }
         }
         let bundle = bundled.flatMap { url in
@@ -1638,6 +1684,7 @@ actor IndoorMapService {
     struct Snapshot {
         let data: Data; let landside: Bool; let expires: Date; var provisional = false; var fromPages = false
         var fetched: Date? = nil
+        var listRev: String? = nil
     }
     /// `provisional`: a stand-in (Pages' copy of an R2 cell, or Overpass's while the CDN was down);
     /// `pages`: Pages' final copy of a cell R2 lacked; `fetched`: when the plan was fetched (all
@@ -1646,6 +1693,8 @@ actor IndoorMapService {
         let v: Int; let landside: Bool; let expires: Double; let build: String; var provisional: Bool? = nil
         var pages: Bool? = nil
         var fetched: Double? = nil
+        /// The revision of R2's list it was fetched under.
+        var list: String? = nil
     }
     private static let currentBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
 
@@ -1658,18 +1707,18 @@ actor IndoorMapService {
         let fetched = meta.fetched.map { Date(timeIntervalSince1970: $0) }
             ?? (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
         return Snapshot(data: Data(raw[raw.index(after: newline)...]), landside: meta.landside, expires: expires,
-                        provisional: meta.provisional ?? false, fromPages: meta.pages ?? false, fetched: fetched)
+                        provisional: meta.provisional ?? false, fromPages: meta.pages ?? false, fetched: fetched, listRev: meta.list)
     }
 
     /// Whether it was saved.
     @discardableResult
     private static func save(_ data: Data, for cell: Cell, answersLandside: Bool, expires: Date, provisional: Bool = false,
-                             fromPages: Bool = false, fetched: Date? = nil) -> Bool {
+                             fromPages: Bool = false, fetched: Date? = nil, listRev: String? = nil) -> Bool {
         guard let url = snapshotURL(for: cell),
               let meta = try? JSONEncoder().encode(SnapshotMeta(v: 1, landside: answersLandside,
                                                                  expires: expires.timeIntervalSince1970, build: currentBuild,
                                                                  provisional: provisional, pages: fromPages ? true : nil,
-                                                                 fetched: (fetched ?? now()).timeIntervalSince1970))
+                                                                 fetched: (fetched ?? now()).timeIntervalSince1970, list: listRev))
         else { return false }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                  attributes: [.protectionKey: FileProtection.level])

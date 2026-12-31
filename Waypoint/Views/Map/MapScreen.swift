@@ -1102,6 +1102,7 @@ struct MapScreen: View {
                 }
             }
             .presentationDetents(sheetDetents, selection: $searchDetent)
+            .background(SheetDetentFollower(detent: searchDetent, animates: !reduceMotion))
             .presentationContentInteraction(directionsViewModel.isActive ? .resizes : .automatic)
             .presentationDragIndicator(.visible)
             .horizontalStatusBarOnDuo(true)

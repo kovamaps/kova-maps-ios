@@ -129,6 +129,10 @@ struct KnownVenue: Equatable {
 
     static let bundled: [KnownVenue] = home + world
 
+    /// Public buildings whose outlines carry no tag that says so (`IndoorMapParsing.isPublicBuilding`): a museum, a
+    /// college's student services, a school for the blind (#233).
+    nonisolated static let publicBuildings: Set<String> = ["Getty Villa", "DTCC Wynn Student Services Center", "Braille Institute", "Shedd Aquarium"]
+
     /// Names of the bundled public buildings (`.other`), as their outlines in the published cells carry them.
     nonisolated static let hallNames = Set(bundled.filter { $0.kind == .other }.map(\.name))
 
