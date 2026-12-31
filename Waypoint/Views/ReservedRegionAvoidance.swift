@@ -312,3 +312,54 @@ enum WideLayout {
 
     static func isWide(windowWidth: CGFloat) -> Bool { windowWidth >= 600 }
 }
+
+/// Reads how far down iPhone Duo's status column reaches, for buttons that stand under it. iOS
+/// reports the room it keeps for the column, margin included, and it changes as a location arrow
+/// or a recording dot comes and goes, with no change of the window or its safe area to go by.
+struct StatusColumnReader: View {
+    @Binding var bottom: CGFloat?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var readFor: CGSize?
+
+    private struct Watch: Equatable {
+        let size: CGSize
+        let isActive: Bool
+    }
+
+    var body: some View {
+        // Over the whole window: iOS reports only the regions that overlap the view asking.
+        GeometryReader { proxy in
+            Color.clear
+                // Asked outside the layout pass, as in `ClearsReservedRegions`.
+                .task(id: Watch(size: proxy.size, isActive: scenePhase != .background)) {
+                    guard #available(iOS 27.1, *), scenePhase != .background else { return }
+                    await Task.yield()
+                    while !Task.isCancelled {
+                        let read = Self.columnBottom(proxy.reservedRegions(kind: .occlusion).map(\.frame), window: proxy.size)
+                        // iOS lays the column out as a bar while a tall card is up. The last
+                        // reading stands until the window changes shape, so the buttons come
+                        // back below where the column will be rather than jump down after it.
+                        if read != bottom, read != nil || readFor != proxy.size { bottom = read }
+                        readFor = proxy.size
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    }
+                }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// The bottom of the region that runs down from the window's top trailing corner. The camera
+    /// alone, a column at the foot of the window (the phone turned over) and a horizontal bar
+    /// aren't one.
+    static func columnBottom(_ regions: [CGRect], window: CGSize) -> CGFloat? {
+        regions.filter { $0.maxX >= window.width - 1 && $0.minX > window.width / 2 && $0.minY <= 1 && $0.height > $0.width }
+            .map(\.maxY).max()
+    }
+
+    /// Never above `least`, nor so far down that a wrong reading pushes the buttons off the map.
+    static func buttonsTop(measured: CGFloat?, least: CGFloat) -> CGFloat {
+        min(max(measured ?? least, least), least + 120)
+    }
+}

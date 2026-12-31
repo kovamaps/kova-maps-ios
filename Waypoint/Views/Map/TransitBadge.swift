@@ -11,6 +11,8 @@ enum TransitBadge {
     private static let entrancePrefix = "kova-transit-entrance|"
     private static let transferPrefix = "kova-transit-transfer|"
     private static let platePrefix = "kova-transit-plate|"
+    private static let liveBusPrefix = "kova-live-bus|"
+    private static let liveBusPointerPrefix = "kova-live-bus-pointer|"
 
     // MARK: Names
 
@@ -44,6 +46,10 @@ enum TransitBadge {
     static func isPlate(_ id: String) -> Bool { id.hasPrefix(platePrefix) }
     /// Between the plate's edge and its text.
     static let plateInset: CGFloat = 2
+
+    /// A bus on the road, and the pointer behind it that shows which way it's going.
+    static func liveBus(color: String) -> String { liveBusPrefix + color }
+    static func liveBusPointer(color: String) -> String { liveBusPointerPrefix + color }
 
     static func kind(mode: String) -> String { kindPrefix + (symbols[mode] == nil ? "rail" : mode) }
 
@@ -109,6 +115,10 @@ enum TransitBadge {
             })
         } else if let routes = parts(busPrefix) {
             view = AnyView(BusSign(routes: routes.filter { !$0.isEmpty }))
+        } else if let color = parts(liveBusPrefix)?.first {
+            view = AnyView(LiveBusSign(hex: color))
+        } else if let color = parts(liveBusPointerPrefix)?.first {
+            view = AnyView(LiveBusPointer(hex: color))
         } else if let kind = parts(kindPrefix)?.first, let symbol = symbols[kind] {
             view = AnyView(Sign(symbol: symbol, color: Color(hex: plainColor(mode: kind)) ?? .gray))
         } else if let entrance = parts(entrancePrefix), entrance.count == 2 {
@@ -191,6 +201,34 @@ enum TransitBadge {
             .padding(.horizontal, 4).frame(height: 15)
             .background(Color(hex: plainColor(mode: "bus")) ?? .blue, in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 4.5, style: .continuous).stroke(.white, lineWidth: 0.8))
+        }
+    }
+
+    private struct LiveBusSign: View {
+        let hex: String
+
+        var body: some View {
+            Image(systemName: "bus.fill").font(.system(size: 13, weight: .bold))
+                .foregroundStyle(usesDarkText(on: hex) ? Color.black : .white)
+                .frame(width: 26, height: 26)
+                .background(Color(hex: hex) ?? .blue, in: Circle())
+                .overlay(Circle().inset(by: -1).stroke(.white, lineWidth: 2))
+                .shadow(color: .black.opacity(0.3), radius: 1.5, y: 1)
+                .padding(4)
+        }
+    }
+
+    /// Points north; the map turns it. Drawn at the sign's edge with the sign's own centre, so
+    /// it goes round it.
+    private struct LiveBusPointer: View {
+        let hex: String
+
+        var body: some View {
+            Image(systemName: "arrowtriangle.up.fill").font(.system(size: 13))
+                .foregroundStyle(Color(hex: hex) ?? .blue)
+                .shadow(color: .white, radius: 0.8)
+                .shadow(color: .white, radius: 0.8)
+                .frame(width: 50, height: 50, alignment: .top)
         }
     }
 

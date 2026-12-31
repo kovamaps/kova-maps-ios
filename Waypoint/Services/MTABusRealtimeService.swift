@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import OSLog
 
@@ -30,6 +31,9 @@ final class MTABusRealtimeService {
     }
 
     private(set) var arrivals: [Arrival] = []
+    /// The buses the last answer placed, for the map. They outlive a change of stop on the same
+    /// line, so the buses don't blink out as the rider boards.
+    private(set) var buses: [LiveBus] = []
 
     private let proxy: GoogleProxy?
     var isConfigured: Bool { proxy.map(Self.canFetch(with:)) ?? false }
@@ -46,15 +50,17 @@ final class MTABusRealtimeService {
         if lastKey != key {
             arrivals = []
             lastFetch = .distantPast
+            if lastKey?.split(separator: "|").first != key.split(separator: "|").first { buses = [] }
         }
         lastKey = key
         generation += 1
         return generation
     }
 
-    func accept(_ parsed: [Arrival], key: String, request: Int) {
+    func accept(_ parsed: [Arrival], buses placed: [LiveBus] = [], key: String, request: Int) {
         guard key == lastKey, request == generation, !Task.isCancelled else { return }
         arrivals = parsed
+        if placed != buses { buses = placed }
         lastFetch = Date()
     }
 
@@ -63,10 +69,50 @@ final class MTABusRealtimeService {
         !proxy.isDirect || proxy.directKeys?.mta != nil
     }
 
-    nonisolated static func fetch(proxy: GoogleProxy, line: String, stopID: String) async -> Data? {
+    /// Drops buses that haven't reported lately, so one the feed lost, or a phone with no signal,
+    /// doesn't leave a bus standing where it no longer is.
+    func dropStale(now: Date = Date()) {
+        let kept = buses.filter { $0.isFresh(at: now) }
+        if kept.count != buses.count { buses = kept }
+        let due = arrivals.filter { $0.time > now.addingTimeInterval(-60) }
+        if due.count != arrivals.count || now.timeIntervalSince(lastFetch) > MTARealtimeService.staleAfter {
+            arrivals = now.timeIntervalSince(lastFetch) > MTARealtimeService.staleAfter ? [] : due
+        }
+    }
+
+    /// The end of the ride, or of the trip: nothing left to show.
+    func stop() {
+        generation += 1
+        lastKey = nil
+        lastFetch = .distantPast
+        if !arrivals.isEmpty { arrivals = [] }
+        if !buses.isEmpty { buses = [] }
+    }
+
+    /// What Bus Time is asked while a ride is on: the buses due at one stop of its line, which are
+    /// the ones going the rider's way.
+    struct Watch: Equatable {
+        let line: String
+        let stopID: String
+        /// How many buses to ask for. At the stop being waited at the next few are enough; at the
+        /// exit, the rider's own may be behind several others.
+        let visits: Int
+    }
+
+    /// Keeps `watch` current until cancelled. Every 30 s, the most often the MTA asks to be polled.
+    func follow(_ watch: Watch?) async {
+        guard let watch, isConfigured else { return stop() }
+        while !Task.isCancelled {
+            dropStale()
+            await load(line: watch.line, boardingStopID: "MTA_\(watch.stopID)", visits: watch.visits, force: true)
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+        }
+    }
+
+    nonisolated static func fetch(proxy: GoogleProxy, line: String, stopID: String, visits: Int = 4) async -> Data? {
         let session = fetchSession()
         defer { session.invalidateAndCancel() }
-        return try? await proxy.busArrivals(line: line, stopID: stopID, session: session)
+        return try? await proxy.busArrivals(line: line, stopID: stopID, maxVisits: visits, session: session)
     }
 
     /// One request's session: `GoogleProxy.busTimeSession`'s settings (a direct call's URL
@@ -78,7 +124,7 @@ final class MTABusRealtimeService {
     }
 
     /// `force` asks even where the last answer is recent, for a board coming back on screen.
-    func load(line: String, boardingStopID: String, force: Bool = false) async {
+    func load(line: String, boardingStopID: String, visits: Int = 4, force: Bool = false) async {
         guard let proxy, isConfigured else { return }
 
         let key = "\(line)|\(boardingStopID)"
@@ -86,7 +132,7 @@ final class MTABusRealtimeService {
         let request = beginRequest(key: key)
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
-        guard let data = await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID) else {
+        guard let data = await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID, visits: visits) else {
             Logger.navigation.error("Bus Time unreachable for \(line)")
             return
         }
@@ -95,7 +141,7 @@ final class MTABusRealtimeService {
             Logger.navigation.error("Bus Time response didn't decode for \(line)")
             return
         }
-        accept(parsed, key: key, request: request)
+        accept(parsed, buses: Self.buses(from: data), key: key, request: request)
     }
 
     /// Split out from `load` so the part that can actually be wrong — SIRI's nesting, its two
@@ -117,9 +163,28 @@ final class MTABusRealtimeService {
             guard let raw = call?.ExpectedArrivalTime ?? call?.AimedArrivalTime,
                   let date = dates.parse(raw),
                   date > now.addingTimeInterval(-60) else { return nil }
-            return Arrival(time: date, stopsAway: call?.Extensions?.Distances?.StopsFromCall)
+            return Arrival(time: date, stopsAway: call?.stopsAway)
         }
         .sorted { $0.time < $1.time }
+    }
+
+    /// The buses in the same answer that say where they are, soonest first. Kova's proxy sends no
+    /// positions, so through it there are none and the card shows times alone.
+    static func buses(from data: Data, now: Date = Date()) -> [LiveBus] {
+        guard let delivery = delivery(from: data) else { return [] }
+        let dates = BusDates()
+        var seen = Set<String>()
+        return (delivery.StopMonitoringDelivery?.flatMap { $0.MonitoredStopVisit ?? [] } ?? []).compactMap { visit in
+            guard let journey = visit.MonitoredVehicleJourney, journey.Monitored != false,
+                  let id = journey.VehicleRef, let place = journey.VehicleLocation,
+                  let latitude = place.Latitude, let longitude = place.Longitude,
+                  let recorded = dates.parse(visit.RecordedAtTime) else { return nil }
+            let bus = LiveBus(id: id, coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+                              // Bus Time counts anticlockwise from east; a map, clockwise from north.
+                              heading: journey.Bearing.map { LiveBus.compass(fromEast: $0) }, recordedAt: recorded)
+            guard bus.isPlaced, bus.isFresh(at: now), seen.insert(id).inserted else { return nil }
+            return bus
+        }
     }
 
     // MARK: Wire format
@@ -193,14 +258,25 @@ final class MTABusRealtimeService {
             /// SIRI v2 (what both the app and the proxy ask for) sends `["Pier"]`; v1 sends `"Pier"`.
             let DestinationName: Text?
             let MonitoredCall: Call?
+            let VehicleRef: String?
+            let VehicleLocation: Place?
+            let Bearing: Double?
 
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
+                VehicleRef = try? c.decodeIfPresent(String.self, forKey: .VehicleRef)
+                VehicleLocation = try? c.decodeIfPresent(Place.self, forKey: .VehicleLocation)
+                Bearing = try? c.decodeIfPresent(Double.self, forKey: .Bearing)
                 Monitored = try? c.decodeIfPresent(Bool.self, forKey: .Monitored)
                 DestinationName = try? c.decodeIfPresent(Text.self, forKey: .DestinationName)
                 MonitoredCall = try c.decodeIfPresent(Call.self, forKey: .MonitoredCall)
             }
-            private enum CodingKeys: String, CodingKey { case Monitored, DestinationName, MonitoredCall }
+            private enum CodingKeys: String, CodingKey { case Monitored, DestinationName, MonitoredCall, VehicleRef, VehicleLocation, Bearing }
+        }
+
+        struct Place: Decodable {
+            let Latitude: Double?
+            let Longitude: Double?
         }
 
         /// A SIRI text: a string, a list of strings, or `{"value": …}` objects. The first
@@ -227,6 +303,9 @@ final class MTABusRealtimeService {
             let ExpectedArrivalTime: String?
             let AimedArrivalTime: String?
             let Extensions: CallExtensions?
+            /// Where SIRI v2 puts it; v1 and the proxy have it in the extensions.
+            let NumberOfStopsAway: Int?
+            var stopsAway: Int? { Extensions?.Distances?.StopsFromCall ?? NumberOfStopsAway }
 
             init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -234,9 +313,10 @@ final class MTABusRealtimeService {
                 ExpectedArrivalTime = try c.decodeIfPresent(String.self, forKey: .ExpectedArrivalTime)
                 AimedArrivalTime = try c.decodeIfPresent(String.self, forKey: .AimedArrivalTime)
                 Extensions = try c.decodeIfPresent(CallExtensions.self, forKey: .Extensions)
+                NumberOfStopsAway = try? c.decodeIfPresent(Int.self, forKey: .NumberOfStopsAway)
             }
             private enum CodingKeys: String, CodingKey {
-                case ExpectedDepartureTime, ExpectedArrivalTime, AimedArrivalTime, Extensions
+                case ExpectedDepartureTime, ExpectedArrivalTime, AimedArrivalTime, Extensions, NumberOfStopsAway
             }
         }
 

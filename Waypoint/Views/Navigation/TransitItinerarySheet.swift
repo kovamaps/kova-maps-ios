@@ -120,9 +120,9 @@ struct TransitItinerarySheet: View {
             // try Bus Time with the boarding stop's GTFS id.
             if let ride = firstRide, ride.usesMTAData, let service = rideRealtime[ride.id],
                service.departures.isEmpty, service.status == .idle,
-               let ids = MTASubwayData.stationIDs(line: ride.displayLine, from: ride.departureStop,
-                                                  to: ride.arrivalStop) {
-                await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)", force: isReturning)
+               let stops = MTASubwayData.busRide(line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop,
+                                                 departure: ride.departureCoordinate, arrival: ride.arrivalCoordinate) {
+                await busRealtime.load(line: stops.line, boardingStopID: "MTA_\(stops.boarding)", force: isReturning)
             }
             first = false
             isReturning = false
@@ -353,7 +353,7 @@ struct TransitItinerarySheet: View {
             }
         }
 
-        let exitDetail = TransitItinerary.exitDetail(numStops: step.numStops, stopBefore: intermediateStops(for: step)?.last?.stop.name)
+        let exitDetail = TransitItinerary.exitDetail(numStops: step.numStops, stopBefore: intermediateStops(for: step)?.last.map { step.stopName($0.stop.name) })
         Section {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
@@ -464,7 +464,7 @@ struct TransitItinerarySheet: View {
                     ForEach(stops, id: \.stop.id) { entry in
                         HStack(spacing: 10) {
                             connector(tint: tint, isStop: true)
-                            Text(entry.stop.name)
+                            Text(step.stopName(entry.stop.name))
                                 .font(.subheadline)
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 0)
@@ -473,7 +473,7 @@ struct TransitItinerarySheet: View {
                                 .foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(entry.stop.name), \(TransitItinerary.spokenMinutes(entry.minutesFromBoarding)) after boarding")
+                        .accessibilityLabel("\(step.stopName(entry.stop.name)), \(TransitItinerary.spokenMinutes(entry.minutesFromBoarding)) after boarding")
                     }
                 }
             } else {
@@ -572,8 +572,10 @@ struct LineGlyph: View {
             .allowsTightening(true)
             .foregroundStyle(step.badgeInk)
             .padding(.horizontal, 3)
+            // A bus wears its route on a plate, as on the map; a train on a bullet.
+            .frame(width: side, height: step.isSubway ? side : side * 0.62)
+            .background(step.tintColor, in: RoundedRectangle(cornerRadius: step.isSubway ? side / 2 : side * 0.14, style: .continuous))
             .frame(width: side, height: side)
-            .background(step.tintColor, in: Circle())
             .accessibilityLabel(step.spokenLine)
     }
 }

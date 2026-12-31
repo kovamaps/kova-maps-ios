@@ -190,6 +190,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var transit: () -> TransitMapContent = { TransitMapContent() }
     /// The transit trip or itinerary drawn on the map (`MapboxTransitRouteLayers`).
     var transitRoute: () -> TransitRouteContent = { TransitRouteContent() }
+    /// The buses on the ride under way, where they last reported (`MapboxLiveBusLayers`).
+    var liveBuses: () -> LiveBusContent = { LiveBusContent() }
     /// Neighbourhood names off: the map gives them the room before a station's lines.
     var hidesPlaceLabels = false
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
@@ -702,6 +704,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         puckFeed.cameraPins.set(cameraPins())
         puckFeed.transit.set(transit())
         puckFeed.transitRoute.set(transitRoute())
+        puckFeed.liveBuses.set(liveBuses())
         restartGlide(proxy: proxy, geometry: geometry)
         guard !appliedInitialCamera else { return }
         appliedInitialCamera = true
@@ -829,6 +832,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             ObservedChange(value: cameraPins) { _, value in puckFeed.cameraPins.set(value) }
             ObservedChange(value: transit) { _, value in puckFeed.transit.set(value) }
             ObservedChange(value: transitRoute) { _, value in puckFeed.transitRoute.set(value) }
+            ObservedChange(value: liveBuses) { _, value in puckFeed.liveBuses.set(value) }
         }
         .onChange(of: glide) { _, value in
             if value {
@@ -1364,6 +1368,7 @@ final class MapboxPuckFeed {
     let cameraPins = MapboxCameraPins()
     let transit = MapboxTransitLayers()
     let transitRoute = MapboxTransitRouteLayers()
+    let liveBuses = MapboxLiveBusLayers()
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
@@ -1371,6 +1376,7 @@ final class MapboxPuckFeed {
         cameraPins.install(on: proxy.map)
         transit.install(on: proxy.map)
         transitRoute.install(on: proxy.map)
+        liveBuses.install(on: proxy.map)
     }
 
     /// For a map held directly, as the car's is.

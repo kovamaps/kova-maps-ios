@@ -247,6 +247,7 @@ struct TransitStep: Identifiable {
     var agency: String? = nil
     /// The provider's own word for the vehicle ("Subway", "Bus", "Commuter train").
     var vehicleName: String? = nil
+    var arrivalCoordinate: CLLocationCoordinate2D? = nil
 
     /// True only for rides that board in New York, the one place the bundled MTA lines, colours,
     /// station chains and live feeds apply. Elsewhere a line called "A" or a station called
@@ -297,6 +298,11 @@ struct TransitStep: Identifiable {
     var isSubway: Bool {
         vehicle.uppercased().contains("SUBWAY") || vehicle.uppercased().contains("METRO")
             || vehicle.uppercased().contains("RAIL") || vehicle.uppercased().contains("TRAIN")
+    }
+
+    /// A bundled stop's name as riders read it: the bundle writes bus stops as "2 AV/E 87 ST".
+    func stopName(_ bundled: String) -> String {
+        isSubway ? bundled : MTASubwayData.displayName(forBusStop: bundled)
     }
 
     /// "Subway line 2", "Bus line M42", or "Line 2" when the provider didn't name the vehicle.

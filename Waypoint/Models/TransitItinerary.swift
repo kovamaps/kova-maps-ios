@@ -202,12 +202,16 @@ enum TransitItinerary {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    static func stopsAway(_ stops: Int) -> String {
+        stops <= 0 ? "At the stop" : "\(stops) stop\(stops == 1 ? "" : "s") away"
+    }
+
     /// What goes under each live departure chip. GTFS-RT says when a train comes, not whether
     /// it's late, so a subway chip shows the clock time; a bus chip shows how many stops away the
     /// bus is when Bus Time reports it.
     static func departureChipDetail(time: Date, stopsAway: Int?) -> String {
         if let stopsAway, stopsAway >= 0 {
-            return stopsAway == 0 ? "At the stop" : "\(stopsAway) stop\(stopsAway == 1 ? "" : "s") away"
+            return Self.stopsAway(stopsAway)
         }
         return Formatters.clockTime.string(from: time)
     }

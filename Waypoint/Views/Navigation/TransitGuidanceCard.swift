@@ -6,6 +6,8 @@ import SwiftUI
 struct TransitGuidanceCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let navigation: NavigationViewModel
+    /// The map's live buses come from here too, so the map screen owns it.
+    let bus: MTABusRealtimeService
     let onClose: () -> Void
     let onMore: () -> Void
 
@@ -18,7 +20,21 @@ struct TransitGuidanceCard: View {
         let ride: UUID?
         let isForeground: Bool
     }
+    private struct BusKey: Equatable {
+        let watch: MTABusRealtimeService.Watch?
+        let isForeground: Bool
+    }
     @ScaledMetric(relativeTo: .title2) private var iconSize: CGFloat = 40
+
+    /// The stop Bus Time is asked about: where the rider gets on until they have, then where they
+    /// get off, which every bus still ahead of that stop, theirs among them, is on its way to.
+    static func busWatch(boarding: TransitStep?, riding: TransitStep?) -> MTABusRealtimeService.Watch? {
+        guard let ride = boarding ?? riding, ride.usesMTAData, !ride.isSubway,
+              let stops = MTASubwayData.busRide(line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop,
+                                                departure: ride.departureCoordinate, arrival: ride.arrivalCoordinate) else { return nil }
+        return boarding != nil ? .init(line: stops.line, stopID: stops.boarding, visits: 4)
+            : .init(line: stops.line, stopID: stops.exit, visits: 10)
+    }
 
     var body: some View {
         let leg = navigation.transitGuidanceLeg
@@ -96,6 +112,12 @@ struct TransitGuidanceCard: View {
             guard isForeground else { return }
             await keepDeparturesCurrent(for: boarding)
         }
+        .task(id: BusKey(watch: Self.busWatch(boarding: boarding, riding: leg.ride), isForeground: isForeground)) {
+            // Behind the lock screen nobody is watching; the buses are asked for at once on return.
+            guard isForeground else { return }
+            await bus.follow(Self.busWatch(boarding: boarding, riding: leg.ride))
+        }
+        .onDisappear { bus.stop() }
     }
 
     // MARK: Parts
@@ -128,18 +150,28 @@ struct TransitGuidanceCard: View {
 
     @ViewBuilder
     private func departures(of ride: TransitStep) -> some View {
-        let live = liveMinutes
+        let live = ride.isSubway ? liveMinutes : bus.arrivals.prefix(3).map(\.minutesAway)
+        // How far the first bus is, which its minutes in traffic say less well.
+        let away = ride.isSubway ? nil : bus.arrivals.first?.stopsAway.map { TransitItinerary.stopsAway($0) }
         if !live.isEmpty {
             HStack(spacing: 5) {
-                Text(TransitItinerary.departures(live))
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2)
+                // One line when it fits, else the distance goes under the minutes.
+                ViewThatFits(in: .horizontal) {
+                    Text([TransitItinerary.departures(live), away].compactMap { $0 }.joined(separator: " · "))
+                        .lineLimit(1)
+                        .fixedSize()
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(TransitItinerary.departures(live))
+                        if let away { Text(away).foregroundStyle(.secondary) }
+                    }
+                }
+                .font(.subheadline.weight(.medium))
                 Image(systemName: "dot.radiowaves.up.forward")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.green)
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(TransitItinerary.spokenDepartures(live) + ", live")
+            .accessibilityLabel(([TransitItinerary.spokenDepartures(live), away].compactMap { $0 } + ["live"]).joined(separator: ", "))
         } else if let departs = ride.departureISO.flatMap(Formatters.iso8601.date(from:)) {
             // The timetable's, and said as such: no live glyph.
             TimelineView(.periodic(from: .now, by: 15)) { context in
@@ -157,8 +189,8 @@ struct TransitGuidanceCard: View {
         return realtime.departures.prefix(3).map(\.minutesAway)
     }
 
-    /// The MTA's own predictions for the train ahead, refreshed while the card shows it. Anywhere
-    /// else, and on a bus, the card gives the timetable.
+    /// The MTA's own predictions for the train ahead, refreshed while the card shows it. A bus has
+    /// its own feed (`busWatch`); anywhere else the card gives the timetable.
     private func keepDeparturesCurrent(for ride: TransitStep?) async {
         if ride?.id != liveRideID {
             realtime = MTARealtimeService()

@@ -481,15 +481,16 @@ struct GoogleProxy: Sendable {
     /// through the proxy, which holds the MTA key (the app has none). Not a Google call: no
     /// budget is spent and no Google pause is set; anything but a 200 is just "no live times".
     func busArrivalsRequest(line: String, stopID: String, bearer: String?) throws -> URLRequest {
+        // Always four: the server's own limit.
         var request = try post("mta/bus-arrivals", ["line": line, "stopId": stopID, "maxVisits": 4])
         authorize(&request, bearer: bearer)
         return request
     }
 
     /// `session` nil: `.shared` for the proxy, `busTimeSession` for a direct call.
-    func busArrivals(line: String, stopID: String, session: URLSession? = nil) async throws -> Data {
+    func busArrivals(line: String, stopID: String, maxVisits: Int = 4, session: URLSession? = nil) async throws -> Data {
         if isDirect {
-            let (data, http) = try await perform(try directBusArrivalsRequest(line: line, stopID: stopID),
+            let (data, http) = try await perform(try directBusArrivalsRequest(line: line, stopID: stopID, maxVisits: maxVisits),
                                                  session: session ?? Self.busTimeSession)
             guard http.statusCode == 200, http.url.map({ Self.sameOrigin($0, Self.busTimeURL) }) == true else {
                 throw GooglePlacesError.requestFailed(http.statusCode)
@@ -518,7 +519,7 @@ struct GoogleProxy: Sendable {
     /// MTA Bus Time's stop monitoring, as build 87 called it and as the proxy builds it: the
     /// line namespaced by operator, the stop as its bare code. Bus Time takes its key only as a
     /// query parameter, so this URL is never logged or cached (`busTimeSession`).
-    func directBusArrivalsRequest(line: String, stopID: String) throws -> URLRequest {
+    func directBusArrivalsRequest(line: String, stopID: String, maxVisits: Int = 4) throws -> URLRequest {
         guard let keys = directKeys, let mta = keys.mta else { throw GooglePlacesError.missingAPIKey }
         let stop = stopID.hasPrefix("MTA_") ? String(stopID.dropFirst(4)) : stopID
         guard !line.isEmpty, line.count <= 12, !stop.isEmpty, stop.count <= 12,
@@ -528,13 +529,22 @@ struct GoogleProxy: Sendable {
             URLQueryItem(name: "key", value: mta),
             URLQueryItem(name: "version", value: "2"),
             URLQueryItem(name: "MonitoringRef", value: stop),
-            URLQueryItem(name: "LineRef", value: "MTA NYCT_\(line)"),
-            URLQueryItem(name: "MaximumStopVisits", value: "4"),
+            URLQueryItem(name: "LineRef", value: "MTA NYCT_\(Self.busTimeLine(line))"),
+            URLQueryItem(name: "MaximumStopVisits", value: String(max(1, min(maxVisits, 12)))),
         ]
+        // `URLComponents` leaves a plus as it is, and the server reads one as a space.
+        let query = components?.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        components?.percentEncodedQuery = query
         guard let url = components?.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         return request
+    }
+
+    /// Bus Time's name for a line: Select Bus Service is "M15+" there, "M15-SBS" in the bundled
+    /// stops and on the bus. Asked for as "M15-SBS" it answers that there is no such route.
+    static func busTimeLine(_ line: String) -> String {
+        line.hasSuffix("-SBS") ? line.dropLast(4) + "+" : line
     }
 
     /// Throws `.disabled` when a signed-out retry would go against a pause the proxy set.

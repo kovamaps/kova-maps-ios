@@ -88,6 +88,16 @@ enum TransitLegFraming {
         return rect
     }
 
+    /// How far off a bus on its way is still worth showing: further, and the stop shrinks to a dot.
+    static let approachMetres = 1_800.0
+
+    /// Where the next bus is, if it is near enough to frame with the rider. `buses` is soonest first.
+    static func approaching(_ buses: [LiveBus], to here: CLLocationCoordinate2D?) -> CLLocationCoordinate2D? {
+        guard let here, let next = buses.first?.coordinate,
+              RadarGeometry.distance(from: here, to: next) <= approachMetres else { return nil }
+        return next
+    }
+
     /// Whether the map should move from the framing it has to the one wanted.
     static func needsFit(from shown: MKMapRect?, to wanted: MKMapRect) -> Bool {
         guard let shown else { return true }

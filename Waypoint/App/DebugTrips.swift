@@ -7,6 +7,9 @@ import CoreLocation
 /// change of trains (Empire State Building to 390 Troutman St by the Q and the L) as the route
 /// card, or as a trip under way at that point of it.
 ///
+/// `-WaypointDebugTransitTrip bus|bus-ride` waits for, or rides, an M15 down 2 Av from E 89 St to
+/// E 28 St. The itinerary is made up; the buses on the map are the MTA's, live.
+///
 /// `-WaypointDebugCameraDrive 300` drives north on Ocean Parkway at the speed and red-light
 /// cameras at Avenue Y and stops that many metres short of them (negative: past them).
 /// `-WaypointDebugCameraSpeed 14` sets the speed in metres a second; the limit there is 25 mph.
@@ -52,6 +55,32 @@ enum DebugTrips {
                 TransitSegment(coordinates: [broad, exchange], range: path.count..<(path.count + 1), isWalk: true,
                                lineLabel: nil, providerColor: nil, isSubway: false, rideIndex: nil, seconds: 120)
             ]
+            return route
+        }
+
+        static let busDestinationName = "Bellevue Hospital"
+        static func bus(now: Date = Date()) -> RouteOption {
+            func iso(_ minutes: Double) -> String { ISO8601DateFormatter().string(from: now.addingTimeInterval(minutes * 60)) }
+            let line = MTASubwayData.rideStops(line: "M15", from: "2 AV/E 89 ST", to: "2 AV/E 28 ST") ?? []
+            guard let first = line.first, let last = line.last else { return route(now: now) }
+            let step = TransitStep(lineName: "M15", lineShortName: "M15", vehicle: "BUS", departureStop: "2 Av/E 89 St", arrivalStop: "2 Av/E 28 St",
+                                   numStops: line.count - 1, headsign: "South Ferry Via 2 Av", color: "#1d59b3", departureISO: iso(6),
+                                   arrivalISO: iso(30), departureCoordinate: first.coordinate, agency: "MTA", vehicleName: "Bus",
+                                   arrivalCoordinate: last.coordinate)
+            let path = TransitPath(line.map(\.coordinate)), count = max(8, Int(path.length / 40))
+            let ride = (0...count).compactMap { path.point(at: path.length * Double($0) / Double(count)) }
+            let door = CLLocationCoordinate2D(latitude: 40.7393, longitude: -73.9755)
+            let walk = TransitPath([last.coordinate, door])
+            let foot = (1...8).compactMap { walk.point(at: walk.length * Double($0) / 8) }
+            var route = RouteOption(coordinates: ride + foot, travelTime: 1_800, distanceMeters: path.length + walk.length, summary: "M15", transitSteps: [step])
+            route.transitLegs = [.transit(step), .walk(minutes: 6)]
+            route.transitSegments = [
+                TransitSegment(coordinates: ride, range: 0..<ride.count, isWalk: false, lineLabel: "M15", providerColor: step.color,
+                               isSubway: false, rideIndex: 0, seconds: 1_440),
+                TransitSegment(coordinates: [last.coordinate] + foot, range: ride.count..<(ride.count + foot.count), isWalk: true,
+                               lineLabel: nil, providerColor: nil, isSubway: false, rideIndex: nil, seconds: 360),
+            ]
+            route.transitStationDots = TransitStationDotBuilder.dots(steps: [step], segments: route.transitSegments, fallbackStops: [])
             return route
         }
 
@@ -117,6 +146,8 @@ enum DebugTrips {
         static func fix(_ stage: String, second: Int, on route: RouteOption) -> CLLocation {
             let (leg, share): (Int, Double) = switch stage {
             case "board": (0, 1)
+            case "bus": (1, 0)
+            case "bus-ride": (1, 0.45)
             case "ride": (3, 0.45)
             case "transfer": (1, 0.4)
             // By way of the train: a jump straight to the door is not believed.

@@ -5,6 +5,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Transit trips by New York City bus follow the real bus: it moves on the map from MTA Bus Time's live positions, facing the way it drives, and the card gives live departures and how many stops away it is. Select Bus lines get live times too. A bus that hasn't reported for two minutes is taken off, and bus stop names read "2 Av & E 87 St" (#215).
+- The trip card follows your finger when you swipe it up or down, settles without a jump, and always shows End Route, including on a closed iPhone Duo (#214).
+- Trip buttons stay clear of the iPhone Duo's status column as it grows. In transit they no longer disappear in landscape, and the map frames the trip again after a rotation or fold (#213).
 - Added OSM indoor maps for 8 US venues: Hinds University Center (Western Carolina University), UT Dallas Student Union, UW-Stout Memorial Student Center, O'Hare Multi-Modal Facility (rental cars, Chicago), Platform (Culver City), West Village (Dallas), Carlsbad Premium Outlets and The Outlets at Orange. Natick Mall gained its upstairs food court, a floor picker, its anchor stores and wings, and more than 30 places (#182).
 - Indoor imports keep named gyms, arcades, clinics, repair shops and public offices that have a floor, with their own icons, and a mall drawn from its property line can stand on the separate buildings mapped inside it. First used at Carlsbad, Orange, Platform, West Village and Natick (#182, #211).
 - Indoor maps do less work when they load, including at launch: a place is no longer measured against every wall of buildings it's nowhere near. Which places belong to which building is unchanged (#209).
