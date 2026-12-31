@@ -962,6 +962,13 @@ final class IndoorViewModel {
         return !words.isDisjoint(with: rooms) || name.range(of: #"\d{3}"#, options: .regularExpression) != nil
     }
 
+    /// Whether OpenStreetMap's `room` says a hall's named room is no store: the Getty Villa's "Athenian Vases" is a
+    /// gallery. `shop`, `retail` and places to eat keep theirs, and a bare room (`yes`) goes by its name.
+    nonisolated static func isRoomKind(_ room: String?) -> Bool {
+        guard let room, !room.isEmpty else { return false }
+        return !["shop", "retail", "store", "restaurant", "cafeteria", "cafe", "bar", "food_court", "yes"].contains(room)
+    }
+
     /// What a mall's bare named room is: a restroom or an information desk when its name says so
     /// ("Restroom", "Family Restroom", "Toilets", "WC", "Information Desk"), otherwise a store.
     /// A way in or a way between floors ("Gate 3", "Entrance A", "Escalator") is neither: `.other`,
@@ -1797,12 +1804,13 @@ final class IndoorViewModel {
     /// mostly underground (the Oculus, the Forum des Halles).
     /// A public building opens on its ground floor too when the basement has more mapped but less than
     /// twice as much: a courthouse's jury rooms fill its basement, and its door is upstairs. It never opens
-    /// upstairs, however little of the ground floor is mapped: Bowling Green's Psychology Building has 11 of
-    /// its 15 rooms on the top floor (#229).
+    /// above floor 0, however little of that is mapped: Bowling Green's Psychology Building has 11 of its 15
+    /// rooms on the top floor (#229). With no floor 0 the mall's rule stands: the lowest may be a lower level,
+    /// as at Henderson's Multigenerational Center, entered on 2 with the outdoor pool's lockers on 1.
     static func openingLevel(in features: [IndoorFeature], isMall: Bool, isHall: Bool = false) -> Double? {
         let fullest = fullestLevel(in: features)
         if isHall, let main = fullest.level, main < 0, fullest.counts[0, default: 0] * 2 > fullest.counts[main, default: 0] { return 0 }
-        if isHall, let main = fullest.level, main > 0 { return fullest.counts.keys.filter { $0 >= 0 }.min() }
+        if isHall, let main = fullest.level, main > 0, fullest.counts[0, default: 0] > 0 { return 0 }
         guard isMall, let main = fullest.level, main > 0, let street = fullest.counts.keys.filter({ $0 >= 0 }).min(), street < main,
               fullest.counts[street, default: 0] * 4 >= fullest.counts[main, default: 0] else { return fullest.level }
         return street
@@ -2052,7 +2060,7 @@ final class IndoorViewModel {
             let guessesCategory = isTenant && roomCategory == .service && tenantCategory(named: name) == .shop
             if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
             // A campus or courthouse's labs, offices and numbered rooms aren't shops.
-            if isHall, guessesCategory, isRoomName(name) { roomCategory = .service }
+            if isHall, guessesCategory, isRoomName(name) || isRoomKind(feature.subtype) { roomCategory = .service }
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
                     || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
             guard feature.coordinates.count == 1 || feature.isArea || feature.subtype == "security_check" else { return nil }

@@ -566,6 +566,19 @@ struct KnownVenue: Equatable {
         // A student center, listed as a hall (#182, batch 22).
         KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
                    center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
+        // Campus and public buildings, listed as halls (#182, batch 27).
+        KnownVenue(name: "Henderson Multigenerational Center", shortName: "Multigenerational Center",
+                   center: CLLocationCoordinate2D(latitude: 36.0192, longitude: -115.0789), radius: 90, kind: .other),
+        KnownVenue(name: "Getty Villa", shortName: "Getty Villa",
+                   center: CLLocationCoordinate2D(latitude: 34.0455, longitude: -118.5648), radius: 50, kind: .other),
+        KnownVenue(name: "Centre Church", shortName: "Centre Church",
+                   center: CLLocationCoordinate2D(latitude: 38.8328, longitude: -77.4705), radius: 80, kind: .other),
+        KnownVenue(name: "Warren M. Lee Center for the Fine Arts", shortName: "Warren M. Lee Center",
+                   center: CLLocationCoordinate2D(latitude: 42.7888, longitude: -96.9233), radius: 80, kind: .other),
+        KnownVenue(name: "Brentwood Library", shortName: "Brentwood Library",
+                   center: CLLocationCoordinate2D(latitude: 35.9946, longitude: -86.7896), radius: 90, kind: .other),
+        KnownVenue(name: "Engineering and Computer Science West", shortName: "ECSW",
+                   center: CLLocationCoordinate2D(latitude: 32.9861, longitude: -96.7517), radius: 70, kind: .other),
         // Campus buildings at Bowling Green State University, listed as halls (#182, batch 26).
         KnownVenue(name: "Life Science Building", shortName: "Life Science Building",
                    center: CLLocationCoordinate2D(latitude: 41.3799, longitude: -83.6407), radius: 50, kind: .other),

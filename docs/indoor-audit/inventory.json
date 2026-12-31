@@ -17986,6 +17986,122 @@
    "radius": null
   },
   {
+   "name": "Ruffin Village",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Ruffin Village"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "shop": 14,
+    "footprint": 1,
+    "food": 7,
+    "food_named": 7,
+    "shop_named": 6
+   },
+   "per_level": {
+    "1.0": {
+     "food": 7,
+     "shop": 10
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/31802128)",
+    "no floor: shop  (way/31808054)",
+    "no floor: shop  (way/31808516)",
+    "no floor: shop  (way/921827423)"
+   ],
+   "box": [
+    32.83052,
+    -117.12873,
+    32.83128,
+    -117.12682
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Flagler Park Plaza",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Flagler Park Plaza"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 16,
+    "shop_named": 7,
+    "footprint": 1,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 5,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 7,
+     "food": 2,
+     "amenity": 5
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/279427548)",
+    "no floor: shop  (way/310337092)",
+    "no floor: shop  (way/435387718)",
+    "no floor: shop  (way/435541740)",
+    "no floor: shop  (way/435732812)",
+    "no floor: shop  (way/1138500299)",
+    "no floor: shop  (way/1347162737)",
+    "no floor: shop  (way/645106605)",
+    "no floor: shop  (way/645106609)"
+   ],
+   "box": [
+    25.76981,
+    -80.33273,
+    25.77332,
+    -80.32839
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Boulevard Shops",
    "kind": "mall",
    "cells": 1,
@@ -61752,6 +61868,358 @@
     -87.88264,
     41.99351,
     -87.88188
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Henderson Multigenerational Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Henderson Multigenerational Center"
+   ],
+   "levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "area": 4,
+    "footprint": 1,
+    "restroom": 6,
+    "room": 36,
+    "amenity": 1,
+    "amenity_named": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "1.0": {
+     "room": 7,
+     "elevator": 1
+    },
+    "2.0": {
+     "area": 3,
+     "restroom": 6,
+     "room": 29,
+     "amenity": 1,
+     "elevator": 1
+    },
+    "3.0": {
+     "area": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    3.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.0187,
+    -115.07966,
+    36.01964,
+    -115.07805
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Getty Villa",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Getty Villa"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 44,
+    "area": 2,
+    "corridor": 13,
+    "amenity": 2,
+    "amenity_named": 2,
+    "wall": 4,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 31,
+     "area": 2,
+     "corridor": 4,
+     "amenity": 2
+    },
+    "1.0": {
+     "room": 17,
+     "corridor": 9,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: restroom  (way/1282124344)"
+   ],
+   "box": [
+    34.04513,
+    -118.56525,
+    34.04581,
+    -118.56442
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Centre Church",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Centre Church"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 92,
+    "restroom": 8,
+    "wall": 7,
+    "area": 7,
+    "elevator": 1,
+    "corridor": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "elevator": 1,
+     "room": 24,
+     "restroom": 1,
+     "area": 1
+    },
+    "0.0": {
+     "room": 61,
+     "restroom": 5,
+     "area": 6,
+     "elevator": 1
+    },
+    "1.0": {
+     "elevator": 1,
+     "room": 7,
+     "restroom": 2,
+     "corridor": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.83225,
+    -77.47121,
+    38.83331,
+    -77.46978
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Warren M. Lee Center for the Fine Arts",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Warren M. Lee Center for the Fine Arts"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 54,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 51,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Art Department Office (way/477981959)",
+    "no floor: room Practice Rooms (way/477981981)"
+   ],
+   "box": [
+    42.78831,
+    -96.92395,
+    42.78931,
+    -96.92264
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Brentwood Library",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Brentwood Library"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 22,
+    "area": 3,
+    "corridor": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 22,
+     "area": 3,
+     "corridor": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.99402,
+    -86.79033,
+    35.99508,
+    -86.78886
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Engineering and Computer Science West",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Engineering and Computer Science West"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 45,
+    "restroom": 6,
+    "area": 3,
+    "elevator": 4,
+    "corridor": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 45,
+     "restroom": 6,
+     "area": 3,
+     "elevator": 4,
+     "corridor": 2
+    },
+    "1.0": {
+     "elevator": 4
+    },
+    "2.0": {
+     "elevator": 4
+    },
+    "3.0": {
+     "elevator": 4
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.98575,
+    -96.75232,
+    32.98647,
+    -96.75113
    ],
    "center": null,
    "radius": null

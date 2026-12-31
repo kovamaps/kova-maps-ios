@@ -214,6 +214,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Batch 27.
+    "Ruffin Village": (32.83052, -117.12873, 32.83128, -117.12682),
+    "Flagler Park Plaza": (25.76981, -80.33273, 25.77332, -80.32839),
     # Batch 26.
     "Boulevard Shops": (34.24557, -118.53713, 34.24694, -118.53627),
     "Shoppes at Questover": (38.67477, -90.46535, 38.67623, -90.46309),
@@ -673,6 +676,13 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus and public buildings (batch 27).
+    "Henderson Multigenerational Center": (36.01870, -115.07966, 36.01964, -115.07805),
+    "Getty Villa": (34.04513, -118.56525, 34.04581, -118.56442),
+    "Centre Church": (38.83225, -77.47121, 38.83331, -77.46978),
+    "Warren M. Lee Center for the Fine Arts": (42.78831, -96.92395, 42.78931, -96.92264),
+    "Brentwood Library": (35.99402, -86.79033, 35.99508, -86.78886),
+    "Engineering and Computer Science West": (32.98575, -96.75232, 32.98647, -96.75113),
     # Campus buildings (batch 26).
     "Life Science Building": (41.37958, -83.64096, 41.38024, -83.64036),
     "Psychology Building": (41.38020, -83.64004, 41.38075, -83.63954),
@@ -866,6 +876,15 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Campus and public buildings, listed as halls, and shopping centers (batch 27).
+    ("way", 575298842): ((36.01920, -115.07918), {"shop": "mall", "name": "Henderson Multigenerational Center"}),
+    ("relation", 6180870): ((34.04548, -118.56482), {"shop": "mall", "name": "Getty Villa"}),
+    ("relation", 3104520): ((38.83280, -77.47064), {"shop": "mall", "name": "Centre Church"}),
+    ("way", 159052924): ((42.78874, -96.92327), {"shop": "mall", "name": "Warren M. Lee Center for the Fine Arts"}),
+    ("way", 658245274): ((35.99458, -86.78967), {"shop": "mall", "name": "Brentwood Library"}),
+    ("relation", 8384532): ((32.98612, -96.75162), {"shop": "mall", "name": "Engineering and Computer Science West"}),
+    ("way", 533688744): ((32.83095, -117.12765), {"shop": "mall", "name": "Ruffin Village"}),
+    ("way", 831442555): ((25.77143, -80.33077), {"shop": "mall", "name": "Flagler Park Plaza"}),
     # Campus buildings, listed as halls, and shopping centers (batch 26).
     ("way", 182407710): ((41.37986, -83.64059), {"shop": "mall", "name": "Life Science Building"}),
     ("way", 182407707): ((41.38048, -83.63985), {"shop": "mall", "name": "Psychology Building"}),
@@ -1351,6 +1370,9 @@ SITE_BUILDINGS = {
     *(("way", i) for i in (558871100, 558871101, 1312602655, 1312602656, 1582411381)),  # Seabrook Commons
     *(("way", i) for i in (315255689, 315255690, 315255691, 315255693, 315255694, 550367728, 550367729,
                            1206321106)),  # City Square Center
+    *(("way", i) for i in (31802128, 31808054, 31808516, 921827423)),  # Ruffin Village
+    *(("way", i) for i in (279427548, 310337092, 435387718, 435541740, 435732812, 645106605, 645106609,
+                           1138500299, 1347162737)),  # Flagler Park Plaza
     *(("way", i) for i in (430541367, 430541432, 430541453)),  # Boulevard Shops
     *(("way", i) for i in (421580310, 421580311, 421580511)),  # Shoppes at Questover
     *(("way", i) for i in (362331348,)),  # Stratham Plaza
@@ -1794,6 +1816,8 @@ CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 # Way 626938188 (Cal Poly's Parking Structure 131) stays, though it was first drawn from "Cal Poly Planroom datasets"
 # (changeset 62766159): a garage's outside shape, its corners adjusted in 2021, with nothing of the dining complex's inside.
 LEFT_OUT = {
+    ("node", 10612824199),  # Party City, Flagler Park Plaza: the chain shut its stores in 2025
+    ("node", 4499014496),   # Buybuy Baby, Flagler Park Plaza: the chain shut its stores by 2024
     ("node", 8672345751),   # Matador, The Village at Meridian: renamed from Google Maps
     ("node", 7962371383),   # Vegan Fusion, Meadows on the Parkway: its own mapper's note doubts it exists
     *(("way", i) for i in range(881174951, 881174960)),  # Villa Park: nine unnamed rooms, each on both floors

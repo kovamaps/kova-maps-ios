@@ -171,7 +171,7 @@ final class IndoorVenueAuditFixTests: XCTestCase {
                        "a courthouse's jury rooms are in its basement, its door isn't")
         XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(12, on: -1) + shops(6, on: 0), isMall: true, isHall: true), -1)
         XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(2, on: 0) + shops(12, on: 3), isMall: true, isHall: true), 0, "a hall never opens upstairs")
-        XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(2, on: 1) + shops(12, on: 3), isMall: true, isHall: true), 1, "floors counted from 1")
+        XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(2, on: 1) + shops(12, on: 3), isMall: true, isHall: true), 3, "no floor 0 to go by")
     }
 
     /// Bowling Green's Psychology Building has most of its rooms mapped on the top floor (#229).
@@ -283,6 +283,20 @@ final class IndoorVenueAuditFixTests: XCTestCase {
                        ["flask.fill", "briefcase.fill", "graduationcap.fill", "door.left.hand.closed", "book.fill", "stairs", "theatermasks.fill", "theatermasks.fill"])
         let mall = IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true)
         XCTAssertEqual(mall.map(\.category), Array(repeating: .shop, count: names.count), "in a mall a room is a store")
+    }
+
+    @MainActor
+    func testAHallsRoomKindsAreNotShops() {
+        let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 34.0455, longitude: -118.5648), halfSide: 5)
+        let kinds = [("Athenian Vases", "gallery"), ("Vestibule", "entrance"), ("Museum Store", "shop"), ("Sweet Kiosk", nil)]
+        let rooms = kinds.enumerated().map {
+            IndoorFeature(id: Int64($0.offset + 1), kind: .room, name: $0.element.0, levels: [0], coordinates: ring, isArea: true, subtype: $0.element.1)
+        }
+        let hall = IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true, isHall: true)
+        XCTAssertEqual(hall.map(\.category), [.service, .service, .shop, .shop])
+        XCTAssertTrue(hall.allSatisfy(\.isProminent), "they keep their labels")
+        XCTAssertEqual(hall.prefix(2).map(IndoorPOIStyle.symbol(for:)), ["photo.artframe", "door.left.hand.closed"])
+        XCTAssertEqual(IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true).map(\.category), Array(repeating: .shop, count: 4))
     }
 
     @MainActor
