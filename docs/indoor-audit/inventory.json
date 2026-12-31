@@ -62177,6 +62177,725 @@
    "radius": null
   },
   {
+   "name": "Home2 Suites Shepherdsville",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Home2 Suites Shepherdsville"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+    2.5,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "corridor": 4,
+    "wall": 19,
+    "elevator": 2,
+    "room": 99,
+    "restroom": 3,
+    "stairs": 6
+   },
+   "per_level": {
+    "0.0": {
+     "elevator": 2,
+     "corridor": 2,
+     "room": 20,
+     "restroom": 3,
+     "stairs": 1
+    },
+    "0.5": {
+     "stairs": 2
+    },
+    "1.0": {
+     "corridor": 3,
+     "elevator": 2,
+     "room": 28,
+     "stairs": 2
+    },
+    "1.5": {
+     "stairs": 2
+    },
+    "2.0": {
+     "corridor": 3,
+     "elevator": 2,
+     "room": 28,
+     "stairs": 2
+    },
+    "2.5": {
+     "stairs": 2
+    },
+    "3.0": {
+     "corridor": 3,
+     "elevator": 2,
+     "room": 28,
+     "stairs": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    0.5,
+    1.5,
+    2.5
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.06631,
+    -85.6949,
+    38.06671,
+    -85.69413
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hampton Inn Louisville I-65 @ Brooks Rd.",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hampton Inn Louisville I-65 @ Brooks Rd."
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "wall": 7,
+    "room": 80,
+    "corridor": 3,
+    "amenity": 4,
+    "elevator": 1,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 28,
+     "amenity": 2,
+     "elevator": 1,
+     "corridor": 2,
+     "restroom": 2
+    },
+    "1.0": {
+     "room": 34,
+     "corridor": 1,
+     "elevator": 1,
+     "amenity": 2
+    },
+    "2.0": {
+     "room": 34,
+     "corridor": 1,
+     "elevator": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.06258,
+    -85.70435,
+    38.06307,
+    -85.70367
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Durham Technical Community College Orange Campus",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Durham Technical Community College Orange Campus"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "area": 13,
+    "room": 66,
+    "restroom": 4,
+    "amenity": 4,
+    "amenity_named": 1,
+    "wall": 11,
+    "elevator": 1,
+    "footprint": 1
+   },
+   "per_level": {
+    "0.0": {
+     "area": 6,
+     "room": 34,
+     "restroom": 2,
+     "amenity": 3,
+     "elevator": 1
+    },
+    "1.0": {
+     "area": 9,
+     "room": 32,
+     "restroom": 2,
+     "elevator": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.04085,
+    -79.09321,
+    36.04131,
+    -79.09245
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Santiago Canyon College Humanities",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Santiago Canyon College Humanities"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 6,
+    "wall": 47,
+    "corridor": 11,
+    "room": 121,
+    "restroom": 10,
+    "area": 3,
+    "elevator": 3,
+    "amenity": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 3,
+     "corridor": 3,
+     "elevator": 3,
+     "room": 34,
+     "restroom": 4,
+     "area": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "stairs": 6,
+     "corridor": 5,
+     "room": 57,
+     "restroom": 4,
+     "area": 3,
+     "elevator": 3,
+     "amenity": 1
+    },
+    "2.0": {
+     "stairs": 3,
+     "elevator": 2,
+     "room": 33,
+     "area": 2,
+     "corridor": 3,
+     "restroom": 2,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.79576,
+    -117.76644,
+    33.79652,
+    -117.76528
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Driftmier Engineering Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Driftmier Engineering Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 166,
+    "restroom": 11,
+    "restroom_named": 8,
+    "elevator": 1,
+    "area": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 135,
+     "restroom": 9,
+     "elevator": 1,
+     "area": 2
+    },
+    "1.0": {
+     "room": 34,
+     "restroom": 2,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'unisex ada' on [0.0]: way/1396091856 and way/1396091857 4 m apart"
+   ],
+   "box": [
+    33.93853,
+    -83.37589,
+    33.9391,
+    -83.37402
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Santiago Canyon College Science",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Santiago Canyon College Science"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 4,
+    "wall": 12,
+    "room": 67,
+    "corridor": 7,
+    "area": 3,
+    "restroom": 2,
+    "elevator": 2,
+    "amenity": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 3,
+     "room": 40,
+     "area": 3,
+     "corridor": 3,
+     "restroom": 2,
+     "elevator": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "stairs": 4,
+     "room": 38,
+     "corridor": 4,
+     "area": 3,
+     "restroom": 2,
+     "elevator": 2,
+     "amenity": 1
+    },
+    "2.0": {
+     "stairs": 1,
+     "area": 1,
+     "room": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.79505,
+    -117.76598,
+    33.79596,
+    -117.76518
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Comfort Inn Humboldt Bay",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Comfort Inn Humboldt Bay"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 3,
+    "wall": 6,
+    "room": 57,
+    "restroom": 1,
+    "amenity": 3,
+    "elevator": 2,
+    "corridor": 2
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 3,
+     "room": 32,
+     "restroom": 1,
+     "amenity": 3,
+     "elevator": 2,
+     "corridor": 1
+    },
+    "1.0": {
+     "stairs": 3,
+     "elevator": 2,
+     "corridor": 1,
+     "room": 25
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.76772,
+    -124.19262,
+    40.76799,
+    -124.19185
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Gateway Technical College IMET Center",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Gateway Technical College IMET Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "area": 1,
+    "footprint": 1,
+    "wall": 16,
+    "room": 35,
+    "restroom": 4,
+    "corridor": 5
+   },
+   "per_level": {
+    "0.0": {
+     "area": 1,
+     "room": 29,
+     "restroom": 3,
+     "corridor": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: restroom  (way/1092157054)"
+   ],
+   "box": [
+    42.70783,
+    -87.91435,
+    42.7089,
+    -87.91362
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Good Shepherd Hyland Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Good Shepherd Hyland Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "wall": 58,
+    "elevator": 2,
+    "room": 48,
+    "restroom": 6,
+    "restroom_named": 6,
+    "area": 15,
+    "amenity": 29,
+    "food": 1
+   },
+   "per_level": {
+    "0.0": {
+     "elevator": 2,
+     "room": 19,
+     "restroom": 2,
+     "area": 6,
+     "amenity": 16
+    },
+    "1.0": {
+     "elevator": 2,
+     "area": 5,
+     "room": 18,
+     "restroom": 2,
+     "amenity": 11,
+     "food": 1
+    },
+    "2.0": {
+     "elevator": 2,
+     "restroom": 2,
+     "area": 4,
+     "room": 11,
+     "amenity": 10
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.59235,
+    -75.46417,
+    40.59295,
+    -75.46338
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Arrabelle at Vail",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Arrabelle at Vail"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 4,
+    "food_named": 4,
+    "shop": 8,
+    "shop_named": 8
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4,
+     "shop": 8
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.64304,
+    -106.3887,
+    39.64373,
+    -106.38814
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Lodge at Vail",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Lodge at Vail"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 14,
+    "shop_named": 14,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 14,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.63964,
+    -106.37543,
+    39.6407,
+    -106.37416
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Braille Institute",
    "kind": "other",
    "cells": 1,

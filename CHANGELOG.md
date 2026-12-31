@@ -6,6 +6,10 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 - The turn banner is the same clear glass as the trip card at the bottom, with the same corners and no dark tint. Its text, "Then" line and step list are dark on a light phone and white on a dark one, so they stay easy to read (#237).
+- Added OSM indoor maps for 11 US venues: Santiago Canyon College's humanities and science buildings (Orange, CA), the University of Georgia's Driftmier Engineering Center (Athens), Durham Technical Community College's Orange Campus (Hillsborough, NC), Gateway Technical College's IMET Center (Sturtevant, WI), Good Shepherd's Hyland Center (Allentown, PA), Home2 Suites (Shepherdsville, KY), Hampton Inn Louisville I-65 (Brooks, KY), Comfort Inn Humboldt Bay (Eureka, CA), and the shops at Arrabelle at Vail and The Lodge at Vail (Colorado) (#182).
+- Rooms known only by their number ("207", "2117A") have labels in public buildings: classrooms, hotel rooms, and the meeting rooms of convention centers already on the map. A mall's unit numbers stay hidden (#182).
+- An open area known only by a code, like San Jose's convention center's "1.1.04", has no label (#182).
+- The release check finds an approved key stored as UTF-16 even when a character such as a dash or an emoji follows it, and reads `# include "file"` and `#include"file"` lines (#182).
 - A campus building whose ground floor has no room mapped opens on the floor that does. The Tarrant County College Southeast building with the study rooms no longer opens on a floor with only a book box (#182).
 - Labels from Apple's search are moved more carefully in shopping centers: two branches of a chain on different floors both show, a store is never moved to another floor, a café inside a big store like Target stays there, and a beauty counter is placed only when neither map has a second store that sells it (#182).
 - In public and campus buildings, named open areas get labels as rooms do: the Shedd Aquarium's exhibits and gift stores, Brentwood Library's Teen Area. A mall's open areas stay unlabeled (#182).

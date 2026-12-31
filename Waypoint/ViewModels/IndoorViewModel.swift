@@ -914,7 +914,8 @@ final class IndoorViewModel {
                 && Set(contents.filter { $0.kind == .shop && $0.name != nil && $0.levels.count == 1 }
                     .flatMap(\.levels)).count >= minimumMallTenants
             let dense = contents.filter { $0.subtype != "elevator" }.count >= minimumFeatures
-            if !queensPlace && (!dense || (footprint.subtype == "mall" && contents.filter { isMallTenant($0) }.count < minimumMallTenants)) {
+            let isHall = footprint.name.map(KnownVenue.hallNames.contains) ?? false
+            if !queensPlace && (!dense || (footprint.subtype == "mall" && contents.filter { isMallTenant($0) || (isHall && isNumberedRoom($0)) }.count < minimumMallTenants)) {
                 // Only published malls can use the sparse path. Keep Queens Place's three-anchor
                 // completeness check, and never promote incidental floors from lifts or stairs.
                 guard footprint.fromVenueCell, footprint.subtype == "mall", footprint.id != 280494570,
@@ -952,6 +953,11 @@ final class IndoorViewModel {
         return !name.allSatisfy { $0.isNumber || $0.isWhitespace }
     }
 
+    /// "207", "2117A", "150A": a room of a hall known by its number alone. In a mall it's a unit, and "12" may be one anywhere.
+    nonisolated static func isNumberedRoom(_ feature: IndoorFeature) -> Bool {
+        feature.kind == .room && feature.name?.range(of: #"^\d{3,}[A-Za-z]?$"#, options: .regularExpression) != nil
+    }
+
     /// "Dry Lab L150", "SE04.1501 Classroom", "Office 138", "SE05.1706": a room of a public building.
     /// Asked only in a hall: in a mall "Sneaker Lab" is a store.
     nonisolated static func isRoomName(_ name: String) -> Bool {
@@ -967,7 +973,13 @@ final class IndoorViewModel {
     nonisolated static func isNamedArea(_ name: String) -> Bool {
         let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
         let passages: Set<String> = ["stairs", "stairwell", "staircase", "ramp", "corridor", "hallway", "walkway", "loading", "concourse", "seating"]
-        return isTenantName(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
+        return isTenantName(name) && !isAreaCode(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
+    }
+
+    /// "1.1.04", "LL22.6": what San Jose's convention center calls its open areas on paper. A numbered room keeps its
+    /// label, which is on its door; an open area has no door.
+    nonisolated static func isAreaCode(_ name: String) -> Bool {
+        name.contains(where: \.isNumber) && !name.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 3 }
     }
 
     /// An open area is a room unless its name says it sells things: the Shedd Aquarium's "Gift Store".
@@ -2081,9 +2093,10 @@ final class IndoorViewModel {
             let isRoom = [.room, .area].contains(feature.kind) && feature.isArea && !feature.levels.isEmpty
             let isServiceRoom = isRoom && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
             // A room numbered "3" is a unit, not a name; a mall's `indoor=area` is a hall, not a tenant.
+            // A college's or a hotel's "207" is what its door says.
             // In an aquarium, a library or a church the areas are its exhibits, collections and classes.
             let isHallArea = isHall && isRoom && feature.kind == .area && isNamedArea(name)
-            let isTenant = isMall && isRoom && (feature.kind == .room || isHallArea) && isTenantName(name)
+            let isTenant = isMall && isRoom && (((feature.kind == .room || isHallArea) && isTenantName(name)) || (isHall && isNumberedRoom(feature)))
             // A tenant is a shop unless its name says it's a restroom or an information desk.
             let guessesCategory = isTenant && roomCategory == .service && tenantCategory(named: name) == .shop
             if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
