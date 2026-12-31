@@ -80,23 +80,62 @@ check=$(isolated allowed "$test_allowlist")
 expect pass "allowlisted Google and MTA keys" "GOOGLE_PLACES_API_KEY = $allowed_google
 MTA_BUS_TIME_API_KEY = $allowed_mta
 KOVA_SERVICE_ROUTE = direct"
+route='KOVA_SERVICE_ROUTE =  Pr$()OxY  '
+expect fail "proxy with the allowlisted Google key" "GOOGLE_PLACES_API_KEY = $allowed_google"
+expect fail "proxy with the allowlisted MTA key" "MTA_BUS_TIME_API_KEY = $allowed_mta"
+expect pass "proxy with blank and placeholder keys" "GOOGLE_PLACES_API_KEY =
+MTA_BUS_TIME_API_KEY = YOUR_KEY"
+route='KOVA_SERVICE_ROUTE = direct'
 expect fail "another Google key under the allowed name" "GOOGLE_PLACES_API_KEY = $fake_google"
+route="KOVA_SERVICE_ROUTE = direct
+GOOGLE_PLACES_API_KEY = $allowed_google"
 expect fail "another MTA key under the allowed name" "MTA_BUS_TIME_API_KEY = real-looking-key"
 expect fail "allowed Google key under another name" "OTHER_API_KEY = $allowed_google"
-expect fail "allowed key next to a second Google key" "GOOGLE_PLACES_API_KEY = $allowed_google
-SOMETHING = $fake_google"
+expect fail "allowed key next to a second Google key" "SOMETHING = $fake_google"
 expect fail "allowlist doesn't excuse a service role key" "SUPABASE_SERVICE_ROLE_KEY = $allowed_mta"
-mkdir -p "$dir/Direct.app" "$dir/DirectLeaky.app"
-cp "$dir/Clean.app/Info.plist" "$dir/Direct.app/Info.plist"
-plutil -insert GOOGLE_PLACES_API_KEY -string "$allowed_google" "$dir/Direct.app/Info.plist"
-plutil -insert MTA_BUS_TIME_API_KEY -string "$allowed_mta" "$dir/Direct.app/Info.plist"
-cp "$dir/Direct.app/Info.plist" "$dir/DirectLeaky.app/Info.plist"
-printf '%s' "$fake_google" > "$dir/DirectLeaky.app/config.txt"
-for app in Direct DirectLeaky; do
-    if sh "$check" --app "$dir/$app.app" >/dev/null 2>&1; then got=pass; else got=fail; fi
-    want=fail; [ "$app" = Direct ] && want=pass
-    if [ "$got" = "$want" ]; then echo "ok   $app.app"; else echo "FAIL $app.app (expected $want, got $got)"; failures=$((failures + 1)); fi
+route='KOVA_SERVICE_ROUTE = proxy'
+
+expect_app() { # expect_app pass|fail <name>
+    if sh "$check" --app "$dir/$2.app" >/dev/null 2>&1; then got=pass; else got=fail; fi
+    if [ "$got" = "$1" ]; then echo "ok   $2.app"; else echo "FAIL $2.app (expected $1, got $got)"; failures=$((failures + 1)); fi
+}
+for app in Direct DirectLeaky Blank Unset; do
+    mkdir -p "$dir/$app.app"
+    plist="$dir/$app.app/Info.plist"
+    cp "$dir/Clean.app/Info.plist" "$plist"
+    plutil -insert GOOGLE_PLACES_API_KEY -string "$allowed_google" "$plist"
+    plutil -insert MTA_BUS_TIME_API_KEY -string "$allowed_mta" "$plist"
+    case "$app" in
+        Direct*) plutil -insert KOVA_SERVICE_ROUTE -string direct "$plist" ;;
+        Blank) plutil -insert KOVA_SERVICE_ROUTE -string " " "$plist" ;;
+    esac
 done
+printf '%s' "$fake_google" > "$dir/DirectLeaky.app/config.txt"
+expect_app pass Direct
+expect_app pass Blank
+expect_app pass Unset
+expect_app fail DirectLeaky
+
+for app in ProxyGoogle ProxyMTA ProxyEmpty ProxyExtension ProxyBytes; do
+    mkdir -p "$dir/$app.app"
+    plist="$dir/$app.app/Info.plist"
+    cp "$dir/Clean.app/Info.plist" "$plist"
+    plutil -insert KOVA_SERVICE_ROUTE -string '  Pr$()OxY  ' "$plist"
+done
+plutil -insert GOOGLE_PLACES_API_KEY -string "$allowed_google" "$dir/ProxyGoogle.app/Info.plist"
+plutil -insert MTA_BUS_TIME_API_KEY -string "$allowed_mta" "$dir/ProxyMTA.app/Info.plist"
+plutil -insert GOOGLE_PLACES_API_KEY -string YOUR_KEY "$dir/ProxyEmpty.app/Info.plist"
+plutil -insert MTA_BUS_TIME_API_KEY -string " " "$dir/ProxyEmpty.app/Info.plist"
+extension="$dir/ProxyExtension.app/PlugIns/Widget.appex"
+mkdir -p "$extension"
+cp "$dir/Clean.app/Info.plist" "$extension/Info.plist"
+plutil -insert MTA_BUS_TIME_API_KEY -string "$allowed_mta" "$extension/Info.plist"
+printf '%s' "$allowed_google" > "$dir/ProxyBytes.app/config.txt"
+expect_app fail ProxyGoogle
+expect_app fail ProxyMTA
+expect_app pass ProxyEmpty
+expect_app fail ProxyExtension
+expect_app fail ProxyBytes
 
 # The route: a direct (or blank) build must carry the allowlisted Google key, or the app quietly
 # falls back to Kova's proxy (build 88's 404s). Proxy must be said out loud.
@@ -142,12 +181,15 @@ if KOVA_ALLOWED_KEYS="$dir/substitute.txt" sh "$real_check" --config "$dir/Secre
 else
     echo "ok   KOVA_ALLOWED_KEYS can't substitute the allowlist"
 fi
+route="KOVA_SERVICE_ROUTE = direct
+GOOGLE_PLACES_API_KEY = $allowed_google"
 secret_value="not-a-real-secret-value"
 check=$(isolated other-secret "$test_allowlist
 OTHER_SECRET_API_KEY sha256:$(sha "$secret_value")")
 expect fail "an allowlisted *SECRET*_API_KEY name still fails" "OTHER_SECRET_API_KEY = $secret_value"
 expect fail "an allowlist naming another setting fails even a clean build" ""
-check=$(isolated other-google "OTHER_API_KEY sha256:$(sha "$fake_google")")
+check=$(isolated other-google "$test_allowlist
+OTHER_API_KEY sha256:$(sha "$fake_google")")
 expect fail "an unapproved Google key under an allowlisted other name" "OTHER_API_KEY = $fake_google"
 check=$(isolated malformed "$test_allowlist
 GOOGLE_PLACES_API_KEY $allowed_google")

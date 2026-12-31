@@ -479,7 +479,8 @@ struct GoogleProxy: Sendable {
 
     /// `POST /mta/bus-arrivals`: live arrivals for one route at one stop, from MTA Bus Time
     /// through the proxy, which holds the MTA key (the app has none). Not a Google call: no
-    /// budget is spent and no Google pause is set; anything but a 200 is just "no live times".
+    /// budget is spent and no Google pause is set; anything but a 200 is just "no live times",
+    /// and its `Retry-After` is waited out (`busWaits`).
     func busArrivalsRequest(line: String, stopID: String, maxVisits: Int = 4, bearer: String?) throws -> URLRequest {
         // The server refuses more than ten.
         var request = try post("mta/bus-arrivals", ["line": line, "stopId": stopID, "maxVisits": max(1, min(maxVisits, 10))])
@@ -506,6 +507,37 @@ struct GoogleProxy: Sendable {
         }
     }
 
+    /// Until when the proxy asked not to be sent bus requests, by stop; `everyStop` for all of
+    /// them. Kept here, where every screen's request passes, so the trip card, its sheet and the
+    /// Departures board wait together: a poll that comes round early sends nothing. Direct calls
+    /// never set or read it.
+    private static let busWaits = Mutex<[String: Date]>([:])
+    private static let everyStop = ""
+
+    static func isBusWaiting(line: String, stopID: String, now: Date = Date()) -> Bool {
+        busWaits.withLock { waits in
+            waits = waits.filter { now < $0.value }
+            return waits[everyStop] != nil || waits["\(line)|\(stopID)"] != nil
+        }
+    }
+
+    /// Takes the wait from a refusal's `Retry-After`: at most an hour, which is what the server
+    /// asks while it has no MTA key, and none without a usable header. A 429 (this address) and a
+    /// 503 (the shared Bus Time limit, no key) hold for every stop; anything else, such as the 502
+    /// for one failed request, only for the stop asked about.
+    static func holdBuses(line: String, stopID: String, after http: HTTPURLResponse, now: Date = Date()) {
+        guard let seconds = PlacePhotoLoader.retryAfter(http) else { return }
+        let key = [429, 503].contains(http.statusCode) ? everyStop : "\(line)|\(stopID)"
+        let until = now.addingTimeInterval(seconds)
+        // A request already on its way can be refused with less left: the longer wait stands.
+        busWaits.withLock { $0[key] = max($0[key] ?? .distantPast, until) }
+    }
+
+    /// Forgets the waits (tests).
+    static func resetBusWaits() {
+        busWaits.withLock { $0 = [:] }
+    }
+
     /// `session` nil: `.shared` for the proxy, `busTimeSession` for a direct call.
     func busArrivals(line: String, stopID: String, maxVisits: Int = 4, session: URLSession? = nil) async throws -> BusAnswer {
         if isDirect {
@@ -516,10 +548,14 @@ struct GoogleProxy: Sendable {
             }
             return BusAnswer(data: data)
         }
+        if Self.isBusWaiting(line: line, stopID: stopID) { throw GooglePlacesError.disabled }
         let (data, http) = try await perform(try busArrivalsRequest(line: line, stopID: stopID, maxVisits: maxVisits,
                                                                     bearer: await caller()?.token),
                                              session: session ?? .shared)
-        guard http.statusCode == 200, isProxyResponse(http) else { throw GooglePlacesError.requestFailed(http.statusCode) }
+        guard http.statusCode == 200, isProxyResponse(http) else {
+            if http.statusCode != 200, isProxyResponse(http) { Self.holdBuses(line: line, stopID: stopID, after: http) }
+            throw GooglePlacesError.requestFailed(http.statusCode)
+        }
         return BusAnswer(data: data, freshFor: BusAnswer.freshFor(cacheControl: http.value(forHTTPHeaderField: "Cache-Control")))
     }
 

@@ -15,6 +15,8 @@
 #   - a setting named like a server key (*_API_KEY, *SECRET*, *SERVICE_ROLE*) has a value, unless
 #     it is GOOGLE_PLACES_API_KEY or MTA_BUS_TIME_API_KEY and its value's fingerprint is listed
 #     for that name in the allowlist;
+#   - a proxy build holds either key, even if allowlisted. The top-level Info.plist sets the
+#     route for the whole app, including extensions and Google keys found in any file;
 #   - (--config) KOVA_SERVICE_ROUTE is anything but `direct`, `proxy` or blank, or is `direct`
 #     or blank (also: not set at all, as when Xcode Cloud never had the variable) without the
 #     allowlisted GOOGLE_PLACES_API_KEY: the app would quietly fall back to Kova's proxy, which
@@ -102,6 +104,20 @@ def unescape(value):
     # then counts as a value: it can't be shown to be public.
     return value.replace('$()', '').strip()
 
+def plist_settings(data):
+    try:
+        plist = plistlib.loads(data)
+    except Exception:
+        return {}
+    return plist if isinstance(plist, dict) else {}
+
+def service_route(settings):
+    value = settings.get(ROUTE_SETTING)
+    return unescape(value).lower() if isinstance(value, str) else ''
+
+def reject_proxy_key(where, name):
+    problems.append(f'{where}: holds {name}, which a proxy build never uses; delete it')
+
 def check_anon_key(value, where):
     value = unescape(value)
     if not value or value.startswith('YOUR_'):
@@ -124,6 +140,8 @@ def check_settings(settings, where):
         value = unescape(value)
         if name == 'SUPABASE_ANON_KEY':
             check_anon_key(value, where)
+        elif route == 'proxy' and name in ALLOWED_NAMES and value and not value.startswith('YOUR_'):
+            reject_proxy_key(where, name)
         elif allowed(name, value):
             continue
         elif SERVER_KEY_NAME.search(name) and value and not value.startswith('YOUR_'):
@@ -132,8 +150,11 @@ def check_settings(settings, where):
             problems.append(f'{where}: MAPBOX_ACCESS_TOKEN is a secret sk. token')
 
 def scan_bytes(data, where):
-    if any(fingerprint(m) not in ALLOWED_GOOGLE for m in GOOGLE_KEY.findall(data)):
+    google_keys = GOOGLE_KEY.findall(data)
+    if any(fingerprint(m) not in ALLOWED_GOOGLE for m in google_keys):
         problems.append(f'{where}: contains a Google API key (AIza…)')
+    elif route == 'proxy' and google_keys:
+        reject_proxy_key(where, GOOGLE_KEY_SETTING)
     if SUPABASE_SECRET.search(data):
         problems.append(f'{where}: contains a Supabase secret key (sb_secret_…)')
     if MAPBOX_SECRET.search(data):
@@ -165,7 +186,7 @@ if mode == '--config':
         problems.append('Required SUPABASE_ANON_KEY is missing or a placeholder')
     # Same reading as GoogleProxy.route(info:): trimmed, case ignored, blank = direct when a
     # Google key is set. Anything the app would turn into the proxy without being told to fails.
-    route = unescape(settings.get(ROUTE_SETTING, '')).lower()
+    route = service_route(settings)
     if route not in ('', 'direct', 'proxy'):
         problems.append(f'{ROUTE_SETTING} must be direct, proxy or blank (blank means direct)')
     elif route != 'proxy' and not allowed(GOOGLE_KEY_SETTING, unescape(settings.get(GOOGLE_KEY_SETTING, ''))):
@@ -178,6 +199,12 @@ if mode == '--config':
     # A key split by an empty expansion (`AIza$()…`) is whole again once Xcode expands it.
     scan_bytes(raw.replace(b'$()', b''), os.path.basename(target))
 else:
+    # Read the app's route before scanning any file, regardless of walk order.
+    try:
+        with open(os.path.join(target, 'Info.plist'), 'rb') as f:
+            route = service_route(plist_settings(f.read()))
+    except FileNotFoundError:
+        route = ''
     files = 0
     for root, dirs, names in os.walk(target):
         for name in names:
@@ -192,12 +219,7 @@ else:
                 data = f.read()
             scan_bytes(data, rel)
             if name == 'Info.plist':
-                try:
-                    plist = plistlib.loads(data)
-                except Exception:
-                    continue
-                if isinstance(plist, dict):
-                    check_settings(plist, rel)
+                check_settings(plist_settings(data), rel)
     if files == 0:
         problems.append(f'{target}: no files to check')
 
