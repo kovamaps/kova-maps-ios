@@ -414,6 +414,60 @@ final class OffsetFloorSignTests: XCTestCase {
         XCTAssertNil(host("Coinstar", ["Ulta Beauty"]))
     }
 
+    /// Royal Plaza, Pinecrest Village Plaza, Calvert Village and the Wyndham Grand, and neighbors that only look alike (#235).
+    func testNamesAFewWordsApart() {
+        for (a, b) in [("Araz International Grocery", "Araz International Grocery Market"), ("Paik's Noodle", "Paik's Noodle Hong Kong Banjeom"),
+                       ("Papa Johns Pizza", "Papa John's"), ("CAO Bakery & Cafe", "CAO"), ("Pam's Hallmark Shoppe", "Hallmark"),
+                       ("3 Rivers Restaurant And Lounge", "3 Rivers Lounge"), ("Café Rouge Restaurant", "Cafe Rouge")] {
+            XCTAssertTrue(IndoorViewModel.isLooselySame(a, b), "\(a) / \(b)")
+            XCTAssertTrue(IndoorViewModel.isLooselySame(b, a), "\(b) / \(a)")
+        }
+        for (a, b) in [("Petco", "Petco Grooming"), ("Safeway", "Safeway Pharmacy"), ("Gap", "Gap Kids"), ("Target", "Target Optical"),
+                       ("Banana Republic", "Banana Republic Factory Store"), ("Nick's Pizza", "Nick's Market"), ("Pizza", "Pizza Hut"),
+                       ("Green Yunnan Restaurant", "Yunnan Restaurant"), ("Bath", "Bath & Body Works"), ("Trader Joe's", "Trader Joe's Wine Shop"),
+                       ("Sushi Restaurant", "Sushi Bar"), ("Ross", "Marshalls")] {
+            XCTAssertFalse(IndoorViewModel.isLooselySame(a, b), "\(a) / \(b)")
+            XCTAssertFalse(IndoorViewModel.isLooselySame(b, a), "\(b) / \(a)")
+        }
+        XCTAssertTrue(IndoorViewModel.isLooselySame("Macy's Sunglass Hut", "Sunglass Hut"))
+        XCTAssertFalse(IndoorViewModel.isLooselySame("Macy's Sunglass Hut", "Sunglass Hut", others: ["macys"]), "a counter in the Macy's here")
+    }
+
+    func testAStoreNamedALittleDifferentlyShowsOnce() {
+        func mapped(_ id: String, _ name: String, _ latitude: Double, category: IndoorPOI.Category = .food, level: Double = 0) -> IndoorPOI {
+            IndoorPOI(id: "osm:\(id)", name: name, category: category, level: level,
+                      coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: -118.5230), additionalLevels: [level])
+        }
+        func loose(_ listed: [IndoorPOI], _ stores: [IndoorPOI], venue: [String] = ["Royal Plaza"]) -> (twins: [Int: String], covered: Set<Int>) {
+            let near = listed.map { IndoorViewModel.mappedTwin(of: $0, among: stores) }
+            let result = IndoorViewModel.looseTwins(of: listed, matched: near, among: stores, venueNames: venue)
+            return (result.twins.mapValues(\.id), result.covered)
+        }
+        // 0.0001 degrees of latitude is 11 m.
+        let noodle = listing("n", "Paik's Noodle", 34.2640, -118.5230), unit = mapped("1", "Paik's Noodle Hong Kong Banjeom", 34.2642)
+        XCTAssertEqual(loose([noodle], [unit]).twins, [0: "osm:1"])
+        XCTAssertEqual(loose([listing("n", "Paik's Noodle", 34.2650, -118.5230)], [unit]).twins, [:], "90 m away")
+        XCTAssertEqual(loose([listing("n", "Paik's Noodle", 34.2640, -118.5230, category: .shop)], [unit]).twins, [:], "another kind of place")
+        var grocery = listing("g", "Araz International Grocery", 34.2640, -118.5230), market = mapped("4", "Araz International Grocery Market", 34.2641, category: .shop)
+        (grocery.hint, market.hint) = ("MKPOICategoryFoodMarket", "supermarket")
+        XCTAssertEqual(loose([grocery], [market]).twins, [0: "osm:4"], "a grocery is food to Apple and a shop to OpenStreetMap")
+        XCTAssertEqual(loose([listing("n", "Paik's Noodle", 34.2640, -118.5230, statedFloor: 3)], [unit]).twins, [:], "another floor")
+        XCTAssertEqual(loose([noodle, listing("m", "Paik's Noodle Hong Kong Banjeom", 34.2642, -118.5230)], [unit]).twins, [:], "Apple lists both")
+        XCTAssertEqual(loose([noodle], [unit, mapped("2", "Paik's Noodle", 34.2640)]).twins, [:], "both are mapped")
+        XCTAssertEqual(loose([noodle, listing("o", "Paik's Noodle House", 34.2643, -118.5230)], [unit]).twins.count, 1, "one listing each")
+
+        // The hotel's name in front, and two places mapped for one listing.
+        let both = listing("r", "Wyndham Grand - 3 Rivers Restaurant And Lounge", 34.2640, -118.5230)
+        let rivers = loose([both], [mapped("1", "3 Rivers Restaurant", 34.2641), mapped("2", "3 Rivers Lounge", 34.2642)], venue: ["Wyndham Grand Pittsburgh Downtown"])
+        XCTAssertEqual(rivers.covered, [0], "the map has the two")
+        XCTAssertEqual(rivers.twins, [:])
+
+        // The center itself among its own stores; not when it is the store.
+        let itself = listing("p", "Royal Plaza", 34.2640, -118.5230, category: .shop)
+        XCTAssertEqual(loose([itself, noodle], [unit]).covered, [0])
+        XCTAssertEqual(loose([itself, noodle], [unit, mapped("3", "Royal Plaza", 34.2640, category: .shop)]).covered, [], "a store of that name is mapped")
+    }
+
     func testListedAddress() {
         XCTAssertEqual(ListedAddress("700 Lafayette Rd, Unit 120, Seabrook, NH  03874, United States")?.number, "700")
         XCTAssertEqual(ListedAddress("700 Lafayette Rd, Unit 120, Seabrook, NH  03874, United States")?.unit, "120")

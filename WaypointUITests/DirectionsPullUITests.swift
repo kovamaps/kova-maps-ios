@@ -130,7 +130,7 @@ final class DirectionsPullUITests: XCTestCase {
         settle()
         let middle = close.frame.midY
         captureCard("initial")
-        pull(title, by: 180)
+        pull(title, by: max(180, app.frame.height * 0.3))
         XCTAssertGreaterThan(close.frame.midY, middle + 50)
         captureCard("smallest")
         title.tap()
@@ -157,23 +157,14 @@ final class DirectionsPullUITests: XCTestCase {
         XCTAssertTrue(anchor.waitForExistence(timeout: 10))
         let handle = app.descendants(matching: .any).matching(identifier: "Sheet Grabber").firstMatch
         XCTAssertTrue(handle.waitForExistence(timeout: 5))
-        func settledY() -> CGFloat {
-            var last = CGFloat.nan
-            let stable = NSPredicate { _, _ in
-                let y = handle.frame.midY
-                defer { last = y }
-                return y == last
-            }
-            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: stable, object: nil)], timeout: 6), .completed)
-            return last
-        }
+        func settledY() -> CGFloat { settledTop(of: handle) }
         func drag(_ distance: CGFloat) {
             let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
                         withVelocity: 250, thenHoldForDuration: 0.2)
         }
         let middle = settledY()
-        drag(160)
+        drag(max(160, app.frame.height * 0.3))
         XCTAssertGreaterThan(settledY(), middle + 50)
         captureCard(name + "-smallest")
         handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -237,6 +228,46 @@ final class DirectionsPullUITests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         XCTAssertTrue(card.isHittable, "And back upright")
+    }
+
+    /// On its side the card is docked beside the map, and there SwiftUI left the sheet small when
+    /// the tap asked for the middle height (#194).
+    func testDirectionsTapInLandscape() throws { try tapInLandscape(search: false) }
+    func testSearchTapInLandscape() throws { try tapInLandscape(search: true) }
+
+    private func tapInLandscape(search: Bool) throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        openFixture(search: search)
+        let handle = app.descendants(matching: .any).matching(identifier: "Sheet Grabber").firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 20))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.frame.width > self.app.frame.height
+        }, object: nil)
+        try XCTSkipUnless(XCTWaiter().wait(for: [turned], timeout: 10) == .completed, "The simulator did not rotate")
+
+        let middle = settledTop(of: handle)
+        let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: app.frame.height * 0.6)),
+                    withVelocity: 250, thenHoldForDuration: 0.2)
+        XCTAssertGreaterThan(settledTop(of: handle), middle + 50, "The pull should make the card small")
+        captureCard(name + "-smallest")
+        // Level with the grabber and well to its left: the card's header, and never a button.
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: -120, dy: search ? 8 : 24)).tap()
+        XCTAssertEqual(settledTop(of: handle), middle, accuracy: 5, "The tap should bring it back up")
+        captureCard(name + "-tapped")
+    }
+
+    private func settledTop(of handle: XCUIElement) -> CGFloat {
+        var last = CGFloat.nan
+        let stable = NSPredicate { _, _ in
+            let y = handle.frame.midY
+            defer { last = y }
+            return y == last
+        }
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: stable, object: nil)], timeout: 6), .completed)
+        return last
     }
 
     // MARK: What must keep working
