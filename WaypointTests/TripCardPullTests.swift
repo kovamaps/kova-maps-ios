@@ -53,26 +53,29 @@ final class TripCardPullTests: XCTestCase {
 
     // MARK: The Duo's status column, as iOS 27.3 reports it
 
-    func testFindsTheStatusColumnInTheTopCorner() {
+    private func column(_ regions: [CGRect], _ width: CGFloat, _ height: CGFloat) -> [CGFloat]? {
+        StatusColumnReader.column(in: regions, window: .init(width: width, height: height)).map { [$0.top, $0.bottom] }
+    }
+
+    func testFindsTheStatusColumnOnTheTrailingEdge() {
         let camera = CGRect(x: 399.7, y: 29.3, width: 37, height: 37)
-        func bottom(_ regions: [CGRect], _ width: CGFloat, _ height: CGFloat) -> CGFloat? {
-            StatusColumnReader.columnBottom(regions, window: .init(width: width, height: height))
-        }
-        XCTAssertEqual(bottom([camera, .init(x: 382, y: 0, width: 84, height: 174)], 466, 678), 174)
-        XCTAssertEqual(bottom([.init(x: 867, y: 0, width: 84, height: 124)], 951, 669), 124)
-        XCTAssertNil(bottom([.init(x: 525, y: 0, width: 144, height: 82)], 669, 951), "open in portrait: a bar")
-        XCTAssertNil(bottom([.init(x: 596, y: 266, width: 82, height: 200)], 678, 466), "at the foot of the window")
-        XCTAssertNil(bottom([.init(x: 0, y: 0, width: 84, height: 200)], 678, 466), "the other side")
-        XCTAssertNil(bottom([camera], 466, 678))
-        XCTAssertNil(bottom([], 402, 874))
+        XCTAssertEqual(column([camera, .init(x: 382, y: 0, width: 84, height: 174)], 466, 678), [0, 174])
+        XCTAssertEqual(column([.init(x: 867, y: 0, width: 84, height: 124)], 951, 669), [0, 124])
+        XCTAssertEqual(column([.init(x: 596, y: 266, width: 82, height: 200)], 678, 466), [266, 466], "at the foot of the window")
+        XCTAssertNil(column([.init(x: 525, y: 0, width: 144, height: 82)], 669, 951), "open in portrait: a bar")
+        XCTAssertNil(column([.init(x: 0, y: 0, width: 84, height: 200)], 678, 466), "the other side")
+        XCTAssertNil(column([camera], 466, 678))
+        XCTAssertNil(column([], 402, 874))
+        // iPhone 18 Pro: the status bar and the Dynamic Island, both inside the safe area.
+        XCTAssertNil(column([.init(x: 0, y: 0, width: 402, height: 62), .init(x: 142.3, y: 0, width: 117.3, height: 62)], 402, 874))
     }
 
     func testTheLastReadingStandsUntilTheWindowChangesShape() {
         let closed = CGSize(width: 466, height: 678)
-        let last = StatusColumnReader.reading(174, window: closed, last: nil)
+        let last = StatusColumnReader.reading((0, 174), window: closed, last: nil)
         XCTAssertEqual(last?.bottom, 174)
         XCTAssertEqual(StatusColumnReader.reading(nil, window: closed, last: last), last, "the column is a bar while the card is up")
-        XCTAssertEqual(StatusColumnReader.reading(210, window: closed, last: last)?.bottom, 210)
+        XCTAssertEqual(StatusColumnReader.reading((0, 210), window: closed, last: last)?.bottom, 210)
         XCTAssertNil(StatusColumnReader.reading(nil, window: .init(width: 678, height: 466), last: last))
     }
 
@@ -92,10 +95,35 @@ final class TripCardPullTests: XCTestCase {
         XCTAssertLessThan(MapOrnamentLayout.tripButtonsBesideBarBottom(creditsBeside: true) + 198, 381)
     }
 
-    func testButtonsStandBelowTheColumnButNeverRunAway() {
-        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: nil, least: 172), 172)
-        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 120, least: 172), 172)
-        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 210, least: 172), 210)
-        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 900, least: 172), 292)
+    private func reading(_ top: CGFloat, _ bottom: CGFloat) -> StatusColumnReader.Reading {
+        .init(window: .init(width: 466, height: 678), top: top, bottom: bottom)
+    }
+
+    /// The closed Duo's column: idle, with music, and with a Live Activity and the location arrow.
+    func testButtonsFollowTheColumnAsTheIslandFills() {
+        XCTAssertEqual(StatusColumnReader.buttonsTop(under: nil, least: 172), 172)
+        XCTAssertEqual(StatusColumnReader.buttonsTop(under: reading(0, 120), least: 172), 172)
+        for bottom: CGFloat in [174, 245, 259, 330] {
+            XCTAssertEqual(StatusColumnReader.buttonsTop(under: reading(0, bottom), least: 172), bottom)
+        }
+        XCTAssertEqual(StatusColumnReader.buttonsTop(under: reading(266, 466), least: 124), 124, "at the foot: nothing above to clear")
+    }
+
+    func testButtonsInTheCornerStayOffAColumnAtTheFoot() {
+        func top(_ columnTop: CGFloat?) -> CGFloat? {
+            StatusColumnReader.buttonsTop(above: columnTop.map { reading($0, 466) }, height: 198, margin: 12)
+        }
+        XCTAssertEqual(top(nil), 12)
+        XCTAssertEqual(top(292), 12, "idle: where they always stood")
+        XCTAssertEqual(top(207), 5, "music: closer to the edge")
+        XCTAssertNil(top(200), "no room left in the corner")
+        XCTAssertEqual(StatusColumnReader.buttonsTop(above: reading(0, 174), height: 198, margin: 12), 12)
+    }
+
+    func testControlsInLineWithTheColumnStopUnderIt() {
+        XCTAssertEqual(StatusColumnReader.topClearance(under: reading(0, 209), safeTop: 0), 217)
+        XCTAssertEqual(StatusColumnReader.topClearance(under: reading(0, 209), safeTop: 62), 155)
+        XCTAssertEqual(StatusColumnReader.topClearance(under: reading(207, 466), safeTop: 0), 0)
+        XCTAssertEqual(StatusColumnReader.topClearance(under: nil, safeTop: 62), 0)
     }
 }

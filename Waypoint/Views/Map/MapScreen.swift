@@ -170,7 +170,7 @@ struct MapScreen: View {
     /// How far the trip card is being pulled. Read by the card and by what fades under it
     /// (`FadesUnderTripList`), never by this screen's body.
     @State private var tripListPull = LiveLength()
-    /// Where iPhone Duo's status column ends, from the top of the window (`StatusColumnReader`).
+    /// Where iPhone Duo's status column stands in the window, as it grows and shrinks (`StatusColumnReader`).
     @State private var statusColumn: StatusColumnReader.Reading?
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
@@ -964,6 +964,7 @@ struct MapScreen: View {
         // Values that change many times a second (compass, sheet drag, map bearing) are
         // watched in views of their own; see `liveReadWatchers`.
         .background { liveReadWatchers }
+        .background { StatusColumnReader(column: $statusColumn) }
     }
 
     var body: some View {
@@ -1519,27 +1520,53 @@ struct MapScreen: View {
                                                    buttonsOnBar: !buttonsOnStatusColumn && navigationControlsFit)
     }
 
+    /// Not when the column has grown so far that they no longer fit in line with it: they then
+    /// stand beside it, in the safe area, if they fit there.
     private var buttonsOnStatusColumn: Bool {
+        lineUpWithStatusColumn && !(columnCrowdsButtons && fitBesideStatusColumn)
+    }
+
+    private var lineUpWithStatusColumn: Bool {
         usesRailColumn || (navigationViewModel.isActive && isWideLayout && !Self.debugRegularPhone
             && layoutDirection == .leftToRight
             && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
     }
 
+    /// It is the column's growth, not a raised trip card, that leaves the buttons no room there.
+    private var columnCrowdsButtons: Bool {
+        if railButtonsInTopCorner { return topCornerButtonsTop == nil }
+        return railButtonsFit(from: max(0, leastRailButtonsTop - topSafeArea))
+            && !railButtonsFit(from: railButtonsBelowColumn + Self.railCreditsRoom)
+    }
+
+    /// What the Mapbox credits over the trip card take from the foot of the rail's column.
+    private static let railCreditsRoom: CGFloat = 24
+
+    private var fitBesideStatusColumn: Bool {
+        fitsAboveTripCard(navSideButtonsHeight + 4) || MapOrnamentLayout.tripButtonsBesideBar(
+            isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
+            buttonColumnWidth: Self.navSideButtonSize)
+    }
+
     /// Top of the trip buttons in the trip overlay's (safe-area) space: just under what iOS keeps
-    /// for the status column (`StatusColumnReader`). The column grows with what it shows, a
-    /// location arrow or a recording dot over the clock, and fixed heights left the buttons
-    /// against its signal ring. They stay as the least, for before it has been read.
+    /// for the status column (`StatusColumnReader`). The column grows with what it shows (music
+    /// or a Live Activity in the Dynamic Island, a location arrow, a recording dot), and fixed
+    /// heights left the buttons against its signal ring. They stay as the least, for before it
+    /// has been read.
     private var railButtonsTop: CGFloat {
-        railButtonsInTopCorner ? Self.topCornerMargin : railButtonsBelowColumn
+        railButtonsInTopCorner ? topCornerButtonsTop ?? Self.topCornerMargin : railButtonsBelowColumn
     }
     private var railButtonsBelowColumn: CGFloat {
-        let least = usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight
-        return max(0, StatusColumnReader.buttonsTop(measured: statusColumn?.bottom, least: least) - topSafeArea)
+        max(0, StatusColumnReader.buttonsTop(under: statusColumn, least: leastRailButtonsTop) - topSafeArea)
+    }
+    private var leastRailButtonsTop: CGFloat { usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight }
+    private var topCornerButtonsTop: CGFloat? {
+        StatusColumnReader.buttonsTop(above: statusColumn, height: navSideButtonsHeight, margin: Self.topCornerMargin)
     }
     /// The closed Duo on its side with the column at the foot of the window: nothing stands in
     /// the corner above it, and the three driving buttons have no room lower down.
     private var railButtonsInTopCorner: Bool {
-        isWideLayout && statusColumn == nil && !railButtonsFit(from: railButtonsBelowColumn)
+        isWideLayout && statusColumn?.isAtTop != true && !railButtonsFit(from: railButtonsBelowColumn)
     }
     private static let topCornerMargin: CGFloat = 12
     private static let railContentHeight: CGFloat = 172
@@ -4054,6 +4081,10 @@ struct MapScreen: View {
                         ? -MapOrnamentLayout.statusColumnPadding(width: Self.browseColumnWidth, overhang: railWidth,
                                                                  margin: Self.wideCornerInset)
                         : 0)
+                // Under the clock, however tall music or a Live Activity makes the column: an open
+                // floor list takes the room that leaves, and scrolls.
+                .padding(.top, browseColumnOnStatusColumn
+                         ? StatusColumnReader.topClearance(under: statusColumn, safeTop: topSafeArea + mapControlsTopClearance) : 0)
                 // Room for the credits in the corner beneath.
                 .padding(.bottom, browsingCreditsInCorner ? MapOrnamentLayout.cornerCreditsLift : 0)
             }
@@ -4066,7 +4097,7 @@ struct MapScreen: View {
             })
             // Below the weather chip in the top-left corner: an open floor list on a short map
             // (a place card up) grew up under it. The list shrinks and scrolls instead.
-            .padding(.top, (showsWeatherChip ? Self.weatherChipClearance : 0) + (mapShowsAboveSheet ? topNoticeClearance : 0))
+            .padding(.top, mapControlsTopClearance)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
@@ -4077,6 +4108,11 @@ struct MapScreen: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
         .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isFloorListOpen)
+    }
+
+    /// What the controls over a card leave free at the top, for the weather chip and the notice.
+    private var mapControlsTopClearance: CGFloat {
+        (showsWeatherChip ? Self.weatherChipClearance : 0) + (mapShowsAboveSheet ? topNoticeClearance : 0)
     }
 
     /// In an airport Mapbox has the plans of. Not on a trip: the drive's camera never reaches the model,
@@ -4604,9 +4640,6 @@ struct MapScreen: View {
             // trip screen is placed by the window's own width and fixed margins instead.
             GeometryReader { overlayProxy in
             ZStack(alignment: .top) {
-                if buttonsOnStatusColumn {
-                    StatusColumnReader(column: $statusColumn)
-                }
                 // Floating controls sit above the card and ride up/down with it as it expands.
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -4640,7 +4673,11 @@ struct MapScreen: View {
 
                         Spacer()
 
-                        if !buttonsOnStatusColumn, !buttonsBesideCard { navigationSideButtons }
+                        if !buttonsOnStatusColumn, !buttonsBesideCard {
+                            navigationSideButtons
+                                // Clear of a status column too tall for them to stand under.
+                                .padding(.trailing, usesRailColumn ? Self.railBannerTrailing : 0)
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomControlClearance)

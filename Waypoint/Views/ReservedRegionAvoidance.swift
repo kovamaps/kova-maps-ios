@@ -313,63 +313,126 @@ enum WideLayout {
     static func isWide(windowWidth: CGFloat) -> Bool { windowWidth >= 600 }
 }
 
-/// Reads how far down iPhone Duo's status column reaches, for buttons that stand under it. iOS
-/// reports the room it keeps for the column, margin included, and it changes as a location arrow
-/// or a recording dot comes and goes, with no change of the window or its safe area to go by.
+/// Follows iPhone Duo's status column, for buttons that stand in line with it. The column grows
+/// with what it shows: music or a Live Activity in the Dynamic Island (up to 85pt more), a
+/// location arrow, a recording dot. The window and its safe area stay as they are, so the room
+/// iOS reserves is what there is to go by. Other iPhones have no column: there the Dynamic Island
+/// stays inside the safe area, which every other control is laid out in.
 struct StatusColumnReader: View {
     @Binding var column: Reading?
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The column's foot, and the window it was read in.
+    /// The column's span down the window's trailing edge, and the window it was read in.
     struct Reading: Equatable {
         let window: CGSize
+        let top: CGFloat
         let bottom: CGFloat
-    }
 
-    private struct Watch: Equatable {
-        let size: CGSize
-        let isActive: Bool
+        /// Hangs from the top of the window, as it does but for a closed phone on its side,
+        /// where it can stand at the foot.
+        var isAtTop: Bool { top <= 1 }
     }
 
     var body: some View {
-        // Over the whole window: iOS reports only the regions that overlap the view asking.
-        GeometryReader { proxy in
-            Color.clear
-                // Asked outside the layout pass, as in `ClearsReservedRegions`.
-                .task(id: Watch(size: proxy.size, isActive: scenePhase != .background)) {
-                    guard #available(iOS 27.1, *), scenePhase != .background else { return }
-                    await Task.yield()
-                    while !Task.isCancelled {
-                        let read = Self.columnBottom(proxy.reservedRegions(kind: .occlusion).map(\.frame), window: proxy.size)
-                        // iOS lays the column out as a bar while a tall card is up. The last
-                        // reading stands until the window changes shape, so the buttons come
-                        // back below where the column will be rather than jump down after it.
-                        let next = Self.reading(read, window: proxy.size, last: column)
-                        if next != column { column = next }
-                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                    }
-                }
+        ReservedRegionObserver { regions, window in
+            var span = Self.column(in: regions, window: window)
+            #if DEBUG
+            // `-WaypointDebugStatusColumn 320`: a column that tall, more than a simulator can fill.
+            let tall = UserDefaults.standard.double(forKey: "WaypointDebugStatusColumn")
+            if tall > 0, let real = span { span = real.top <= 1 ? (0, tall) : (window.height - tall, window.height) }
+            #endif
+            let next = Self.reading(span, window: window, last: column)
+            guard next != column else { return }
+            // Glides as the column itself does. A first reading, or one for a new window (a
+            // fold, a rotation), belongs to a layout that is changing anyway.
+            let glides = column?.window == window && !reduceMotion
+            withAnimation(glides ? .smooth(duration: 0.35) : nil) { column = next }
         }
+        // Over the whole window: iOS reports only the regions that overlap the view asking.
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    /// The bottom of the region that runs down from the window's top trailing corner. The camera
-    /// alone, a column at the foot of the window (the phone turned over) and a horizontal bar
-    /// aren't one.
-    static func columnBottom(_ regions: [CGRect], window: CGSize) -> CGFloat? {
-        regions.filter { $0.maxX >= window.width - 1 && $0.minX > window.width / 2 && $0.minY <= 1 && $0.height > $0.width }
-            .map(\.maxY).max()
+    /// The region that runs along the window's trailing edge from its top or its foot. The camera
+    /// alone, a column down the other side, and a horizontal bar aren't one.
+    static func column(in regions: [CGRect], window: CGSize) -> (top: CGFloat, bottom: CGFloat)? {
+        regions.filter {
+            $0.maxX >= window.width - 1 && $0.minX > window.width / 2 && $0.height > $0.width
+                && ($0.minY <= 1 || $0.maxY >= window.height - 1)
+        }
+        .max { $0.height < $1.height }
+        .map { ($0.minY, $0.maxY) }
     }
 
-    static func reading(_ bottom: CGFloat?, window: CGSize, last: Reading?) -> Reading? {
-        if let bottom { return Reading(window: window, bottom: bottom) }
+    /// iOS lays the column out as a bar while a tall card is up. The last reading stands until the
+    /// window changes shape, so the buttons come back below where the column will be rather than
+    /// jump down after it.
+    static func reading(_ span: (top: CGFloat, bottom: CGFloat)?, window: CGSize, last: Reading?) -> Reading? {
+        if let span { return Reading(window: window, top: span.top, bottom: span.bottom) }
         return last?.window == window ? last : nil
     }
 
-    /// Never above `least`, nor so far down that a wrong reading pushes the buttons off the map.
-    static func buttonsTop(measured: CGFloat?, least: CGFloat) -> CGFloat {
-        min(max(measured ?? least, least), least + 120)
+    /// Where buttons under the column start: at its foot, and never above `least`.
+    static func buttonsTop(under column: Reading?, least: CGFloat) -> CGFloat {
+        guard let column, column.isAtTop else { return least }
+        return max(column.bottom, least)
+    }
+
+    /// Where a stack of buttons `height` tall starts in the corner above a column at the foot of
+    /// the window: at `margin`, or closer to the edge to stay off a column that has grown.
+    /// Nil when the corner has no room left for it.
+    static func buttonsTop(above column: Reading?, height: CGFloat, margin: CGFloat) -> CGFloat? {
+        guard let column, !column.isAtTop else { return margin }
+        let top = min(margin, column.top - height - cornerGap)
+        return top >= cornerGap ? top : nil
+    }
+    private static let cornerGap: CGFloat = 4
+
+    /// How much further down a column of controls in line with the status column must stop, so
+    /// that growing (a floor list opening) it never reaches the clock. `safeTop` is where the
+    /// controls' own room starts, from the top of the window.
+    static func topClearance(under column: Reading?, safeTop: CGFloat) -> CGFloat {
+        guard let column, column.isAtTop else { return 0 }
+        return max(0, column.bottom + 8 - safeTop)
+    }
+}
+
+/// Hands over the window's occluded regions each time iOS changes them. UIKit calls
+/// `layoutSubviews()` again when regions read there change, so nothing has to keep asking.
+private struct ReservedRegionObserver: UIViewRepresentable {
+    let onChange: @MainActor ([CGRect], CGSize) -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+
+    func updateUIView(_ view: Probe, context: Context) { view.onChange = onChange }
+
+    final class Probe: UIView {
+        var onChange: (@MainActor ([CGRect], CGSize) -> Void)?
+        private struct State: Equatable {
+            let regions: [CGRect]
+            let window: CGSize
+        }
+        private var reported: State?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            setNeedsLayout()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard #available(iOS 27.1, *), let window else { return }
+            let state = State(regions: reservedRegions(kind: .occlusion).map { convert($0.frame, to: window) },
+                              window: window.bounds.size)
+            guard state != reported else { return }
+            reported = state
+            // Off the layout pass: what follows moves views, and this may be SwiftUI's own layout.
+            // Only the newest is handed over, as the island opens in several steps.
+            Task { @MainActor [weak self] in
+                guard let self, self.reported == state else { return }
+                self.onChange?(state.regions, state.window)
+            }
+        }
     }
 }
