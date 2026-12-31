@@ -37,7 +37,7 @@ unknown ones) and the field mask goes in the body as `fieldMask`.
 | Discovery shelves | `POST /places/nearbysearch` | `{ includedTypes \| includedPrimaryTypes, fieldMask, maxResultCount ≤ 20, rankPreference: POPULARITY, locationRestriction: Circle(≤ 50 km) }` | `GooglePlacesService.nearbyFields` (Pro tier) |
 | Photos | `GET /places/photo?name=places/<id>/photos/<ref>&maxWidth=400\|800\|1600` | — | — (302 to Google's image URL) |
 | Transit | `POST /routes` | `{ origin, destination, travelMode: TRANSIT, fieldMask, computeAlternativeRoutes: true, departureTime? \| arrivalTime? }` | `GoogleTransitService.fieldMask` |
-| Live bus arrivals (`MTABusRealtimeService`) | `POST /mta/bus-arrivals` | `{ line, stopId, maxVisits: 4 }` | — (MTA Bus Time, not Google: no budget, no pause; the server holds the MTA key) |
+| Live bus arrivals (`MTABusRealtimeService`) | `POST /mta/bus-arrivals` | `{ line, stopId, maxVisits: 4 waiting, 10 riding }` | — (MTA Bus Time, not Google: no budget, no pause; the server holds the MTA key. The reply's `max-age` says when to ask again) |
 | Bike | `POST /routes` | `{ origin, destination, intermediates?, travelMode: BICYCLE, fieldMask, computeAlternativeRoutes: <no stops>, polylineQuality: HIGH_QUALITY }` | `GoogleBicycleService.fieldMask` |
 | Ask Kova (`AskKova`), signed in only | `POST /gemini` | `{ model: gemini-3.1-flash-lite, systemInstruction, contents: [one user question], generationConfig: { temperature: 0, maxOutputTokens: 80 } }` | — (no redirects followed; never retried signed out; a 404 stops asking for an hour this launch; a refusal refunds the device budget) |
 

@@ -480,27 +480,47 @@ struct GoogleProxy: Sendable {
     /// `POST /mta/bus-arrivals`: live arrivals for one route at one stop, from MTA Bus Time
     /// through the proxy, which holds the MTA key (the app has none). Not a Google call: no
     /// budget is spent and no Google pause is set; anything but a 200 is just "no live times".
-    func busArrivalsRequest(line: String, stopID: String, bearer: String?) throws -> URLRequest {
-        // Always four: the server's own limit.
-        var request = try post("mta/bus-arrivals", ["line": line, "stopId": stopID, "maxVisits": 4])
+    func busArrivalsRequest(line: String, stopID: String, maxVisits: Int = 4, bearer: String?) throws -> URLRequest {
+        // The server refuses more than ten.
+        var request = try post("mta/bus-arrivals", ["line": line, "stopId": stopID, "maxVisits": max(1, min(maxVisits, 10))])
         authorize(&request, bearer: bearer)
         return request
     }
 
+    struct BusAnswer: Equatable, Sendable {
+        let data: Data
+        /// Seconds until asking again gets something newer.
+        var freshFor: TimeInterval = Self.interval
+
+        /// The MTA asks not to be polled more than every 30 s; the last second is the caller's margin.
+        static let interval: TimeInterval = 29
+
+        /// The proxy shares each answer for 30 s, and `max-age` is what is left of them;
+        /// `no-store` when that is under a second.
+        static func freshFor(cacheControl: String?) -> TimeInterval {
+            let directives = (cacheControl ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            if directives.contains("no-store") { return 0 }
+            let age = directives.first { $0.hasPrefix("max-age=") }.flatMap { TimeInterval($0.dropFirst(8)) }
+            guard let age, age.isFinite else { return interval }
+            return max(0, min(age, 30))
+        }
+    }
+
     /// `session` nil: `.shared` for the proxy, `busTimeSession` for a direct call.
-    func busArrivals(line: String, stopID: String, maxVisits: Int = 4, session: URLSession? = nil) async throws -> Data {
+    func busArrivals(line: String, stopID: String, maxVisits: Int = 4, session: URLSession? = nil) async throws -> BusAnswer {
         if isDirect {
             let (data, http) = try await perform(try directBusArrivalsRequest(line: line, stopID: stopID, maxVisits: maxVisits),
                                                  session: session ?? Self.busTimeSession)
             guard http.statusCode == 200, http.url.map({ Self.sameOrigin($0, Self.busTimeURL) }) == true else {
                 throw GooglePlacesError.requestFailed(http.statusCode)
             }
-            return data
+            return BusAnswer(data: data)
         }
-        let (data, http) = try await perform(try busArrivalsRequest(line: line, stopID: stopID, bearer: await caller()?.token),
+        let (data, http) = try await perform(try busArrivalsRequest(line: line, stopID: stopID, maxVisits: maxVisits,
+                                                                    bearer: await caller()?.token),
                                              session: session ?? .shared)
         guard http.statusCode == 200, isProxyResponse(http) else { throw GooglePlacesError.requestFailed(http.statusCode) }
-        return data
+        return BusAnswer(data: data, freshFor: BusAnswer.freshFor(cacheControl: http.value(forHTTPHeaderField: "Cache-Control")))
     }
 
     /// Direct Bus Time calls carry the key in the URL, so they go through a session that keeps

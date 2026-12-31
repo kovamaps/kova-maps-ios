@@ -50,9 +50,9 @@ enum NearbyTransit {
         guard !Task.isCancelled, stop.lines.contains(line) else { return .unavailable }
         if stop.bus {
             guard let proxy, MTABusRealtimeService.canFetch(with: proxy) else { return .unconfigured }
-            guard let data = await MTABusRealtimeService.fetch(proxy: proxy, line: line, stopID: stop.id),
+            guard let answer = await MTABusRealtimeService.fetch(proxy: proxy, line: line, stopID: stop.id),
                   !Task.isCancelled else { return .unavailable }
-            return busBoard(data, line: line, now: Date())
+            return busBoard(answer.data, line: line, now: Date())
         }
         guard let url = MTARealtimeService.feedURL(routeID: line),
               let data = await MTARealtimeService.fetch(url), !Task.isCancelled else { return .unavailable }
@@ -76,7 +76,7 @@ enum NearbyTransit {
 
     // StopMonitoring is scoped to one line and physical stop by the request. Two shapes reach
     // here: Bus Time's full SIRI reply (direct, the default) and the proxy's trimmed one
-    // (`KOVA_SERVICE_ROUTE = proxy`), which keeps only each call's expected and aimed arrival.
+    // (`KOVA_SERVICE_ROUTE = proxy`), which may keep only each call's expected and aimed arrival.
     // AimedArrivalTime is scheduled, so never use it on this board.
     static func busBoard(_ data: Data, line: String, now: Date) -> Board {
         let dates = MTABusRealtimeService.BusDates()
@@ -84,8 +84,8 @@ enum NearbyTransit {
               let monitor = delivery.StopMonitoringDelivery?.first,
               !monitor.hasError, monitor.Status != false else { return .unavailable }
         let visits = monitor.MonitoredStopVisit ?? []
-        // The proxy drops ResponseTimestamp and RecordedAtTime and shares an answer for at most
-        // 30 s, so without either the fetch time stands in for the reply's.
+        // An older proxy drops ResponseTimestamp and RecordedAtTime and shares an answer for at
+        // most 30 s, so without either the fetch time stands in for the reply's.
         let timestamp = dates.parse(monitor.ResponseTimestamp ?? delivery.ResponseTimestamp)
             ?? visits.compactMap { dates.parse($0.RecordedAtTime) }.max()
             ?? now
