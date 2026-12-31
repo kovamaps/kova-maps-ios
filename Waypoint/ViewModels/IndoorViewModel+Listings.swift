@@ -58,6 +58,119 @@ extension IndoorViewModel {
         return dropped
     }
 
+    /// How far a listing's pin may be from the mapped store it names a little differently (`looseTwins`), in metres:
+    /// Apple pins the storefront, OpenStreetMap the middle of the unit behind it.
+    nonisolated static let looseReach = 40.0
+
+    /// The mapped stores that listings stand for under a slightly different name (#235): "Paik's Noodle" is mapped as
+    /// "Paik's Noodle Hong Kong Banjeom", "CAO Bakery & Cafe" as "CAO" (`isLooselySame`). Asked only of listings and
+    /// mapped places that have no match of their own name, within `looseReach`, of one kind, on no conflicting floor.
+    /// Each mapped store is one listing's, the nearest. By the listing's index.
+    ///
+    /// `covered`: listings to leave out, because the map has their parts on their own ("3 Rivers Restaurant And Lounge" is
+    /// mapped as "3 Rivers Restaurant" and "3 Rivers Lounge"), or because the listing is the center itself.
+    nonisolated static func looseTwins(of places: [IndoorPOI], matched: [IndoorPOI?], among mapped: [IndoorPOI],
+                                       venueNames: [String]) -> (twins: [Int: IndoorPOI], covered: Set<Int>) {
+        let taken = Set(matched.compactMap { $0?.id }), listed = Set(places.map { nameKey($0.name) })
+        // A mapped store that Apple lists by its very name elsewhere is that one.
+        let free = mapped.filter { [.food, .shop].contains($0.category) && !taken.contains($0.id) && !listed.contains(nameKey($0.name)) }
+        let others = Set((places + mapped).map { nameKey($0.name) })
+        var twins: [Int: IndoorPOI] = [:], covered = Set<Int>()
+        var pairs: [(index: Int, twin: IndoorPOI, distance: Double)] = []
+        for index in places.indices where matched[index] == nil {
+            let place = places[index]
+            // Apple lists a shopping center among its own stores. A venue that is one store (Jungle Jim's) has it mapped too.
+            if venueNames.contains(where: { sameName($0, place.name) }), places.count > 1, [.shop, .service, .other].contains(place.category) {
+                covered.insert(index)
+                continue
+            }
+            guard [.food, .shop].contains(place.category) else { continue }
+            let name = withoutVenue(place.name, venueNames: venueNames)
+            let near = free.compactMap { store -> (store: IndoorPOI, distance: Double)? in
+                let distance = metres(from: store.coordinate, to: place.coordinate)
+                guard distance < looseReach, isOneKind(place, store), isLooselySame(name, store.name, others: others) else { return nil }
+                if let stated = place.statedFloor, !store.floors.isEmpty,
+                   !store.floors.contains(where: { $0 == Double(stated) || (stated > 0 && $0 == Double(stated - 1)) }) { return nil }
+                return (store, distance)
+            }
+            if near.count > 1, Set(near.map { nameKey($0.store.name) }).count > 1 {
+                let words = Set(nameWords(name))
+                if near.allSatisfy({ words.isSuperset(of: nameWords($0.store.name)) }) { covered.insert(index); continue }
+            }
+            pairs += near.map { (index, $0.store, $0.distance) }
+        }
+        var used = Set<String>()
+        for pair in pairs.sorted(by: { ($0.distance, places[$0.index].id, $0.twin.id) < ($1.distance, places[$1.index].id, $1.twin.id) })
+        where twins[pair.index] == nil && used.insert(pair.twin.id).inserted {
+            twins[pair.index] = pair.twin
+        }
+        return (twins, covered)
+    }
+
+    /// Food or a shop, both of them. A grocery or a bakery is food to Apple and a shop to OpenStreetMap.
+    nonisolated private static func isOneKind(_ place: IndoorPOI, _ store: IndoorPOI) -> Bool {
+        if place.category == store.category { return true }
+        let apple: Set<String> = ["MKPOICategoryFoodMarket", "MKPOICategoryBakery"]
+        let mapped: Set<String> = ["supermarket", "grocery", "convenience", "deli", "bakery", "pastry", "confectionery", "greengrocer", "butcher", "frozen_food"]
+        return apple.contains(place.hint ?? "") && mapped.contains(store.hint ?? "")
+    }
+
+    /// "Wyndham Grand - 3 Rivers Restaurant And Lounge" in the Wyndham Grand is the "3 Rivers Restaurant And Lounge".
+    nonisolated private static func withoutVenue(_ name: String, venueNames: [String]) -> String {
+        guard let dash = name.range(of: " - ") else { return name }
+        let front = nameKey(String(name[..<dash.lowerBound])), rest = String(name[dash.upperBound...])
+        return front.count >= 4 && !nameKey(rest).isEmpty && venueNames.contains { nameKey($0).hasPrefix(front) } ? rest : name
+    }
+
+    /// A name's words, for comparing: "Papa John's" is papa, johns.
+    nonisolated private static func nameWords(_ name: String) -> [String] {
+        name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US"))
+            .filter { !["'", "’", "‘", "`", "."].contains($0) }
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            .filter { !["and", "the", "at", "of", "inc", "llc"].contains($0) }
+    }
+
+    /// Words that say what sort of place it is and nothing about which one.
+    nonisolated private static let kindWords: Set<String> = [
+        "restaurant", "restaurants", "ristorante", "lounge", "bar", "grill", "grille", "cafe", "coffee", "bakery", "pizza", "pizzeria",
+        "kitchen", "eatery", "bistro", "diner", "cuisine", "noodle", "noodles", "bbq", "sushi", "market", "supermarket", "grocery", "store",
+        "stores", "shop", "shoppe", "shops", "boutique"
+    ]
+    /// Words that make another business of it: a store's own counter or department, or a sister brand next door.
+    nonisolated private static let separateWords: Set<String> = [
+        "grooming", "pharmacy", "optical", "vision", "hearing", "photo", "garden", "tire", "tires", "auto", "gas", "fuel", "clinic", "minuteclinic",
+        "vet", "veterinary", "hospital", "bank", "atm", "salon", "spa", "nails", "pickup", "delivery", "returns", "rental", "service", "services",
+        "repair", "kids", "baby", "babies", "men", "mens", "women", "womens", "home", "pets", "outlet", "factory", "express", "warehouse", "rack",
+        "pink", "liquor", "liquors", "wine", "spirits", "jewelry", "beauty", "mobile", "portrait", "studio", "travel", "money", "geek", "center", "north",
+        "south", "east", "west", "upstairs", "downstairs"
+    ]
+
+    /// Whether two names are one business's, told apart by a few words: one begins with all of the other. The words it adds
+    /// say only what sort of place it is ("Papa Johns Pizza"), or follow at least two shared ones that name it
+    /// ("Paik's Noodle Hong Kong Banjeom"). Never where they name a department or a sister store ("Petco Grooming",
+    /// "Gap Kids"). An owner's name in front is one's too ("Pam's Hallmark Shoppe"), unless `others`, the names of the
+    /// other places here, has it as a store: "Macy's Sunglass Hut" is a counter.
+    nonisolated static func isLooselySame(_ a: String, _ b: String, others: Set<String> = []) -> Bool {
+        let one = nameWords(a), two = nameWords(b)
+        var (long, longName, short) = one.count >= two.count ? (one, a, two) : (two, b, one)
+        guard !short.isEmpty, !short.allSatisfy({ kindWords.contains($0) }) else { return false }
+        if long[0] != short[0], long.count > short.count,
+           longName.range(of: #"^\p{L}+['’]s\s"#, options: .regularExpression) != nil, !others.contains(long[0]) {
+            long.removeFirst()
+        }
+        let extras: [String]
+        if long.starts(with: short) {
+            extras = Array(long.dropFirst(short.count))
+        } else {
+            // "3 Rivers Lounge" and "3 Rivers Restaurant And Lounge": the kinds are listed in another order.
+            let core = short.filter { !kindWords.contains($0) }
+            guard Set(short).isSubset(of: long), core == long.filter({ !kindWords.contains($0) }), long.starts(with: core) else { return false }
+            extras = long.filter { !short.contains($0) }
+        }
+        guard Set(extras).isDisjoint(with: separateWords) else { return false }
+        return extras.allSatisfy { kindWords.contains($0) } || (short.count >= 2 && short.joined().count >= 8)
+    }
+
     /// How near two listings of one name are to be one store (`repeatedListings`), in metres.
     nonisolated static let twinListingReach = 25.0
     /// How near another place has to be for its street number to back a listing's (`repeatedListings`), in metres.

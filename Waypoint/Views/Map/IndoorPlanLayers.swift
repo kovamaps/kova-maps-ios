@@ -634,7 +634,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
         // One plain building alone is a vacated store (Tanger Kansas City), not the mall's floor.
         let hasSiteBuildings = context.filter { $0.subtype == IndoorFeature.siteBuilding }.count >= 2
-        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty || hasSiteBuildings)
+        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty || hasSiteBuildings || isMostlyOutdoors(features))
         let siteWash = isDark ? "rgba(103,127,164,0.4)" : "rgba(208,221,239,0.4)"
         var shapes: [Feature] = []
         for building in buildings where building.coordinates.count >= 4 {
@@ -732,6 +732,25 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let outlines = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
         return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: isBareSite ? [] : venueFeatures(outlines),
                        images: images.values.sorted { $0.id < $1.id }, isDark: isDark)
+    }
+
+    /// How much of a property line its fullest floor has to cover to be a building rather than a property. The open-air centers
+    /// cover 15% or less (Easton Town Center 7%, Outlets at Castle Rock 14%), the covered malls 36% or more.
+    static let builtShare = 0.25
+    /// Open-air centers mapped so fully that their units cover more: Mizner Park and Whalers Village.
+    static let openAirSites: Set<Int64> = [919029300, 919029301, 647961171]
+
+    /// Whether a mall known only by its property line is separate buildings with streets and lots between them, none of
+    /// which are mapped as the mall's: not one floor to pave it with (#211).
+    nonisolated static func isMostlyOutdoors(_ features: [IndoorFeature]) -> Bool {
+        let sites = features.filter { $0.kind == .footprint && $0.isSite }
+        guard let site = sites.max(by: { IndoorViewModel.area(of: $0.coordinates) < IndoorViewModel.area(of: $1.coordinates) }) else { return false }
+        if openAirSites.contains(site.id) { return true }
+        var built: [Double: Double] = [:]
+        for unit in features where unit.isArea && [.room, .shop, .amenity, .corridor, .area].contains(unit.kind) {
+            for level in unit.levels { built[level, default: 0] += IndoorViewModel.area(of: unit.coordinates) }
+        }
+        return (built.values.max() ?? 0) < builtShare * IndoorViewModel.area(of: site.coordinates)
     }
 
     /// How far past the venue the dimmed world reaches: further than the screen shows at the

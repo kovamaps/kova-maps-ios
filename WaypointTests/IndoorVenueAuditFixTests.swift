@@ -320,6 +320,33 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true).map(\.category), Array(repeating: .shop, count: 5))
     }
 
+    /// Bare named rooms of a building whose tags say university, library, church or museum are rooms (#233).
+    @MainActor
+    func testAPublicBuildingsBareRoomsAreRooms() {
+        let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 42.7888, longitude: -96.9233), halfSide: 5)
+        let kinds = [("Printmaking", nil), ("Scene Shop", nil), ("Coat Check Desk", nil), ("Teaching Kitchen", nil), ("Cafe Noliz", "yes"),
+                     ("Bookstore", "retail"), ("Campus Store", nil), ("Restroom", nil), ("Nook", "shop")]
+        let rooms = kinds.enumerated().map {
+            IndoorFeature(id: Int64($0.offset + 1), kind: .room, name: $0.element.0, levels: [0], coordinates: ring, isArea: true, subtype: $0.element.1)
+        }
+        let places = IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true, isHall: true, isPublicBuilding: true)
+        XCTAssertEqual(places.map(\.category), [.service, .service, .service, .service, .food, .shop, .shop, .restroom, .shop])
+        XCTAssertTrue(places.filter { $0.category == .service }.allSatisfy(\.isProminent), "they keep their labels")
+        let resort = IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true, isHall: true)
+        XCTAssertEqual(resort.first?.category, .shop, "a casino's bare room may be a store")
+    }
+
+    func testPublicBuildingsByTheirTags() {
+        for tags in [["building": "university"], ["building": "yes", "amenity": "place_of_worship"], ["building": "public", "amenity": "library"],
+                     ["building": "civic", "amenity": "conference_centre"]] {
+            XCTAssertTrue(IndoorMapParsing.isPublicBuilding(tags), "\(tags)")
+        }
+        for tags in [["building": "hotel"], ["building": "yes", "amenity": "casino"], ["building": "retail"], ["building": "yes", "leisure": "stadium"]] {
+            XCTAssertFalse(IndoorMapParsing.isPublicBuilding(tags), "\(tags)")
+        }
+        XCTAssertTrue(KnownVenue.publicBuildings.isSubset(of: KnownVenue.hallNames))
+    }
+
     /// The Shedd Aquarium's exhibits are open areas (`indoor=area`), and had no labels.
     @MainActor
     func testAHallsNamedOpenAreasAreRooms() {

@@ -145,7 +145,7 @@ final class IndoorCellEvictionTests: XCTestCase {
         IndoorMapService.usesManifest = true
         let url = try XCTUnwrap(IndoorMapService.manifestFileURL())
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(#"{"version":1,"cells":{"420_8":true}}"#.utf8).write(to: url)
+        try Data(#"{"version":1,"rev":"a","cells":{"420_8":true}}"#.utf8).write(to: url)
         respond(r2: .init(body: #"{"landside":true,"elements":[]}"#), pages: shop(7))
         _ = await service.load(cell(7))
         _ = await service.load(cell(8))

@@ -60,10 +60,12 @@ struct CollapsedBarDetent: CustomPresentationDetent {
 
 /// 47% of the window, but never shorter than the place card's photo, title and action row. On
 /// an iPhone that's the plain fraction (~450pt on a Pro Max); on a short window — iPhone Duo
-/// unfolded is ~670pt tall — 47% alone cut the action buttons off the bottom.
+/// unfolded is ~670pt tall — 47% alone cut the action buttons off the bottom. A closed Duo on its
+/// side (466pt) keeps the directions card's share of map, the least that fits the location and map
+/// modes buttons above the card.
 struct HomeDetent: CustomPresentationDetent {
     static func height(forWindow height: CGFloat) -> CGFloat {
-        min(max(height * 0.47, 430), height * 0.8)
+        min(max(height * 0.47, 430), height * 0.72)
     }
 
     static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
@@ -300,7 +302,9 @@ struct SearchSheet: View {
                 }
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
+        // A minimum of 0 so the smallest card cuts the content at its foot. Without it the frame
+        // grows to the content, which the sheet centers: the search field lost its top half.
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .top) {
             // The animation is scoped to the notice: on the sheet it would also animate the
             // place card and list changing in the same update.

@@ -42,6 +42,8 @@ struct IndoorFeature: Identifiable, Sendable {
     /// A mall outline with no `building` tag: the whole property (Oakbrook Center, the ring around
     /// Aventura's lots), not a floor (`IndoorPlanLayers.content`).
     var isSite = false
+    /// A school, library, church, museum, hospital or other public building, by its own tags (`IndoorMapParsing.isPublicBuilding`).
+    var isPublicBuilding = false
     /// The terminal a place with no mapped floor stands in (`within:terminal`, written by
     /// Scripts/nyc_airport_sync.py). Such a place is for the airport's directory only: it is never
     /// part of a floor plan, and never counts towards a building's floors.
@@ -426,6 +428,15 @@ enum IndoorMapParsing {
         tags["shop"] == "mall" && ["", "no"].contains(tags["building"] ?? "")
     }
 
+    /// Whether the building's own tags say it is somewhere to study, read, worship, get well or meet, so a room in it
+    /// with only a name is a room and not a store (#233). A hotel, a casino or an arena isn't one: there it may be either.
+    static func isPublicBuilding(_ tags: [String: String]) -> Bool {
+        ["university", "college", "school", "church", "cathedral", "chapel", "mosque", "synagogue", "temple", "hospital",
+         "public", "government", "civic", "library", "museum"].contains(tags["building"] ?? "")
+            || ["university", "college", "school", "library", "place_of_worship", "community_centre", "conference_centre",
+                "exhibition_centre", "courthouse", "townhall", "hospital", "clinic"].contains(tags["amenity"] ?? "")
+    }
+
     /// A roofed stadium, arena or convention centre: drawn like a mall, its concourse stands and
     /// eateries its tenants (`fetch_indoor_venues.is_hall`). A `leisure=stadium` with no
     /// `building` (a school's open-air field) is not one.
@@ -730,6 +741,7 @@ struct OverpassIndoorResponse: Decodable {
                 subtype: subtype(kind: kind, tags: tags),
                 detail: IndoorMapParsing.transitDetail(for: tags),
                 floorRefs: isPlace || landside != nil ? [:] : IndoorFloorNames.refs(from: tags))
+            outline.isPublicBuilding = isPlace && IndoorMapParsing.isPublicBuilding(tags)
             outline.isSite = isPlace && IndoorMapParsing.isMallSite(tags)
             outline.nameIsRef = IndoorMapParsing.hasOnlyRef(tags)
             return outline
@@ -790,6 +802,7 @@ struct OverpassIndoorResponse: Decodable {
         feature.floorIsGuess = IndoorMapParsing.gateFloorIsGuess(tags, at: feature.centroid)
         if !feature.levels.isEmpty { feature.floorRefs = IndoorFloorNames.refs(from: tags) }
         feature.detail = IndoorMapParsing.transitDetail(for: tags)
+        feature.isPublicBuilding = kind == .footprint && IndoorMapParsing.isPublicBuilding(tags)
         feature.isSite = kind == .footprint && IndoorMapParsing.isMallSite(tags)
         feature.nameIsRef = IndoorMapParsing.hasOnlyRef(tags)
         return feature
