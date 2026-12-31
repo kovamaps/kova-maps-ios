@@ -107,7 +107,14 @@ final class MTABusRealtimeService {
         let visits: Int
     }
 
-    /// Keeps `watch` current until cancelled. Every 30 s, the most often the MTA asks to be polled.
+    /// How long to wait before asking again: just past the end of the answer's life, so every ask
+    /// gets a new one. That is 30 s for a direct call, the most often the MTA asks to be polled.
+    /// Through the proxy the first answer may be one another rider asked for, with less left.
+    nonisolated static func pollDelay(freshFor: TimeInterval?) -> TimeInterval {
+        max(10, (freshFor ?? GoogleProxy.BusAnswer.interval) + 1)
+    }
+
+    /// Keeps `watch` current until cancelled.
     func follow(_ watch: Watch?) async {
         guard let watch, isConfigured else { return stop() }
         // Back from the lock screen the buses may be long gone, and a request can take a while
@@ -121,12 +128,12 @@ final class MTABusRealtimeService {
         }
         defer { sweep.cancel() }
         while !Task.isCancelled {
-            await load(line: watch.line, boardingStopID: "MTA_\(watch.stopID)", direction: watch.direction, visits: watch.visits, force: true)
-            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            let freshFor = await load(line: watch.line, boardingStopID: "MTA_\(watch.stopID)", direction: watch.direction, visits: watch.visits, force: true)
+            do { try await Task.sleep(for: .seconds(Self.pollDelay(freshFor: freshFor))) } catch { return }
         }
     }
 
-    nonisolated static func fetch(proxy: GoogleProxy, line: String, stopID: String, visits: Int = 4) async -> Data? {
+    nonisolated static func fetch(proxy: GoogleProxy, line: String, stopID: String, visits: Int = 4) async -> GoogleProxy.BusAnswer? {
         let session = fetchSession()
         defer { session.invalidateAndCancel() }
         return try? await proxy.busArrivals(line: line, stopID: stopID, maxVisits: visits, session: session)
@@ -140,57 +147,67 @@ final class MTABusRealtimeService {
         return URLSession(configuration: configuration)
     }
 
-    /// Bus Time's answers, whichever screen asked, so one stop isn't asked about twice within the
-    /// MTA's 30 seconds: the trip card and its sheet can both want it, even at the same moment.
+    /// Bus Time's answers, whichever screen asked, so one stop isn't asked about twice while its
+    /// answer is current: the trip card and its sheet can both want it, even at the same moment.
+    /// An answer is kept only for its `freshFor`, so the app adds no age to one the proxy shared.
     @MainActor
     final class Answers {
         static let shared = Answers()
-        static let minimumInterval: TimeInterval = 29
+        typealias Answer = GoogleProxy.BusAnswer
 
-        private var kept: [String: (visits: Int, at: Date, data: Data)] = [:]
-        private var underway: [String: (visits: Int, task: Task<Data?, Never>)] = [:]
+        private var kept: [String: (visits: Int, until: Date, data: Data)] = [:]
+        private var underway: [String: (visits: Int, task: Task<Answer?, Never>)] = [:]
 
-        /// The answer about `stop`: a recent one, the one already on its way, or a new one.
+        /// The answer about `stop`: a current one, with what is left of its time, the one already
+        /// on its way, or a new one.
         func answer(about stop: String, visits: Int, now: () -> Date = Date.init,
-                    fetch: @escaping @Sendable () async -> Data?) async -> Data? {
-            kept = kept.filter { now().timeIntervalSince($0.value.at) < Self.minimumInterval }
-            if let recent = kept[stop], recent.visits >= visits { return recent.data }
+                    fetch: @escaping @Sendable () async -> Answer?) async -> Answer? {
+            let asking = now()
+            kept = kept.filter { $0.value.until > asking }
+            if let recent = kept[stop], recent.visits >= visits {
+                return Answer(data: recent.data, freshFor: recent.until.timeIntervalSince(asking))
+            }
             if let asked = underway[stop], asked.visits >= visits { return await asked.task.value }
             // Not a child of whoever asked first: the other screen still wants it if they leave.
             let task = Task { await fetch() }
             underway[stop] = (visits, task)
-            let data = await task.value
+            let answer = await task.value
             // Asked again since, for more buses: that answer is the one to keep, whichever lands last.
-            guard underway[stop]?.task == task else { return data }
+            guard underway[stop]?.task == task else { return answer }
             underway[stop] = nil
             // Something that isn't an answer is asked for again.
-            if let data, MTABusRealtimeService.arrivals(from: data) != nil { kept[stop] = (visits, now(), data) }
-            return data
+            if let answer, MTABusRealtimeService.arrivals(from: answer.data) != nil {
+                kept[stop] = (visits, now().addingTimeInterval(answer.freshFor), answer.data)
+            }
+            return answer
         }
     }
 
     /// `force` asks even where the last answer is recent, for a board coming back on screen.
-    func load(line: String, boardingStopID: String, direction: String? = nil, visits: Int = 4, force: Bool = false) async {
-        guard let proxy, isConfigured else { return }
+    /// Returns how long the answer stays current, nil without one.
+    @discardableResult
+    func load(line: String, boardingStopID: String, direction: String? = nil, visits: Int = 4, force: Bool = false) async -> TimeInterval? {
+        guard let proxy, isConfigured else { return nil }
 
         let key = "\(line)|\(boardingStopID)|\(direction ?? "")"
-        if !force, key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
+        if !force, key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return nil }
         let request = beginRequest(key: key)
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
         let answer = await Answers.shared.answer(about: "\(line)|\(boardingStopID)", visits: visits) {
             await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID, visits: visits)
         }
-        guard let data = answer else {
+        guard let answer else {
             Logger.navigation.error("Bus Time unreachable for \(line)")
-            return
+            return nil
         }
 
-        guard let parsed = Self.arrivals(from: data, direction: direction) else {
+        guard let parsed = Self.arrivals(from: answer.data, direction: direction) else {
             Logger.navigation.error("Bus Time response didn't decode for \(line)")
-            return
+            return nil
         }
-        accept(parsed, buses: Self.buses(from: data, direction: direction), key: key, request: request)
+        accept(parsed, buses: Self.buses(from: answer.data, direction: direction), key: key, request: request)
+        return answer.freshFor
     }
 
     /// Split out from `load` so the part that can actually be wrong — SIRI's nesting, its two
@@ -213,7 +230,7 @@ final class MTABusRealtimeService {
             guard let raw = call?.ExpectedArrivalTime ?? call?.AimedArrivalTime,
                   let date = dates.parse(raw),
                   date > now.addingTimeInterval(-60) else { return nil }
-            // The proxy sends no report time; what it passes on is a minute old at most.
+            // A proxy from before live positions sends no report time; its answers are a minute old at most.
             let isRecent = dates.parse(visit.RecordedAtTime).map { now.timeIntervalSince($0) <= LiveBus.staleAfter } ?? true
             return Arrival(time: date,
                            // Counted along this trip, which a bus still on its last one isn't on.
@@ -223,8 +240,8 @@ final class MTABusRealtimeService {
         .sorted { $0.time < $1.time }
     }
 
-    /// The buses in the same answer that say where they are, soonest first. Kova's proxy sends no
-    /// positions, so through it there are none and the card shows times alone.
+    /// The buses in the same answer that say where they are, soonest first. A proxy from before
+    /// live positions sends none, and the card then shows times alone.
     static func buses(from data: Data, direction: String? = nil, now: Date = Date()) -> [LiveBus] {
         guard let delivery = delivery(from: data) else { return [] }
         let dates = BusDates()
@@ -266,8 +283,9 @@ final class MTABusRealtimeService {
 
     /// The fields the nearby departures board added are read leniently (`try?`), so a shape the
     /// board doesn't expect never fails the whole decode and takes the ride ETA's arrivals with it.
-    /// Kova's proxy (`KOVA_SERVICE_ROUTE = proxy`) sends only each call's expected and aimed
-    /// arrival and stops away; a direct call gets Bus Time's full SIRI reply.
+    /// Kova's proxy (`KOVA_SERVICE_ROUTE = proxy`) sends the same names cut down to what the app
+    /// reads, leaving out what Bus Time didn't give. Before live positions it sent only each
+    /// call's expected and aimed arrival and stops away.
     struct SiriFeed: Decodable {
         let Siri: SiriBody
 
@@ -319,7 +337,8 @@ final class MTABusRealtimeService {
             let VehicleLocation: Place?
             let Bearing: Double?
             let DirectionRef: String?
-            /// "prevTrip", "layover"… A list in v2, a string in v1.
+            /// "prevTrip", "layover"… A list in v2, a string in v1, and either can hold both in one
+            /// string ("layover,prevTrip").
             let ProgressStatus: [String]
 
             var isOnEarlierTrip: Bool { ProgressStatus.contains { $0.contains("prevTrip") } }

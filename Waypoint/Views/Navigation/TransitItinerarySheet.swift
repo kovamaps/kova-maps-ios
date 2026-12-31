@@ -99,9 +99,9 @@ struct TransitItinerarySheet: View {
             rideRealtime[ride.id].map { (line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop, service: $0) }
         }
         var first = !refreshingFirst
-        var isReturning = refreshingFirst
         while !Task.isCancelled {
             let force = !first
+            busRealtime.dropStale()
             // In ride order, so the first ride's departure board, the one the rider acts on
             // now, is never waiting behind a later line's feed. The alerts feed is one file for
             // every line: fetched once and handed on, so a refresh costs two requests whatever
@@ -122,10 +122,9 @@ struct TransitItinerarySheet: View {
                service.departures.isEmpty, service.status == .idle,
                let stops = MTASubwayData.busRide(line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop,
                                                  departure: ride.departureCoordinate, arrival: ride.arrivalCoordinate) {
-                await busRealtime.load(line: stops.line, boardingStopID: "MTA_\(stops.boarding)", direction: stops.direction, force: isReturning)
+                await busRealtime.load(line: stops.line, boardingStopID: "MTA_\(stops.boarding)", direction: stops.direction, force: force)
             }
             first = false
-            isReturning = false
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
         }
     }

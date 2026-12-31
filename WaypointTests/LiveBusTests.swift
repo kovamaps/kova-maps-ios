@@ -44,7 +44,7 @@ final class LiveBusTests: XCTestCase {
         ]), now: now)
         XCTAssertEqual(buses.map(\.id), ["good"])
         XCTAssertTrue(MTABusRealtimeService.buses(from: Data(NearbyTransitTests.proxyTrimmed.utf8), now: now).isEmpty,
-                      "the proxy sends no positions, so nothing is drawn")
+                      "an older proxy sends no positions, so nothing is drawn")
         XCTAssertTrue(MTABusRealtimeService.buses(from: Data("no".utf8), now: now).isEmpty)
     }
 
@@ -114,17 +114,17 @@ final class LiveBusTests: XCTestCase {
     func testTheCardAndItsSheetAskOnceBetweenThem() async {
         actor Desk {
             var asked = 0
-            func answer(_ data: Data) async -> Data? {
+            func answer(_ data: Data) async -> GoogleProxy.BusAnswer? {
                 asked += 1
                 try? await Task.sleep(for: .milliseconds(50))
-                return data
+                return .init(data: data)
             }
         }
         let answers = MTABusRealtimeService.Answers(), desk = Desk(), reply = feed([])
         async let card = answers.answer(about: "M15|a", visits: 4) { await desk.answer(reply) }
         async let sheet = answers.answer(about: "M15|a", visits: 4) { await desk.answer(reply) }
         let both = await [card, sheet]
-        XCTAssertEqual(both, [reply, reply])
+        XCTAssertEqual(both.map { $0?.data }, [reply, reply])
         var asked = await desk.asked
         XCTAssertEqual(asked, 1, "both at once")
         _ = await answers.answer(about: "M15|b", visits: 10) { await desk.answer(reply) }
@@ -148,16 +148,40 @@ final class LiveBusTests: XCTestCase {
             await answers.answer(about: "M15|a", visits: 4) {
                 started.fulfill()
                 for await _ in gate { break }
-                return short
+                return .init(data: short)
             }
         }
         await fulfillment(of: [started], timeout: 5)
-        _ = await answers.answer(about: "M15|a", visits: 10) { long }
+        _ = await answers.answer(about: "M15|a", visits: 10) { .init(data: long) }
         open.yield()
         let late = await first.value
-        XCTAssertEqual(late, short)
+        XCTAssertEqual(late?.data, short)
         let kept = await answers.answer(about: "M15|a", visits: 10) { XCTFail("asked again"); return nil }
-        XCTAssertEqual(kept, long)
+        XCTAssertEqual(kept?.data, long)
+    }
+
+    /// The proxy shares an answer for 30 s; the app must not hold it for another 29.
+    func testAProxyAnswerIsReusedOnlyWhileTheServerWouldRepeatIt() async {
+        let answers = MTABusRealtimeService.Answers(), reply = feed([]), start = now
+        _ = await answers.answer(about: "M15|a", visits: 4, now: { start }) { .init(data: reply, freshFor: 12) }
+        let shared = await answers.answer(about: "M15|a", visits: 4, now: { start.addingTimeInterval(5) }) { XCTFail("asked again"); return nil }
+        XCTAssertEqual(shared, .init(data: reply, freshFor: 7), "the second screen polls when the first does")
+        let next = await answers.answer(about: "M15|a", visits: 4, now: { start.addingTimeInterval(12) }) { .init(data: reply, freshFor: 30) }
+        XCTAssertEqual(next?.freshFor, 30)
+    }
+
+    func testEachPollLandsJustAfterTheAnswerRunsOut() {
+        func freshFor(_ header: String?) -> TimeInterval { GoogleProxy.BusAnswer.freshFor(cacheControl: header) }
+        XCTAssertEqual(freshFor("private, max-age=12"), 12)
+        XCTAssertEqual(freshFor("private, max-age=0"), 0)
+        XCTAssertEqual(freshFor("no-store"), 0, "under a second left, not an answer to keep")
+        XCTAssertEqual(freshFor("max-age=3600"), 30)
+        for header in [nil, "private", "max-age=soon", "max-age=nan"] { XCTAssertEqual(freshFor(header), 29) }
+
+        XCTAssertEqual(MTABusRealtimeService.pollDelay(freshFor: 12), 13)
+        XCTAssertEqual(MTABusRealtimeService.pollDelay(freshFor: 0), 10, "never a burst")
+        XCTAssertEqual(MTABusRealtimeService.pollDelay(freshFor: 29), 30, "a direct call: the MTA's limit")
+        XCTAssertEqual(MTABusRealtimeService.pollDelay(freshFor: nil), 30, "no answer")
     }
 
     /// Back from the lock screen with no signal: the old buses go at once, not after the request fails.

@@ -1,0 +1,144 @@
+{
+  "Siri": {
+    "ServiceDelivery": {
+      "ResponseTimestamp": "2026-12-31T00:57:07.685-05:00",
+      "StopMonitoringDelivery": [
+        {
+          "ResponseTimestamp": "2026-12-31T00:57:07.685-05:00",
+          "MonitoredStopVisit": [
+            {
+              "RecordedAtTime": "2026-12-31T00:57:05.000-05:00",
+              "MonitoredVehicleJourney": {
+                "PublishedLineName": [
+                  "M15"
+                ],
+                "DirectionRef": "0",
+                "OriginRef": "MTA_405083",
+                "DestinationRef": "MTA_803054",
+                "DestinationName": [
+                  "EAST HARLEM 125 ST via 1 AV"
+                ],
+                "Monitored": true,
+                "VehicleRef": "MTA NYCT_6051",
+                "VehicleLocation": {
+                  "Latitude": 40.739313,
+                  "Longitude": -73.97676
+                },
+                "Bearing": 53.77424,
+                "MonitoredCall": {
+                  "ExpectedArrivalTime": "2026-12-31T01:05:47.640-05:00",
+                  "AimedArrivalTime": "2027-01-01T01:09:30.707-05:00",
+                  "NumberOfStopsAway": 14,
+                  "Extensions": {
+                    "Distances": {
+                      "StopsFromCall": 14
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "RecordedAtTime": "2026-12-31T00:56:23.000-05:00",
+              "MonitoredVehicleJourney": {
+                "PublishedLineName": [
+                  "M15"
+                ],
+                "DirectionRef": "0",
+                "OriginRef": "MTA_405083",
+                "DestinationRef": "MTA_803054",
+                "DestinationName": [
+                  "EAST HARLEM 125 ST via 1 AV"
+                ],
+                "Monitored": true,
+                "VehicleRef": "MTA NYCT_5316",
+                "VehicleLocation": {
+                  "Latitude": 40.703106,
+                  "Longitude": -74.010862
+                },
+                "Bearing": 13.611524,
+                "MonitoredCall": {
+                  "ExpectedArrivalTime": "2026-12-31T01:24:39.483-05:00",
+                  "AimedArrivalTime": "2027-01-01T01:22:30.713-05:00",
+                  "NumberOfStopsAway": 36,
+                  "Extensions": {
+                    "Distances": {
+                      "StopsFromCall": 36
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "RecordedAtTime": "2026-12-31T00:56:43.000-05:00",
+              "MonitoredVehicleJourney": {
+                "PublishedLineName": [
+                  "M15"
+                ],
+                "DirectionRef": "0",
+                "OriginRef": "MTA_405083",
+                "DestinationRef": "MTA_803054",
+                "DestinationName": [
+                  "EAST HARLEM 125 ST via 1 AV"
+                ],
+                "Monitored": true,
+                "VehicleRef": "MTA NYCT_5329",
+                "VehicleLocation": {
+                  "Latitude": 40.702022,
+                  "Longitude": -74.012738
+                },
+                "Bearing": 104.57422,
+                "ProgressStatus": [
+                  "layover"
+                ],
+                "MonitoredCall": {
+                  "ExpectedArrivalTime": "2026-12-31T01:36:42.187-05:00",
+                  "AimedArrivalTime": "2027-01-01T01:36:30.719-05:00",
+                  "NumberOfStopsAway": 36,
+                  "Extensions": {
+                    "Distances": {
+                      "StopsFromCall": 36
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "RecordedAtTime": "2026-12-31T00:56:48.000-05:00",
+              "MonitoredVehicleJourney": {
+                "PublishedLineName": [
+                  "M15"
+                ],
+                "DirectionRef": "0",
+                "OriginRef": "MTA_405083",
+                "DestinationRef": "MTA_803054",
+                "DestinationName": [
+                  "EAST HARLEM 125 ST via 1 AV"
+                ],
+                "Monitored": true,
+                "VehicleRef": "MTA NYCT_5883",
+                "VehicleLocation": {
+                  "Latitude": 40.724333,
+                  "Longitude": -73.990765
+                },
+                "Bearing": 234.13017,
+                "ProgressStatus": [
+                  "prevTrip"
+                ],
+                "MonitoredCall": {
+                  "ExpectedArrivalTime": "2026-12-31T01:51:42.187-05:00",
+                  "AimedArrivalTime": "2027-01-01T01:51:30.725-05:00",
+                  "NumberOfStopsAway": 37,
+                  "Extensions": {
+                    "Distances": {
+                      "StopsFromCall": 37
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
