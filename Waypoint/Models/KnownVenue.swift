@@ -129,6 +129,9 @@ struct KnownVenue: Equatable {
 
     static let bundled: [KnownVenue] = home + world
 
+    /// Names of the bundled public buildings (`.other`), as their outlines in the published cells carry them.
+    nonisolated static let hallNames = Set(bundled.filter { $0.kind == .other }.map(\.name))
+
     /// Listed by hand; the world's others are in `WorldVenues.swift`.
     private static let home: [KnownVenue] = [
         KnownVenue(name: "John F. Kennedy International Airport", shortName: "JFK",
@@ -566,6 +569,29 @@ struct KnownVenue: Equatable {
         // A student center, listed as a hall (#182, batch 22).
         KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
                    center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
+        // Campus and public buildings, listed as halls (#182, batch 29).
+        KnownVenue(name: "Home2 Suites Shepherdsville", shortName: "Home2 Suites",
+                   center: CLLocationCoordinate2D(latitude: 38.0665, longitude: -85.6945), radius: 40, kind: .other),
+        KnownVenue(name: "Hampton Inn Louisville I-65 @ Brooks Rd.", shortName: "Hampton Inn",
+                   center: CLLocationCoordinate2D(latitude: 38.0628, longitude: -85.7040), radius: 40, kind: .other),
+        KnownVenue(name: "Durham Technical Community College Orange Campus", shortName: "Durham Tech Orange",
+                   center: CLLocationCoordinate2D(latitude: 36.0411, longitude: -79.0928), radius: 40, kind: .other),
+        KnownVenue(name: "Santiago Canyon College Humanities", shortName: "Humanities",
+                   center: CLLocationCoordinate2D(latitude: 33.7961, longitude: -117.7659), radius: 60, kind: .other),
+        KnownVenue(name: "Driftmier Engineering Center", shortName: "Driftmier Center",
+                   center: CLLocationCoordinate2D(latitude: 33.9388, longitude: -83.3750), radius: 100, kind: .other),
+        KnownVenue(name: "Santiago Canyon College Science", shortName: "Science",
+                   center: CLLocationCoordinate2D(latitude: 33.7955, longitude: -117.7656), radius: 60, kind: .other),
+        KnownVenue(name: "Comfort Inn Humboldt Bay", shortName: "Comfort Inn",
+                   center: CLLocationCoordinate2D(latitude: 40.7679, longitude: -124.1922), radius: 40, kind: .other),
+        KnownVenue(name: "Gateway Technical College IMET Center", shortName: "IMET Center",
+                   center: CLLocationCoordinate2D(latitude: 42.7084, longitude: -87.9140), radius: 70, kind: .other),
+        KnownVenue(name: "Good Shepherd Hyland Center", shortName: "Hyland Center",
+                   center: CLLocationCoordinate2D(latitude: 40.5927, longitude: -75.4638), radius: 50, kind: .other),
+        KnownVenue(name: "Arrabelle at Vail", shortName: "Arrabelle at Vail",
+                   center: CLLocationCoordinate2D(latitude: 39.6434, longitude: -106.3884), radius: 50, kind: .other),
+        KnownVenue(name: "The Lodge at Vail", shortName: "The Lodge at Vail",
+                   center: CLLocationCoordinate2D(latitude: 39.6402, longitude: -106.3748), radius: 70, kind: .other),
         // Campus and public buildings, listed as halls (#182, batch 28).
         KnownVenue(name: "Braille Institute", shortName: "Braille Institute",
                    center: CLLocationCoordinate2D(latitude: 33.8391, longitude: -117.9852), radius: 40, kind: .other),
