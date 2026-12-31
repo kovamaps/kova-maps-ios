@@ -724,8 +724,8 @@ struct OverpassIndoorResponse: Decodable {
                 subtype: subtype(kind: kind, tags: tags),
                 detail: IndoorMapParsing.transitDetail(for: tags),
                 floorRefs: isPlace || landside != nil ? [:] : IndoorFloorNames.refs(from: tags))
-            outline.isSite = isPlace && IndoorMapParsing.isMallSite(tags)
             outline.isPublicBuilding = isPlace && IndoorMapParsing.isPublicBuilding(tags)
+            outline.isSite = isPlace && IndoorMapParsing.isMallSite(tags)
             return outline
         }
     }
@@ -784,8 +784,8 @@ struct OverpassIndoorResponse: Decodable {
         feature.floorIsGuess = IndoorMapParsing.gateFloorIsGuess(tags, at: feature.centroid)
         if !feature.levels.isEmpty { feature.floorRefs = IndoorFloorNames.refs(from: tags) }
         feature.detail = IndoorMapParsing.transitDetail(for: tags)
-        feature.isSite = kind == .footprint && IndoorMapParsing.isMallSite(tags)
         feature.isPublicBuilding = kind == .footprint && IndoorMapParsing.isPublicBuilding(tags)
+        feature.isSite = kind == .footprint && IndoorMapParsing.isMallSite(tags)
         return feature
     }
 
