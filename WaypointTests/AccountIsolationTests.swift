@@ -1339,6 +1339,14 @@ final class BusTimeProxyTests: XCTestCase {
         XCTAssertNil(request.url?.query)
     }
 
+    func testTheProxyIsAskedForAsManyBusesAsTheDirectCall() throws {
+        for (asked, sent) in [(10, 10), (50, 10), (0, 1)] {
+            let request = try GoogleProxy.test.busArrivalsRequest(line: "M15", stopID: "MTA_401921", maxVisits: asked, bearer: nil)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            XCTAssertEqual(body["maxVisits"] as? Int, sent, "the server takes 1 to 10")
+        }
+    }
+
     @MainActor
     func testWithoutTheProxyBusesKeepScheduledTimes() async {
         let service = MTABusRealtimeService(proxy: nil)
