@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Added OSM indoor maps for 12 US venues: Manhattan Area Technical College (Kansas), the J.E.R. Chilton YMCA at Rockwall (Texas), Brier Creek Medical Complex (Raleigh, NC), Pinecrest Village Plaza (Florida), San Gabriel Promenade, Calle Real Center (Goleta), Alhambra Courtyard, President Square (Arcadia), Westminster Colony Plaza and Creekside Village Calabasas (California), University Commerce Center (Ashburn, VA) and Calvert Village Marketplace (Prince Frederick, MD) (#182).
 - In public buildings, an open area shows its number when it is one like the rooms' around it ("208", UT Dallas's "2.202"), and a short name such as "O2" shows as a name. Codes such as San Jose's "1.1.04" stay hidden (#182).
 - A place mapped with two names shows both clearly: "Fab Lab / Industrial Design Fab Lab". A mall's unit "203;204" has no label, like its other unit numbers (#182).
 - The release check reads a config file's first line even when the file starts with a byte order mark (#182).
