@@ -947,15 +947,17 @@ final class IndoorViewModel {
 
     /// A room's name that names someone: not a unit number ("3").
     nonisolated static func isTenantName(_ name: String) -> Bool {
-        // "150A" is a meeting room at Washington's convention center.
-        let digits = name.prefix { $0.isNumber }, rest = name.dropFirst(digits.count)
-        if !digits.isEmpty, rest.count == 1, rest.allSatisfy(\.isLetter) { return false }
-        return !name.allSatisfy { $0.isNumber || $0.isWhitespace }
+        // "150A" is a meeting room at Washington's convention center, and "203/204" is two units.
+        !name.split(separator: "/").allSatisfy { part in
+            let digits = part.prefix { $0.isNumber }, rest = part.dropFirst(digits.count)
+            if !digits.isEmpty, rest.count == 1, rest.allSatisfy(\.isLetter) { return true }
+            return part.allSatisfy { $0.isNumber || $0.isWhitespace }
+        }
     }
 
-    /// "207", "2117A", "150A": a room of a hall known by its number alone. In a mall it's a unit, and "12" may be one anywhere.
+    /// "207", "2117A", "203/204": a room of a hall known by its number alone. In a mall it's a unit, and "12" may be one anywhere.
     nonisolated static func isNumberedRoom(_ feature: IndoorFeature) -> Bool {
-        feature.kind == .room && feature.name?.range(of: #"^\d{3,}[A-Za-z]?$"#, options: .regularExpression) != nil
+        feature.kind == .room && feature.name?.range(of: #"^\d{3,}[A-Za-z]?(/\d{3,}[A-Za-z]?)*$"#, options: .regularExpression) != nil
     }
 
     /// "Dry Lab L150", "SE04.1501 Classroom", "Office 138", "SE05.1706": a room of a public building.
@@ -973,13 +975,15 @@ final class IndoorViewModel {
     nonisolated static func isNamedArea(_ name: String) -> Bool {
         let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
         let passages: Set<String> = ["stairs", "stairwell", "staircase", "ramp", "corridor", "hallway", "walkway", "loading", "concourse", "seating"]
-        return isTenantName(name) && !isAreaCode(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
+        return isTenantName(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
     }
 
-    /// "1.1.04", "LL22.6": what San Jose's convention center calls its open areas on paper. A numbered room keeps its
-    /// label, which is on its door; an open area has no door.
-    nonisolated static func isAreaCode(_ name: String) -> Bool {
-        name.contains(where: \.isNumber) && !name.split(whereSeparator: { !$0.isLetter }).contains { $0.count >= 3 }
+    /// Whether a hall's open area is labeled: by its name ("Teen Area", "O2"), or by a number like the rooms' around it
+    /// ("208", UT Dallas's "2.202"). San Jose's convention center gives its areas codes ("1.1.04", "LL22.6") that are on no sign.
+    nonisolated static func isLabeledArea(_ feature: IndoorFeature) -> Bool {
+        guard feature.kind == .area, let name = feature.name else { return false }
+        guard feature.nameIsRef else { return isNamedArea(name) }
+        return name.range(of: #"^(\d{1,2}\.)?\d{3}[A-Za-z]?$"#, options: .regularExpression) != nil
     }
 
     /// An open area is a room unless its name says it sells things: the Shedd Aquarium's "Gift Store".
@@ -2095,8 +2099,8 @@ final class IndoorViewModel {
             // A room numbered "3" is a unit, not a name; a mall's `indoor=area` is a hall, not a tenant.
             // A college's or a hotel's "207" is what its door says.
             // In an aquarium, a library or a church the areas are its exhibits, collections and classes.
-            let isHallArea = isHall && isRoom && feature.kind == .area && isNamedArea(name)
-            let isTenant = isMall && isRoom && (((feature.kind == .room || isHallArea) && isTenantName(name)) || (isHall && isNumberedRoom(feature)))
+            let isHallArea = isHall && isRoom && isLabeledArea(feature)
+            let isTenant = isMall && isRoom && (isHallArea || (feature.kind == .room && isTenantName(name)) || (isHall && isNumberedRoom(feature)))
             // A tenant is a shop unless its name says it's a restroom or an information desk.
             let guessesCategory = isTenant && roomCategory == .service && tenantCategory(named: name) == .shop
             if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }

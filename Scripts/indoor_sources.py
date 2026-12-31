@@ -24,12 +24,16 @@ def stated(changeset):
 
 
 def changesets_of(objects, history):
-    """Changeset id -> the objects it touched, over every version of each object, its corners and its members."""
-    keys = set(objects)
-    for key in objects:
+    """Changeset id -> the objects it touched, over every version of each object, its corners, its members and their corners."""
+    keys, queue = set(), list(objects)
+    while queue:
+        key = queue.pop()
+        if key in keys:
+            continue
+        keys.add(key)
         for version in history.get(key) or []:
-            keys |= {f"node/{n}" for n in version.get("nodes", [])}
-            keys |= {f"{m['type']}/{m['ref']}" for m in version.get("members", [])}
+            queue += [f"node/{n}" for n in version.get("nodes", [])]
+            queue += [f"{m['type']}/{m['ref']}" for m in version.get("members", [])]
     touched = collections.defaultdict(set)
     for key in keys:
         for version in history.get(key) or []:

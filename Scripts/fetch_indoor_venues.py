@@ -214,6 +214,16 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Batch 30.
+    "Pinecrest Village Plaza": (25.65328, -80.32959, 25.65419, -80.32840),
+    "San Gabriel Promenade": (34.10360, -118.08776, 34.10480, -118.08645),
+    "Calle Real Center": (34.44067, -119.82476, 34.44097, -119.82347),
+    "Alhambra Courtyard": (34.09677, -118.12434, 34.09884, -118.12168),
+    "President Square": (34.12424, -118.05941, 34.12519, -118.05883),
+    "Westminster Colony Plaza": (33.74504, -117.96542, 33.74566, -117.96369),
+    "University Commerce Center": (39.05778, -77.44661, 39.05834, -77.44573),
+    "Creekside Village Calabasas": (34.14402, -118.70123, 34.14550, -118.69823),
+    "Calvert Village Marketplace": (38.54441, -76.59204, 38.54585, -76.58958),
     # Batch 28.
     "Cigar Factory": (32.79697, -79.93534, 32.79839, -79.93415),
     "Downtown Crown": (39.11357, -77.20878, 39.11608, -77.20326),
@@ -682,15 +692,24 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus and public buildings (batch 30).
+    "Manhattan Area Technical College": (39.19683, -96.61624, 39.19814, -96.61519),
+    "J.E.R. Chilton YMCA at Rockwall": (32.94477, -96.46049, 32.94531, -96.45989),
+    "Brier Creek Medical Complex": (35.91753, -78.78032, 35.91803, -78.77990),
     # Campus and public buildings (batch 29).
     "Home2 Suites Shepherdsville": (38.06631, -85.69490, 38.06671, -85.69413),
     "Hampton Inn Louisville I-65 @ Brooks Rd.": (38.06258, -85.70435, 38.06307, -85.70367),
     "Durham Technical Community College Orange Campus": (36.04085, -79.09321, 36.04131, -79.09245),
+    # Changeset 165014983, on the edge of both Santiago Canyon buildings, cites the college's parking rules page
+    # (Campus-Parking.aspx) beside a survey and aerial photos. In these cells it moved corners and tagged walkways; no
+    # room or name comes from it.
     "Santiago Canyon College Humanities": (33.79576, -117.76644, 33.79652, -117.76528),
     "Driftmier Engineering Center": (33.93853, -83.37589, 33.93910, -83.37402),
     "Santiago Canyon College Science": (33.79505, -117.76598, 33.79596, -117.76518),
     "Comfort Inn Humboldt Bay": (40.76772, -124.19262, 40.76799, -124.19185),
     "Gateway Technical College IMET Center": (42.70783, -87.91435, 42.70890, -87.91362),
+    # Its mapper says some tags are a research team's own and temporary (discussion of 177500808): "Front Desk", "Lobby",
+    # "Waiting area". Compare the labels before rebuilding this cell.
     "Good Shepherd Hyland Center": (40.59235, -75.46417, 40.59295, -75.46338),
     "Arrabelle at Vail": (39.64304, -106.38870, 39.64373, -106.38814),
     "The Lodge at Vail": (39.63964, -106.37543, 39.64070, -106.37416),
@@ -902,6 +921,19 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Campus and public buildings, listed as halls, and shopping centers (batch 30).
+    ("way", 222022798): ((39.19757, -96.61552), {"shop": "mall", "name": "Manhattan Area Technical College"}),
+    ("way", 260232782): ((32.94506, -96.46022), {"shop": "mall", "name": "J.E.R. Chilton YMCA at Rockwall"}),
+    ("way", 115012329): ((35.91778, -78.78014), {"shop": "mall", "name": "Brier Creek Medical Complex"}),
+    ("way", 1135030762): ((25.65363, -80.32895), {"shop": "mall", "name": "Pinecrest Village Plaza"}),
+    ("relation", 6940236): ((34.10443, -118.08735), {"shop": "mall", "name": "San Gabriel Promenade"}),
+    ("way", 121020739): ((34.44075, -119.82429), {"shop": "mall", "name": "Calle Real Center"}),
+    ("way", 107437164): ((34.09785, -118.12308), {"shop": "mall", "name": "Alhambra Courtyard"}),
+    ("way", 472476426): ((34.12473, -118.05909), {"shop": "mall", "name": "President Square"}),
+    ("way", 479263503): ((33.74534, -117.96478), {"shop": "mall", "name": "Westminster Colony Plaza"}),
+    ("way", 189152751): ((39.05805, -77.44619), {"shop": "mall", "name": "University Commerce Center"}),
+    ("way", 675315803): ((34.14463, -118.69971), {"shop": "mall", "name": "Creekside Village Calabasas"}),
+    ("way", 289075630): ((38.54509, -76.59093), {"shop": "mall", "name": "Calvert Village Marketplace"}),
     # Campus and public buildings, listed as halls (batch 29).
     ("way", 1456990605): ((38.06651, -85.69452), {"shop": "mall", "name": "Home2 Suites Shepherdsville"}),
     ("way", 921906675): ((38.06287, -85.70410), {"shop": "mall", "name": "Hampton Inn Louisville I-65 @ Brooks Rd."}),
@@ -1440,6 +1472,10 @@ SITE_BUILDINGS = {
     *(("way", i) for i in (431020336, 431020388, 1467550631)),  # Royal Plaza
     *(("way", i) for i in (426938165, 1091883655, 1091883656, 1091883657, 1091883658, 1598494962)),  # Pilgrim Shopping Plaza
     *(("way", i) for i in (833536576, 968231211, 968231213)),  # Granite Hill Shoppes
+    *(("way", i) for i in (435745188, 435745189)),  # Pinecrest Village Plaza
+    *(("way", i) for i in (46903490, 46903491, 46903492, 46903497, 107437117, 107437174)),  # Alhambra Courtyard
+    *(("way", i) for i in (47328802, 479263499)),  # Westminster Colony Plaza
+    *(("way", i) for i in (461831283, 461831475, 461831731, 473049113)),  # Creekside Village Calabasas
     *(("way", i) for i in (430541367, 430541432, 430541453)),  # Boulevard Shops
     *(("way", i) for i in (421580310, 421580311, 421580511)),  # Shoppes at Questover
     *(("way", i) for i in (362331348,)),  # Stratham Plaza
