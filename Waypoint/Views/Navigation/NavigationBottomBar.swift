@@ -449,8 +449,7 @@ struct TripCardReveal<Summary: View, List: View>: View {
                 .frame(height: place.list, alignment: .top)
         }
         .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 46))
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 46))
+        .navigationPanelGlass()
         .offset(y: place.sink)
     }
 }

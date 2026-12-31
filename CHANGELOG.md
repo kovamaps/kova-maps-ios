@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- The turn banner is the same clear glass as the trip card at the bottom, with the same corners and no dark tint. Its text, "Then" line and step list are dark on a light phone and white on a dark one, so they stay easy to read (#237).
 - Added OSM indoor maps for 8 US venues: Getty Villa (Pacific Palisades, CA), Henderson Multigenerational Center (Nevada), Brentwood Library (Tennessee), the University of South Dakota's Warren M. Lee Center for the Fine Arts, UT Dallas's Engineering and Computer Science West, Centre Church (Centreville, VA), Ruffin Village (San Diego) and Flagler Park Plaza (Miami-Dade County, FL) (#182).
 - A beauty counter that Apple's search pins at a shopping center's street address shows in the one store there that sells the brand. Seabrook Commons' Lancôme is in its Ulta Beauty, not on the Walmart (#227).
 - A store Apple's search lists twice a few steps apart shows once: Magnolia Shopping Center has one Starbucks. Real branches of a chain stay, and a store is moved to where it is mapped only when Apple's pin is an address's and not a spot of its own (#228).
