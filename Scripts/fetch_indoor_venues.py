@@ -1098,6 +1098,16 @@ def rounded(points):
     return [{"lat": round(p["lat"], 6), "lon": round(p["lon"], 6)} for p in points]
 
 
+def stored(points):
+    """`rounded`, unless rounding would change what a closed outline encloses by more than a fifth: a strip narrower
+    than about half a metre came back at half its size. Those keep OpenStreetMap's own seven decimals."""
+    if len(points) > 3 and points[0] == points[-1]:
+        full, short = abs(twice_area(whole(points, 7))), abs(twice_area(whole(points, 6)))
+        if not full * 0.8 <= short <= full * 1.2:
+            return [{"lat": round(p["lat"], 7), "lon": round(p["lon"], 7)} for p in points]
+    return rounded(points)
+
+
 def self_contacts(ring, only=None):
     """Where a closed outline touches or crosses itself: pairs of sides that aren't neighbours and meet, and corners
     where it turns straight back. `ring` holds whole-number points, its last the same as its first. Empty for a sound
@@ -1158,8 +1168,8 @@ def mended(points):
     if len(points) < 4 or points[0] != points[-1]:
         return rounded(points)
     ring = whole(points, 6)
-    if len(ring) > 3 and not self_contacts(ring):
-        return rounded(points)
+    if len(ring) > 3 and not self_contacts(ring) and (out := stored(points)) == rounded(points):
+        return out
     ring = whole(points, 7)
     if len(ring) < 4:
         return rounded(points)
@@ -1562,7 +1572,7 @@ def compact(element, *, mall_rings=()):
         if tags.get("aeroway") == "jet_bridge" and element.get("nodes"):
             out["nodes"] = element["nodes"]
     else:
-        members = [{"role": m.get("role") or "", "geometry": rounded(m["geometry"])}
+        members = [{"role": m.get("role") or "", "geometry": stored(m["geometry"])}
                    for m in element.get("members") or []
                    if m.get("type") == "way" and m.get("geometry") and None not in m["geometry"]]
         if not members:

@@ -318,6 +318,41 @@ final class OffsetFloorSignTests: XCTestCase {
         XCTAssertTrue(moved(candle, pins: [0]))
         XCTAssertFalse(moved(candle, pins: []), "Apple's own spot for it")
         XCTAssertFalse(moved(listing("up", "Yankee Candle", 42.8950, -70.8660, statedFloor: 3), pins: [0]), "Level 3 isn't the ground floor")
+        XCTAssertFalse(moved(listing("up", "Yankee Candle", 42.8950, -70.8660, statedFloor: 2), pins: [0]), "nor is Level 2")
+        XCTAssertTrue(moved(listing("street", "Yankee Candle", 42.8950, -70.8660, statedFloor: 1), pins: [0]))
+        func movedTo(_ level: Double, stated: Int) -> Bool {
+            let up = [IndoorPOI(id: "osm:1", name: "Yankee Candle", category: .shop, level: level, coordinate: mapped[0].coordinate, additionalLevels: [level])]
+            return !IndoorViewModel.misplacedTwins(of: [listing("a", "Yankee Candle", 42.8950, -70.8660, statedFloor: stated)], matched: [nil],
+                                                   addressPins: [0], among: IndoorViewModel.twinsByName(up)).isEmpty
+        }
+        XCTAssertFalse(movedTo(2, stated: 1), "Level 1 is 0 or 1 on the map, not 2")
+        XCTAssertTrue(movedTo(1, stated: 1))
+        XCTAssertTrue(movedTo(1, stated: 2))
+        XCTAssertFalse(movedTo(-1, stated: 0))
+    }
+
+    /// The only Starbucks Apple lists may be the one in the Target, and the only one mapped another.
+    func testABranchInsideABigStoreStaysThere() {
+        func store(_ name: String, _ shop: String?) -> IndoorFeature {
+            IndoorFeature(id: 9, kind: .shop, name: name, levels: [0],
+                          coordinates: [(42.8940, -70.8680), (42.8940, -70.8670), (42.8946, -70.8670), (42.8946, -70.8680), (42.8940, -70.8680)]
+                              .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }, isArea: true, subtype: shop)
+        }
+        func isInside(_ name: String, _ category: IndoorPOI.Category, _ host: IndoorFeature, latitude: Double = 42.8943) -> Bool {
+            !IndoorViewModel.branchesInside(of: [listing("a", name, latitude, -70.8675, category: category)], stores: [host]).isEmpty
+        }
+        let target = store("Target", "department_store")
+        XCTAssertTrue(isInside("Starbucks", .food, target))
+        XCTAssertTrue(isInside("Ulta Beauty", .shop, target))
+        XCTAssertFalse(isInside("Yankee Candle", .shop, target))
+        XCTAssertFalse(isInside("Target", .shop, target))
+        XCTAssertFalse(isInside("Starbucks", .food, target, latitude: 42.8950), "outside it")
+        XCTAssertFalse(isInside("Starbucks", .food, store("GNC", "nutrition_supplements")), "no room for one")
+
+        let place = listing("a", "Starbucks", 42.8943, -70.8675)
+        let mapped = [IndoorPOI(id: "osm:1", name: "Starbucks", category: .food, level: 0, coordinate: CLLocationCoordinate2D(latitude: 42.8930, longitude: -70.8685))]
+        XCTAssertTrue(IndoorViewModel.misplacedTwins(of: [place], matched: [nil], addressPins: [0], branchesInside: [0],
+                                                     among: IndoorViewModel.twinsByName(mapped)).isEmpty)
     }
 
     /// Magnolia Shopping Center: Apple lists the Ralphs' Starbucks at its own address and at the liquor store's (#228).
@@ -357,6 +392,8 @@ final class OffsetFloorSignTests: XCTestCase {
         XCTAssertEqual(dropped([one, listing("2", "Starbucks", 34.43605, -119.80400, address: "20 Main St, Goleta, CA"),
                                 listing("3", "Ralphs", 34.43590, -119.80410, address: "10 Main St, Goleta, CA"),
                                 listing("4", "Target", 34.43610, -119.80410, address: "20 Main St, Goleta, CA")]), [], "each in a store of its own")
+        XCTAssertEqual(dropped([listing("1", "Starbucks", 34.43590, -119.80400, address: "10 Main St, Level 1, Goleta, CA", statedFloor: 1),
+                                listing("2", "Starbucks", 34.43605, -119.80400, address: "10 Main St, Level 2, Goleta, CA", statedFloor: 2)]), [], "two floors")
         let mapped = [34.43590, 34.43605].map {
             IndoorPOI(id: "osm:\($0)", name: "Starbucks", category: .food, level: 0, coordinate: CLLocationCoordinate2D(latitude: $0, longitude: -119.804))
         }
@@ -366,9 +403,11 @@ final class OffsetFloorSignTests: XCTestCase {
 
     func testACounterGoesInTheOnlyStoreThatHasIt() {
         func store(_ name: String) -> IndoorPOI { listing(name, name, 42.8930, -70.8680, category: .shop) }
-        func host(_ name: String, _ stores: [String]) -> String? {
-            IndoorViewModel.counterHost(of: store(name), among: IndoorViewModel.twinsByName(stores.map(store)))?.name
+        func host(_ name: String, _ stores: [String], listed: [String] = []) -> String? {
+            IndoorViewModel.counterHost(of: store(name), among: IndoorViewModel.twinsByName(stores.map(store)), listed: listed.map(store))?.name
         }
+        XCTAssertNil(host("Lancôme", ["Ulta Beauty", "Walmart"], listed: ["Lancôme", "Ulta Beauty", "Macy's"]), "a Macy's only Apple has")
+        XCTAssertEqual(host("Lancôme", ["Ulta Beauty"], listed: ["Lancôme", "Ulta Beauty", "Walmart"]), "Ulta Beauty")
         XCTAssertEqual(host("Lancôme", ["Ulta Beauty", "Walmart"]), "Ulta Beauty")
         XCTAssertNil(host("Lancôme", ["Ulta Beauty", "Macy's"]), "either could have it")
         XCTAssertNil(host("Lancôme", ["Walmart"]))
