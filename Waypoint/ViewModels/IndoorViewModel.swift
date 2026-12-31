@@ -963,6 +963,19 @@ final class IndoorViewModel {
         return !words.isDisjoint(with: rooms) || name.range(of: #"\d{3}"#, options: .regularExpression) != nil
     }
 
+    /// An open area of a hall that is somewhere to go ("Caribbean Reef", "Teen Area"), not a way through it.
+    nonisolated static func isNamedArea(_ name: String) -> Bool {
+        let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        let passages: Set<String> = ["stairs", "stairwell", "staircase", "ramp", "corridor", "hallway", "walkway", "loading", "concourse", "seating"]
+        return isTenantName(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
+    }
+
+    /// An open area is a room unless its name says it sells things: the Shedd Aquarium's "Gift Store".
+    nonisolated static func isStoreName(_ name: String) -> Bool {
+        let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        return !words.isDisjoint(with: ["store", "shop", "bookstore", "giftshop"])
+    }
+
     /// Whether OpenStreetMap's `room` says a hall's named room is no store: the Getty Villa's "Athenian Vases" is a
     /// gallery. `shop`, `retail` and places to eat keep theirs, and a bare room (`yes`) goes by its name.
     nonisolated static func isRoomKind(_ room: String?) -> Bool {
@@ -2067,13 +2080,17 @@ final class IndoorViewModel {
             var roomCategory = IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: name, isAirport: isAirport)
             let isRoom = [.room, .area].contains(feature.kind) && feature.isArea && !feature.levels.isEmpty
             let isServiceRoom = isRoom && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
-            // A room numbered "3" is a unit, not a name; an `indoor=area` is a hall, not a tenant.
-            let isTenant = isMall && isRoom && feature.kind == .room && isTenantName(name)
+            // A room numbered "3" is a unit, not a name; a mall's `indoor=area` is a hall, not a tenant.
+            // In an aquarium, a library or a church the areas are its exhibits, collections and classes.
+            let isHallArea = isHall && isRoom && feature.kind == .area && isNamedArea(name)
+            let isTenant = isMall && isRoom && (feature.kind == .room || isHallArea) && isTenantName(name)
             // A tenant is a shop unless its name says it's a restroom or an information desk.
             let guessesCategory = isTenant && roomCategory == .service && tenantCategory(named: name) == .shop
             if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
             // A campus or courthouse's labs, offices and numbered rooms aren't shops.
-            if isHall, guessesCategory, isRoomName(name) || isRoomKind(feature.subtype) { roomCategory = .service }
+            if isHall, guessesCategory, isRoomName(name) || isRoomKind(feature.subtype) || (isHallArea && !isStoreName(name)) {
+                roomCategory = .service
+            }
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
                     || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
             guard feature.coordinates.count == 1 || feature.isArea || feature.subtype == "security_check" else { return nil }

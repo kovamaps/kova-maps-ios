@@ -320,6 +320,18 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true).map(\.category), Array(repeating: .shop, count: 5))
     }
 
+    /// The Shedd Aquarium's exhibits are open areas (`indoor=area`), and had no labels.
+    @MainActor
+    func testAHallsNamedOpenAreasAreRooms() {
+        let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 41.8676, longitude: -87.6141), halfSide: 5)
+        let names = ["Caribbean Reef", "Gift Store", "Phelps Auditorium", "North Lobby", "12", "SE05 Stairwell", "Exit Lane", "Ramp"]
+        let areas = names.enumerated().map { IndoorFeature(id: Int64($0.offset + 1), kind: .area, name: $0.element, levels: [0], coordinates: ring, isArea: true) }
+        let hall = IndoorViewModel.mappedPlaces(in: areas, isAirport: false, isMall: true, isHall: true)
+        XCTAssertEqual(hall.map(\.name), ["Caribbean Reef", "Gift Store", "Phelps Auditorium", "North Lobby"], "a passage is nowhere to go")
+        XCTAssertEqual(hall.map(\.category), [.service, .shop, .service, .service])
+        XCTAssertTrue(IndoorViewModel.mappedPlaces(in: areas, isAirport: false, isMall: true).isEmpty, "a mall's areas are its halls")
+    }
+
     @MainActor
     func testAMallsNamedRoomsAreItsTenants() {
         let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 25.957, longitude: -80.143), halfSide: 20)
