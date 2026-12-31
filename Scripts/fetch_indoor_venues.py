@@ -214,6 +214,9 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Batch 27.
+    "Ruffin Village": (32.83052, -117.12873, 32.83128, -117.12682),
+    "Flagler Park Plaza": (25.76981, -80.33273, 25.77332, -80.32839),
     # Batch 26.
     "Boulevard Shops": (34.24557, -118.53713, 34.24694, -118.53627),
     "Shoppes at Questover": (38.67477, -90.46535, 38.67623, -90.46309),
@@ -673,6 +676,13 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus and public buildings (batch 27).
+    "Henderson Multigenerational Center": (36.01870, -115.07966, 36.01964, -115.07805),
+    "Getty Villa": (34.04513, -118.56525, 34.04581, -118.56442),
+    "Centre Church": (38.83225, -77.47121, 38.83331, -77.46978),
+    "Warren M. Lee Center for the Fine Arts": (42.78831, -96.92395, 42.78931, -96.92264),
+    "Brentwood Library": (35.99402, -86.79033, 35.99508, -86.78886),
+    "Engineering and Computer Science West": (32.98575, -96.75232, 32.98647, -96.75113),
     # Campus buildings (batch 26).
     "Life Science Building": (41.37958, -83.64096, 41.38024, -83.64036),
     "Psychology Building": (41.38020, -83.64004, 41.38075, -83.63954),
@@ -866,6 +876,15 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Campus and public buildings, listed as halls, and shopping centers (batch 27).
+    ("way", 575298842): ((36.01920, -115.07918), {"shop": "mall", "name": "Henderson Multigenerational Center"}),
+    ("relation", 6180870): ((34.04548, -118.56482), {"shop": "mall", "name": "Getty Villa"}),
+    ("relation", 3104520): ((38.83280, -77.47064), {"shop": "mall", "name": "Centre Church"}),
+    ("way", 159052924): ((42.78874, -96.92327), {"shop": "mall", "name": "Warren M. Lee Center for the Fine Arts"}),
+    ("way", 658245274): ((35.99458, -86.78967), {"shop": "mall", "name": "Brentwood Library"}),
+    ("relation", 8384532): ((32.98612, -96.75162), {"shop": "mall", "name": "Engineering and Computer Science West"}),
+    ("way", 533688744): ((32.83095, -117.12765), {"shop": "mall", "name": "Ruffin Village"}),
+    ("way", 831442555): ((25.77143, -80.33077), {"shop": "mall", "name": "Flagler Park Plaza"}),
     # Campus buildings, listed as halls, and shopping centers (batch 26).
     ("way", 182407710): ((41.37986, -83.64059), {"shop": "mall", "name": "Life Science Building"}),
     ("way", 182407707): ((41.38048, -83.63985), {"shop": "mall", "name": "Psychology Building"}),
@@ -1115,6 +1134,12 @@ def whole(points, places):
     return out
 
 
+def twice_area(ring):
+    """Twice what a closed ring of whole-number points encloses, by its direction."""
+    x, y = ring[0]
+    return sum((a[0] - x) * (b[1] - y) - (b[0] - x) * (a[1] - y) for a, b in zip(ring, ring[1:]))
+
+
 # How far a repair may move a corner, in units of 10^-7 degrees (about 1 cm).
 MEND_REACH = 6
 
@@ -1125,8 +1150,9 @@ def mended(points):
     Rooms and walls traced in detail come back to the same corner (a wall meeting a wall), or cross by a
     centimetre; rounding to 10 cm folds thin walls too. Such a shape has no clear inside, and may fill wrongly or
     not at all. First OSM's own precision is tried, then the corners at fault are moved apart, each by at most
-    MEND_REACH. A line drawn out and back becomes the plain line. A fault that needs more than that raises: it is a
-    mapping mistake to look at, not to paper over. OpenStreetMap itself is never changed."""
+    MEND_REACH. A line drawn out and back becomes the plain line, and an outline traced round twice is taken once. A
+    fault that needs more than that, or a repair that would shrink the shape, raises: it is a mapping mistake to look
+    at, not to paper over. OpenStreetMap itself is never changed."""
     if len(points) % 2 and points == points[::-1]:
         return rounded(points[:len(points) // 2 + 1])
     if len(points) < 4 or points[0] != points[-1]:
@@ -1137,7 +1163,11 @@ def mended(points):
     ring = whole(points, 7)
     if len(ring) < 4:
         return rounded(points)
+    lap = (len(ring) - 1) // 2
+    if lap > 2 and ring[:lap] == ring[lap:-1]:
+        ring = ring[lap:]
     faults, original, count = self_contacts(ring), list(ring), len(ring) - 1
+    enclosed = abs(twice_area(ring))
     while faults:
         at_fault = sorted({n % count for pair in faults for i in pair for n in (i, i + 1)})
         # One corner first; where that can't help, a whole side.
@@ -1168,6 +1198,8 @@ def mended(points):
             ring, faults, original = trial, left, turned_original
             continue
         _, ring, faults = best
+    if abs(twice_area(ring)) < enclosed * 0.8:
+        raise ValueError("outline can't be repaired without flattening it")
     return [{"lat": y / 1e7, "lon": x / 1e7} for x, y in ring]
 
 
@@ -1338,6 +1370,9 @@ SITE_BUILDINGS = {
     *(("way", i) for i in (558871100, 558871101, 1312602655, 1312602656, 1582411381)),  # Seabrook Commons
     *(("way", i) for i in (315255689, 315255690, 315255691, 315255693, 315255694, 550367728, 550367729,
                            1206321106)),  # City Square Center
+    *(("way", i) for i in (31802128, 31808054, 31808516, 921827423)),  # Ruffin Village
+    *(("way", i) for i in (279427548, 310337092, 435387718, 435541740, 435732812, 645106605, 645106609,
+                           1138500299, 1347162737)),  # Flagler Park Plaza
     *(("way", i) for i in (430541367, 430541432, 430541453)),  # Boulevard Shops
     *(("way", i) for i in (421580310, 421580311, 421580511)),  # Shoppes at Questover
     *(("way", i) for i in (362331348,)),  # Stratham Plaza
@@ -1647,6 +1682,26 @@ def fetch_osm_api(row, col):
     return elements
 
 
+# Walls drawn as one line with loops inside them, joined by a stretch traced both ways: Lehigh's HST building, floor 1.
+# Postpass gives back only the outside of such a way, so their corners are read from OpenStreetMap itself.
+LOOPED_WALLS = {1430814054, 1431897870, 1432654577, 1432763970}
+
+
+def restore_loops(elements, read=None):
+    """Gives LOOPED_WALLS among Postpass's elements the corners OpenStreetMap has. Raises when it can't be read: a
+    cell without the loops mustn't quietly replace one that has them."""
+    def ask(way):
+        request = urllib.request.Request(f"https://api.openstreetmap.org/api/0.6/way/{way}/full.json", headers={"User-Agent": USER_AGENT})
+        return json.loads(urllib.request.urlopen(request, timeout=60).read())["elements"]
+
+    for e in elements:
+        if e["type"] == "way" and e["id"] in LOOPED_WALLS:
+            found = (read or ask)(e["id"])
+            at = {n["id"]: {"lat": n["lat"], "lon": n["lon"]} for n in found if n["type"] == "node"}
+            e["geometry"] = [at[n] for w in found if w["type"] == "way" for n in w["nodes"]]
+    return elements
+
+
 POSTPASS = "https://postpass.geofabrik.de/api/interpreter"
 
 
@@ -1665,7 +1720,7 @@ def fetch_postpass(box):
     for attempt in range(4):
         try:
             request = urllib.request.Request(POSTPASS, data=body, headers={"User-Agent": USER_AGENT})
-            return postpass_elements(json.loads(urllib.request.urlopen(request, timeout=120).read())["result"])
+            return restore_loops(postpass_elements(json.loads(urllib.request.urlopen(request, timeout=120).read())["result"]))
         except (OSError, ValueError, KeyError) as error:
             print(f"  postpass failed: {error}", file=sys.stderr)
             time.sleep(10 * (attempt + 1))
@@ -1761,6 +1816,8 @@ CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 # Way 626938188 (Cal Poly's Parking Structure 131) stays, though it was first drawn from "Cal Poly Planroom datasets"
 # (changeset 62766159): a garage's outside shape, its corners adjusted in 2021, with nothing of the dining complex's inside.
 LEFT_OUT = {
+    ("node", 10612824199),  # Party City, Flagler Park Plaza: the chain shut its stores in 2025
+    ("node", 4499014496),   # Buybuy Baby, Flagler Park Plaza: the chain shut its stores by 2024
     ("node", 8672345751),   # Matador, The Village at Meridian: renamed from Google Maps
     ("node", 7962371383),   # Vegan Fusion, Meadows on the Parkway: its own mapper's note doubts it exists
     *(("way", i) for i in range(881174951, 881174960)),  # Villa Park: nine unnamed rooms, each on both floors

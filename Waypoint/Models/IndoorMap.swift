@@ -883,6 +883,8 @@ struct IndoorPOI: Identifiable, Sendable {
     var hint: String? = nil
     /// The floor the place's own address states ("Level 2"), counted from 1. See `StatedFloor`.
     var statedFloor: Int? = nil
+    /// The street number and unit in an Apple listing's address, for telling one store listed twice from two.
+    var address: ListedAddress? = nil
     /// A shorter name for the map where the full one repeats what's around it: "Pick-Up B" beside
     /// Terminal 4 for "Terminal 4 Pick-Up B". The directory keeps `name`.
     var label: String? = nil
