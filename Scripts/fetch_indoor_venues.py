@@ -214,6 +214,12 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Batch 28.
+    "Cigar Factory": (32.79697, -79.93534, 32.79839, -79.93415),
+    "Downtown Crown": (39.11357, -77.20878, 39.11608, -77.20326),
+    "Royal Plaza": (34.26378, -118.52324, 34.26436, -118.52271),
+    "Pilgrim Shopping Plaza": (40.83305, -74.22701, 40.83688, -74.22352),
+    "Granite Hill Shoppes": (43.06983, -71.45046, 43.07125, -71.44836),
     # Batch 27.
     "Ruffin Village": (32.83052, -117.12873, 32.83128, -117.12682),
     "Flagler Park Plaza": (25.76981, -80.33273, 25.77332, -80.32839),
@@ -676,6 +682,14 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus and public buildings (batch 28).
+    "Braille Institute": (33.83886, -117.98543, 33.83928, -117.98504),
+    "DTCC Wynn Student Services Center": (35.97286, -78.88147, 35.97361, -78.88100),
+    "Wyndham Grand Pittsburgh Downtown": (40.44124, -80.00701, 40.44218, -80.00585),
+    "Shedd Aquarium": (41.86699, -87.61465, 41.86825, -87.61271),
+    "Anthem Community Church": (35.99397, -115.10282, 35.99423, -115.10224),
+    "Lynchburg City Hall": (37.41376, -79.14292, 37.41437, -79.14223),
+    "Kirner-Johnson Building": (43.04799, -75.40996, 43.04890, -75.40890),
     # Campus and public buildings (batch 27).
     "Henderson Multigenerational Center": (36.01870, -115.07966, 36.01964, -115.07805),
     "Getty Villa": (34.04513, -118.56525, 34.04581, -118.56442),
@@ -876,6 +890,19 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Campus and public buildings, listed as halls, and shopping centers (batch 28).
+    ("relation", 14548427): ((33.83905, -117.98519), {"shop": "mall", "name": "Braille Institute"}),
+    ("way", 204985084): ((35.97327, -78.88121), {"shop": "mall", "name": "DTCC Wynn Student Services Center"}),
+    ("way", 222405386): ((40.44167, -80.00650), {"shop": "mall", "name": "Wyndham Grand Pittsburgh Downtown"}),
+    ("relation", 17430414): ((41.86755, -87.61386), {"shop": "mall", "name": "Shedd Aquarium"}),
+    ("relation", 16330416): ((35.99413, -115.10250), {"shop": "mall", "name": "Anthem Community Church"}),
+    ("way", 319629820): ((37.41411, -79.14249), {"shop": "mall", "name": "Lynchburg City Hall"}),
+    ("way", 156411560): ((43.04837, -75.40956), {"shop": "mall", "name": "Kirner-Johnson Building"}),
+    ("way", 263441440): ((32.79811, -79.93504), {"shop": "mall", "name": "Cigar Factory"}),
+    ("way", 668404587): ((39.11492, -77.20583), {"shop": "mall", "name": "Downtown Crown"}),
+    ("way", 1280089761): ((34.26403, -118.52307), {"shop": "mall", "name": "Royal Plaza"}),
+    ("way", 308834714): ((40.83509, -74.22597), {"shop": "mall", "name": "Pilgrim Shopping Plaza"}),
+    ("way", 753686459): ((43.07083, -71.44964), {"shop": "mall", "name": "Granite Hill Shoppes"}),
     # Campus and public buildings, listed as halls, and shopping centers (batch 27).
     ("way", 575298842): ((36.01920, -115.07918), {"shop": "mall", "name": "Henderson Multigenerational Center"}),
     ("relation", 6180870): ((34.04548, -118.56482), {"shop": "mall", "name": "Getty Villa"}),
@@ -1383,6 +1410,12 @@ SITE_BUILDINGS = {
     *(("way", i) for i in (31802128, 31808054, 31808516, 921827423)),  # Ruffin Village
     *(("way", i) for i in (279427548, 310337092, 435387718, 435541740, 435732812, 645106605, 645106609,
                            1138500299, 1347162737)),  # Flagler Park Plaza
+    *(("way", i) for i in (369610899, 369610901, 868508311, 1155641283, 1233227187, 1236019795, 1236019804,
+                           1236146018, 1236146025, 1236156052, 1554819196)),  # Downtown Crown
+    ("relation", 17072323),  # LA Fitness, Downtown Crown, with no floor in OpenStreetMap
+    *(("way", i) for i in (431020336, 431020388, 1467550631)),  # Royal Plaza
+    *(("way", i) for i in (426938165, 1091883655, 1091883656, 1091883657, 1091883658, 1598494962)),  # Pilgrim Shopping Plaza
+    *(("way", i) for i in (833536576, 968231211, 968231213)),  # Granite Hill Shoppes
     *(("way", i) for i in (430541367, 430541432, 430541453)),  # Boulevard Shops
     *(("way", i) for i in (421580310, 421580311, 421580511)),  # Shoppes at Questover
     *(("way", i) for i in (362331348,)),  # Stratham Plaza
@@ -1826,6 +1859,10 @@ CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 # Way 626938188 (Cal Poly's Parking Structure 131) stays, though it was first drawn from "Cal Poly Planroom datasets"
 # (changeset 62766159): a garage's outside shape, its corners adjusted in 2021, with nothing of the dining complex's inside.
 LEFT_OUT = {
+    # Neighbors of batch 28's venues, no part of them. Beside the Wyndham Grand Pittsburgh: edits citing Lyft's
+    # imagery and a downtown investment map. By the Shedd Aquarium: Soldier Field has a version nobody can read.
+    ("way", 554742423), ("way", 226606698), ("way", 554734924), ("relation", 2947501), ("node", 4149829696),
+    ("relation", 16699535),
     ("node", 10612824199),  # Party City, Flagler Park Plaza: the chain shut its stores in 2025
     ("node", 4499014496),   # Buybuy Baby, Flagler Park Plaza: the chain shut its stores by 2024
     ("node", 8672345751),   # Matador, The Village at Meridian: renamed from Google Maps

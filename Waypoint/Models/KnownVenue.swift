@@ -566,6 +566,21 @@ struct KnownVenue: Equatable {
         // A student center, listed as a hall (#182, batch 22).
         KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
                    center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
+        // Campus and public buildings, listed as halls (#182, batch 28).
+        KnownVenue(name: "Braille Institute", shortName: "Braille Institute",
+                   center: CLLocationCoordinate2D(latitude: 33.8391, longitude: -117.9852), radius: 40, kind: .other),
+        KnownVenue(name: "DTCC Wynn Student Services Center", shortName: "Wynn Center",
+                   center: CLLocationCoordinate2D(latitude: 35.9732, longitude: -78.8812), radius: 50, kind: .other),
+        KnownVenue(name: "Wyndham Grand Pittsburgh Downtown", shortName: "Wyndham Grand",
+                   center: CLLocationCoordinate2D(latitude: 40.4417, longitude: -80.0064), radius: 60, kind: .other),
+        KnownVenue(name: "Shedd Aquarium", shortName: "Shedd Aquarium",
+                   center: CLLocationCoordinate2D(latitude: 41.8676, longitude: -87.6137), radius: 90, kind: .other),
+        KnownVenue(name: "Anthem Community Church", shortName: "Anthem Community Church",
+                   center: CLLocationCoordinate2D(latitude: 35.9941, longitude: -115.1025), radius: 40, kind: .other),
+        KnownVenue(name: "Lynchburg City Hall", shortName: "Lynchburg City Hall",
+                   center: CLLocationCoordinate2D(latitude: 37.4141, longitude: -79.1426), radius: 40, kind: .other),
+        KnownVenue(name: "Kirner-Johnson Building", shortName: "Kirner-Johnson Building",
+                   center: CLLocationCoordinate2D(latitude: 43.0484, longitude: -75.4094), radius: 70, kind: .other),
         // Campus and public buildings, listed as halls (#182, batch 27).
         KnownVenue(name: "Henderson Multigenerational Center", shortName: "Multigenerational Center",
                    center: CLLocationCoordinate2D(latitude: 36.0192, longitude: -115.0789), radius: 90, kind: .other),

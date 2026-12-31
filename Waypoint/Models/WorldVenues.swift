@@ -209,6 +209,11 @@ extension KnownVenue {
     private static let worldMalls: [Row] = [
         ("Ruffin Village", "Ruffin Village", 32.83090, -117.12778, 100),
         ("Flagler Park Plaza", "Flagler Park Plaza", 25.77156, -80.33056, 290),
+        ("Cigar Factory", "Cigar Factory", 32.79768, -79.93474, 90),
+        ("Downtown Crown", "Downtown Crown", 39.11482, -77.20602, 250),
+        ("Royal Plaza", "Royal Plaza", 34.26407, -118.52297, 50),
+        ("Pilgrim Shopping Plaza", "Pilgrim Shopping Plaza", 40.83497, -74.22526, 260),
+        ("Granite Hill Shoppes", "Granite Hill Shoppes", 43.07054, -71.44941, 100),
         ("Boulevard Shops", "Boulevard Shops", 34.24625, -118.53670, 90),
         ("Shoppes at Questover", "Shoppes at Questover", 38.67550, -90.46422, 110),
         ("Stratham Plaza", "Stratham Plaza", 43.01025, -70.91733, 100),
