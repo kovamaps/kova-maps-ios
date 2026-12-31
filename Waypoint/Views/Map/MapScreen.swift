@@ -96,6 +96,8 @@ struct MapScreen: View {
     /// Bumped on a rotation or fold, so the sheet's height settles again for the new layout
     /// even if it measures the same as before.
     @State private var layoutEpoch = 0
+    /// Frames the transit leg again after a rotation or fold.
+    @State private var transitReframe: Task<Void, Never>?
     /// The window's larger horizontal safe-area inset (a Pro iPhone on its side: 62pt).
     @State private var horizontalSafeInset: CGFloat = 0
     /// The window width `searchSheetFrame` was measured at; a frame from another width is
@@ -165,6 +167,11 @@ struct MapScreen: View {
     /// Ground metres covered by one screen point at the current zoom, refreshed whenever the
     /// camera settles. Only used to size the blue dot's accuracy halo.
     @State private var navBarHeight: CGFloat = 120
+    /// How far the trip card is being pulled. Read by the card and by what fades under it
+    /// (`FadesUnderTripList`), never by this screen's body.
+    @State private var tripListPull = LiveLength()
+    /// Where iPhone Duo's status column ends, from the top of the window (`StatusColumnReader`).
+    @State private var statusColumn: StatusColumnReader.Reading?
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
     @State private var bottomSafeArea: CGFloat = 34
@@ -186,6 +193,9 @@ struct MapScreen: View {
     /// speed-trap reports; the alert is what's worth saying right now.
     @State private var markerCache = CameraMarkerCache()
     @State private var transitRouteCache = TransitRouteContentCache()
+    /// Bus Time for the bus being waited for or ridden. The transit card keeps it current and
+    /// shows its times; the map shows its buses.
+    @State private var busRealtime = MTABusRealtimeService()
     @State private var speedCameras = SpeedCameraService.shared
     /// The enforcement cameras marked on the map: along the route, or around it while browsing.
     @State private var cameraPins = CameraPinsModel()
@@ -1339,6 +1349,15 @@ struct MapScreen: View {
             // frame the route once for it (a panned map is left alone).
             layoutEpoch &+= 1
             if directionsViewModel.isActive, !navigationViewModel.isActive { owesRouteFit(.layout) }
+            // A transit trip frames its leg only as the leg changes, so frame it for this shape
+            // too, once the map and the card have both taken it.
+            transitReframe?.cancel()
+            guard isTransitTrip else { return }
+            transitReframe = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled, isTransitTrip, !isCameraUserControlled else { return }
+                frameTransitLeg(force: true)
+            }
         }
         .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
         // The card's frame is kept across a rotation: its reach is worked out against the
@@ -1410,10 +1429,44 @@ struct MapScreen: View {
     /// Whether the floating trip buttons (three stacked on the right) have room between the
     /// turn banner and the trip card. With the card pulled up on a short screen they don't.
     private var navigationControlsFit: Bool {
-        // With the trip buttons in the rail's column only the location button is left here.
-        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : Self.railButtonsHeight + 4)
-            >= navigationBannerBottom + 6
+        // With the trip buttons in the rail's column, or beside the card, only the location
+        // button is left here.
+        !isTripListExpanded && fitsAboveTripCard(buttonsOnStatusColumn || buttonsBesideCard ? 56 : navSideButtonsHeight + 4)
     }
+
+    private func fitsAboveTripCard(_ height: CGFloat) -> Bool {
+        screenHeight - bottomControlClearance - height >= tripTopCoverage + 6
+    }
+
+    /// A phone on its side: the banner and the trip card keep to the leading side, one over the
+    /// other with no height between them for the trip buttons, which stand clear of both.
+    private var buttonsBesideCard: Bool {
+        !buttonsOnStatusColumn && !fitsAboveTripCard(navSideButtonsHeight + 4) && MapOrnamentLayout.tripButtonsBesideBar(
+            isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
+            buttonColumnWidth: Self.navSideButtonSize)
+    }
+
+    private var besideCardBottom: CGFloat {
+        MapOrnamentLayout.tripButtonsBesideBarBottom(creditsBeside: MapOrnamentLayout.tripCreditsBesideBar(
+            isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth))
+    }
+
+    /// The safe height the pulled-up trip list has. On the closed Duo the rail turns into a bar
+    /// across the top as the list comes up, which takes this much more: allowed for before it
+    /// does, or the card grew one height under the finger and shrank to another when let go.
+    private var tripListWindow: CGFloat {
+        usesRailColumn ? screenHeight - max(0, Self.duoStatusBarHeight - topSafeArea) : screenHeight
+    }
+    private static let duoStatusBarHeight: CGFloat = 82
+
+    /// What stands across the top of the trip screen: the turn banner, or on a transit trip, which
+    /// has none, the offline line when it shows. Counting the driving banner there hid the trip
+    /// buttons on every phone on its side.
+    private var tripTopCoverage: CGFloat {
+        guard isTransitTrip else { return navigationBannerBottom }
+        return networkMonitor.isConnected ? 0 : bannerTopGap + Self.offlineLineHeight
+    }
+    private static let offlineLineHeight: CGFloat = 54
 
     /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
     /// stand in the rail's column under the clock, where Apple Maps puts them.
@@ -1472,12 +1525,23 @@ struct MapScreen: View {
             && MapOrnamentLayout.hasStatusColumn(safeLeading: leadingSafeInset, safeTrailing: railWidth))
     }
 
-    /// Top of the trip buttons in the trip overlay's (safe-area) space: just under the rail's
-    /// clock and signal ring, which end about 160pt down the screen.
-    /// Open, the status pill is shorter (it ends about 104-112pt down, with the location arrow): 12pt under it.
+    /// Top of the trip buttons in the trip overlay's (safe-area) space: just under what iOS keeps
+    /// for the status column (`StatusColumnReader`). The column grows with what it shows, a
+    /// location arrow or a recording dot over the clock, and fixed heights left the buttons
+    /// against its signal ring. They stay as the least, for before it has been read.
     private var railButtonsTop: CGFloat {
-        max(0, (usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight) - topSafeArea)
+        railButtonsInTopCorner ? Self.topCornerMargin : railButtonsBelowColumn
     }
+    private var railButtonsBelowColumn: CGFloat {
+        let least = usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight
+        return max(0, StatusColumnReader.buttonsTop(measured: statusColumn?.bottom, least: least) - topSafeArea)
+    }
+    /// The closed Duo on its side with the column at the foot of the window: nothing stands in
+    /// the corner above it, and the three driving buttons have no room lower down.
+    private var railButtonsInTopCorner: Bool {
+        isWideLayout && statusColumn == nil && !railButtonsFit(from: railButtonsBelowColumn)
+    }
+    private static let topCornerMargin: CGFloat = 12
     private static let railContentHeight: CGFloat = 172
     private static let openRailContentHeight: CGFloat = 124
 
@@ -1495,8 +1559,6 @@ struct MapScreen: View {
     }
     /// Room left for the rail beside the turn banner (the banner adds 10pt of its own).
     private static let railBannerTrailing: CGFloat = 80
-    /// Three buttons and the gaps between them.
-    private static let railButtonsHeight: CGFloat = navSideButtonSize * 3 + navSideButtonGap * 2
     /// The trip buttons' column as shown: no report button off the road.
     private var navSideButtonsHeight: CGFloat {
         let count: CGFloat = tripMode == .automobile ? 3 : 2
@@ -1504,7 +1566,10 @@ struct MapScreen: View {
     }
 
     private var railButtonsFit: Bool {
-        !isTripListExpanded && railButtonsTop + navSideButtonsHeight + 8 <= screenHeight - bottomControlClearance
+        !isTripListExpanded && (railButtonsInTopCorner || railButtonsFit(from: railButtonsTop))
+    }
+    private func railButtonsFit(from top: CGFloat) -> Bool {
+        top + navSideButtonsHeight + 8 <= screenHeight - bottomControlClearance
     }
 
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
@@ -1691,6 +1756,19 @@ struct MapScreen: View {
             && directionsViewModel.selectedRoute?.transitSegments.isEmpty == false
     }
 
+    /// The buses serving the ride being waited for or ridden, in the colour its line is drawn in.
+    private var liveBusContent: LiveBusContent {
+        guard navigationViewModel.isActive, isTransitTrip, !busRealtime.buses.isEmpty,
+              let route = navigationViewModel.route, let ride = navigationViewModel.currentRide ?? navigationViewModel.upcomingRide,
+              let segment = route.transitSegments.first(where: { segment in
+                  segment.rideIndex.map { route.transitSteps.indices.contains($0) && route.transitSteps[$0].id == ride.id } ?? false
+              }) else { return LiveBusContent() }
+        let hex = UIColor(segment.color).hexString.replacingOccurrences(of: "#", with: "")
+        return LiveBusContent(buses: busRealtime.buses,
+                              color: TransitRouteContent.drawn(hex, isDark: mapLook.drawsDark(in: colorScheme)),
+                              ridePath: segment.drawnCoordinates ?? segment.coordinates, rideID: ride.id)
+    }
+
     private var spokenItineraryStops: [TransitStationDot] {
         let route = navigationViewModel.isActive ? navigationViewModel.route : (drawsTransitItinerary ? directionsViewModel.selectedRoute : nil)
         return route?.transitStationDots.filter(\.isMajor) ?? []
@@ -1775,6 +1853,7 @@ struct MapScreen: View {
             cameraPins: { cameraPinsContent },
             transit: { transitMap.content },
             transitRoute: { transitRouteContent },
+            liveBuses: { liveBusContent },
             hidesPlaceLabels: drawsSystemwideTransit && !transitMap.stations.isEmpty
                 && (currentCamera?.distance ?? .infinity) < TransitNetwork.stationNamesMaxCameraDistance,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
@@ -1816,12 +1895,12 @@ struct MapScreen: View {
                 transitCardTop: isTransitTrip ? transitCardHeight : nil,
                 // Standing on the trip bar, the buttons fill the corner above it: the credits
                 // go on top of them rather than under the bottom one.
-                buttonColumnTop: !buttonsOnStatusColumn && navigationControlsFit
+                buttonColumnTop: !buttonsOnStatusColumn && !buttonsBesideCard && navigationControlsFit
                     ? bottomControlClearance + navSideButtonsHeight : nil),
             navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
                 onTransitCard: isTransitTrip && !MapOrnamentLayout.tripCreditsBesideBar(
                     isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth),
-                buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
+                buttonsBeside: buttonsBesideCard || (!buttonsOnStatusColumn && navigationControlsFit),
                 buttonColumnWidth: Self.navSideButtonSize),
             // The credits line up with the trip buttons mid-trip, else the location and
             // map-mode column beside a card.
@@ -3164,13 +3243,15 @@ struct MapScreen: View {
         if stage == "j-preview" {
             return debugPreview(DebugTrips.Transit.flushingToBroad(), name: "New York Stock Exchange", mode: .transit)
         }
-        let route = DebugTrips.Transit.route()
+        let isBus = stage.hasPrefix("bus")
+        let route = isBus ? DebugTrips.Transit.bus() : DebugTrips.Transit.route()
         if stage == "preview" { return debugPreview(route, name: DebugTrips.Transit.destinationName, mode: .transit) }
         let end = route.coordinates.last!
         hasAppliedInitialTracking = true
         viewModel.skipInitialCentering()
         viewModel.navigationUsesRoadCamera = false
-        navigationViewModel.start(route: route, destinationName: DebugTrips.Transit.destinationName, destinationCoordinate: end, mode: .transit)
+        navigationViewModel.start(route: route, destinationName: isBus ? DebugTrips.Transit.busDestinationName : DebugTrips.Transit.destinationName,
+                                  destinationCoordinate: end, mode: .transit)
         takeTripCamera()
         debugFixes { DebugTrips.Transit.fix(stage, second: $0, on: route) }
     }
@@ -3522,7 +3603,10 @@ struct MapScreen: View {
     private func frameTransitLeg(force: Bool = false) {
         guard isTransitTrip, Date() >= cameraFlightEndsAt || force else { return }
         let here = navigationViewModel.matchedCoordinate ?? viewModel.currentLocation?.coordinate
-        guard let wanted = TransitLegFraming.rect(ahead: navigationViewModel.currentLegAhead, from: here) else { return }
+        // Waiting for a bus, the one on its way is in view too, as soon as it is near enough.
+        let leg = navigationViewModel.transitGuidanceLeg
+        let bus = leg.ride == nil || leg.isBeforeDeparture ? TransitLegFraming.approaching(busRealtime.buses, to: here) : nil
+        guard let wanted = TransitLegFraming.rect(ahead: navigationViewModel.currentLegAhead + (bus.map { [$0] } ?? []), from: here) else { return }
         guard force || TransitLegFraming.needsFit(from: viewModel.cameraPosition.rect, to: wanted) else { return }
         viewModel.fitCamera(toRoute: wanted)
     }
@@ -4520,6 +4604,9 @@ struct MapScreen: View {
             // trip screen is placed by the window's own width and fixed margins instead.
             GeometryReader { overlayProxy in
             ZStack(alignment: .top) {
+                if buttonsOnStatusColumn {
+                    StatusColumnReader(column: $statusColumn)
+                }
                 // Floating controls sit above the card and ride up/down with it as it expands.
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -4553,17 +4640,27 @@ struct MapScreen: View {
 
                         Spacer()
 
-                        if !buttonsOnStatusColumn { navigationSideButtons }
+                        if !buttonsOnStatusColumn, !buttonsBesideCard { navigationSideButtons }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomControlClearance)
                     // Pulled up, the trip card pushed these under the turn banner and the
                     // status pill; they come back when it is lowered.
                     .opacity(navigationControlsFit ? 1 : 0)
+                    .modifier(FadesUnderTripList(pull: tripListPull, isExpanded: isTripListExpanded))
                     .allowsHitTesting(navigationControlsFit)
                     .accessibilityHidden(!navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: navBarHeight)
+                }
+
+                // Nothing on the leading side reaches them, so they stay while the list is up.
+                if buttonsBesideCard {
+                    navigationSideButtons
+                        .padding(.trailing, MapOrnamentLayout.tripButtonsBesideBarTrailing(
+                            windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth, buttonColumnWidth: Self.navSideButtonSize))
+                        .padding(.bottom, besideCardBottom)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
 
                 if buttonsOnStatusColumn {
@@ -4578,6 +4675,7 @@ struct MapScreen: View {
                         .padding(.top, railButtonsTop)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .opacity(railButtonsFit ? 1 : 0)
+                        .modifier(FadesUnderTripList(pull: tripListPull, isExpanded: isTripListExpanded))
                         .allowsHitTesting(railButtonsFit)
                         .accessibilityHidden(!railButtonsFit)
                         .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: railButtonsFit)
@@ -4597,6 +4695,7 @@ struct MapScreen: View {
                         Spacer()
                         TransitGuidanceCard(
                             navigation: navigationViewModel,
+                            bus: busRealtime,
                             onClose: {
                                 navigationViewModel.end()
                                 speedLimitService.reset()
@@ -4722,6 +4821,7 @@ struct MapScreen: View {
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.shownKey)
                     // Out of the way while the trip list is pulled up, as Apple's banner is.
                     .opacity(isTripListExpanded ? 0 : 1)
+                    .modifier(FadesUnderTripList(pull: tripListPull, isExpanded: isTripListExpanded))
                     .allowsHitTesting(!isTripListExpanded)
                     .accessibilityHidden(isTripListExpanded)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isTripListExpanded)
@@ -4761,6 +4861,7 @@ struct MapScreen: View {
                                 .padding(.bottom, 8)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .modifier(FadesUnderTripList(pull: tripListPull, isExpanded: isTripListExpanded))
                                 .transition(.opacity)
                                 .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: road)
                         }
@@ -4776,7 +4877,7 @@ struct MapScreen: View {
                             // The turn banner is hidden while the list is up, so the list has
                             // the whole safe area (which starts under the status pill), less the
                             // card's own summary row and padding (about 120pt).
-                            maxExpandedHeight: max(160, screenHeight - 124),
+                            maxExpandedHeight: max(160, tripListWindow - 124),
                             alertsOnly: voiceGuidance.alertsOnly,
                             onToggleAlertsOnly: {
                                 voiceGuidance.stop()
@@ -4787,7 +4888,8 @@ struct MapScreen: View {
                             onAddStop: { isSearchingAlongRoute = true },
                             onReportIncident: { isReportingIncident = true },
                             onToggleMute: { voiceGuidance.isMuted.toggle() },
-                            onHeightChange: { if !isTripListExpanded { navBarHeight = $0 } },
+                            onHeightChange: { navBarHeight = $0 },
+                            pull: tripListPull,
                             isExpanded: $isTripListExpanded
                         )
                         .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)

@@ -85,7 +85,7 @@ enum TransitStationDotBuilder {
             for (index, stop) in verified.enumerated() where knowsStops || index == 0 || index == verified.count - 1 {
                 dots.append(
                     TransitStationDot(
-                        name: stop.name,
+                        name: step.stopName(stop.name),
                         coordinate: stop.coordinate,
                         lineLabel: step.displayLine,
                         // The ends of every ride. A transfer is the exit of one leg and the

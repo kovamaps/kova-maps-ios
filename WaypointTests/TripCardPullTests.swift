@@ -1,0 +1,101 @@
+import XCTest
+@testable import Waypoint
+
+/// #214 the trip card under a finger, and #213 the buttons under the Duo's status column.
+@MainActor
+final class TripCardPullTests: XCTestCase {
+    private let list: CGFloat = 400
+    private func place(_ pull: CGFloat, expanded: Bool = false) -> TripCardPlace { .init(pull: pull, isExpanded: expanded, listHeight: list) }
+
+    func testTheCardGrowsByWhatTheFingerMoved() {
+        // The card's height is its list, less what the summary's foot gives up on the way.
+        func height(_ place: TripCardPlace) -> CGFloat { place.list - TripCardPlace.slack * place.progress }
+        XCTAssertEqual(place(0), place(0))
+        XCTAssertEqual(height(place(0)), 0)
+        for pull in stride(from: CGFloat(0), through: -380, by: -20) {
+            XCTAssertEqual(height(place(pull)), -pull, accuracy: 0.01)
+        }
+        XCTAssertEqual(height(place(100, expanded: true)), list - TripCardPlace.slack - 100, accuracy: 0.01)
+    }
+
+    func testBothEndsMeetWhereTheCardSettles() {
+        XCTAssertEqual(place(0, expanded: true).progress, 1)
+        XCTAssertEqual(place(0, expanded: true).list, list, accuracy: 0.01)
+        let travel = list - TripCardPlace.slack
+        XCTAssertEqual(place(-travel), place(0, expanded: true), "letting go at the top changes nothing on screen")
+        XCTAssertEqual(place(travel, expanded: true), place(0))
+    }
+
+    func testThePullGivesPastEitherEndWithoutRunningAway() {
+        let down = place(200)
+        XCTAssertEqual(down.progress, 0)
+        XCTAssertGreaterThan(down.sink, 0)
+        XCTAssertLessThan(down.sink, 100)
+        let up = place(-200, expanded: true)
+        XCTAssertEqual(up.progress, 1)
+        XCTAssertGreaterThan(up.list, list)
+        XCTAssertLessThan(up.list, list + 100)
+    }
+
+    func testAFlickBackBeatsHowFarThePullWent() {
+        XCTAssertEqual(NavigationBottomBar.opens(translation: -200, predicted: 40), false)
+        XCTAssertEqual(NavigationBottomBar.opens(translation: 200, predicted: -40), true)
+        XCTAssertNil(NavigationBottomBar.opens(translation: 10, predicted: 12))
+    }
+
+    func testWhatIsAboveTheCardStaysHiddenWhileItIsUp() {
+        XCTAssertEqual(FadesUnderTripList.opacity(pull: 0, isExpanded: false), 1)
+        XCTAssertEqual(FadesUnderTripList.opacity(pull: -70, isExpanded: false), 0.5, accuracy: 0.001)
+        XCTAssertEqual(FadesUnderTripList.opacity(pull: -300, isExpanded: false), 0)
+        XCTAssertEqual(FadesUnderTripList.opacity(pull: 30, isExpanded: false), 1)
+        XCTAssertEqual(FadesUnderTripList.opacity(pull: 0, isExpanded: true), 0, "no flash of the banner on letting go")
+    }
+
+    // MARK: The Duo's status column, as iOS 27.3 reports it
+
+    func testFindsTheStatusColumnInTheTopCorner() {
+        let camera = CGRect(x: 399.7, y: 29.3, width: 37, height: 37)
+        func bottom(_ regions: [CGRect], _ width: CGFloat, _ height: CGFloat) -> CGFloat? {
+            StatusColumnReader.columnBottom(regions, window: .init(width: width, height: height))
+        }
+        XCTAssertEqual(bottom([camera, .init(x: 382, y: 0, width: 84, height: 174)], 466, 678), 174)
+        XCTAssertEqual(bottom([.init(x: 867, y: 0, width: 84, height: 124)], 951, 669), 124)
+        XCTAssertNil(bottom([.init(x: 525, y: 0, width: 144, height: 82)], 669, 951), "open in portrait: a bar")
+        XCTAssertNil(bottom([.init(x: 596, y: 266, width: 82, height: 200)], 678, 466), "at the foot of the window")
+        XCTAssertNil(bottom([.init(x: 0, y: 0, width: 84, height: 200)], 678, 466), "the other side")
+        XCTAssertNil(bottom([camera], 466, 678))
+        XCTAssertNil(bottom([], 402, 874))
+    }
+
+    func testTheLastReadingStandsUntilTheWindowChangesShape() {
+        let closed = CGSize(width: 466, height: 678)
+        let last = StatusColumnReader.reading(174, window: closed, last: nil)
+        XCTAssertEqual(last?.bottom, 174)
+        XCTAssertEqual(StatusColumnReader.reading(nil, window: closed, last: last), last, "the column is a bar while the card is up")
+        XCTAssertEqual(StatusColumnReader.reading(210, window: closed, last: last)?.bottom, 210)
+        XCTAssertNil(StatusColumnReader.reading(nil, window: .init(width: 678, height: 466), last: last))
+    }
+
+    /// On its side a phone hid every trip button while driving: they needed room between the
+    /// banner and the card, which stand one over the other on the leading side.
+    func testOnItsSideTheButtonsStandBesideTheCard() {
+        func beside(_ width: CGFloat, isWide: Bool = true) -> Bool {
+            MapOrnamentLayout.tripButtonsBesideBar(isWide: isWide, windowWidth: width, tripBarWidth: 520, buttonColumnWidth: 60)
+        }
+        XCTAssertTrue(beside(750), "iPhone 18 Pro on its side, inside its safe area")
+        XCTAssertTrue(beside(594), "the closed Duo on its side: just the button and a narrower margin")
+        XCTAssertFalse(beside(591))
+        XCTAssertEqual(MapOrnamentLayout.tripButtonsBesideBarTrailing(windowWidth: 594, tripBarWidth: 520, buttonColumnWidth: 60), 14)
+        XCTAssertEqual(MapOrnamentLayout.tripButtonsBesideBarTrailing(windowWidth: 750, tripBarWidth: 520, buttonColumnWidth: 60), 16)
+        XCTAssertFalse(beside(402, isWide: false))
+        // Three buttons over the credits, inside the shortest of those screens.
+        XCTAssertLessThan(MapOrnamentLayout.tripButtonsBesideBarBottom(creditsBeside: true) + 198, 381)
+    }
+
+    func testButtonsStandBelowTheColumnButNeverRunAway() {
+        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: nil, least: 172), 172)
+        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 120, least: 172), 172)
+        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 210, least: 172), 210)
+        XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 900, least: 172), 292)
+    }
+}

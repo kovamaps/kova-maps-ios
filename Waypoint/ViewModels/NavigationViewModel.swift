@@ -2761,7 +2761,7 @@ final class NavigationViewModel {
             for stop in stops {
                 guard let index = nearestIndex(to: stop.stop.coordinate, within: segment.range),
                       index > (matched.last?.index ?? -1) else { break }
-                matched.append(RideStop(name: stop.stop.name, index: index))
+                matched.append(RideStop(name: ride.stopName(stop.stop.name), index: index))
             }
             if matched.count == stops.count { rideStops[rideIndex] = matched }
         }
