@@ -37,6 +37,25 @@ LEFT_OUT = {"Avenue East Cobb", "Barrett Pavilion", "Pavilions at Eastlake", "To
             "Kent Station", "Kent Station Shopping Center", "Kent Regional Library", "Paseo Nuevo"}
 
 
+def crosses_itself(ring):
+    """Whether a closed outline visits a corner twice, or two sides that aren't neighbours meet."""
+    ring = [p for i, p in enumerate(ring) if i == 0 or p != ring[i - 1]]  # corners centimetres apart round to one
+    if len(ring) < 4 or ring[0] != ring[-1]:
+        return False
+    if len(set(ring)) < len(ring) - 1:
+        return True
+
+    def turn(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    sides = list(zip(ring, ring[1:]))
+    return any(turn(a, b, c) * turn(a, b, d) <= 0 and turn(c, d, a) * turn(c, d, b) <= 0
+               and max(min(a[0], b[0]), min(c[0], d[0])) <= min(max(a[0], b[0]), max(c[0], d[0]))
+               and max(min(a[1], b[1]), min(c[1], d[1])) <= min(max(a[1], b[1]), max(c[1], d[1]))
+               for i, (a, b) in enumerate(sides) for j, (c, d) in enumerate(sides[i + 2:], i + 2)
+               if (i, j) != (0, len(sides) - 1))
+
+
 class BatchTwentyFiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -119,6 +138,18 @@ class BatchTwentyFiveTests(unittest.TestCase):
         names = {e["tags"].get("name", "") for e in self.places(TARRANT)}
         self.assertLessEqual({"Gym", "Bookstore", "Learning Commons (First Floor)"}, names)
         self.assertEqual([n for n in names if "TCC SE |" in n], [])
+
+    def test_a_malls_financial_adviser_is_not_a_place(self):
+        point = {"type": "node", "id": 1, "tags": {"name": "Adviser", "level": "0", "indoor": "room", "office": "financial"}}
+        kept = {name: fetch_indoor_venues.compact({**point, "lat": lat, "lon": lon}) is not None
+                for name, lat, lon in (("The Arbors", 33.6196, -117.7042), ("Foundation Hall", 41.3974, -82.5942))}
+        self.assertEqual(kept, {"The Arbors": False, "Foundation Hall": True})
+
+    def test_outlines_do_not_cross_themselves(self):
+        """All but these eight at Lehigh, which touch or cross themselves at a corner in OpenStreetMap."""
+        crossed = {key[1] for key, e in self.elements.items()
+                   if crosses_itself([(round(p["lon"] * 1e7), round(p["lat"] * 1e7)) for p in e.get("geometry", [])])}
+        self.assertEqual(crossed, {1484468561, 1349033281, 1349035132, 1430814054, 1431897870, 1432654577, 1432763970, 1432767495})
 
     def test_boards_maps_and_company_offices_are_not_places(self):
         kind = fetch_indoor_venues.service_kind

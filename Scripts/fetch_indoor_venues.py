@@ -1234,10 +1234,16 @@ SERVICE_TAGS = {
     "office": {"government", "university", "educational_institution", "association", "ngo", "charity", "yes"},
     "tourism": {"information"},
 }
-# A college's Financial Aid or research lab is an office OSM maps as a room. A mall's financial adviser isn't.
+# A college's Financial Aid or research lab is an office OSM maps as a room. Kept outside malls only (`in_mall`):
+# there it is a financial adviser.
 ROOM_OFFICES = {"financial", "research"}
 # Desks and screens that answer a visitor. Notice boards, posted maps and signposts aren't places.
 INFORMATION_KINDS = {"office", "visitor_centre", "terminal"}
+
+
+def in_mall(element):
+    """Whether any of it is inside a mall's area."""
+    return any(s <= p["lat"] <= n and w <= p["lon"] <= e for s, w, n, e in MALLS.values() for p in points(element))
 
 
 def service_kind(tags):
@@ -1335,6 +1341,8 @@ def compact(element, *, mall_rings=()):
             tags.setdefault("indoor", "room")
     # A department's point is often tagged as its own room too. Only an area drawn as a room already shows.
     service = service_kind({k: v for k, v in raw.items() if k != "room"} if element["type"] == "node" else raw)
+    if service in ROOM_OFFICES and in_mall(element):
+        service = None
     if service:
         tags["amenity"] = service
     for key in DROPPED_TAGS.get((element["type"], element["id"]), ()):
@@ -1619,6 +1627,8 @@ CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 
 
 # Single objects kept out of our cells.
+# Way 626938188 (Cal Poly's Parking Structure 131) stays, though it was first drawn from "Cal Poly Planroom datasets"
+# (changeset 62766159): a garage's outside shape, its corners adjusted in 2021, with nothing of the dining complex's inside.
 LEFT_OUT = {
     ("node", 8672345751),   # Matador, The Village at Meridian: renamed from Google Maps
     ("node", 7962371383),   # Vegan Fusion, Meadows on the Parkway: its own mapper's note doubts it exists

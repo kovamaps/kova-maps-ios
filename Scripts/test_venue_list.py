@@ -55,7 +55,7 @@ class VenueListTests(unittest.TestCase):
         self.assertEqual(TOO_THIN & {row[0] for row in venues()}, set())
 
     def test_no_venue_answers_for_its_neighbour(self):
-        """The smallest venue holding a point wins (`KnownVenue.at`), so none may hold a bigger one's middle."""
+        """Of two venues, one inside the other, the smaller wins (`KnownVenue.at`), so none may hold a bigger one's middle."""
         listed = venues()
         taken = [(big[0], small[0]) for big in listed for small in listed
                  if big[0] != small[0] and big[4] >= small[4] and metres(*big[2:4], *small[2:4]) <= small[4]]

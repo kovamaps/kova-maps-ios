@@ -937,7 +937,8 @@ final class IndoorViewModel {
         let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
         let rooms: Set<String> = ["office", "offices", "lab", "laboratory", "classroom", "conference", "study", "huddle", "lecture",
                                   "research", "studio", "mechanical", "electrical", "custodial", "telecom", "storage", "stair",
-                                  "stairs", "staircase", "stairwell", "courtroom", "department", "room", "lobby", "locker"]
+                                  "stairs", "staircase", "stairwell", "courtroom", "department", "room", "lobby", "locker",
+                                  "theater", "theatre", "auditorium", "stage"]
         return !words.isDisjoint(with: rooms) || name.range(of: #"\d{3}"#, options: .regularExpression) != nil
     }
 

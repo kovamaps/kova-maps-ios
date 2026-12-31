@@ -54,18 +54,27 @@ nonisolated struct IndoorZoomGate: Equatable, Sendable {
         return wasShown ? progress >= pickerHideFade : progress >= pickerShowFade
     }
 
-    /// The venue the camera is over, keeping `current` while the camera is still near it.
-    /// Otherwise it falls back to the smallest venue whose radius holds the camera.
+    /// How much nearer a neighbour's centre must be, in metres, before it takes over.
+    static let neighbourLead = 20.0
+    /// How far off its own ground a venue with an outline is kept, in metres. Its neighbours' stores stand further in.
+    static let groundMargin = 8.0
+
+    /// The venue the camera is over, keeping `current` while the camera is still near it. Every way
+    /// of handing over to another venue has some slack, so panning along a line between two can't
+    /// flip the Browse button back and forth.
     nonisolated static func venue(at coordinate: CLLocationCoordinate2D, current: KnownVenue?,
                                   in venues: [KnownVenue]) -> KnownVenue? {
         let fresh = KnownVenue.at(coordinate, in: venues)
         guard let current, venues.contains(current) else { return fresh }
-        // A smaller venue inside the current one (the Oculus beside Brookfield Place) still wins.
-        if let fresh, fresh != current, fresh.radius < current.radius { return fresh }
-        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        let away = CLLocation(latitude: current.center.latitude, longitude: current.center.longitude).distance(from: here)
-        // Past its own edge and inside another listed venue (shopping centers side by side): the other's.
-        if away > current.radius, let fresh, fresh != current { return fresh }
-        return away <= current.radius * venueExitScale ? current : fresh
+        let away = current.distance(to: coordinate)
+        guard away <= current.radius * venueExitScale else { return fresh }
+        guard let fresh, fresh != current else { return current }
+        // Touching shopping centers: the street between them is neither's.
+        if current.hasOutline, fresh.hasOutline {
+            return fresh.ownsGround(at: coordinate) && !current.ownsGround(at: coordinate, margin: groundMargin) ? fresh : current
+        }
+        // One inside the other: the smaller wins, and is left only past its own exit distance.
+        if current.nests(with: fresh) { return fresh.radius < current.radius ? fresh : current }
+        return fresh.distance(to: coordinate) + neighbourLead <= away ? fresh : current
     }
 }

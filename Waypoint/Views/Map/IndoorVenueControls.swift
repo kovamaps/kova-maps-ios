@@ -119,7 +119,7 @@ enum IndoorPOIStyle {
             // A hall's room, told by its name alone. First: "Rejuvenation Space" isn't a spa.
             if poi.categoryIsGuess {
                 if has("stair") { return "stairs" }
-                if has("theater", "theatre") { return "theatermasks.fill" }
+                if has("theater", "theatre", "auditorium", "stage") { return "theatermasks.fill" }
                 if has("classroom", "lecture") { return "graduationcap.fill" }
                 if has("laborator", "research") || name.split(whereSeparator: { !$0.isLetter }).contains("lab") { return "flask.fill" }
                 if has("office") { return "briefcase.fill" }

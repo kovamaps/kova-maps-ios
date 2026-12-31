@@ -32,19 +32,62 @@ struct KnownVenue: Equatable {
     /// ours is the only one there is and must draw.
     var usesMapboxPlan: Bool { isAirport && (hasMapboxPlan ?? true) }
 
-    /// The venue under `coordinate`, preferring the smallest one when they nest or overlap
-    /// (the Oculus sits beside Brookfield Place). Reads the live directory: bundled venues
-    /// plus whatever the `venues` table has added since.
+    /// The venue under `coordinate`. Where circles overlap: the one whose own ground holds the point
+    /// (`outlines`), else the smallest if one venue stands inside the other (Jewel in Changi Airport), else
+    /// the nearest centre (malls side by side). Reads the live directory: bundled venues plus whatever
+    /// the `venues` table has added since.
     @MainActor
     static func at(_ coordinate: CLLocationCoordinate2D) -> KnownVenue? {
         at(coordinate, in: VenueDirectory.shared.venues)
     }
 
     nonisolated static func at(_ coordinate: CLLocationCoordinate2D, in venues: [KnownVenue]) -> KnownVenue? {
-        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        return venues
-            .filter { CLLocation(latitude: $0.center.latitude, longitude: $0.center.longitude).distance(from: here) <= $0.radius }
-            .min { $0.radius < $1.radius }
+        let held = venues.filter { $0.distance(to: coordinate) <= $0.radius }
+        guard held.count > 1, let smallest = held.min(by: { $0.radius < $1.radius }) else { return held.first }
+        if let owner = held.first(where: { $0.ownsGround(at: coordinate) }) { return owner }
+        return held.filter { $0 == smallest || !$0.nests(with: smallest) }
+            .min { $0.distance(to: coordinate) < $1.distance(to: coordinate) }
+    }
+
+    nonisolated func distance(to coordinate: CLLocationCoordinate2D) -> CLLocationDistance {
+        CLLocation(latitude: center.latitude, longitude: center.longitude)
+            .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+    }
+
+    /// One stands inside the other: the bigger circle holds the smaller one out to half its radius. Holding
+    /// only its centre is a neighbour (Emporium beside Melbourne Central, Złote Tarasy beside its station).
+    nonisolated func nests(with other: KnownVenue) -> Bool {
+        distance(to: other.center) + min(radius, other.radius) / 2 <= max(radius, other.radius)
+    }
+
+    /// Where shopping centers touch, circles can't tell them apart: each one's own ground, from
+    /// OpenStreetMap's retail areas (ways 344004792, 64622193, 64622187 and 367870683), within 4 m.
+    nonisolated private static let outlines: [String: [CLLocationCoordinate2D]] = [
+        "The Arbors": [(33.62092, -117.70272), (33.62193, -117.70388), (33.61908, -117.70673), (33.61861, -117.70612),
+                       (33.61734, -117.70490), (33.61737, -117.70475), (33.61993, -117.70160)],
+        "The Orchard": [(33.61728, -117.70420), (33.61977, -117.70113), (33.61913, -117.69967), (33.61597, -117.70169),
+                        (33.61630, -117.70239), (33.61559, -117.70284), (33.61571, -117.70310), (33.61603, -117.70360),
+                        (33.61631, -117.70391), (33.61672, -117.70423), (33.61694, -117.70394)],
+        "Lake Forest Marketplace": [(33.61882, -117.70678), (33.61840, -117.70625), (33.61720, -117.70518), (33.61703, -117.70524),
+                                    (33.61625, -117.70620), (33.61802, -117.70779), (33.61892, -117.70693)],
+        "Bell Tower Plaza": [(33.62092, -117.70272), (33.61993, -117.70160), (33.62051, -117.70091), (33.62061, -117.70088),
+                             (33.62105, -117.70128), (33.62179, -117.70166)],
+    ].mapValues { $0.map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) } }
+
+    nonisolated var hasOutline: Bool { Self.outlines[name] != nil }
+
+    /// Whether `coordinate` is on the venue's own ground, or within `margin` metres of it. False without an outline.
+    nonisolated func ownsGround(at coordinate: CLLocationCoordinate2D, margin: CLLocationDistance = 0) -> Bool {
+        guard let ring = Self.outlines[name] else { return false }
+        if IndoorViewModel.contains(ring, coordinate) { return true }
+        guard margin > 0 else { return false }
+        let perLatitude = 111_320.0, perLongitude = perLatitude * cos(coordinate.latitude * .pi / 180)
+        let corners = ring.map { (x: ($0.longitude - coordinate.longitude) * perLongitude, y: ($0.latitude - coordinate.latitude) * perLatitude) }
+        return zip(corners, corners.dropFirst() + [corners[0]]).contains { a, b in
+            let dx = b.x - a.x, dy = b.y - a.y
+            let along = min(max(-(a.x * dx + a.y * dy) / (dx * dx + dy * dy), 0), 1)
+            return hypot(a.x + along * dx, a.y + along * dy) <= margin
+        }
     }
 
     /// The listed airport whose radius plus `reach` covers `coordinate`, nearest first.
