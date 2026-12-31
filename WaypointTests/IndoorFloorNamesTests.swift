@@ -334,7 +334,8 @@ final class OffsetFloorSignTests: XCTestCase {
         let listed = [
             listing("wrong", "Starbucks Coffee Company", 34.435938, -119.804020, address: "5110 Hollister Ave, Santa Barbara, CA  93111, United States"),
             listing("right", "Starbucks Coffee Company", 34.435771, -119.803991, address: "5170 Hollister Ave, Santa Barbara, CA  93111, United States"),
-            listing("ralphs", "Ralphs", 34.435809, -119.803946, address: "5170 Hollister Ave, Santa Barbara, CA  93111, United States", category: .shop)
+            listing("ralphs", "Ralphs", 34.435809, -119.803946, address: "5170 Hollister Ave, Santa Barbara, CA  93111, United States", category: .shop),
+            listing("liquor", "Magnolia Liquors", 34.435279, -119.802787, address: "5110 Hollister Ave, Santa Barbara, CA  93111, United States", category: .shop)
         ]
         model.show(applePlaces: listed)
         XCTAssertEqual(model.pois.filter { $0.name == "Starbucks Coffee Company" }.map(\.id), ["apple:right"])

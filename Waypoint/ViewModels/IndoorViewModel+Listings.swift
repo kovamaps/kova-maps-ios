@@ -24,14 +24,17 @@ extension IndoorViewModel {
     /// The listings to leave out because Apple has one store twice: Magnolia Shopping Center's Starbucks is listed at
     /// its own address, in the Ralphs, and 19 m away at the liquor store's (#228). Only where every place is on one
     /// floor, within `twinListingReach`, and OpenStreetMap doesn't map two. Two branches are kept when each one's
-    /// street number is also another place's, or when they give different units. The one kept is the one whose
-    /// street number other places share. By index.
+    /// street number is also that of another place beside it, or when they give different units. The one kept is the
+    /// one whose street number the places beside it share. By index.
     nonisolated static func repeatedListings(in places: [IndoorPOI], mappedByName: [String: [IndoorPOI]]) -> Set<Int> {
         func number(_ index: Int) -> String? { places[index].address?.number }
-        // How many other names in the center have this street number.
+        // How many other names beside it have this street number. The liquor store's is 130 m from the pin that has it.
         func company(_ index: Int) -> Int {
             guard let own = number(index) else { return 0 }
-            return places.indices.count { number($0) == own && !sameName(places[$0].name, places[index].name) }
+            return places.indices.count {
+                number($0) == own && !sameName(places[$0].name, places[index].name)
+                    && metres(from: places[$0].coordinate, to: places[index].coordinate) < neighbourReach
+            }
         }
         var dropped = Set<Int>()
         for (key, group) in Dictionary(grouping: places.indices, by: { nameKey(places[$0].name) })
@@ -55,6 +58,8 @@ extension IndoorViewModel {
 
     /// How near two listings of one name are to be one store (`repeatedListings`), in metres.
     nonisolated static let twinListingReach = 25.0
+    /// How near another place has to be for its street number to back a listing's (`repeatedListings`), in metres.
+    nonisolated private static let neighbourReach = 50.0
 
     /// Brands sold at a counter inside another store, and the stores that have them.
     nonisolated private static let counterHosts: [String: [String]] = [
