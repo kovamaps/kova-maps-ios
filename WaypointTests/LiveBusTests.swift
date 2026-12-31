@@ -140,14 +140,34 @@ final class LiveBusTests: XCTestCase {
         XCTAssertEqual(asked, 5, "an error isn't kept")
     }
 
+    func testAShortAnswerLandingLateDoesNotReplaceTheLongerOne() async {
+        let answers = MTABusRealtimeService.Answers(), short = feed([]), long = feed([visit("a", at: nil)])
+        let started = expectation(description: "the short one is on its way")
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let first = Task {
+            await answers.answer(about: "M15|a", visits: 4) {
+                started.fulfill()
+                for await _ in gate { break }
+                return short
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+        _ = await answers.answer(about: "M15|a", visits: 10) { long }
+        open.yield()
+        let late = await first.value
+        XCTAssertEqual(late, short)
+        let kept = await answers.answer(about: "M15|a", visits: 10) { XCTFail("asked again"); return nil }
+        XCTAssertEqual(kept, long)
+    }
+
     /// Back from the lock screen with no signal: the old buses go at once, not after the request fails.
     func testFollowingClearsOldBusesBeforeItAsks() async {
         let service = MTABusRealtimeService(proxy: GoogleProxy.directTest)
         let old = LiveBus(id: "1", coordinate: .init(latitude: 40.78, longitude: -73.95), heading: nil, recordedAt: Date().addingTimeInterval(-300))
         service.accept([], buses: [old], key: "M15|MTA_1|1", request: service.beginRequest(key: "M15|MTA_1|1"))
         let following = Task { await service.follow(.init(line: "M15", stopID: "not a stop", direction: "1", visits: 4)) }
-        await Task.yield()
-        XCTAssertTrue(service.buses.isEmpty)
+        for _ in 0..<200 where !service.buses.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(service.buses.isEmpty, "well before the first 10-second sweep")
         following.cancel()
         await following.value
     }

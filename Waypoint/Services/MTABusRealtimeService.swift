@@ -160,7 +160,9 @@ final class MTABusRealtimeService {
             let task = Task { await fetch() }
             underway[stop] = (visits, task)
             let data = await task.value
-            if underway[stop]?.task == task { underway[stop] = nil }
+            // Asked again since, for more buses: that answer is the one to keep, whichever lands last.
+            guard underway[stop]?.task == task else { return data }
+            underway[stop] = nil
             // Something that isn't an answer is asked for again.
             if let data, MTABusRealtimeService.arrivals(from: data) != nil { kept[stop] = (visits, now(), data) }
             return data
