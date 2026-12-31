@@ -84,6 +84,43 @@ final class BusRetryAfterTests: XCTestCase {
         XCTAssertFalse(isWaiting("MTA_2", after: 1))
     }
 
+    /// The Departures board asks about "401921", the trip card and its sheet about "MTA_401921".
+    func testBothSpellingsOfAStopShareItsWait() {
+        for (refused, other) in [("401921", "MTA_401921"), ("MTA_401921", "401921")] {
+            GoogleProxy.resetBusWaits()
+            GoogleProxy.holdBuses(line: "M15", stopID: refused, after: refusal(502, "30"), now: now)
+            XCTAssertTrue(isWaiting(refused, after: 1), refused)
+            XCTAssertTrue(isWaiting(other, after: 1), other)
+            XCTAssertFalse(isWaiting("401922", after: 1))
+        }
+    }
+
+    /// The board's own path, held by the 502 the trip card got for the same stop.
+    func testTheDeparturesBoardWaitsWithTheTripCard() async {
+        let reads = Reads()
+        let proxy = GoogleProxy(baseURL: URL(string: "https://kova.invalid/proxy")!, anonKey: "anon-key",
+                                accessToken: { reads.count.withLock { $0 += 1 }; return nil }, installID: { nil })
+        GoogleProxy.holdBuses(line: "M15", stopID: "MTA_401921", after: refusal(502, "30"))
+        let stop = NearbyTransit.Stop(id: "401921", name: "2 Av & E 87 St", meters: 0, lines: ["M15"], bus: true)
+        let board = await NearbyTransit.load(stop: stop, line: "M15", proxy: proxy)
+        XCTAssertEqual(board, .unavailable)
+        XCTAssertEqual(reads.count.withLock { $0 }, 0, "nothing was about to be sent")
+    }
+
+    /// Another screen is refused while this one is still reading its token.
+    func testAWaitThatStartsWhileTheTokenIsReadStopsTheRequest() async {
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let refused = refusal(503, "60")
+        let proxy = GoogleProxy(baseURL: GoogleProxy.test.baseURL, anonKey: "anon-key", accessToken: {
+            GoogleProxy.holdBuses(line: "B43", stopID: "MTA_9", after: refused)
+            return nil
+        }, installID: { nil })
+        let answer = await ask(proxy, over: session)
+        XCTAssertNil(answer)
+        XCTAssertEqual(BusStub.asked, 0)
+    }
+
     func testARefusalStopsTheNextRequests() async {
         let session = session()
         defer { session.invalidateAndCancel() }

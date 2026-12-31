@@ -514,10 +514,16 @@ struct GoogleProxy: Sendable {
     private static let busWaits = Mutex<[String: Date]>([:])
     private static let everyStop = ""
 
+    /// One name for a stop however it is asked about: the Departures board passes the bare code
+    /// ("401921"), the trip card and its sheet "MTA_401921".
+    private static func busWaitKey(line: String, stopID: String) -> String {
+        "\(line)|\(bareStop(stopID))"
+    }
+
     static func isBusWaiting(line: String, stopID: String, now: Date = Date()) -> Bool {
         busWaits.withLock { waits in
             waits = waits.filter { now < $0.value }
-            return waits[everyStop] != nil || waits["\(line)|\(stopID)"] != nil
+            return waits[everyStop] != nil || waits[busWaitKey(line: line, stopID: stopID)] != nil
         }
     }
 
@@ -527,7 +533,7 @@ struct GoogleProxy: Sendable {
     /// for one failed request, only for the stop asked about.
     static func holdBuses(line: String, stopID: String, after http: HTTPURLResponse, now: Date = Date()) {
         guard let seconds = PlacePhotoLoader.retryAfter(http) else { return }
-        let key = [429, 503].contains(http.statusCode) ? everyStop : "\(line)|\(stopID)"
+        let key = [429, 503].contains(http.statusCode) ? everyStop : busWaitKey(line: line, stopID: stopID)
         let until = now.addingTimeInterval(seconds)
         // A request already on its way can be refused with less left: the longer wait stands.
         busWaits.withLock { $0[key] = max($0[key] ?? .distantPast, until) }
@@ -548,10 +554,13 @@ struct GoogleProxy: Sendable {
             }
             return BusAnswer(data: data)
         }
+        // Nothing to send, so no token to refresh for it.
         if Self.isBusWaiting(line: line, stopID: stopID) { throw GooglePlacesError.disabled }
-        let (data, http) = try await perform(try busArrivalsRequest(line: line, stopID: stopID, maxVisits: maxVisits,
-                                                                    bearer: await caller()?.token),
-                                             session: session ?? .shared)
+        let request = try busArrivalsRequest(line: line, stopID: stopID, maxVisits: maxVisits, bearer: await caller()?.token)
+        // Again, right before sending: reading the token can take a while (a refresh), and another
+        // screen may have been refused meanwhile.
+        if Self.isBusWaiting(line: line, stopID: stopID) { throw GooglePlacesError.disabled }
+        let (data, http) = try await perform(request, session: session ?? .shared)
         guard http.statusCode == 200, isProxyResponse(http) else {
             if http.statusCode != 200, isProxyResponse(http) { Self.holdBuses(line: line, stopID: stopID, after: http) }
             throw GooglePlacesError.requestFailed(http.statusCode)
@@ -577,7 +586,7 @@ struct GoogleProxy: Sendable {
     /// query parameter, so this URL is never logged or cached (`busTimeSession`).
     func directBusArrivalsRequest(line: String, stopID: String, maxVisits: Int = 4) throws -> URLRequest {
         guard let keys = directKeys, let mta = keys.mta else { throw GooglePlacesError.missingAPIKey }
-        let stop = stopID.hasPrefix("MTA_") ? String(stopID.dropFirst(4)) : stopID
+        let stop = Self.bareStop(stopID)
         guard !line.isEmpty, line.count <= 12, !stop.isEmpty, stop.count <= 12,
               stop.allSatisfy({ $0.isASCII && $0.isNumber }) else { throw URLError(.badURL) }
         var components = URLComponents(url: Self.busTimeURL, resolvingAgainstBaseURL: false)
@@ -595,6 +604,11 @@ struct GoogleProxy: Sendable {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         return request
+    }
+
+    /// A stop's code without its agency: "401921" of "MTA_401921".
+    private static func bareStop(_ stopID: String) -> String {
+        stopID.hasPrefix("MTA_") ? String(stopID.dropFirst(4)) : stopID
     }
 
     /// Bus Time's name for a line: Select Bus Service is "M15+" there, "M15-SBS" in the bundled

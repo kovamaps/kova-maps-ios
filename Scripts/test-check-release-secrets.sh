@@ -74,8 +74,10 @@ isolated() { # isolated <name> <allowlist text>: a copy of the script beside tha
     printf '%s\n' "$2" > "$dir/$1/Scripts/allowed-client-keys.txt"
     printf '%s' "$dir/$1/Scripts/check-release-secrets.sh"
 }
+upper_mta=$(printf '%s' "$allowed_mta" | tr 'a-f' 'A-F')
 test_allowlist="GOOGLE_PLACES_API_KEY sha256:$(sha "$allowed_google")
-MTA_BUS_TIME_API_KEY sha256:$(sha "$allowed_mta")"
+MTA_BUS_TIME_API_KEY sha256:$(sha "$allowed_mta")
+MTA_BUS_TIME_API_KEY sha256:$(sha "$upper_mta")"
 check=$(isolated allowed "$test_allowlist")
 expect pass "allowlisted Google and MTA keys" "GOOGLE_PLACES_API_KEY = $allowed_google
 MTA_BUS_TIME_API_KEY = $allowed_mta
@@ -85,10 +87,28 @@ expect fail "proxy with the allowlisted Google key" "GOOGLE_PLACES_API_KEY = $al
 expect fail "proxy with the allowlisted MTA key" "MTA_BUS_TIME_API_KEY = $allowed_mta"
 expect pass "proxy with blank and placeholder keys" "GOOGLE_PLACES_API_KEY =
 MTA_BUS_TIME_API_KEY = YOUR_KEY"
+expect fail "conditional MTA key" "MTA_BUS_TIME_API_KEY[sdk=iphoneos*] = sample"
+expect fail "multiple Google conditions" "GOOGLE_PLACES_API_KEY [ config = Release ] [arch=arm64] = sample"
+expect fail "conditional proxy route" "KOVA_SERVICE_ROUTE[sdk=iphoneos*] = direct"
+expect pass "blank and placeholder conditions" "MTA_BUS_TIME_API_KEY [sdk=*] =
+GOOGLE_PLACES_API_KEY[arch=*] = YOUR_KEY"
+expect pass "comments without keys" "// Delete GOOGLE_PLACES_API_KEY and MTA_BUS_TIME_API_KEY
+// GOOGLE_PLACES_API_KEY = YOUR_KEY
+// MTA_BUS_TIME_API_KEY ="
+expect fail "commented Google assignment" "// GOOGLE_PLACES_API_KEY = sample"
+expect fail "commented MTA assignment" "// MTA_BUS_TIME_API_KEY = sample"
+expect fail "assignment behind extra slashes" "/// MTA_BUS_TIME_API_KEY = sample"
+expect fail "commented approved Google key" "// GOOGLE_PLACES_API_KEY = $allowed_google"
+expect fail "commented approved MTA key" "// MTA_BUS_TIME_API_KEY = $allowed_mta"
+expect fail "commented unapproved Google key" "// GOOGLE_PLACES_API_KEY = $fake_google"
+expect fail "approved MTA key in config bytes" "OTHER = $allowed_mta"
 route='KOVA_SERVICE_ROUTE = direct'
 expect fail "another Google key under the allowed name" "GOOGLE_PLACES_API_KEY = $fake_google"
 route="KOVA_SERVICE_ROUTE = direct
 GOOGLE_PLACES_API_KEY = $allowed_google"
+expect fail "conditional direct route" "KOVA_SERVICE_ROUTE [ config = Release ][arch=*] = proxy"
+expect pass "direct ignores conditional and commented settings" "GOOGLE_PLACES_API_KEY[sdk=*] = sample
+// MTA_BUS_TIME_API_KEY = sample"
 expect fail "another MTA key under the allowed name" "MTA_BUS_TIME_API_KEY = real-looking-key"
 expect fail "allowed Google key under another name" "OTHER_API_KEY = $allowed_google"
 expect fail "allowed key next to a second Google key" "SOMETHING = $fake_google"
@@ -129,13 +149,47 @@ plutil -insert MTA_BUS_TIME_API_KEY -string " " "$dir/ProxyEmpty.app/Info.plist"
 extension="$dir/ProxyExtension.app/PlugIns/Widget.appex"
 mkdir -p "$extension"
 cp "$dir/Clean.app/Info.plist" "$extension/Info.plist"
-plutil -insert MTA_BUS_TIME_API_KEY -string "$allowed_mta" "$extension/Info.plist"
+plutil -insert MTA_BUS_TIME_API_KEY -string sample "$extension/Info.plist"
 printf '%s' "$allowed_google" > "$dir/ProxyBytes.app/config.txt"
 expect_app fail ProxyGoogle
 expect_app fail ProxyMTA
 expect_app pass ProxyEmpty
 expect_app fail ProxyExtension
 expect_app fail ProxyBytes
+
+# Change only the route to check the same files in direct builds.
+for app in ConditionalGoogle ConditionalMTA NonString EmptyConditions Nested Binary Text Unrelated; do
+    bundle="$dir/$app.app"
+    mkdir -p "$bundle"
+    plist="$bundle/Info.plist"
+    cp "$dir/Clean.app/Info.plist" "$plist"
+    plutil -insert KOVA_SERVICE_ROUTE -string proxy "$plist"
+    want=fail
+    case "$app" in
+        ConditionalGoogle) plutil -insert 'GOOGLE_PLACES_API_KEY [ config = Release ][arch=*]' -string sample "$plist" ;;
+        ConditionalMTA) plutil -insert 'MTA_BUS_TIME_API_KEY[sdk=iphoneos*]' -string sample "$plist" ;;
+        NonString) plutil -insert MTA_BUS_TIME_API_KEY -integer 123 "$plist" ;;
+        EmptyConditions)
+            plutil -insert 'GOOGLE_PLACES_API_KEY[sdk=*]' -string YOUR_KEY "$plist"
+            plutil -insert 'MTA_BUS_TIME_API_KEY[arch=*]' -string " " "$plist"
+            want=pass ;;
+        Nested)
+            plutil -insert nested -dictionary "$plist"
+            plutil -insert nested.value -string "$allowed_mta" "$plist" ;;
+        Binary)
+            plutil -create binary1 "$bundle/Settings.plist"
+            plutil -insert value -string "$upper_mta" "$bundle/Settings.plist" ;;
+        Text)
+            # The approved UUID overlaps the end of an unrelated one.
+            printf 'aaaaaaaa-bbbb-cccc-dddd-eeee%sffff' "$allowed_mta" > "$bundle/config.txt" ;;
+        Unrelated)
+            printf 'aaaaaaaa-bbbb-cccc-dddd-eeeeffffffff' > "$bundle/config.txt"
+            want=pass ;;
+    esac
+    expect_app "$want" "$app"
+    plutil -replace KOVA_SERVICE_ROUTE -string direct "$plist"
+    expect_app pass "$app"
+done
 
 # The route: a direct (or blank) build must carry the allowlisted Google key, or the app quietly
 # falls back to Kova's proxy (build 88's 404s). Proxy must be said out loud.

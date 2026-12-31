@@ -6,8 +6,11 @@
 > `Scripts/allowed-client-keys.txt`, with the same bodies and field masks (the mask in
 > `X-Goog-FieldMask`), and sends no Kova credential. `proxy` is everything below. To go back:
 > set `KOVA_SERVICE_ROUTE = proxy`, delete the `GOOGLE_PLACES_API_KEY` and `MTA_BUS_TIME_API_KEY`
-> lines, then rebuild. The Release check refuses either key anywhere in a proxy app, even if
-> allowlisted. A Release build with the route `direct` or blank and no allowlisted Google key is refused by
+> lines, then rebuild. Set the route unconditionally. For proxy builds the Release check also
+> checks conditional and commented-out assignments. It refuses either approved key in any
+> file's bytes and any value under either name at the top level of any `Info.plist`, including
+> conditional names. Blank settings and `YOUR_` placeholders are fine.
+> A Release build with the route `direct` or blank and no allowlisted Google key is refused by
 > `Scripts/check-release-secrets.sh` (it would otherwise fall back to the proxy), as is any other
 > route value.
 
