@@ -5,8 +5,12 @@
 > `places.googleapis.com`, `routes.googleapis.com` and MTA Bus Time with the restricted keys in
 > `Scripts/allowed-client-keys.txt`, with the same bodies and field masks (the mask in
 > `X-Goog-FieldMask`), and sends no Kova credential. `proxy` is everything below. To go back:
-> set `KOVA_SERVICE_ROUTE = proxy`, delete the two key lines, rebuild. A Release build with the
-> route `direct` or blank and no allowlisted Google key is refused by
+> set `KOVA_SERVICE_ROUTE = proxy`, delete the `GOOGLE_PLACES_API_KEY` and `MTA_BUS_TIME_API_KEY`
+> lines, then rebuild. Set the route unconditionally. For proxy builds the Release check also
+> checks conditional and commented-out assignments. It refuses either approved key in any
+> file's bytes and any value under either name at the top level of any `Info.plist`, including
+> conditional names. Blank settings and `YOUR_` placeholders are fine.
+> A Release build with the route `direct` or blank and no allowlisted Google key is refused by
 > `Scripts/check-release-secrets.sh` (it would otherwise fall back to the proxy), as is any other
 > route value.
 
@@ -37,7 +41,7 @@ unknown ones) and the field mask goes in the body as `fieldMask`.
 | Discovery shelves | `POST /places/nearbysearch` | `{ includedTypes \| includedPrimaryTypes, fieldMask, maxResultCount ≤ 20, rankPreference: POPULARITY, locationRestriction: Circle(≤ 50 km) }` | `GooglePlacesService.nearbyFields` (Pro tier) |
 | Photos | `GET /places/photo?name=places/<id>/photos/<ref>&maxWidth=400\|800\|1600` | — | — (302 to Google's image URL) |
 | Transit | `POST /routes` | `{ origin, destination, travelMode: TRANSIT, fieldMask, computeAlternativeRoutes: true, departureTime? \| arrivalTime? }` | `GoogleTransitService.fieldMask` |
-| Live bus arrivals (`MTABusRealtimeService`) | `POST /mta/bus-arrivals` | `{ line, stopId, maxVisits: 4 waiting, 10 riding }` | — (MTA Bus Time, not Google: no budget, no pause; the server holds the MTA key. The reply's `max-age` says when to ask again) |
+| Live bus arrivals (`MTABusRealtimeService`) | `POST /mta/bus-arrivals` | `{ line, stopId, maxVisits: 4 waiting, 10 riding }` | — (MTA Bus Time, not Google: no budget, no pause; the server holds the MTA key. The reply's `max-age` says when to ask again; a refusal's `Retry-After`, see below) |
 | Bike | `POST /routes` | `{ origin, destination, intermediates?, travelMode: BICYCLE, fieldMask, computeAlternativeRoutes: <no stops>, polylineQuality: HIGH_QUALITY }` | `GoogleBicycleService.fieldMask` |
 | Ask Kova (`AskKova`), signed in only | `POST /gemini` | `{ model: gemini-3.1-flash-lite, systemInstruction, contents: [one user question], generationConfig: { temperature: 0, maxOutputTokens: 80 } }` | — (no redirects followed; never retried signed out; a 404 stops asking for an hour this launch; a refusal refunds the device budget) |
 
@@ -53,6 +57,9 @@ allowlists, and `testRouteBodiesMatchTheContract` keeps each body to the contrac
   A 401 that remains pauses that API (Places or Routes) for 10 minutes.
 - **429**: pauses that API for the reply's `Retry-After` (clamped to 1 min … 24 h; 1 h without one).
 - **503**: pauses for `Retry-After` (default 1 min).
+- **`/mta/bus-arrivals`** pauses no Google API, but every screen waits out a refusal's `Retry-After`
+  together (`GoogleProxy.busWaits`: the trip card, its sheet and the Departures board; at most 1 h,
+  this launch only, no wait without the header). A 429 or 503 holds every stop, a 502 only its own.
 - Paused or refused calls throw `GooglePlacesError.disabled`, which every caller already treats as
   "use the free fallback" (MapKit place data, Apple/Mapbox routing).
 

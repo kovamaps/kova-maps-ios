@@ -15,6 +15,11 @@
 #   - a setting named like a server key (*_API_KEY, *SECRET*, *SERVICE_ROLE*) has a value, unless
 #     it is GOOGLE_PLACES_API_KEY or MTA_BUS_TIME_API_KEY and its value's fingerprint is listed
 #     for that name in the allowlist;
+#   - a proxy config sets either key, even conditionally or in a comment, or any config sets
+#     KOVA_SERVICE_ROUTE conditionally;
+#   - the app's Info.plist selects proxy and any file contains either approved key in its bytes,
+#     or any Info.plist sets either name at the top level, including conditional names. Blank
+#     values and YOUR_ placeholders don't count as settings;
 #   - (--config) KOVA_SERVICE_ROUTE is anything but `direct`, `proxy` or blank, or is `direct`
 #     or blank (also: not set at all, as when Xcode Cloud never had the variable) without the
 #     allowlisted GOOGLE_PLACES_API_KEY: the app would quietly fall back to Kova's proxy, which
@@ -78,6 +83,11 @@ ALLOWED_GOOGLE = ALLOWED.get(GOOGLE_KEY_SETTING, set())
 
 SERVER_KEY_NAME = re.compile(r'(_API_KEY$|SECRET|SERVICE_ROLE)', re.I)
 GOOGLE_KEY = re.compile(rb'AIza[0-9A-Za-z_\-]{35}')
+# Start at a literal dash so the regex can skip unrelated bytes. Consume only that dash
+# so a second UUID starting inside the first one's last group is still checked.
+UUID_DASH = re.compile(rb'-(?<=[0-9a-fA-F]{8}-)(?=(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})')
+CONDITIONS = r'(?:\s*\[[^\]]*\])+'
+ASSIGNMENT = re.compile(r'^\s*([A-Za-z_][A-Za-z0-9_]*)(' + CONDITIONS + r')?\s*=\s*(.*?)\s*$')
 SUPABASE_SECRET = re.compile(rb'sb_secret_[0-9A-Za-z_\-]{8,}')
 MAPBOX_SECRET = re.compile(rb'\bsk\.eyJ[0-9A-Za-z_\-]{10,}')
 JWT = re.compile(rb'eyJ[0-9A-Za-z_\-]{8,}\.eyJ[0-9A-Za-z_\-]{8,}\.[0-9A-Za-z_\-]{8,}')
@@ -102,6 +112,24 @@ def unescape(value):
     # then counts as a value: it can't be shown to be public.
     return value.replace('$()', '').strip()
 
+def plist_settings(data):
+    try:
+        plist = plistlib.loads(data)
+    except Exception:
+        return {}
+    return plist if isinstance(plist, dict) else {}
+
+def service_route(settings):
+    value = settings.get(ROUTE_SETTING)
+    return unescape(value).lower() if isinstance(value, str) else ''
+
+def reject_proxy_key(where, name):
+    problems.append(f'{where}: holds {name}, which a proxy build never uses; delete it')
+
+def check_proxy_setting(name, value, where):
+    if name in ALLOWED_NAMES and value and not value.startswith('YOUR_'):
+        reject_proxy_key(where, name)
+
 def check_anon_key(value, where):
     value = unescape(value)
     if not value or value.startswith('YOUR_'):
@@ -119,11 +147,16 @@ def check_anon_key(value, where):
 
 def check_settings(settings, where):
     for name, value in settings.items():
+        base = name.partition('[')[0].strip()
         if not isinstance(value, str):
+            if route == 'proxy' and base in ALLOWED_NAMES:
+                reject_proxy_key(where, base)
             continue
         value = unescape(value)
         if name == 'SUPABASE_ANON_KEY':
             check_anon_key(value, where)
+        elif route == 'proxy' and base in ALLOWED_NAMES:
+            check_proxy_setting(base, value, where)
         elif allowed(name, value):
             continue
         elif SERVER_KEY_NAME.search(name) and value and not value.startswith('YOUR_'):
@@ -132,8 +165,15 @@ def check_settings(settings, where):
             problems.append(f'{where}: MAPBOX_ACCESS_TOKEN is a secret sk. token')
 
 def scan_bytes(data, where):
-    if any(fingerprint(m) not in ALLOWED_GOOGLE for m in GOOGLE_KEY.findall(data)):
+    google_keys = GOOGLE_KEY.findall(data)
+    if any(fingerprint(m) not in ALLOWED_GOOGLE for m in google_keys):
         problems.append(f'{where}: contains a Google API key (AIza…)')
+    elif route == 'proxy' and google_keys:
+        reject_proxy_key(where, GOOGLE_KEY_SETTING)
+    if route == 'proxy' and ALLOWED.get(MTA_KEY_SETTING):
+        candidates = {data[m.start()-8:m.start()+28] for m in UUID_DASH.finditer(data)}
+        if any(allowed(MTA_KEY_SETTING, candidate) for candidate in candidates):
+            reject_proxy_key(where, MTA_KEY_SETTING)
     if SUPABASE_SECRET.search(data):
         problems.append(f'{where}: contains a Supabase secret key (sb_secret_…)')
     if MAPBOX_SECRET.search(data):
@@ -147,12 +187,22 @@ def scan_bytes(data, where):
 
 if mode == '--config':
     settings = {}
+    extra_settings = []
     with open(target, encoding='utf-8') as f:
         for line in f:
-            line = line.split('//', 1)[0]
-            m = re.match(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$', line)
+            code, _, comment = line.partition('//')
+            m = ASSIGNMENT.match(code)
             if m:
-                settings[m.group(1)] = m.group(2)
+                name, conditions, value = m.groups()
+                if not conditions:
+                    settings[name] = value
+                elif name == ROUTE_SETTING:
+                    problems.append(f'{ROUTE_SETTING} must be unconditional so the build route is known')
+                else:
+                    extra_settings.append((name, value))
+            m = ASSIGNMENT.match(comment.lstrip('/').split('//', 1)[0])
+            if m:
+                extra_settings.append((m.group(1), m.group(3)))
     host = unescape(settings.get('SUPABASE_URL', ''))
     key = unescape(settings.get('SUPABASE_ANON_KEY', ''))
     placeholder = re.compile(r'your[_-]|_here|placeholder|example[.]|changeme|replace[_-]?me', re.I)
@@ -165,7 +215,10 @@ if mode == '--config':
         problems.append('Required SUPABASE_ANON_KEY is missing or a placeholder')
     # Same reading as GoogleProxy.route(info:): trimmed, case ignored, blank = direct when a
     # Google key is set. Anything the app would turn into the proxy without being told to fails.
-    route = unescape(settings.get(ROUTE_SETTING, '')).lower()
+    route = service_route(settings)
+    if route == 'proxy':
+        for name, value in extra_settings:
+            check_proxy_setting(name, unescape(value), os.path.basename(target))
     if route not in ('', 'direct', 'proxy'):
         problems.append(f'{ROUTE_SETTING} must be direct, proxy or blank (blank means direct)')
     elif route != 'proxy' and not allowed(GOOGLE_KEY_SETTING, unescape(settings.get(GOOGLE_KEY_SETTING, ''))):
@@ -178,6 +231,12 @@ if mode == '--config':
     # A key split by an empty expansion (`AIza$()…`) is whole again once Xcode expands it.
     scan_bytes(raw.replace(b'$()', b''), os.path.basename(target))
 else:
+    # Read the app's route before scanning any file, regardless of walk order.
+    try:
+        with open(os.path.join(target, 'Info.plist'), 'rb') as f:
+            route = service_route(plist_settings(f.read()))
+    except FileNotFoundError:
+        route = ''
     files = 0
     for root, dirs, names in os.walk(target):
         for name in names:
@@ -192,12 +251,7 @@ else:
                 data = f.read()
             scan_bytes(data, rel)
             if name == 'Info.plist':
-                try:
-                    plist = plistlib.loads(data)
-                except Exception:
-                    continue
-                if isinstance(plist, dict):
-                    check_settings(plist, rel)
+                check_settings(plist_settings(data), rel)
     if files == 0:
         problems.append(f'{target}: no files to check')
 
