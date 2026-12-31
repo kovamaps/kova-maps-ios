@@ -632,7 +632,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let pointsOnly = !isAirport && !pois.isEmpty && !features.contains {
             $0.isArea && !$0.levels.isEmpty && [.room, .shop, .amenity, .corridor].contains($0.kind)
         }
-        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty)
+        // One plain building alone is a vacated store (Tanger Kansas City), not the mall's floor.
+        let hasSiteBuildings = context.filter { $0.subtype == IndoorFeature.siteBuilding }.count >= 2
+        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty || hasSiteBuildings)
         let siteWash = isDark ? "rgba(103,127,164,0.4)" : "rgba(208,221,239,0.4)"
         var shapes: [Feature] = []
         for building in buildings where building.coordinates.count >= 4 {
@@ -645,12 +647,14 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
         // A faint base under the actual floor. No place key, extrusion or tap target.
         for outline in context where outline.isPlanContext && outline.coordinates.count >= 4 {
-            let retail = outline.kind == .shop && outline.subtype != "vacant"
-            let tint = palette.room(for: retail ? .shop : nil)
+            // A site's building is a floor plate, like the mall buildings above, under any store shape in it.
+            let isPlate = hasSiteBuildings && outline.subtype == IndoorFeature.siteBuilding
+            let retail = outline.kind == .shop && !["vacant", IndoorFeature.siteBuilding].contains(outline.subtype)
+            let tint = isPlate ? (fill: palette.footprint, stroke: palette.footprintEdge) : palette.room(for: retail ? .shop : nil)
             var shape = Feature(geometry: .polygon(Polygon([outline.coordinates])))
             shape.properties = ["floors": .string(everyFloor), "context": .boolean(true),
                                 "fill": .string(tint.fill), "stroke": .string(tint.stroke),
-                                "width": .number(1.6), "order": .number(0.5)]
+                                "width": .number(isPlate ? 2.2 : 1.6), "order": .number(isPlate ? 0.25 : 0.5)]
             shapes.append(shape)
         }
         for feature in features {

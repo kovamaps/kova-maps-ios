@@ -37,6 +37,8 @@ struct IndoorFeature: Identifiable, Sendable {
     /// The background shape of a published outline with no floor: never a tenant itself. A named
     /// indoor one comes with an ordinary feature of the same id, which is.
     var isPlanContext = false
+    /// The `subtype` of a background shape that is a whole building on a mall's property line.
+    static let siteBuilding = "site_building"
     /// A mall outline with no `building` tag: the whole property (Oakbrook Center, the ring around
     /// Aventura's lots), not a floor (`IndoorPlanLayers.content`).
     var isSite = false
@@ -549,6 +551,10 @@ struct OverpassIndoorResponse: Decodable {
             "node/2412802669": "1",   // DEN gate C31
             "node/13522893199": "1",  // ORD gate L28
             "node/6150664643": "0",   // Coors Field, Famous Dave's by section 149
+            "node/6823899928": "1",   // UT Dallas Student Union, Firehouse Subs
+            "node/6831403373": "1",   // UT Dallas Student Union, TeaCo
+            "node/6831403374": "1",   // UT Dallas Student Union, The Halal Shack
+            "way/1210809184": "1",    // UT Dallas Student Union, the corridor by them
         ]
     }
     private enum CodingKeys: CodingKey { case elements, landside, remark, generator }
@@ -600,8 +606,11 @@ struct OverpassIndoorResponse: Decodable {
             if fromVenueCell, element.type == "way", tags["shop"] != nil || tags["indoor"] == "room",
                !IndoorMapParsing.isPrivate(tags), let outline = Self.feature(from: element),
                outline.isArea, outline.levels.isEmpty, [.shop, .room].contains(outline.kind) {
+                // Scripts/fetch_indoor_venues.py's `SITE_BUILDINGS`: a building on an open-air mall's property.
+                let isSiteBuilding = tags["shop"] == "vacant" && tags["building"] != nil && tags["indoor"] == nil
                 let background = IndoorFeature(id: outline.id, kind: outline.kind, name: nil, levels: [],
-                                               coordinates: outline.coordinates, isArea: true, subtype: outline.subtype, isPlanContext: true)
+                                               coordinates: outline.coordinates, isArea: true,
+                                               subtype: isSiteBuilding ? IndoorFeature.siteBuilding : outline.subtype, isPlanContext: true)
                 // A named indoor shop or room is a place as well, listed with no floor: the shape
                 // alone would take it out of the venue's directory.
                 guard outline.name != nil, Self.wanted(element.type, tags) else { return [background] }

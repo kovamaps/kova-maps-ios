@@ -214,6 +214,10 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    "The Outlets at Orange": (33.77952, -117.89616, 33.78594, -117.8891),
+    "Carlsbad Premium Outlets": (33.12399, -117.32335, 33.12885, -117.31895),
+    "West Village Dallas": (32.80761, -96.79824, 32.80907, -96.7965),
+    "Platform Culver City": (34.02612, -118.38939, 34.02765, -118.38683),
     "The Outlet Collection Seattle": (47.29741, -122.249, 47.30096, -122.24282),
     "The Avenues Jacksonville": (30.18191, -81.55537, 30.18702, -81.553),
     "Vancouver Mall": (45.65712, -122.58692, 45.65941, -122.58046),
@@ -630,6 +634,8 @@ STATIONS = {
     "Gare de Rennes": (48.1024, -1.6732, 48.1037, -1.6714), "Gare de Nantes": (47.216, -1.5433, 47.218, -1.5411),
     "Gare de Montpellier Saint-Roch": (43.6035, 3.8792, 43.6055, 3.8816), "Gare de Toulouse-Matabiau": (43.6106, 1.4531, 43.6122, 1.454),
     "Liège-Guillemins": (50.6232, 5.5647, 50.6259, 5.5679), "Bruxelles-Nord": (50.8594, 4.3603, 50.8613, 4.3614),
+    # O'Hare's rental car center, with its airport train, Metra and bus stops (batch 23).
+    "O'Hare Multi-Modal Facility": (41.99238, -87.88264, 41.99351, -87.88188),
 }
 
 # Stadiums and arenas whose concourses OSM maps inside (named stands and eateries on floors),
@@ -640,6 +646,10 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Student centers (batch 23).
+    "Hinds University Center": (35.31089, -83.18315, 35.31155, -83.18246),
+    "UT Dallas Student Union": (32.98609, -96.7493, 32.98724, -96.74846),
+    "UW-Stout Memorial Student Center": (44.87257, -91.92696, 44.8736, -91.92606),
     # A student center (batch 22).
     "Taggart Student Center": (41.7426, -111.81407, 41.74334, -111.81247),
     # Medical and office buildings (batch 21).
@@ -682,6 +692,9 @@ HALLS = {
 # the tags they get in our cells, so the app has an outline to draw the plan in. Shapes stay
 # OpenStreetMap's. (type, id) -> (a point in it, tags).
 VENUE_OUTLINES = {
+    # The property line. The mall is a dozen touching buildings (`SITE_BUILDINGS`, and the anchors' own),
+    # and the one tagged as the mall leaves out Level 99, Puttshack, Dave & Buster's and T Market.
+    ("way", 336100152): ((42.3018, -71.3840), {"shop": "mall", "name": "Natick Mall"}),
     # The named retail landuse includes parking. The central building contains the indoor units.
     ("way", 431115604): ((34.239, -118.556), {"shop": "mall", "name": "Northridge Fashion Center"}),
     ("way", 264667030): ((40.7515, -73.9958), {"building": "train_station", "name": "Moynihan Train Hall"}),
@@ -814,6 +827,15 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Outlet centers and shopping streets (batch 23).
+    ("way", 289960977): ((33.78209, -117.89228), {"shop": "mall", "name": "The Outlets at Orange"}),
+    ("way", 33990121): ((33.12654, -117.32016), {"shop": "mall", "name": "Carlsbad Premium Outlets"}),
+    ("relation", 6265853): ((32.80827, -96.79741), {"shop": "mall", "name": "West Village Dallas"}),
+    ("way", 893434293): ((34.02665, -118.38806), {"shop": "mall", "name": "Platform Culver City"}),
+    # Listed as halls (HALLS).
+    ("way", 32668169): ((35.31113, -83.18275), {"shop": "mall", "name": "Hinds University Center"}),
+    ("way", 470346956): ((32.98691, -96.74881), {"shop": "mall", "name": "UT Dallas Student Union"}),
+    ("way", 358879148): ((44.87305, -91.92662), {"shop": "mall", "name": "UW-Stout Memorial Student Center"}),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
@@ -854,12 +876,21 @@ def cell_box(row, col):
     return s, w, s + CELL + 2 * MARGIN, w + CELL + 2 * MARGIN
 
 
-def query(box, timeout=25):
-    """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause is the bundle's own)."""
-    b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
+def bundle_clauses(box, b):
+    """What only the published cells ask for: outlines OSM doesn't tag as venues, the buildings on a mall's
+    property, and the places `service_kind` files under `amenity`."""
     s, w, n, e = box
-    outlines = "".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
-                       if s <= lat <= n and w <= lon <= e)
+    return ("".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
+                    if s <= lat <= n and w <= lon <= e)
+            + f"way(id:{','.join(str(i) for _, i in sorted(SITE_BUILDINGS))})({b});"
+            + "".join(f"nwr[{floor}][name][{key}]({b});" for floor in ("level", "repeat_on") for key in SERVICE_TAGS))
+
+
+def query(box, timeout=25):
+    """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause and `bundle_clauses`
+    are the bundle's own)."""
+    b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
+    outlines = bundle_clauses(box, b)
     return (f"[out:json][timeout:{timeout}];("
             f"way[aeroway=jet_bridge][level]({b});"
             f"node[indoor~\"^(room|area|yes)$\"][name~\"^Baggage (Claim|Reclaim)$\"]({b});"
@@ -982,6 +1013,12 @@ LEVEL_FIXES = {
     ("node", 2412802669): "1",   # DEN gate C31: on 2; Concourse C's gates and shops around it are on 1
     ("node", 6150664643): "0",   # Coors Field, Famous Dave's by section 149: on 20; its three neighbours there are on 0
     ("node", 13522893199): "1",  # ORD gate L28: on 0; the L concourse's rooms and gates around it are on 1
+    # UT Dallas Student Union, tagged 2 before the building was mapped: all four stand in its later floor 1
+    # outline (way 1283496033), the three eateries in that floor's room 2.208. The union has two floors.
+    ("node", 6823899928): "1",   # Firehouse Subs
+    ("node", 6831403373): "1",   # TeaCo
+    ("node", 6831403374): "1",   # The Halal Shack
+    ("way", 1210809184): "1",    # the corridor by them
 }
 
 
@@ -1004,6 +1041,9 @@ DROPPED_TAGS = {
     ("way", 27110670): ("building:levels",),   # West Garage, Jersey City
     ("way", 331072219): ("building:levels",),  # Newport River Market Garage
     ("way", 403420233): ("building:levels",),  # the unnamed garage by them
+    # Hospital parking by The Outlets at Orange: changeset 149932878 set these from UCI's campus maps.
+    ("way", 184314146): ("access",),
+    ("way", 289663954): ("amenity", "parking"),
 }
 
 
@@ -1011,6 +1051,49 @@ def drop_tags(elements):
     """DROPPED_TAGS on compacted elements, in place; how many tags went."""
     return sum((e.get("tags") or {}).pop(key, None) is not None
                for e in elements for key in DROPPED_TAGS.get((e.get("type"), e.get("id")), ()))
+
+
+# The buildings on a mall's property line, where that line is its outline. Without them the app washes the whole site, parking
+# included, as one flat floor. OpenStreetMap tags them as plain buildings, so nothing asks for them. In our
+# cells they are `shop=vacant` with no floor: the app draws that as a bare floor shape on every level, with
+# no name, pin or floor of its own. `shop=mall` would make each one with a few stores a venue of its own.
+SITE_BUILDINGS = {
+    *(("way", i) for i in (654084445, 780062785, 653282751, 653282242, 653282757)),  # Carlsbad Premium Outlets
+    *(("way", i) for i in (156217117, 156217118, 156217120, 156217122, 156217124, 156217125, 156217126,  # The Outlets at Orange
+                           156217127, 156217128, 156217129, 156217130, 156217131, 156217133, 156240528, 380036002,
+                           593531979, 593531980, 593532543, 1023699148)),
+    *(("way", i) for i in (214626837, 214626838, 214626839, 214626840, 257087742, 257087760)),  # Natick Mall
+    *(("way", i) for i in (693356303, 693356304, 414038033, 414038326, 414038463, 414038642, 414038757)),  # Platform Culver City
+}
+
+
+def is_site_building(element):
+    return (element["type"], element["id"]) in SITE_BUILDINGS
+
+
+# Named places with a floor that OSM tags with neither `shop` nor `amenity`: gyms, arcades, clinics, repair
+# shops and offices the public visits. Everything downstream reads those two keys, so `compact` files the
+# place under `amenity`. Company offices stay out.
+SERVICE_TAGS = {
+    "leisure": {"fitness_centre", "amusement_arcade", "miniature_golf", "bowling_alley", "escape_game", "sauna",
+                "dance", "indoor_play", "trampoline_park", "sports_centre", "ice_rink", "adult_gaming_centre"},
+    "healthcare": None, "craft": None,
+    "office": {"government", "university", "educational_institution", "association", "ngo", "charity", "yes"},
+}
+
+
+def service_kind(tags):
+    """The `amenity` a floored place gets from its leisure, healthcare, craft or office tag, or None."""
+    if (not tags.get("name") or not {"level", "repeat_on"} & tags.keys()
+            or {"shop", "amenity", "aeroway", "highway", "railway", "public_transport", "room"} & tags.keys()
+            or tags.get("access") in ("private", "no", "permit")
+            or (tags.get("craft") == "electronics_repair" and tags.get("indoor") == "yes")):
+        return None
+    for key, kinds in SERVICE_TAGS.items():
+        value = tags.get(key)
+        if value and value != "no" and (kinds is None or value in kinds):
+            return "clinic" if key == "healthcare" else key if value == "yes" else value
+    return None
 
 
 def is_latin(name):
@@ -1065,8 +1148,13 @@ def compact(element, *, mall_rings=()):
                 and ((len(ring) >= 4 and ring[0] == ring[-1]) or
                      (element["type"] == "relation" and tags.get("type") == "multipolygon"))):
             tags.setdefault("indoor", "room")
+    service = service_kind(raw)
+    if service:
+        tags["amenity"] = service
     for key in DROPPED_TAGS.get((element["type"], element["id"]), ()):
         tags.pop(key, None)
+    if is_site_building(element):
+        tags = {"building": tags.get("building", "yes"), "shop": "vacant"}
     if airport_service(raw):
         for key in ("location", "source", "description"):
             if key in raw and (key != "description" or raw[key] == "Airport security checkpoint"):
@@ -1243,7 +1331,7 @@ def fetch_postpass(box):
     a gate counts as standing on a way when it is one of the way's points."""
     s, w, n, e = box
     outlines = " OR ".join(f"(osm_type = '{letter}' AND osm_id IN ({','.join(ids)}))" for letter, ids in (
-        (letter, [str(oid) for kind, oid in VENUE_OUTLINES if kind == word]) for letter, word in (("W", "way"), ("R", "relation"))) if ids)
+        (letter, [str(oid) for kind, oid in [*VENUE_OUTLINES, *SITE_BUILDINGS] if kind == word]) for letter, word in (("W", "way"), ("R", "relation"))) if ids)
     parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
              f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND ({outlines} OR tags ?| array['indoor','level','repeat_on','aeroway','railway',"
              f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ?| array['shop','unit']) OR tags->>'building' IN ('train_station','transportation','stadium'))"

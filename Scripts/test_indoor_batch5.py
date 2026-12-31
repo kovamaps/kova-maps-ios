@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 
 class BatchFiveTests(unittest.TestCase):
-    def test_natick_neighbors_do_not_establish_a_second_mall_floor(self):
+    def test_natick_second_floor_comes_from_its_own_places(self):
+        """Only neighbors were on 1 until batch 23, when OpenStreetMap gained the food court."""
         name = "Natick Mall"
         area = indoor_inventory.venue_areas()[name]
         cells = indoor_enrich.load(area[2])
@@ -21,7 +22,7 @@ class BatchFiveTests(unittest.TestCase):
                 patch.object(indoor_inventory, "venue_areas", return_value={name: area}):
             rows, _ = indoor_inventory.inventory()
         self.assertEqual(rows[0]["levels"], [0, 1])
-        self.assertEqual(rows[0]["outline_levels"], [0])
+        self.assertNotIn("outline_levels", rows[0])  # given only when it differs
 
     def test_batch_floors(self):
         expected = {

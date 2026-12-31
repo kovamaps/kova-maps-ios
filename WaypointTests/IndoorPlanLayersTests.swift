@@ -57,6 +57,42 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(plates.first.flatMap { property($0, "context")?.boolean }, true, "the plate takes no taps")
     }
 
+    /// Carlsbad and Orange: plain buildings on the property line are its floor plates, on every level,
+    /// even where a store outline has a floor. None is a venue, a floor or a place.
+    func testAnOpenAirMallStandsOnItsBuildings() throws {
+        func ring(_ s: Double, _ w: Double, _ n: Double, _ e: Double) -> String {
+            "[" + [(s, w), (s, e), (n, e), (n, w), (s, w)].map { #"{"lat":\#($0.0),"lon":\#($0.1)}"# }.joined(separator: ",") + "]"
+        }
+        let shops = (10..<22).map { #"{"type":"node","id":\#($0),"lat":40.0002,"lon":-72.9998,"tags":{"shop":"gift","name":"Shop \#($0)","level":"0"}}"# }
+        let json = """
+        {"version":0.6,"generator":"Scripts/fetch_indoor_venues.py","landside":true,"elements":[
+        {"type":"way","id":1,"tags":{"shop":"mall","name":"Outlets"},"geometry":\(ring(40, -73, 40.002, -72.998))},
+        {"type":"way","id":2,"tags":{"building":"retail","shop":"vacant"},"geometry":\(ring(40.0001, -72.9999, 40.0005, -72.9995))},
+        {"type":"way","id":4,"tags":{"building":"yes","shop":"vacant"},"geometry":\(ring(40.0015, -72.9999, 40.0018, -72.9995))},
+        {"type":"way","id":3,"tags":{"shop":"shoes","name":"Kiosk","level":"0"},"geometry":\(ring(40.001, -72.999, 40.0011, -72.9989))},
+        \(shops.joined(separator: ","))]}
+        """
+        let mapped = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        let hood = IndoorViewModel.makeNeighbourhood(from: mapped, revision: 1)
+        XCTAssertEqual(hood.venues.map(\.footprint.id), [1], "the building holds twelve shops and is still no venue")
+        let venue = try XCTUnwrap(hood.venues.first)
+        XCTAssertEqual(IndoorViewModel.floorValues(in: venue.contents), [0])
+        func plan(_ context: [IndoorFeature]) -> IndoorPlanLayers.Content {
+            IndoorPlanLayers.content(features: [venue.footprint] + venue.contents, pois: [place("Shop 10", .shop, level: 0)],
+                                     isAirport: false, isDark: false, context: context, key: "k", prefix: "p")
+        }
+        let content = plan(hood.planContext)
+        XCTAssertEqual(content.shapes.filter { property($0, "context")?.boolean == true }.count, 2)
+        let plate = try XCTUnwrap(content.shapes.first { property($0, "context")?.boolean == true })
+        XCTAssertEqual(property(plate, "fill")?.string, IndoorPlanPalette.light.footprint)
+        XCTAssertEqual(property(plate, "floors")?.string, IndoorPlanLayers.everyFloor)
+        let line = try XCTUnwrap(content.shapes.first { property($0, "footprint")?.boolean == true })
+        XCTAssertEqual(property(line, "fill")?.string, "rgba(208,221,239,0.4)", "lots and streets keep only the wash")
+        // A single plain building is a vacated store, so the plan stays as it was.
+        let lone = try XCTUnwrap(plan(Array(hood.planContext.prefix(1))).shapes.first { property($0, "footprint")?.boolean == true })
+        XCTAssertEqual(property(lone, "fill")?.string, IndoorPlanPalette.light.footprint)
+    }
+
     /// By day the units are a muted blue-grey, as light as Apple's: no category is a yellow or an orange.
     func testLightFillsAreMutedBlueGrey() {
         let palette = IndoorPlanPalette.light
