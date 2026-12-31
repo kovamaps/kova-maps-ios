@@ -76,6 +76,22 @@ final class TripCardPullTests: XCTestCase {
         XCTAssertNil(StatusColumnReader.reading(nil, window: .init(width: 678, height: 466), last: last))
     }
 
+    /// On its side a phone hid every trip button while driving: they needed room between the
+    /// banner and the card, which stand one over the other on the leading side.
+    func testOnItsSideTheButtonsStandBesideTheCard() {
+        func beside(_ width: CGFloat, isWide: Bool = true) -> Bool {
+            MapOrnamentLayout.tripButtonsBesideBar(isWide: isWide, windowWidth: width, tripBarWidth: 520, buttonColumnWidth: 60)
+        }
+        XCTAssertTrue(beside(750), "iPhone 18 Pro on its side, inside its safe area")
+        XCTAssertTrue(beside(594), "the closed Duo on its side: just the button and a narrower margin")
+        XCTAssertFalse(beside(591))
+        XCTAssertEqual(MapOrnamentLayout.tripButtonsBesideBarTrailing(windowWidth: 594, tripBarWidth: 520, buttonColumnWidth: 60), 14)
+        XCTAssertEqual(MapOrnamentLayout.tripButtonsBesideBarTrailing(windowWidth: 750, tripBarWidth: 520, buttonColumnWidth: 60), 16)
+        XCTAssertFalse(beside(402, isWide: false))
+        // Three buttons over the credits, inside the shortest of those screens.
+        XCTAssertLessThan(MapOrnamentLayout.tripButtonsBesideBarBottom(creditsBeside: true) + 198, 381)
+    }
+
     func testButtonsStandBelowTheColumnButNeverRunAway() {
         XCTAssertEqual(StatusColumnReader.buttonsTop(measured: nil, least: 172), 172)
         XCTAssertEqual(StatusColumnReader.buttonsTop(measured: 120, least: 172), 172)

@@ -2849,6 +2849,22 @@ enum MapOrnamentLayout {
         return buttonColumnTop.map { $0 + 8 }
     }
 
+    /// Whether the trip buttons stand in the corner beside the trip bar or transit card, not on
+    /// top of it: a phone on its side has no height for them there, but width to spare.
+    static func tripButtonsBesideBar(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat,
+                                     buttonColumnWidth: CGFloat) -> Bool {
+        isWide && windowWidth >= tripBarWidth + buttonColumnWidth + 12
+    }
+
+    /// Their trailing margin there: the usual one, or what the closed Duo's 594pt leaves.
+    static func tripButtonsBesideBarTrailing(windowWidth: CGFloat, tripBarWidth: CGFloat, buttonColumnWidth: CGFloat) -> CGFloat {
+        min(buttonColumnMargin, max(0, windowWidth - tripBarWidth - buttonColumnWidth))
+    }
+
+    /// Room under trip buttons standing beside the bar: over the credits where those share the
+    /// corner (8pt up and 44pt tall), else a margin.
+    static func tripButtonsBesideBarBottom(creditsBeside: Bool) -> CGFloat { creditsBeside ? 60 : 16 }
+
     /// Whether the trip credits fit in the corner beside the trip bar or transit card.
     static func tripCreditsBesideBar(isWide: Bool, windowWidth: CGFloat, tripBarWidth: CGFloat) -> Bool {
         isWide && windowWidth >= tripBarWidth + 8 + cornerCreditsFootprint

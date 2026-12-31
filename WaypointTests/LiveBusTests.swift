@@ -102,6 +102,56 @@ final class LiveBusTests: XCTestCase {
         XCTAssertTrue(service.buses.isEmpty)
     }
 
+    func testTurningBackOnTheSameLineClearsTheBuses() {
+        let service = MTABusRealtimeService()
+        service.accept([], buses: [bus()], key: "M15|a|1", request: service.beginRequest(key: "M15|a|1"))
+        _ = service.beginRequest(key: "M15|b|1")
+        XCTAssertEqual(service.buses.count, 1, "the same way, from the stop to the exit")
+        _ = service.beginRequest(key: "M15|c|0")
+        XCTAssertTrue(service.buses.isEmpty, "these go the other way")
+    }
+
+    func testTheCardAndItsSheetAskOnceBetweenThem() async {
+        actor Desk {
+            var asked = 0
+            func answer(_ data: Data) async -> Data? {
+                asked += 1
+                try? await Task.sleep(for: .milliseconds(50))
+                return data
+            }
+        }
+        let answers = MTABusRealtimeService.Answers(), desk = Desk(), reply = feed([])
+        async let card = answers.answer(about: "M15|a", visits: 4) { await desk.answer(reply) }
+        async let sheet = answers.answer(about: "M15|a", visits: 4) { await desk.answer(reply) }
+        let both = await [card, sheet]
+        XCTAssertEqual(both, [reply, reply])
+        var asked = await desk.asked
+        XCTAssertEqual(asked, 1, "both at once")
+        _ = await answers.answer(about: "M15|b", visits: 10) { await desk.answer(reply) }
+        _ = await answers.answer(about: "M15|a", visits: 4) { await desk.answer(reply) }
+        asked = await desk.asked
+        XCTAssertEqual(asked, 2, "another stop doesn't push the first one's answer out")
+        _ = await answers.answer(about: "M15|a", visits: 4, now: { Date().addingTimeInterval(30) }) { await desk.answer(reply) }
+        asked = await desk.asked
+        XCTAssertEqual(asked, 3, "30 seconds on it is asked again")
+        _ = await answers.answer(about: "M15|c", visits: 4) { await desk.answer(Data("no".utf8)) }
+        _ = await answers.answer(about: "M15|c", visits: 4) { await desk.answer(reply) }
+        asked = await desk.asked
+        XCTAssertEqual(asked, 5, "an error isn't kept")
+    }
+
+    /// Back from the lock screen with no signal: the old buses go at once, not after the request fails.
+    func testFollowingClearsOldBusesBeforeItAsks() async {
+        let service = MTABusRealtimeService(proxy: GoogleProxy.directTest)
+        let old = LiveBus(id: "1", coordinate: .init(latitude: 40.78, longitude: -73.95), heading: nil, recordedAt: Date().addingTimeInterval(-300))
+        service.accept([], buses: [old], key: "M15|MTA_1|1", request: service.beginRequest(key: "M15|MTA_1|1"))
+        let following = Task { await service.follow(.init(line: "M15", stopID: "not a stop", direction: "1", visits: 4)) }
+        await Task.yield()
+        XCTAssertTrue(service.buses.isEmpty)
+        following.cancel()
+        await following.value
+    }
+
     func testAnAnswerAfterTheTripEndedIsDropped() {
         let service = MTABusRealtimeService()
         let request = service.beginRequest(key: "M15|a")

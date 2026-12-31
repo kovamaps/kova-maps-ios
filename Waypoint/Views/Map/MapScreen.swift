@@ -1429,9 +1429,26 @@ struct MapScreen: View {
     /// Whether the floating trip buttons (three stacked on the right) have room between the
     /// turn banner and the trip card. With the card pulled up on a short screen they don't.
     private var navigationControlsFit: Bool {
-        // With the trip buttons in the rail's column only the location button is left here.
-        !isTripListExpanded && screenHeight - bottomControlClearance - (buttonsOnStatusColumn ? 56 : navSideButtonsHeight + 4)
-            >= tripTopCoverage + 6
+        // With the trip buttons in the rail's column, or beside the card, only the location
+        // button is left here.
+        !isTripListExpanded && fitsAboveTripCard(buttonsOnStatusColumn || buttonsBesideCard ? 56 : navSideButtonsHeight + 4)
+    }
+
+    private func fitsAboveTripCard(_ height: CGFloat) -> Bool {
+        screenHeight - bottomControlClearance - height >= tripTopCoverage + 6
+    }
+
+    /// A phone on its side: the banner and the trip card keep to the leading side, one over the
+    /// other with no height between them for the trip buttons, which stand clear of both.
+    private var buttonsBesideCard: Bool {
+        !buttonsOnStatusColumn && !fitsAboveTripCard(navSideButtonsHeight + 4) && MapOrnamentLayout.tripButtonsBesideBar(
+            isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
+            buttonColumnWidth: Self.navSideButtonSize)
+    }
+
+    private var besideCardBottom: CGFloat {
+        MapOrnamentLayout.tripButtonsBesideBarBottom(creditsBeside: MapOrnamentLayout.tripCreditsBesideBar(
+            isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth))
     }
 
     /// The safe height the pulled-up trip list has. On the closed Duo the rail turns into a bar
@@ -1513,9 +1530,18 @@ struct MapScreen: View {
     /// location arrow or a recording dot over the clock, and fixed heights left the buttons
     /// against its signal ring. They stay as the least, for before it has been read.
     private var railButtonsTop: CGFloat {
+        railButtonsInTopCorner ? Self.topCornerMargin : railButtonsBelowColumn
+    }
+    private var railButtonsBelowColumn: CGFloat {
         let least = usesRailColumn ? Self.railContentHeight : Self.openRailContentHeight
         return max(0, StatusColumnReader.buttonsTop(measured: statusColumn?.bottom, least: least) - topSafeArea)
     }
+    /// The closed Duo on its side with the column at the foot of the window: nothing stands in
+    /// the corner above it, and the three driving buttons have no room lower down.
+    private var railButtonsInTopCorner: Bool {
+        isWideLayout && statusColumn == nil && !railButtonsFit(from: railButtonsBelowColumn)
+    }
+    private static let topCornerMargin: CGFloat = 12
     private static let railContentHeight: CGFloat = 172
     private static let openRailContentHeight: CGFloat = 124
 
@@ -1540,7 +1566,10 @@ struct MapScreen: View {
     }
 
     private var railButtonsFit: Bool {
-        !isTripListExpanded && railButtonsTop + navSideButtonsHeight + 8 <= screenHeight - bottomControlClearance
+        !isTripListExpanded && (railButtonsInTopCorner || railButtonsFit(from: railButtonsTop))
+    }
+    private func railButtonsFit(from top: CGFloat) -> Bool {
+        top + navSideButtonsHeight + 8 <= screenHeight - bottomControlClearance
     }
 
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
@@ -1866,12 +1895,12 @@ struct MapScreen: View {
                 transitCardTop: isTransitTrip ? transitCardHeight : nil,
                 // Standing on the trip bar, the buttons fill the corner above it: the credits
                 // go on top of them rather than under the bottom one.
-                buttonColumnTop: !buttonsOnStatusColumn && navigationControlsFit
+                buttonColumnTop: !buttonsOnStatusColumn && !buttonsBesideCard && navigationControlsFit
                     ? bottomControlClearance + navSideButtonsHeight : nil),
             navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
                 onTransitCard: isTransitTrip && !MapOrnamentLayout.tripCreditsBesideBar(
                     isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth),
-                buttonsBeside: !buttonsOnStatusColumn && navigationControlsFit,
+                buttonsBeside: buttonsBesideCard || (!buttonsOnStatusColumn && navigationControlsFit),
                 buttonColumnWidth: Self.navSideButtonSize),
             // The credits line up with the trip buttons mid-trip, else the location and
             // map-mode column beside a card.
@@ -4611,7 +4640,7 @@ struct MapScreen: View {
 
                         Spacer()
 
-                        if !buttonsOnStatusColumn { navigationSideButtons }
+                        if !buttonsOnStatusColumn, !buttonsBesideCard { navigationSideButtons }
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomControlClearance)
@@ -4623,6 +4652,15 @@ struct MapScreen: View {
                     .accessibilityHidden(!navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: navBarHeight)
+                }
+
+                // Nothing on the leading side reaches them, so they stay while the list is up.
+                if buttonsBesideCard {
+                    navigationSideButtons
+                        .padding(.trailing, MapOrnamentLayout.tripButtonsBesideBarTrailing(
+                            windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth, buttonColumnWidth: Self.navSideButtonSize))
+                        .padding(.bottom, besideCardBottom)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 }
 
                 if buttonsOnStatusColumn {

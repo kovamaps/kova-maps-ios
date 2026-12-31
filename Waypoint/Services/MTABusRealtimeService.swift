@@ -34,7 +34,7 @@ final class MTABusRealtimeService {
 
     private(set) var arrivals: [Arrival] = []
     /// The buses the last answer placed, for the map. They outlive a change of stop on the same
-    /// line, so the buses don't blink out as the rider boards.
+    /// line and way, so the buses don't blink out as the rider boards.
     private(set) var buses: [LiveBus] = []
 
     private let proxy: GoogleProxy?
@@ -52,11 +52,17 @@ final class MTABusRealtimeService {
         if lastKey != key {
             arrivals = []
             lastFetch = .distantPast
-            if lastKey?.split(separator: "|").first != key.split(separator: "|").first { buses = [] }
+            if lastKey.map(Self.lineAndWay) != Self.lineAndWay(key) { buses = [] }
         }
         lastKey = key
         generation += 1
         return generation
+    }
+
+    /// "M15|1" of "M15|MTA_401921|1".
+    private static func lineAndWay(_ key: String) -> String {
+        let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+        return "\(parts[0])|\(parts.count > 2 ? parts[2] : "")"
     }
 
     func accept(_ parsed: [Arrival], buses placed: [LiveBus] = [], key: String, request: Int) {
@@ -76,10 +82,9 @@ final class MTABusRealtimeService {
     func dropStale(now: Date = Date()) {
         let kept = buses.filter { $0.isFresh(at: now) }
         if kept.count != buses.count { buses = kept }
-        let due = arrivals.filter { $0.time > now.addingTimeInterval(-60) }
-        if due.count != arrivals.count || now.timeIntervalSince(lastFetch) > MTARealtimeService.staleAfter {
-            arrivals = now.timeIntervalSince(lastFetch) > MTARealtimeService.staleAfter ? [] : due
-        }
+        let isOld = now.timeIntervalSince(lastFetch) > MTARealtimeService.staleAfter
+        let due = isOld ? [] : arrivals.filter { $0.time > now.addingTimeInterval(-60) }
+        if due.count != arrivals.count { arrivals = due }
     }
 
     /// The end of the ride, or of the trip: nothing left to show.
@@ -105,12 +110,19 @@ final class MTABusRealtimeService {
     /// Keeps `watch` current until cancelled. Every 30 s, the most often the MTA asks to be polled.
     func follow(_ watch: Watch?) async {
         guard let watch, isConfigured else { return stop() }
+        // Back from the lock screen the buses may be long gone, and a request can take a while
+        // to fail: they are cleared first, and on their own clock, not after an answer.
+        dropStale()
+        let sweep = Task { [weak self] in
+            while true {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                self?.dropStale()
+            }
+        }
+        defer { sweep.cancel() }
         while !Task.isCancelled {
             await load(line: watch.line, boardingStopID: "MTA_\(watch.stopID)", direction: watch.direction, visits: watch.visits, force: true)
-            for _ in 0..<3 {
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                dropStale()
-            }
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
         }
     }
 
@@ -128,10 +140,32 @@ final class MTABusRealtimeService {
         return URLSession(configuration: configuration)
     }
 
-    /// The last answer, whichever screen asked, so the same stop isn't asked about twice within
-    /// the MTA's 30 seconds.
-    private static var lastAnswer: (asked: String, visits: Int, at: Date, data: Data)?
-    private static let minimumInterval: TimeInterval = 29
+    /// Bus Time's answers, whichever screen asked, so one stop isn't asked about twice within the
+    /// MTA's 30 seconds: the trip card and its sheet can both want it, even at the same moment.
+    @MainActor
+    final class Answers {
+        static let shared = Answers()
+        static let minimumInterval: TimeInterval = 29
+
+        private var kept: [String: (visits: Int, at: Date, data: Data)] = [:]
+        private var underway: [String: (visits: Int, task: Task<Data?, Never>)] = [:]
+
+        /// The answer about `stop`: a recent one, the one already on its way, or a new one.
+        func answer(about stop: String, visits: Int, now: () -> Date = Date.init,
+                    fetch: @escaping @Sendable () async -> Data?) async -> Data? {
+            kept = kept.filter { now().timeIntervalSince($0.value.at) < Self.minimumInterval }
+            if let recent = kept[stop], recent.visits >= visits { return recent.data }
+            if let asked = underway[stop], asked.visits >= visits { return await asked.task.value }
+            // Not a child of whoever asked first: the other screen still wants it if they leave.
+            let task = Task { await fetch() }
+            underway[stop] = (visits, task)
+            let data = await task.value
+            if underway[stop]?.task == task { underway[stop] = nil }
+            // Something that isn't an answer is asked for again.
+            if let data, MTABusRealtimeService.arrivals(from: data) != nil { kept[stop] = (visits, now(), data) }
+            return data
+        }
+    }
 
     /// `force` asks even where the last answer is recent, for a board coming back on screen.
     func load(line: String, boardingStopID: String, direction: String? = nil, visits: Int = 4, force: Bool = false) async {
@@ -142,11 +176,10 @@ final class MTABusRealtimeService {
         let request = beginRequest(key: key)
 
         // The proxy namespaces the line by operator (`MTA NYCT_<line>`) and adds the key.
-        // The trip card and its sheet can both be asking about one stop.
-        let asked = "\(line)|\(boardingStopID)"
-        let shared = Self.lastAnswer.flatMap { $0.asked == asked && $0.visits >= visits && Date().timeIntervalSince($0.at) < Self.minimumInterval ? $0.data : nil }
-        let fetched: Data? = if let shared { shared } else { await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID, visits: visits) }
-        guard let data = fetched else {
+        let answer = await Answers.shared.answer(about: "\(line)|\(boardingStopID)", visits: visits) {
+            await Self.fetch(proxy: proxy, line: line, stopID: boardingStopID, visits: visits)
+        }
+        guard let data = answer else {
             Logger.navigation.error("Bus Time unreachable for \(line)")
             return
         }
@@ -155,7 +188,6 @@ final class MTABusRealtimeService {
             Logger.navigation.error("Bus Time response didn't decode for \(line)")
             return
         }
-        if shared == nil { Self.lastAnswer = (asked, visits, Date(), data) }
         accept(parsed, buses: Self.buses(from: data, direction: direction), key: key, request: request)
     }
 
