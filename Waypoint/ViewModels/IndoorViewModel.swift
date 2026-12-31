@@ -623,17 +623,18 @@ final class IndoorViewModel {
     /// Yankee Candle is listed at the shopping center's street address, on the Walmart, 250 m from the store (#218).
     /// Only where the name is listed once and mapped once (two Starbucks are two), the pin is an address's and not
     /// a store's own (`addressPins`), and the listing's address doesn't name another floor: what Apple pins at a
-    /// spot of its own may be a second branch OpenStreetMap doesn't have (#228). By the listing's index.
-    nonisolated static func misplacedTwins(of places: [IndoorPOI], matched: [IndoorPOI?], addressPins: Set<Int>,
+    /// spot of its own may be a second branch OpenStreetMap doesn't have (#228). Nor may the pin be in a store that
+    /// often has a branch of it inside (`branchesInside`). By the listing's index.
+    nonisolated static func misplacedTwins(of places: [IndoorPOI], matched: [IndoorPOI?], addressPins: Set<Int>, branchesInside: Set<Int> = [],
                                            among mappedByName: [String: [IndoorPOI]]) -> [Int: IndoorPOI] {
         let listed = Dictionary(grouping: places.indices) { nameKey(places[$0].name) }
         var twins: [Int: IndoorPOI] = [:]
         for (key, indices) in listed where !key.isEmpty && indices.count == 1 {
-            guard matched[indices[0]] == nil, addressPins.contains(indices[0]), let mapped = mappedByName[key], mapped.count == 1,
+            guard matched[indices[0]] == nil, addressPins.contains(indices[0]), !branchesInside.contains(indices[0]), let mapped = mappedByName[key], mapped.count == 1,
                   !IndoorPOI.genericNames.contains(places[indices[0]].name.lowercased()) else { continue }
-            // Floors 1 and up in an address are 0 and up or 1 and up on the map, so off by more than one is another floor.
+            // An address's Level 1 is 1 on the map, or 0 where the map counts from there. Never 2.
             if let stated = places[indices[0]].statedFloor, !mapped[0].floors.isEmpty,
-               !mapped[0].floors.contains(where: { abs($0 - Double(stated)) <= 1 }) { continue }
+               !mapped[0].floors.contains(where: { $0 == Double(stated) || (stated > 0 && $0 == Double(stated - 1)) }) { continue }
             twins[indices[0]] = mapped[0]
         }
         return twins
@@ -960,6 +961,19 @@ final class IndoorViewModel {
                                   "stairs", "staircase", "stairwell", "courtroom", "department", "room", "lobby", "locker",
                                   "theater", "theatre", "auditorium", "stage", "vestibule", "gallery", "recital"]
         return !words.isDisjoint(with: rooms) || name.range(of: #"\d{3}"#, options: .regularExpression) != nil
+    }
+
+    /// An open area of a hall that is somewhere to go ("Caribbean Reef", "Teen Area"), not a way through it.
+    nonisolated static func isNamedArea(_ name: String) -> Bool {
+        let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        let passages: Set<String> = ["stairs", "stairwell", "staircase", "ramp", "corridor", "hallway", "walkway", "loading", "concourse", "seating"]
+        return isTenantName(name) && words.isDisjoint(with: passages) && tenantCategory(named: name) != .other
+    }
+
+    /// An open area is a room unless its name says it sells things: the Shedd Aquarium's "Gift Store".
+    nonisolated static func isStoreName(_ name: String) -> Bool {
+        let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init))
+        return !words.isDisjoint(with: ["store", "shop", "bookstore", "giftshop"])
     }
 
     /// Whether OpenStreetMap's `room` says a hall's named room is no store: the Getty Villa's "Athenian Vases" is a
@@ -1805,15 +1819,25 @@ final class IndoorViewModel {
     /// A public building opens on its ground floor too when the basement has more mapped but less than
     /// twice as much: a courthouse's jury rooms fill its basement, and its door is upstairs. It never opens
     /// above floor 0, however little of that is mapped: Bowling Green's Psychology Building has 11 of its 15
-    /// rooms on the top floor (#229). With no floor 0 the mall's rule stands: the lowest may be a lower level,
+    /// rooms on the top floor (#229). A floor 0 with no room to show doesn't count: all Tarrant County College
+    /// Southeast has on it, in the building with SE06's study rooms, is a book box. Then, and with no floor 0, the mall's rule stands: the lowest may be a lower level,
     /// as at Henderson's Multigenerational Center, entered on 2 with the outdoor pool's lockers on 1.
     static func openingLevel(in features: [IndoorFeature], isMall: Bool, isHall: Bool = false) -> Double? {
         let fullest = fullestLevel(in: features)
         if isHall, let main = fullest.level, main < 0, fullest.counts[0, default: 0] * 2 > fullest.counts[main, default: 0] { return 0 }
-        if isHall, let main = fullest.level, main > 0, fullest.counts[0, default: 0] > 0 { return 0 }
+        if isHall, let main = fullest.level, main > 0, fullest.counts[0, default: 0] > 0,
+           features.contains(where: { $0.levels.contains(0) && isSomewhereToGo($0) }) { return 0 }
         guard isMall, let main = fullest.level, main > 0, let street = fullest.counts.keys.filter({ $0 >= 0 }).min(), street < main,
               fullest.counts[street, default: 0] * 4 >= fullest.counts[main, default: 0] else { return fullest.level }
         return street
+    }
+
+    /// Whether a mapped feature is a room, store or desk, and not a passage or something standing in one.
+    private static func isSomewhereToGo(_ feature: IndoorFeature) -> Bool {
+        [.room, .area, .shop, .amenity].contains(feature.kind)
+            && !["public_bookcase", "vending_machine", "atm", "toilets", "drinking_water", "bench", "elevator", "stairs", "steps",
+                 "post_box", "letter_box", "parcel_locker", "waste_basket", "recycling", "telephone", "charging_station",
+                 "bicycle_parking", "parking_space", "photo_booth"].contains(feature.subtype ?? "")
     }
 
     /// The listed floor with the most mapped, and how much each listed floor has.
@@ -1980,7 +2004,9 @@ final class IndoorViewModel {
         let applePlaces = self.applePlaces.indices.filter { !repeated.contains($0) }.map { self.applePlaces[$0] }
         let near = applePlaces.map { Self.mappedTwin(of: $0, among: osmByName[Self.nameKey($0.name)] ?? []) }
         let addressPins = fixesListings ? Self.addressPins(of: applePlaces, stores: mapped) : []
-        let far = fixesListings ? Self.misplacedTwins(of: applePlaces, matched: near, addressPins: addressPins, among: osmByName) : [:]
+        let branchesInside = fixesListings ? Self.branchesInside(of: applePlaces, stores: mapped) : []
+        let far = fixesListings ? Self.misplacedTwins(of: applePlaces, matched: near, addressPins: addressPins,
+                                                      branchesInside: branchesInside, among: osmByName) : [:]
         let twins = applePlaces.indices.map { near[$0] ?? far[$0] }
         // How this venue numbers its floors against the addresses' "Level 2", from the places
         // that have both.
@@ -2003,7 +2029,7 @@ final class IndoorViewModel {
             let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
                                                venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: statedOffset, names: floorNames)
             // A brand's counter pinned at the center's address goes in the store that has it, on that store's floors.
-            let host = twin == nil && addressPins.contains(index) ? Self.counterHost(of: place, among: osmByName) : nil
+            let host = twin == nil && addressPins.contains(index) ? Self.counterHost(of: place, among: osmByName, listed: applePlaces) : nil
             let floors = host?.floors ?? resolved.floors
             // At an airport Apple's parking, rental cars and named checkpoints get their traveller
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
@@ -2054,13 +2080,17 @@ final class IndoorViewModel {
             var roomCategory = IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: name, isAirport: isAirport)
             let isRoom = [.room, .area].contains(feature.kind) && feature.isArea && !feature.levels.isEmpty
             let isServiceRoom = isRoom && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
-            // A room numbered "3" is a unit, not a name; an `indoor=area` is a hall, not a tenant.
-            let isTenant = isMall && isRoom && feature.kind == .room && isTenantName(name)
+            // A room numbered "3" is a unit, not a name; a mall's `indoor=area` is a hall, not a tenant.
+            // In an aquarium, a library or a church the areas are its exhibits, collections and classes.
+            let isHallArea = isHall && isRoom && feature.kind == .area && isNamedArea(name)
+            let isTenant = isMall && isRoom && (feature.kind == .room || isHallArea) && isTenantName(name)
             // A tenant is a shop unless its name says it's a restroom or an information desk.
             let guessesCategory = isTenant && roomCategory == .service && tenantCategory(named: name) == .shop
             if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
             // A campus or courthouse's labs, offices and numbered rooms aren't shops.
-            if isHall, guessesCategory, isRoomName(name) || isRoomKind(feature.subtype) { roomCategory = .service }
+            if isHall, guessesCategory, isRoomName(name) || isRoomKind(feature.subtype) || (isHallArea && !isStoreName(name)) {
+                roomCategory = .service
+            }
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
                     || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
             guard feature.coordinates.count == 1 || feature.isArea || feature.subtype == "security_check" else { return nil }

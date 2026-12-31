@@ -17986,6 +17986,310 @@
    "radius": null
   },
   {
+   "name": "Cigar Factory",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Cigar Factory"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 7,
+    "amenity_named": 7,
+    "shop": 3,
+    "shop_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "amenity": 5,
+     "shop": 3
+    },
+    "1.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.79697,
+    -79.93534,
+    32.79839,
+    -79.93415
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Downtown Crown",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Downtown Crown"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 36,
+    "landside": 3,
+    "shop_named": 20,
+    "footprint": 1,
+    "amenity": 6,
+    "amenity_named": 6,
+    "food": 8,
+    "food_named": 8
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 21,
+     "amenity": 6,
+     "food": 8
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (relation/17072323)",
+    "no floor: shop Harris Teeter (way/369611368)",
+    "no floor: shop  (way/868508311)",
+    "no floor: shop  (way/1155641283)",
+    "no floor: shop Downtown Crown Wine and Beer (way/1233227186)",
+    "no floor: shop  (way/1233227187)",
+    "no floor: shop  (way/1236019795)",
+    "no floor: shop  (way/1236019804)",
+    "no floor: shop  (way/1236146018)",
+    "no floor: shop Rowan Downtown Crown (way/1434964202)",
+    "no floor: shop  (way/369610899)",
+    "no floor: shop  (way/369610901)",
+    "no floor: shop  (way/1236146025)",
+    "no floor: shop  (way/1236156052)",
+    "no floor: shop  (way/1554819196)"
+   ],
+   "box": [
+    39.11357,
+    -77.20878,
+    39.11608,
+    -77.20326
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Royal Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Royal Plaza"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 8,
+    "footprint": 1,
+    "amenity": 1,
+    "amenity_named": 1,
+    "food": 4,
+    "food_named": 4,
+    "shop_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "food": 4,
+     "shop": 5
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/431020336)",
+    "no floor: shop  (way/431020388)",
+    "no floor: shop  (way/1467550631)"
+   ],
+   "box": [
+    34.26378,
+    -118.52324,
+    34.26436,
+    -118.52271
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Pilgrim Shopping Plaza",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Pilgrim Shopping Plaza"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 15,
+    "shop_named": 7,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 5,
+    "amenity_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 9,
+     "food": 2,
+     "amenity": 5
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/426938165)",
+    "no floor: shop  (way/1091883655)",
+    "no floor: shop  (way/1091883656)",
+    "no floor: shop  (way/1091883657)",
+    "no floor: shop  (way/1091883658)",
+    "no floor: shop  (way/1598494962)"
+   ],
+   "box": [
+    40.83305,
+    -74.22701,
+    40.83688,
+    -74.22352
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Granite Hill Shoppes",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Granite Hill Shoppes"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 6,
+    "food": 3,
+    "food_named": 3,
+    "shop_named": 3,
+    "amenity": 4,
+    "amenity_named": 4
+   },
+   "per_level": {
+    "1.0": {
+     "food": 1,
+     "shop": 3,
+     "amenity": 2
+    },
+    "2.0": {
+     "food": 2,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/833536576)",
+    "no floor: shop  (way/968231211)",
+    "no floor: shop  (way/968231213)"
+   ],
+   "box": [
+    43.06983,
+    -71.45046,
+    43.07125,
+    -71.44836
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Ruffin Village",
    "kind": "mall",
    "cells": 1,
@@ -61868,6 +62172,438 @@
     -87.88264,
     41.99351,
     -87.88188
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Braille Institute",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Braille Institute"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 19,
+    "restroom": 2,
+    "restroom_named": 2,
+    "corridor": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 19,
+     "restroom": 2,
+     "corridor": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.83886,
+    -117.98543,
+    33.83928,
+    -117.98504
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "DTCC Wynn Student Services Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "DTCC Wynn Student Services Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "area": 6,
+    "footprint": 1,
+    "stairs": 3,
+    "wall": 17,
+    "corridor": 6,
+    "room": 86,
+    "shop": 1,
+    "shop_named": 1,
+    "elevator": 1,
+    "restroom": 4
+   },
+   "per_level": {
+    "0.0": {
+     "area": 5,
+     "stairs": 3,
+     "corridor": 3,
+     "room": 26,
+     "shop": 1,
+     "elevator": 1,
+     "restroom": 2
+    },
+    "1.0": {
+     "stairs": 3,
+     "elevator": 1,
+     "room": 59,
+     "corridor": 3,
+     "area": 1,
+     "restroom": 2
+    },
+    "2.0": {
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Reception (way/677916610)"
+   ],
+   "box": [
+    35.97286,
+    -78.88147,
+    35.97361,
+    -78.881
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Wyndham Grand Pittsburgh Downtown",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Wyndham Grand Pittsburgh Downtown"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "room": 48,
+    "footprint": 1,
+    "corridor": 8,
+    "restroom": 1,
+    "restroom_named": 1,
+    "food": 2,
+    "food_named": 2,
+    "elevator": 5
+   },
+   "per_level": {
+    "0.0": {
+     "room": 31,
+     "corridor": 6,
+     "restroom": 1,
+     "food": 2,
+     "elevator": 5
+    },
+    "1.0": {
+     "room": 24,
+     "corridor": 3,
+     "elevator": 5
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.44124,
+    -80.00701,
+    40.44218,
+    -80.00585
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Shedd Aquarium",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Shedd Aquarium"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    -0.5,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "elevator": 6,
+    "stairs": 19,
+    "room": 11,
+    "area": 17,
+    "wall": 28,
+    "food": 2,
+    "food_named": 2,
+    "corridor": 1,
+    "restroom": 4
+   },
+   "per_level": {
+    "-1.0": {
+     "stairs": 14,
+     "food": 1,
+     "elevator": 2,
+     "restroom": 1
+    },
+    "-0.5": {
+     "elevator": 1
+    },
+    "0.0": {
+     "stairs": 13,
+     "elevator": 4,
+     "room": 7,
+     "area": 8,
+     "food": 1,
+     "corridor": 1,
+     "restroom": 2
+    },
+    "1.0": {
+     "elevator": 4,
+     "stairs": 5,
+     "room": 4,
+     "area": 9,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    -0.5
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.86699,
+    -87.61465,
+    41.86825,
+    -87.61271
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Anthem Community Church",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Anthem Community Church"
+   ],
+   "levels": [
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 11,
+    "restroom": 4,
+    "area": 4
+   },
+   "per_level": {
+    "1.0": {
+     "room": 11,
+     "restroom": 4,
+     "area": 4
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.99397,
+    -115.10282,
+    35.99423,
+    -115.10224
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Lynchburg City Hall",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Lynchburg City Hall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "amenity": 21,
+    "amenity_named": 21
+   },
+   "per_level": {
+    "0.0": {
+     "food": 1,
+     "amenity": 3
+    },
+    "1.0": {
+     "amenity": 7
+    },
+    "2.0": {
+     "amenity": 5
+    },
+    "3.0": {
+     "amenity": 6
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.41376,
+    -79.14292,
+    37.41437,
+    -79.14223
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Kirner-Johnson Building",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Kirner-Johnson Building"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 1,
+    "food_named": 1,
+    "amenity": 11,
+    "amenity_named": 11
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 4
+    },
+    "1.0": {
+     "food": 1,
+     "amenity": 7
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.04799,
+    -75.40996,
+    43.0489,
+    -75.4089
    ],
    "center": null,
    "radius": null

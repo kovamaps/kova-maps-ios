@@ -16,8 +16,11 @@
 #     it is GOOGLE_PLACES_API_KEY or MTA_BUS_TIME_API_KEY and its value's fingerprint is listed
 #     for that name in the allowlist;
 #   - a proxy config sets either key, even conditionally or in a comment, or any config sets
-#     KOVA_SERVICE_ROUTE conditionally;
+#     KOVA_SERVICE_ROUTE conditionally to another route than its unconditional one;
+#   - (--config) an `#include`d file breaks any of these rules (they are read as Xcode reads them),
+#     or a file named by an `#include` without a `?` isn't there;
 #   - the app's Info.plist selects proxy and any file contains either approved key in its bytes,
+#     as plain text or UTF-16,
 #     or any Info.plist sets either name at the top level, including conditional names. Blank
 #     values and YOUR_ placeholders don't count as settings;
 #   - (--config) KOVA_SERVICE_ROUTE is anything but `direct`, `proxy` or blank, or is `direct`
@@ -97,6 +100,11 @@ PRIVATE_KEY = re.compile(rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 P8_BODY = re.compile(rb'MIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg')
 PRIVATE_KEY_FILE = re.compile(r'\.(p8|pem|key|p12)$', re.I)
 
+# Text stored as UTF-16, little and big endian (a binary plist keeps a string with an accent or an
+# emoji in it that way). Long enough for the shortest key looked for.
+UTF16_TEXT = re.compile(rb'(?:[\x20-\x7e]\x00){16,}|(?:\x00[\x20-\x7e]){16,}')
+INCLUDE = re.compile(r'^\s*#include(\?)?\s+"([^"]+)"')
+
 def jwt_role(token):
     try:
         payload = token.split('.')[1]
@@ -119,9 +127,32 @@ def plist_settings(data):
         return {}
     return plist if isinstance(plist, dict) else {}
 
-def service_route(settings):
-    value = settings.get(ROUTE_SETTING)
+def route_name(value):
     return unescape(value).lower() if isinstance(value, str) else ''
+
+def service_route(settings):
+    return route_name(settings.get(ROUTE_SETTING))
+
+def config_lines(path, name, root, open_files=()):
+    """(file name, line) for every line of a config, an `#include` replaced by the file it names, as
+    Xcode does it: looked for beside the including file, then in the project's folder; `.xcconfig` may
+    be left off; a file already being read isn't read again inside itself."""
+    config_files[os.path.realpath(path)] = name
+    with open(path, encoding='utf-8') as f:
+        lines = f.read().splitlines()
+    for line in lines:
+        m = INCLUDE.match(line)
+        if not m:
+            yield name, line
+            continue
+        optional, wanted = m.groups()
+        found = next((p for folder in (os.path.dirname(path), root) for p in
+                      (os.path.join(folder, wanted), os.path.join(folder, wanted + '.xcconfig')) if os.path.isfile(p)), None)
+        if found is None:
+            if not optional:
+                problems.append(f'{name}: includes {wanted}, which isn\'t there to check')
+        elif os.path.realpath(found) not in (*open_files, os.path.realpath(path)):
+            yield from config_lines(found, wanted, root, (*open_files, os.path.realpath(path)))
 
 def reject_proxy_key(where, name):
     problems.append(f'{where}: holds {name}, which a proxy build never uses; delete it')
@@ -185,24 +216,33 @@ def scan_bytes(data, where):
         if role != 'anon':
             problems.append(f'{where}: contains a JWT with role {role!r}')
 
+def scan_utf16(data, where):
+    for match in UTF16_TEXT.finditer(data):
+        scan_bytes(match.group().replace(b'\x00', b''), where)
+
 if mode == '--config':
     settings = {}
+    settings_from = {}  # which file set each one
     extra_settings = []
-    with open(target, encoding='utf-8') as f:
-        for line in f:
-            code, _, comment = line.partition('//')
-            m = ASSIGNMENT.match(code)
+    conditional_routes = []
+    config_files = {}
+    for where, line in config_lines(target, os.path.basename(target), os.path.dirname(target)):
+        code, *comments = line.split('//')
+        m = ASSIGNMENT.match(code)
+        if m:
+            name, conditions, value = m.groups()
+            if not conditions:
+                settings[name] = value
+                settings_from[name] = where
+            elif name == ROUTE_SETTING:
+                conditional_routes.append((where, value))
+            else:
+                extra_settings.append((where, name, value))
+        # Every part of a comment, however many slashes come before it.
+        for comment in comments:
+            m = ASSIGNMENT.match(comment.lstrip('/ \t'))
             if m:
-                name, conditions, value = m.groups()
-                if not conditions:
-                    settings[name] = value
-                elif name == ROUTE_SETTING:
-                    problems.append(f'{ROUTE_SETTING} must be unconditional so the build route is known')
-                else:
-                    extra_settings.append((name, value))
-            m = ASSIGNMENT.match(comment.lstrip('/').split('//', 1)[0])
-            if m:
-                extra_settings.append((m.group(1), m.group(3)))
+                extra_settings.append((where, m.group(1), m.group(3)))
     host = unescape(settings.get('SUPABASE_URL', ''))
     key = unescape(settings.get('SUPABASE_ANON_KEY', ''))
     placeholder = re.compile(r'your[_-]|_here|placeholder|example[.]|changeme|replace[_-]?me', re.I)
@@ -216,20 +256,27 @@ if mode == '--config':
     # Same reading as GoogleProxy.route(info:): trimmed, case ignored, blank = direct when a
     # Google key is set. Anything the app would turn into the proxy without being told to fails.
     route = service_route(settings)
+    # A condition may repeat the route, blank meaning direct, but not change it for some builds.
+    for where, value in conditional_routes:
+        if (route_name(value) or 'direct') != (route or 'direct'):
+            problems.append(f'{where}: {ROUTE_SETTING} is conditionally set to another route than its unconditional one')
     if route == 'proxy':
-        for name, value in extra_settings:
-            check_proxy_setting(name, unescape(value), os.path.basename(target))
+        for where, name, value in extra_settings:
+            check_proxy_setting(name, unescape(value), where)
     if route not in ('', 'direct', 'proxy'):
         problems.append(f'{ROUTE_SETTING} must be direct, proxy or blank (blank means direct)')
     elif route != 'proxy' and not allowed(GOOGLE_KEY_SETTING, unescape(settings.get(GOOGLE_KEY_SETTING, ''))):
         problems.append(f'{ROUTE_SETTING} is {route or "blank (direct)"} but {GOOGLE_KEY_SETTING} is missing, a '
                         'placeholder or not the allowlisted key: the app would fall back to Kova\'s proxy. '
                         f'Set the restricted key, or {ROUTE_SETTING} = proxy once the server has the routes')
-    check_settings(settings, os.path.basename(target))
-    raw = open(target, 'rb').read()
-    scan_bytes(raw, os.path.basename(target))
-    # A key split by an empty expansion (`AIza$()…`) is whole again once Xcode expands it.
-    scan_bytes(raw.replace(b'$()', b''), os.path.basename(target))
+    for name, value in settings.items():
+        check_settings({name: value}, settings_from[name])
+    for path, where in config_files.items():
+        with open(path, 'rb') as f:
+            raw = f.read()
+        scan_bytes(raw, where)
+        # A key split by an empty expansion (`AIza$()…`) is whole again once Xcode expands it.
+        scan_bytes(raw.replace(b'$()', b''), where)
 else:
     # Read the app's route before scanning any file, regardless of walk order.
     try:
@@ -250,6 +297,8 @@ else:
             with open(path, 'rb') as f:
                 data = f.read()
             scan_bytes(data, rel)
+            if route == 'proxy':
+                scan_utf16(data, rel)
             if name == 'Info.plist':
                 check_settings(plist_settings(data), rel)
     if files == 0:

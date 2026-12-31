@@ -172,6 +172,27 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(12, on: -1) + shops(6, on: 0), isMall: true, isHall: true), -1)
         XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(2, on: 0) + shops(12, on: 3), isMall: true, isHall: true), 0, "a hall never opens upstairs")
         XCTAssertEqual(IndoorViewModel.openingLevel(in: shops(2, on: 1) + shops(12, on: 3), isMall: true, isHall: true), 3, "no floor 0 to go by")
+        let box = IndoorFeature(id: 900, kind: .amenity, name: "Little Free Library", levels: [0],
+                                coordinates: [CLLocationCoordinate2D(latitude: 32.63, longitude: -97.07)], isArea: false, subtype: "public_bookcase")
+        XCTAssertEqual(IndoorViewModel.openingLevel(in: [box] + shops(12, on: 1), isMall: true, isHall: true), 1, "a book box is no room")
+        XCTAssertEqual(IndoorViewModel.openingLevel(in: [box] + shops(1, on: 0) + shops(12, on: 1), isMall: true, isHall: true), 0)
+    }
+
+    /// The Tarrant County College building with SE06's study rooms has a book box on floor 0 and its rooms upstairs.
+    @MainActor
+    func testTarrantsStudyRoomsOpenOnTheirOwnFloor() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let cell = try String(contentsOf: root.appendingPathComponent("IndoorCells/indoor_5439_-16179.json"), encoding: .utf8)
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in cell }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let middle = CLLocationCoordinate2D(latitude: 32.63887, longitude: -97.07049)
+        model.cameraChanged(center: middle, distance: 150)
+        let deadline = Date().addingTimeInterval(8)
+        while model.selectedLevel == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.pois.contains { $0.name.hasPrefix("SE06.2303A") })
+        XCTAssertEqual(model.selectedLevel, 1)
+        model.cameraChanged(center: middle, distance: 5_000)
     }
 
     /// Bowling Green's Psychology Building has most of its rooms mapped on the top floor (#229).
@@ -297,6 +318,18 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertTrue(hall.allSatisfy(\.isProminent), "they keep their labels")
         XCTAssertEqual(hall.prefix(2).map(IndoorPOIStyle.symbol(for:)), ["photo.artframe", "door.left.hand.closed"])
         XCTAssertEqual(IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true).map(\.category), Array(repeating: .shop, count: 5))
+    }
+
+    /// The Shedd Aquarium's exhibits are open areas (`indoor=area`), and had no labels.
+    @MainActor
+    func testAHallsNamedOpenAreasAreRooms() {
+        let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 41.8676, longitude: -87.6141), halfSide: 5)
+        let names = ["Caribbean Reef", "Gift Store", "Phelps Auditorium", "North Lobby", "12", "SE05 Stairwell", "Exit Lane", "Ramp"]
+        let areas = names.enumerated().map { IndoorFeature(id: Int64($0.offset + 1), kind: .area, name: $0.element, levels: [0], coordinates: ring, isArea: true) }
+        let hall = IndoorViewModel.mappedPlaces(in: areas, isAirport: false, isMall: true, isHall: true)
+        XCTAssertEqual(hall.map(\.name), ["Caribbean Reef", "Gift Store", "Phelps Auditorium", "North Lobby"], "a passage is nowhere to go")
+        XCTAssertEqual(hall.map(\.category), [.service, .shop, .service, .service])
+        XCTAssertTrue(IndoorViewModel.mappedPlaces(in: areas, isAirport: false, isMall: true).isEmpty, "a mall's areas are its halls")
     }
 
     @MainActor
