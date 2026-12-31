@@ -214,6 +214,12 @@ AIRPORTS = {
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
+    # Batch 25.
+    "The Arbors": (33.61733, -117.70673, 33.62193, -117.70160),
+    "The Orchard": (33.61559, -117.70423, 33.61977, -117.69967),
+    "Lake Forest Marketplace": (33.61625, -117.70779, 33.61892, -117.70518),
+    "Seabrook Commons": (42.89198, -70.87050, 42.89595, -70.86440),
+    "City Square Center": (37.45464, -121.91231, 37.45787, -121.90948),
     # Batch 24.
     "The Village at Meridian": (43.61966, -116.35432, 43.62645, -116.34699),
     "The Palms at Town & Country": (25.68644, -80.38867, 25.69182, -80.38219),
@@ -658,6 +664,15 @@ STATIONS = {
 # `is_hall`), and stadiums whose bundle keeps no named place on a floor (Allegiant,
 # Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena, SoFi, AT&T, MetLife).
 HALLS = {
+    # Campus and public buildings (batch 25).
+    "Tarrant County College Southeast": (32.63836, -97.07331, 32.63992, -97.06971),
+    "Health, Science, and Technology Building": (40.60939, -75.37706, 40.60979, -75.37605),
+    "Southwest Justice Center": (33.58172, -117.12152, 33.58239, -117.12026),
+    "Cedar Point Center": (41.39660, -82.59531, 41.39703, -82.59430),
+    "Foundation Hall": (41.39718, -82.59445, 41.39773, -82.59404),
+    "Hayes Hall": (41.37771, -83.63988, 41.37812, -83.63936),
+    "Central Hall": (41.37686, -83.63823, 41.37729, -83.63709),
+    "Vista Grande Dining Complex": (35.29897, -120.65628, 35.29961, -120.65546),
     # Student centers (batch 23).
     "Hinds University Center": (35.31089, -83.18315, 35.31155, -83.18246),
     "UT Dallas Student Union": (32.98609, -96.7493, 32.98724, -96.74846),
@@ -839,6 +854,25 @@ VENUE_OUTLINES = {
     ("way", 438346314): ((44.04567, -121.31518), {"shop": "mall", "name": "450 Southwest Powerhouse Drive"}),
     # Listed as halls (HALLS).
     ("relation", 17733103): ((41.74296, -111.81327), {"shop": "mall", "name": "Taggart Student Center"}),
+    # Campus and public buildings, listed as halls, and shopping centers (batch 25).
+    ("way", 431816266): ((32.63911, -97.07158), {"shop": "mall", "name": "Tarrant County College Southeast"}),
+    ("way", 1380858991): ((32.63877, -97.07323), {"shop": "mall", "name": "Tarrant County College Southeast"}),
+    ("way", 1380858990): ((32.63956, -97.07221), {"shop": "mall", "name": "Tarrant County College Southeast"}),
+    ("way", 1362904263): ((32.63977, -97.07179), {"shop": "mall", "name": "Tarrant County College Southeast"}),
+    ("way", 431816489): ((32.63872, -97.07042), {"shop": "mall", "name": "Tarrant County College Southeast"}),
+    ("way", 1362904199): ((32.63895, -97.07050), {"shop": "mall", "name": "Tarrant County College Southeast"}),
+    ("way", 1502375376): ((40.60965, -75.37659), {"shop": "mall", "name": "Health, Science, and Technology Building"}),
+    ("relation", 14879736): ((33.58213, -117.12082), {"shop": "mall", "name": "Southwest Justice Center"}),
+    ("way", 186995096): ((41.39687, -82.59482), {"shop": "mall", "name": "Cedar Point Center"}),
+    ("way", 186995095): ((41.39732, -82.59436), {"shop": "mall", "name": "Foundation Hall"}),
+    ("way", 182401904): ((41.37791, -83.63963), {"shop": "mall", "name": "Hayes Hall"}),
+    ("way", 182401883): ((41.37707, -83.63766), {"shop": "mall", "name": "Central Hall"}),
+    ("way", 672441026): ((35.29933, -120.65585), {"shop": "mall", "name": "Vista Grande Dining Complex"}),
+    ("way", 344004792): ((33.61872, -117.70500), {"shop": "mall", "name": "The Arbors"}),
+    ("way", 64622193): ((33.61702, -117.70292), {"shop": "mall", "name": "The Orchard"}),
+    ("way", 64622187): ((33.61757, -117.70600), {"shop": "mall", "name": "Lake Forest Marketplace"}),
+    ("way", 413189609): ((42.89385, -70.86668), {"shop": "mall", "name": "Seabrook Commons"}),
+    ("way", 550367730): ((37.45618, -121.91072), {"shop": "mall", "name": "City Square Center"}),
     # Shopping centers (batch 24).
     ("way", 673420266): ((43.62278, -116.35031), {"shop": "mall", "name": "The Village at Meridian"}),
     ("relation", 15749047): ((25.68895, -80.38542), {"shop": "mall", "name": "The Palms at Town & Country"}),
@@ -1026,6 +1060,67 @@ def rounded(points):
 # here until they're fixed upstream: (type, id) -> name.
 NAME_FIXES = {
     ("way", 284907690): "Terminal 8",  # JFK, the west half of Terminal 8's outline
+    # Rooms OSM names after the person who works there keep the room's own label only: Lehigh's Health, Science,
+    # and Technology Building, and Tarrant County College Southeast (batch 25).
+    ("way", 1349060348): "Office L139",
+    ("way", 1349060349): "Office L137",
+    ("way", 1349060350): "Office L136",
+    ("way", 1349060351): "Office L134",
+    ("way", 1349060352): "Lab L132",
+    ("way", 1349060353): "Office L138",
+    ("way", 1349060354): "Office L116",
+    ("way", 1349060355): "Office L122",
+    ("way", 1349060370): "Office L115",
+    ("way", 1349060371): "Office L128",
+    ("way", 1349069875): "Research Area",
+    ("way", 1349069878): "Research Area",
+    ("way", 1349069879): "Research Area",
+    ("way", 1349069882): "Research Area",
+    ("way", 1349573933): "Research Area",
+    ("way", 1349573935): "Research Area",
+    ("way", 1349573936): "Research Area",
+    ("way", 1430445188): "Office 139",
+    ("way", 1430445189): "Office 138",
+    ("way", 1430445211): "Office 132",
+    ("way", 1430445212): "Office 134",
+    ("way", 1430445213): "Office 118",
+    ("way", 1430445214): "Office 117",
+    ("way", 1430445215): "Office 122",
+    ("way", 1430445216): "Office 124",
+    ("way", 1430464727): "Office 175",
+    ("way", 1430464728): "Office 111",
+    ("way", 1430752349): "Office 137",
+    ("way", 1430752352): "Office 171",
+    ("way", 1431811877): "Office 224",
+    ("way", 1431811878): "Office 222",
+    ("way", 1431811879): "Office 218",
+    ("way", 1431811904): "Office 217",
+    ("way", 1431811909): "Office 234",
+    ("way", 1431811910): "Office 232",
+    ("way", 1431811911): "Office 239",
+    ("way", 1431811912): "Office 238",
+    ("way", 1431811913): "Research Area 236",
+    ("way", 1431811915): "Research Area 270",
+    ("way", 1431811916): "Office 272",
+    ("way", 1431811918): "Office 273",
+    ("way", 1431811919): "Office 274",
+    ("way", 1431811921): "Research Area",
+    ("way", 1431816683): "Research Area",
+    ("way", 1431816684): "Research Area 270",
+    ("way", 1433315397): "Office 003",
+    ("way", 1433315408): "Office 005",
+    ("way", 1433315409): "Office 004",
+    ("way", 1433315411): "Office 002",
+    ("way", 1444728313): "SE03.1313D",
+    ("way", 1444728314): "SE03.1313C",
+    ("way", 1444728316): "SE03.1313B",
+    # Tarrant again: inside the college, a label doesn't need to say it's the college's.
+    ("way", 1442881893): "Gym",
+    ("way", 1443532023): "Toro's Food Pantry",
+    ("way", 1443532436): "Bookstore",
+    ("way", 1443542141): "Learning Commons (First Floor)",
+    ("way", 1444275265): "Main Commons Hall",
+    ("way", 1444305491): "Learning Commons (Second Floor)",
 }
 
 # Floors OSM states wrongly, found by the 2026-11-28 floor audit (a gate on a different floor from
@@ -1068,6 +1163,8 @@ DROPPED_TAGS = {
     # Hospital parking by The Outlets at Orange: changeset 149932878 set these from UCI's campus maps.
     ("way", 184314146): ("access",),
     ("way", 289663954): ("amenity", "parking"),
+    # Cedar Point Center's staircase, whose number read as a room "2" and gave the basement a floor button.
+    ("way", 413177047): ("ref",),
 }
 
 
@@ -1110,6 +1207,16 @@ SITE_BUILDINGS = {
     *(("way", i) for i in (688035322, 688035323, 1021404240, 1027596495, 1027596496, 1027596497, 1027596498,
                            1050958660, 1050958661, 1050961153, 1050961154, 1050961157, 1051759719, 1051759720,
                            1051759723, 1057036169, 1057088998, 1057088999)),  # Danville Town & Country
+    *(("way", i) for i in (138516357, 138516376, 138516511, 138516513, 138516516, 138516517, 138516519,
+                           367718775, 367718776)),  # The Arbors
+    *(("way", i) for i in (138515808, 138515811, 138515814, 138515817, 138515819, 138515823, 138515824,
+                           138515831, 138515832, 138515833, 138516355, 138516372, 138516381, 344003539,
+                           344003540)),  # The Orchard
+    *(("way", i) for i in (138516509, 138516512, 138516514, 138516518, 1179704496, 1179886736, 1179886739,
+                           1179886741)),  # Lake Forest Marketplace
+    *(("way", i) for i in (558871100, 558871101, 1312602655, 1312602656, 1582411381)),  # Seabrook Commons
+    *(("way", i) for i in (315255689, 315255690, 315255691, 315255693, 315255694, 550367728, 550367729,
+                           1206321106)),  # City Square Center
 }
 
 
@@ -1125,16 +1232,31 @@ SERVICE_TAGS = {
                 "dance", "indoor_play", "trampoline_park", "sports_centre", "ice_rink", "adult_gaming_centre"},
     "healthcare": None, "craft": None,
     "office": {"government", "university", "educational_institution", "association", "ngo", "charity", "yes"},
+    "tourism": {"information"},
 }
+# A college's Financial Aid or research lab is an office OSM maps as a room. Kept outside malls only (`in_mall`):
+# there it is a financial adviser.
+ROOM_OFFICES = {"financial", "research"}
+# Desks and screens that answer a visitor. Notice boards, posted maps and signposts aren't places.
+INFORMATION_KINDS = {"office", "visitor_centre", "terminal"}
+
+
+def in_mall(element):
+    """Whether any of it is inside a mall's area."""
+    return any(s <= p["lat"] <= n and w <= p["lon"] <= e for s, w, n, e in MALLS.values() for p in points(element))
 
 
 def service_kind(tags):
-    """The `amenity` a floored place gets from its leisure, healthcare, craft or office tag, or None."""
+    """The `amenity` a floored place gets from its leisure, healthcare, craft, office or tourism tag, or None."""
     if (not tags.get("name") or not {"level", "repeat_on"} & tags.keys()
             or {"shop", "amenity", "aeroway", "highway", "railway", "public_transport", "room"} & tags.keys()
             or tags.get("access") in ("private", "no", "permit")
             or (tags.get("craft") == "electronics_repair" and tags.get("indoor") == "yes")):
         return None
+    if tags.get("tourism") == "information" and tags.get("information") not in INFORMATION_KINDS:
+        return None
+    if tags.get("indoor") == "room" and tags.get("office") in ROOM_OFFICES:
+        return tags["office"]
     for key, kinds in SERVICE_TAGS.items():
         value = tags.get(key)
         if value and value != "no" and (kinds is None or value in kinds):
@@ -1217,7 +1339,10 @@ def compact(element, *, mall_rings=()):
                 and ((len(ring) >= 4 and ring[0] == ring[-1]) or
                      (element["type"] == "relation" and tags.get("type") == "multipolygon"))):
             tags.setdefault("indoor", "room")
-    service = service_kind(raw)
+    # A department's point is often tagged as its own room too. Only an area drawn as a room already shows.
+    service = service_kind({k: v for k, v in raw.items() if k != "room"} if element["type"] == "node" else raw)
+    if service in ROOM_OFFICES and in_mall(element):
+        service = None
     if service:
         tags["amenity"] = service
     for key in DROPPED_TAGS.get((element["type"], element["id"]), ()):
@@ -1502,10 +1627,13 @@ CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 
 
 # Single objects kept out of our cells.
+# Way 626938188 (Cal Poly's Parking Structure 131) stays, though it was first drawn from "Cal Poly Planroom datasets"
+# (changeset 62766159): a garage's outside shape, its corners adjusted in 2021, with nothing of the dining complex's inside.
 LEFT_OUT = {
     ("node", 8672345751),   # Matador, The Village at Meridian: renamed from Google Maps
     ("node", 7962371383),   # Vegan Fusion, Meadows on the Parkway: its own mapper's note doubts it exists
     *(("way", i) for i in range(881174951, 881174960)),  # Villa Park: nine unnamed rooms, each on both floors
+    ("way", 1349035133),    # Lehigh's HST building: a wall traced round twice, so its outline crosses itself
 }
 
 

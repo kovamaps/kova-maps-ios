@@ -32,19 +32,75 @@ struct KnownVenue: Equatable {
     /// ours is the only one there is and must draw.
     var usesMapboxPlan: Bool { isAirport && (hasMapboxPlan ?? true) }
 
-    /// The venue under `coordinate`, preferring the smallest one when they nest or overlap
-    /// (the Oculus sits beside Brookfield Place). Reads the live directory: bundled venues
-    /// plus whatever the `venues` table has added since.
+    /// The venue under `coordinate`: the one whose own ground holds the point (`outlines`), else the one whose
+    /// circle does. Where circles overlap, the smallest if one venue stands inside the other (Jewel in Changi
+    /// Airport), else the nearest centre (malls side by side). Reads the live directory: bundled venues plus
+    /// whatever the `venues` table has added since.
     @MainActor
     static func at(_ coordinate: CLLocationCoordinate2D) -> KnownVenue? {
         at(coordinate, in: VenueDirectory.shared.venues)
     }
 
     nonisolated static func at(_ coordinate: CLLocationCoordinate2D, in venues: [KnownVenue]) -> KnownVenue? {
-        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        return venues
-            .filter { CLLocation(latitude: $0.center.latitude, longitude: $0.center.longitude).distance(from: here) <= $0.radius }
-            .min { $0.radius < $1.radius }
+        // Its own ground can reach past a venue's circle (the station gallery in Warsaw).
+        let near = venues.filter { $0.distance(to: coordinate) <= $0.radius * 2 }
+        if let owner = near.first(where: { $0.ownsGround(at: coordinate) }) { return owner }
+        let held = near.filter { $0.distance(to: coordinate) <= $0.radius }
+        guard held.count > 1, let smallest = held.min(by: { $0.radius < $1.radius }) else { return held.first }
+        return held.filter { $0 == smallest || !$0.nests(with: smallest) }
+            .min { $0.distance(to: coordinate) < $1.distance(to: coordinate) }
+    }
+
+    nonisolated func distance(to coordinate: CLLocationCoordinate2D) -> CLLocationDistance {
+        CLLocation(latitude: center.latitude, longitude: center.longitude)
+            .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+    }
+
+    /// One stands inside the other: the bigger circle holds the smaller one out to half its radius. Holding
+    /// only its centre is a neighbour (Emporium beside Melbourne Central, Złote Tarasy beside its station).
+    nonisolated func nests(with other: KnownVenue) -> Bool {
+        distance(to: other.center) + min(radius, other.radius) / 2 <= max(radius, other.radius)
+    }
+
+    /// Where two venues touch, circles can't tell them apart: each one's own ground. From OpenStreetMap's
+    /// retail areas (ways 344004792, 64622193, 64622187, 367870683 and 365218045) and Warszawa Centralna's
+    /// railway land (way 575701389) with the end of its northern gallery (134703241), within 4 m along the lines
+    /// between them.
+    /// The corners of 365218045 and 575701389 on Aleja Jana Pawła II are left out: a road project's drawings are
+    /// their source.
+    nonisolated private static let outlines: [String: [CLLocationCoordinate2D]] = [
+        "The Arbors": [(33.62092, -117.70272), (33.62193, -117.70388), (33.61908, -117.70673), (33.61861, -117.70612),
+                       (33.61734, -117.70490), (33.61737, -117.70475), (33.61993, -117.70160)],
+        "The Orchard": [(33.61728, -117.70420), (33.61977, -117.70113), (33.61913, -117.69967), (33.61597, -117.70169),
+                        (33.61630, -117.70239), (33.61559, -117.70284), (33.61571, -117.70310), (33.61603, -117.70360),
+                        (33.61631, -117.70391), (33.61672, -117.70423), (33.61694, -117.70394)],
+        "Lake Forest Marketplace": [(33.61882, -117.70678), (33.61840, -117.70625), (33.61720, -117.70518), (33.61703, -117.70524),
+                                    (33.61625, -117.70620), (33.61802, -117.70779), (33.61892, -117.70693)],
+        "Bell Tower Plaza": [(33.62092, -117.70272), (33.61993, -117.70160), (33.62051, -117.70091), (33.62061, -117.70088),
+                             (33.62105, -117.70128), (33.62179, -117.70166)],
+        "Warszawa Centralna": [(52.22909, 21.00155), (52.22874, 21.00182), (52.22836, 21.00203), (52.22823, 21.00227),
+                               (52.22815, 21.00255), (52.22839, 21.00396), (52.22852, 21.00453), (52.22869, 21.00487),
+                               (52.22884, 21.00493), (52.22951, 21.00453), (52.22971, 21.00530), (52.22981, 21.00522),
+                               (52.22971, 21.00441), (52.22968, 21.00420), (52.22964, 21.00422)],
+        "Złote Tarasy": [(52.22948, 21.00133), (52.22909, 21.00155), (52.22964, 21.00422), (52.22968, 21.00420),
+                         (52.22971, 21.00431), (52.23013, 21.00408), (52.23018, 21.00417), (52.23062, 21.00392),
+                         (52.23057, 21.00368), (52.23103, 21.00342), (52.23048, 21.00090)],
+    ].mapValues { $0.map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) } }
+
+    nonisolated var hasOutline: Bool { Self.outlines[name] != nil }
+
+    /// Whether `coordinate` is on the venue's own ground, or within `margin` metres of it. False without an outline.
+    nonisolated func ownsGround(at coordinate: CLLocationCoordinate2D, margin: CLLocationDistance = 0) -> Bool {
+        guard let ring = Self.outlines[name] else { return false }
+        if IndoorViewModel.contains(ring, coordinate) { return true }
+        guard margin > 0 else { return false }
+        let perLatitude = 111_320.0, perLongitude = perLatitude * cos(coordinate.latitude * .pi / 180)
+        let corners = ring.map { (x: ($0.longitude - coordinate.longitude) * perLongitude, y: ($0.latitude - coordinate.latitude) * perLatitude) }
+        return zip(corners, corners.dropFirst() + [corners[0]]).contains { a, b in
+            let dx = b.x - a.x, dy = b.y - a.y
+            let along = min(max(-(a.x * dx + a.y * dy) / (dx * dx + dy * dy), 0), 1)
+            return hypot(a.x + along * dx, a.y + along * dy) <= margin
+        }
     }
 
     /// The listed airport whose radius plus `reach` covers `coordinate`, nearest first.
@@ -510,6 +566,23 @@ struct KnownVenue: Equatable {
         // A student center, listed as a hall (#182, batch 22).
         KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
                    center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
+        // Campus and public buildings, listed as halls (#182, batch 25).
+        KnownVenue(name: "Tarrant County College Southeast", shortName: "TCC Southeast",
+                   center: CLLocationCoordinate2D(latitude: 32.6391, longitude: -97.0715), radius: 200, kind: .other),
+        KnownVenue(name: "Health, Science, and Technology Building", shortName: "Health, Science, and Technology Building",
+                   center: CLLocationCoordinate2D(latitude: 40.6096, longitude: -75.3766), radius: 50, kind: .other),
+        KnownVenue(name: "Southwest Justice Center", shortName: "Southwest Justice Center",
+                   center: CLLocationCoordinate2D(latitude: 33.5821, longitude: -117.1209), radius: 70, kind: .other),
+        KnownVenue(name: "Cedar Point Center", shortName: "Cedar Point Center",
+                   center: CLLocationCoordinate2D(latitude: 41.3968, longitude: -82.5948), radius: 50, kind: .other),
+        KnownVenue(name: "Foundation Hall", shortName: "Foundation Hall",
+                   center: CLLocationCoordinate2D(latitude: 41.3975, longitude: -82.5942), radius: 40, kind: .other),
+        KnownVenue(name: "Hayes Hall", shortName: "Hayes Hall",
+                   center: CLLocationCoordinate2D(latitude: 41.3779, longitude: -83.6396), radius: 40, kind: .other),
+        KnownVenue(name: "Central Hall", shortName: "Central Hall",
+                   center: CLLocationCoordinate2D(latitude: 41.3771, longitude: -83.6377), radius: 60, kind: .other),
+        KnownVenue(name: "Vista Grande Dining Complex", shortName: "Vista Grande Dining Complex",
+                   center: CLLocationCoordinate2D(latitude: 35.2993, longitude: -120.6559), radius: 60, kind: .other),
         // Student centers, listed as halls (#182, batch 23).
         KnownVenue(name: "Hinds University Center", shortName: "Hinds University Center",
                    center: CLLocationCoordinate2D(latitude: 35.3112, longitude: -83.1828), radius: 60, kind: .other),

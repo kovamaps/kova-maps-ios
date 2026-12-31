@@ -17986,6 +17986,348 @@
    "radius": null
   },
   {
+   "name": "The Arbors",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Bell Tower Plaza",
+    "Lake Forest Marketplace",
+    "The Arbors"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "shop": 74,
+    "food": 23,
+    "food_named": 23,
+    "shop_named": 50,
+    "amenity": 17,
+    "amenity_named": 16,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 23,
+     "shop": 48,
+     "amenity": 14
+    },
+    "1.0": {
+     "amenity": 3,
+     "shop": 6,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/138515808)",
+    "no floor: shop  (way/138515814)",
+    "no floor: shop  (way/138515819)",
+    "no floor: shop  (way/138515823)",
+    "no floor: shop  (way/138515824)",
+    "no floor: shop  (way/138515832)",
+    "no floor: shop  (way/138515833)",
+    "no floor: shop  (way/138516357)",
+    "no floor: shop  (way/138516509)",
+    "no floor: shop  (way/138516511)",
+    "no floor: shop  (way/138516513)",
+    "no floor: shop  (way/138516516)",
+    "no floor: shop  (way/138516517)",
+    "no floor: shop  (way/138516518)",
+    "no floor: shop  (way/138516519)",
+    "no floor: shop  (way/367718775)",
+    "no floor: shop  (way/367718776)",
+    "no floor: shop  (way/1179704496)",
+    "no floor: shop  (way/1254493393)",
+    "no floor: shop  (way/138516376)"
+   ],
+   "box": [
+    33.61733,
+    -117.70673,
+    33.62193,
+    -117.7016
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Orchard",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Orchard"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 54,
+    "shop_named": 35,
+    "food": 18,
+    "food_named": 18,
+    "amenity": 5,
+    "amenity_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 32,
+     "food": 18,
+     "amenity": 5
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/138515808)",
+    "no floor: shop  (way/138515811)",
+    "no floor: shop  (way/138515814)",
+    "no floor: shop  (way/138515817)",
+    "no floor: shop  (way/138515819)",
+    "no floor: shop  (way/138515823)",
+    "no floor: shop  (way/138515824)",
+    "no floor: shop  (way/138515831)",
+    "no floor: shop  (way/138515832)",
+    "no floor: shop  (way/138515833)",
+    "no floor: shop Bru Grill & Market (way/138515836)",
+    "no floor: shop  (way/138516355)",
+    "no floor: shop  (way/138516357)",
+    "no floor: shop Ralphs (way/138516370)",
+    "no floor: shop  (way/138516372)",
+    "no floor: shop PetSmart (way/138516373)",
+    "no floor: shop  (way/138516381)",
+    "no floor: shop  (way/138516513)",
+    "no floor: shop  (way/344003539)",
+    "no floor: shop  (way/344003540)",
+    "no floor: shop  (way/367718775)",
+    "no floor: shop  (way/367718776)"
+   ],
+   "box": [
+    33.61559,
+    -117.70423,
+    33.61977,
+    -117.69967
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Lake Forest Marketplace",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Lake Forest Marketplace"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 23,
+    "food": 8,
+    "food_named": 8,
+    "shop_named": 14,
+    "amenity": 6,
+    "amenity_named": 6
+   },
+   "per_level": {
+    "0.0": {
+     "food": 8,
+     "shop": 14,
+     "amenity": 6
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/138516509)",
+    "no floor: shop  (way/138516512)",
+    "no floor: shop  (way/138516514)",
+    "no floor: shop  (way/138516518)",
+    "no floor: shop  (way/138516519)",
+    "no floor: shop  (way/1179704496)",
+    "no floor: shop  (way/1179886736)",
+    "no floor: shop  (way/1179886739)",
+    "no floor: shop  (way/1179886741)"
+   ],
+   "box": [
+    33.61625,
+    -117.70779,
+    33.61892,
+    -117.70518
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Seabrook Commons",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Seabrook Commons"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 29,
+    "shop_named": 24,
+    "food": 3,
+    "food_named": 3,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 23,
+     "food": 3,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/558871100)",
+    "no floor: shop  (way/558871101)",
+    "no floor: shop  (way/1312602655)",
+    "no floor: shop  (way/1312602656)",
+    "no floor: shop Walmart Garden Center (way/1312848716)",
+    "no floor: shop  (way/1582411381)"
+   ],
+   "box": [
+    42.89198,
+    -70.8705,
+    42.89595,
+    -70.8644
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "City Square Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "City Square Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 21,
+    "footprint": 1,
+    "shop_named": 12,
+    "food": 13,
+    "food_named": 13,
+    "amenity": 5,
+    "amenity_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 12,
+     "food": 13,
+     "amenity": 5
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/315255689)",
+    "no floor: shop  (way/315255690)",
+    "no floor: shop  (way/315255691)",
+    "no floor: shop  (way/315255692)",
+    "no floor: shop  (way/315255693)",
+    "no floor: shop  (way/315255694)",
+    "no floor: shop  (way/550367728)",
+    "no floor: shop  (way/550367729)",
+    "no floor: shop  (way/1206321106)"
+   ],
+   "box": [
+    37.45464,
+    -121.91231,
+    37.45787,
+    -121.90948
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "The Village at Meridian",
    "kind": "mall",
    "cells": 6,
@@ -60972,6 +61314,574 @@
    "radius": null
   },
   {
+   "name": "Tarrant County College Southeast",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Tarrant County College Southeast"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 6,
+    "corridor": 18,
+    "restroom": 21,
+    "restroom_named": 21,
+    "room": 348,
+    "area": 26,
+    "stairs": 7,
+    "amenity": 7,
+    "amenity_named": 3,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "corridor": 7,
+     "restroom": 14,
+     "room": 240,
+     "area": 23,
+     "stairs": 4,
+     "amenity": 7,
+     "elevator": 1
+    },
+    "1.0": {
+     "room": 75,
+     "area": 3,
+     "corridor": 6,
+     "restroom": 5,
+     "stairs": 3
+    },
+    "2.0": {
+     "corridor": 5,
+     "room": 33,
+     "restroom": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 5,
+   "issues": [
+    "duplicate \"se06 men's restroom (third floor)\" on [2.0]: way/1392829846 and way/1392829847 17 m apart",
+    "duplicate 'learning commons female restroom' on [0.0]: way/1444717656 and node/13256046320 2 m apart",
+    "duplicate 'learning commons male restroom' on [0.0]: way/1444717657 and node/13256046326 3 m apart",
+    "duplicate 'male restroom' on [0.0]: way/1444729900 and node/13256197107 1 m apart",
+    "duplicate 'female restroom' on [0.0]: way/1444729901 and node/13256197108 2 m apart"
+   ],
+   "box": [
+    32.63836,
+    -97.07331,
+    32.63992,
+    -97.06971
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Health, Science, and Technology Building",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Health, Science, and Technology Building"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "wall": 56,
+    "room": 186,
+    "elevator": 3,
+    "restroom": 12,
+    "restroom_named": 12,
+    "area": 36,
+    "stairs": 4,
+    "footprint": 1,
+    "amenity": 37,
+    "shop": 2,
+    "shop_named": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "elevator": 2,
+     "room": 51,
+     "restroom": 4,
+     "amenity": 7
+    },
+    "0.0": {
+     "room": 38,
+     "elevator": 3,
+     "restroom": 2,
+     "area": 17,
+     "stairs": 4,
+     "amenity": 25,
+     "shop": 2
+    },
+    "1.0": {
+     "elevator": 3,
+     "room": 59,
+     "restroom": 3,
+     "area": 7,
+     "amenity": 20
+    },
+    "2.0": {
+     "elevator": 2,
+     "room": 49,
+     "restroom": 3,
+     "area": 12,
+     "amenity": 13
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.60939,
+    -75.37706,
+    40.60979,
+    -75.37605
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Southwest Justice Center",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Southwest Justice Center"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 10,
+    "amenity_named": 10,
+    "restroom": 3,
+    "area": 5,
+    "corridor": 4,
+    "room": 16,
+    "elevator": 3
+   },
+   "per_level": {
+    "-1.0": {
+     "amenity": 4,
+     "area": 4,
+     "room": 3,
+     "restroom": 2,
+     "corridor": 1,
+     "elevator": 3
+    },
+    "0.0": {
+     "amenity": 5,
+     "restroom": 1,
+     "area": 1,
+     "corridor": 1,
+     "room": 4,
+     "elevator": 3
+    },
+    "1.0": {
+     "restroom": 1,
+     "corridor": 1,
+     "room": 5,
+     "elevator": 2
+    },
+    "2.0": {
+     "restroom": 1,
+     "amenity": 1,
+     "corridor": 1,
+     "room": 4,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'case docket board' on [0.0]: node/10178893883 and node/10178893884 20 m apart"
+   ],
+   "box": [
+    33.58172,
+    -117.12152,
+    33.58239,
+    -117.12026
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Cedar Point Center",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Cedar Point Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 22,
+    "corridor": 3,
+    "stairs": 1,
+    "elevator": 1,
+    "amenity": 3,
+    "amenity_named": 1,
+    "restroom": 4,
+    "area": 1
+   },
+   "per_level": {
+    "0.0": {
+     "room": 14,
+     "corridor": 2,
+     "elevator": 1,
+     "amenity": 3,
+     "restroom": 2
+    },
+    "1.0": {
+     "room": 10,
+     "elevator": 1,
+     "corridor": 1,
+     "restroom": 2,
+     "area": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.3966,
+    -82.59531,
+    41.39703,
+    -82.5943
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Foundation Hall",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Foundation Hall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 10,
+    "amenity_named": 10,
+    "room": 2,
+    "shop": 1,
+    "shop_named": 1,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 2,
+     "amenity": 8,
+     "shop": 1,
+     "restroom": 2
+    },
+    "1.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.39718,
+    -82.59445,
+    41.39773,
+    -82.59404
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hayes Hall",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hayes Hall"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 7,
+    "restroom": 4,
+    "amenity": 18,
+    "amenity_named": 16,
+    "elevator": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "room": 1,
+     "restroom": 2,
+     "elevator": 1
+    },
+    "0.0": {
+     "room": 6,
+     "restroom": 2,
+     "amenity": 3
+    },
+    "1.0": {
+     "amenity": 13,
+     "elevator": 1
+    },
+    "2.0": {
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.37771,
+    -83.63988,
+    41.37812,
+    -83.63936
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Central Hall",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Central Hall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 18,
+    "amenity": 9,
+    "amenity_named": 8,
+    "restroom": 2,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "room": 16,
+     "restroom": 2,
+     "elevator": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "room": 1,
+     "amenity": 4
+    },
+    "2.0": {
+     "room": 1,
+     "elevator": 1,
+     "amenity": 4
+    },
+    "3.0": {
+     "room": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.37686,
+    -83.63823,
+    41.37729,
+    -83.63709
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Vista Grande Dining Complex",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Vista Grande Dining Complex"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 8,
+    "food_named": 8,
+    "shop": 2,
+    "shop_named": 2,
+    "restroom": 2,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2,
+     "shop": 1,
+     "restroom": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "food": 6,
+     "shop": 1,
+     "restroom": 1,
+     "elevator": 1
+    },
+    "2.0": {
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.29897,
+    -120.65628,
+    35.29961,
+    -120.65546
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Hinds University Center",
    "kind": "other",
    "cells": 1,
@@ -61806,14 +62716,14 @@
    ],
    "counts": {
     "footprint": 1,
-    "amenity": 8,
-    "amenity_named": 7,
+    "amenity": 9,
+    "amenity_named": 8,
     "room": 15,
     "restroom": 4
    },
    "per_level": {
     "0.0": {
-     "amenity": 8,
+     "amenity": 9,
      "room": 15,
      "restroom": 4
     },
@@ -61850,7 +62760,8 @@
    ],
    "levels": [
     -1.0,
-    0.0
+    0.0,
+    1.0
    ],
    "unnamed_levels": [],
    "unnamed_outline_levels": [],
@@ -61861,23 +62772,27 @@
    ],
    "counts": {
     "footprint": 1,
-    "room": 17,
+    "room": 16,
     "elevator": 1,
-    "restroom": 2,
-    "amenity": 1
+    "amenity": 9,
+    "amenity_named": 8,
+    "restroom": 2
    },
    "per_level": {
     "-1.0": {
      "elevator": 1,
-     "room": 2
-    },
-    "0.0": {
-     "room": 12,
-     "restroom": 2,
+     "room": 2,
      "amenity": 1
     },
+    "0.0": {
+     "room": 11,
+     "amenity": 2,
+     "restroom": 2
+    },
     "1.0": {
-     "elevator": 1
+     "elevator": 1,
+     "room": 1,
+     "amenity": 6
     }
    },
    "bare_levels": [],

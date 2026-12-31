@@ -131,6 +131,28 @@ struct IndoorZoomGateTests {
         #expect(IndoorZoomGate.venue(at: east(200 * IndoorZoomGate.venueExitScale + 20), current: mall, in: [mall]) == nil)
     }
 
+    @Test func theVenueNextDoorTakesOverOnceItsCentreIsNearer() {
+        let next = KnownVenue(name: "Next", shortName: "Next", center: east(300), radius: 210)
+        #expect(IndoorZoomGate.venue(at: east(120), current: mall, in: [mall, next]) == mall)
+        #expect(IndoorZoomGate.venue(at: east(195), current: mall, in: [mall, next]) == next, "both hold it, but it is 90 m nearer")
+        #expect(IndoorZoomGate.venue(at: east(230), current: mall, in: [mall, next]) == next)
+        #expect(IndoorZoomGate.venue(at: east(230), current: next, in: [mall, next]) == next)
+    }
+
+    @Test func panningBetweenNeighboursDoesNotFlip() {
+        let next = KnownVenue(name: "Next", shortName: "Next", center: east(300), radius: 210)
+        for x in [145.0, 155] {
+            #expect(IndoorZoomGate.venue(at: east(x), current: mall, in: [mall, next]) == mall)
+            #expect(IndoorZoomGate.venue(at: east(x), current: next, in: [mall, next]) == next)
+        }
+    }
+
+    @Test func aVenueInsideAnotherIsKeptPastItsEdge() {
+        #expect(IndoorZoomGate.venue(at: east(55), current: kiosk, in: [mall, kiosk]) == kiosk)
+        #expect(IndoorZoomGate.venue(at: east(55), current: mall, in: [mall, kiosk]) == mall)
+        #expect(IndoorZoomGate.venue(at: east(70), current: kiosk, in: [mall, kiosk]) == mall)
+    }
+
     @Test func aSmallerVenueInsideStillWins() {
         #expect(IndoorZoomGate.venue(at: east(10), current: mall, in: [mall, kiosk]) == kiosk)
     }

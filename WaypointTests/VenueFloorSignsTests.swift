@@ -74,6 +74,9 @@ import XCTest
         #expect(VenueFloorSigns.adding(to: [:], outline: outline, floors: [-1, 0, 1, 2, 4, 6]) == [-1: "BF", 0: "GF", 1: "MF", 2: "1F", 4: "3F", 6: "5F"])
         let wolfchase = try #require(KnownVenue.bundled.first { $0.name == "Wolfchase Galleria" })
         #expect(VenueFloorSigns.venue(in: IndoorViewModel.square(around: wolfchase.center, halfSide: 100))?.signs == [0: "LL", 1: "UL"])
+        // Lehigh's rooms count from L: its floor 1 is OpenStreetMap's 1, not its 0.
+        let lehigh = try #require(KnownVenue.bundled.first { $0.name == "Health, Science, and Technology Building" })
+        #expect(VenueFloorSigns.venue(in: IndoorViewModel.square(around: lehigh.center, halfSide: 30))?.signs == [0: "L", 1: "1", 2: "2"])
         for venue in VenueFloorSigns.venues { #expect(Set(venue.signs.values).count == venue.signs.count, "\(venue.name)") }
     }
 
@@ -96,6 +99,15 @@ import XCTest
         let first = try XCTUnwrap(KnownVenue.bundled.firstIndex { $0.shortName == "ZRH" })
         let venues = KnownVenue.bundled[first...].filter { !$0.isAirport && !KnownVenue.world.contains($0) }
         XCTAssertEqual(venues.count, 35)
+        try await openPlans(venues)
+    }
+
+    /// Campus and public buildings listed as halls in batch 25 (#182).
+    func testEveryCampusBuildingInBatch25HasAPlan() async throws {
+        let names: Set<String> = ["TCC Southeast", "Health, Science, and Technology Building", "Southwest Justice Center",
+                                  "Cedar Point Center", "Foundation Hall", "Hayes Hall", "Central Hall", "Vista Grande Dining Complex"]
+        let venues = KnownVenue.bundled.filter { names.contains($0.shortName) }
+        XCTAssertEqual(venues.count, names.count)
         try await openPlans(venues)
     }
 

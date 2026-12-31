@@ -207,6 +207,12 @@ extension KnownVenue {
     ]
 
     private static let worldMalls: [Row] = [
+        // The Lake Forest centers touch, so each radius stops short of the next one's middle.
+        ("The Arbors", "The Arbors", 33.61963, -117.70416, 265),
+        ("The Orchard", "The Orchard", 33.61768, -117.70195, 270),
+        ("Lake Forest Marketplace", "Lake Forest Marketplace", 33.61759, -117.70649, 160),
+        ("Seabrook Commons", "Seabrook Commons", 42.89396, -70.86745, 275),
+        ("City Square Center", "City Square Center", 37.45625, -121.91089, 220),
         ("The Village at Meridian", "The Village at Meridian", 43.62305, -116.35065, 480),
         ("The Palms at Town & Country", "The Palms at Town & Country", 25.68913, -80.38543, 450),
         ("Wolfchase Galleria", "Wolfchase Galleria", 35.20106, -89.78806, 310),
