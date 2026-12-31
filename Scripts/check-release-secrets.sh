@@ -141,7 +141,8 @@ def config_lines(path, name, root, open_files=()):
     Xcode does it: looked for beside the including file, then in the project's folder; `.xcconfig` may
     be left off; a file already being read isn't read again inside itself."""
     config_files[os.path.realpath(path)] = name
-    with open(path, encoding='utf-8') as f:
+    # -sig: Xcode skips a byte order mark, which would otherwise hide what the first line says.
+    with open(path, encoding='utf-8-sig') as f:
         lines = f.read().splitlines()
     for line in lines:
         m = INCLUDE.match(line)

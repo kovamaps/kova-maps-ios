@@ -363,10 +363,10 @@ final class IndoorVenueAuditFixTests: XCTestCase {
     @MainActor
     func testAHallsNumberedRoomsAreLabeled() {
         let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 33.7955, longitude: -117.7655), halfSide: 5)
-        let names = ["207", "2117A", "150A", "3", "12b", "Room 221"]
+        let names = ["207", "2117A", "150A", "3", "12b", "203/204", "Room 221"]
         let rooms = names.enumerated().map { IndoorFeature(id: Int64($0.offset + 1), kind: .room, name: $0.element, levels: [0], coordinates: ring, isArea: true) }
         let hall = IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true, isHall: true)
-        XCTAssertEqual(hall.map(\.name), ["207", "2117A", "150A", "Room 221"])
+        XCTAssertEqual(hall.map(\.name), ["207", "2117A", "150A", "203/204", "Room 221"])
         XCTAssertEqual(Set(hall.map(\.category)), [.service], "none of them is a shop")
         XCTAssertEqual(IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true).map(\.name), ["Room 221"], "a mall's 207 is a unit")
     }
@@ -388,12 +388,27 @@ final class IndoorVenueAuditFixTests: XCTestCase {
     @MainActor
     func testAHallsOpenAreaNumbersArentLabels() {
         let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 37.329, longitude: -121.889), halfSide: 5)
-        func places(_ kind: IndoorFeature.Kind, _ names: [String]) -> [String] {
-            let shapes = names.enumerated().map { IndoorFeature(id: Int64($0.offset + 1), kind: kind, name: $0.element, levels: [0], coordinates: ring, isArea: true) }
+        func places(_ kind: IndoorFeature.Kind, _ names: [String], refs: Bool = true) -> [String] {
+            let shapes = names.enumerated().map { IndoorFeature(id: Int64($0.offset + 1), kind: kind, name: $0.element, levels: [0], coordinates: ring, isArea: true, nameIsRef: refs) }
             return IndoorViewModel.mappedPlaces(in: shapes, isAirport: false, isMall: true, isHall: true).map(\.name)
         }
-        XCTAssertEqual(places(.area, ["1.1.04", "1.2.01", "LL22.6", "B-12", "Hall 2", "Lobby 1.1", "TV"]), ["Hall 2", "Lobby 1.1", "TV"])
+        XCTAssertEqual(places(.area, ["1.1.04", "1.2.01", "LL22.6", "B-12", "3"]), [])
+        XCTAssertEqual(places(.area, ["Hall 2", "Lobby 1.1", "TV", "O2", "35MM", "12"], refs: false), ["Hall 2", "Lobby 1.1", "TV", "O2", "35MM"], "a name is a name")
+        XCTAssertEqual(places(.area, ["1.375", "2.202", "208"]), ["1.375", "2.202", "208"], "UT Dallas and Santiago Canyon number these as they do rooms")
         XCTAssertEqual(places(.room, ["LL22.6", "SE05.1706"]), ["LL22.6", "SE05.1706"], "a numbered room keeps its label")
+    }
+
+    /// Gateway's IMET Center showed "Fab Lab;Industrial Design Fab Lab", and a mall showed its unit "203;204".
+    @MainActor
+    func testTwoNamesOfOnePlaceReadAsTwo() throws {
+        XCTAssertEqual(IndoorMapParsing.placeName(for: ["name": "Fab Lab;Industrial Design Fab Lab"]), "Fab Lab / Industrial Design Fab Lab")
+        XCTAssertEqual(IndoorMapParsing.placeName(for: ["name": "Thrifty; Dollar;Thrifty"]), "Thrifty / Dollar")
+        XCTAssertEqual(IndoorMapParsing.placeName(for: ["ref": "203;204"]), "203/204")
+        XCTAssertEqual(IndoorMapParsing.placeName(for: ["name": "Aerie"]), "Aerie")
+        XCTAssertFalse(IndoorViewModel.isTenantName("203/204"))
+        let area = #"{"elements":[{"type":"way","id":1,"tags":{"indoor":"area","level":"1","ref":"2.202"},"geometry":[{"lat":0,"lon":0},{"lat":0,"lon":0.001},{"lat":0.001,"lon":0.001},{"lat":0,"lon":0}]}]}"#
+        let parsed = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(area.utf8)).features
+        XCTAssertEqual(parsed.map(\.nameIsRef), [true])
     }
 
     @MainActor

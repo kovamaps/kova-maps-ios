@@ -573,6 +573,13 @@ struct KnownVenue: Equatable {
         // A student center, listed as a hall (#182, batch 22).
         KnownVenue(name: "Taggart Student Center", shortName: "Taggart Student Center",
                    center: CLLocationCoordinate2D(latitude: 41.7430, longitude: -111.8133), radius: 100, kind: .other),
+        // Campus and public buildings, listed as halls (#182, batch 30).
+        KnownVenue(name: "Manhattan Area Technical College", shortName: "Manhattan Tech",
+                   center: CLLocationCoordinate2D(latitude: 39.1975, longitude: -96.6157), radius: 90, kind: .other),
+        KnownVenue(name: "J.E.R. Chilton YMCA at Rockwall", shortName: "Rockwall YMCA",
+                   center: CLLocationCoordinate2D(latitude: 32.9450, longitude: -96.4602), radius: 40, kind: .other),
+        KnownVenue(name: "Brier Creek Medical Complex", shortName: "Brier Creek Medical",
+                   center: CLLocationCoordinate2D(latitude: 35.9178, longitude: -78.7801), radius: 40, kind: .other),
         // Campus and public buildings, listed as halls (#182, batch 29).
         KnownVenue(name: "Home2 Suites Shepherdsville", shortName: "Home2 Suites",
                    center: CLLocationCoordinate2D(latitude: 38.0665, longitude: -85.6945), radius: 40, kind: .other),
