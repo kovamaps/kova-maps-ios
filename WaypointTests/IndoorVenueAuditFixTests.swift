@@ -288,15 +288,15 @@ final class IndoorVenueAuditFixTests: XCTestCase {
     @MainActor
     func testAHallsRoomKindsAreNotShops() {
         let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 34.0455, longitude: -118.5648), halfSide: 5)
-        let kinds = [("Athenian Vases", "gallery"), ("Vestibule", "entrance"), ("Museum Store", "shop"), ("Sweet Kiosk", nil)]
+        let kinds = [("Athenian Vases", "gallery"), ("Vestibule", "entrance"), ("Museum Store", "shop"), ("Sweet Kiosk", nil), ("Colton Recital Hall", nil)]
         let rooms = kinds.enumerated().map {
             IndoorFeature(id: Int64($0.offset + 1), kind: .room, name: $0.element.0, levels: [0], coordinates: ring, isArea: true, subtype: $0.element.1)
         }
         let hall = IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true, isHall: true)
-        XCTAssertEqual(hall.map(\.category), [.service, .service, .shop, .shop])
+        XCTAssertEqual(hall.map(\.category), [.service, .service, .shop, .shop, .service])
         XCTAssertTrue(hall.allSatisfy(\.isProminent), "they keep their labels")
         XCTAssertEqual(hall.prefix(2).map(IndoorPOIStyle.symbol(for:)), ["photo.artframe", "door.left.hand.closed"])
-        XCTAssertEqual(IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true).map(\.category), Array(repeating: .shop, count: 4))
+        XCTAssertEqual(IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true).map(\.category), Array(repeating: .shop, count: 5))
     }
 
     @MainActor
