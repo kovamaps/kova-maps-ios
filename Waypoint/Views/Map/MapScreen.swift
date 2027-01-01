@@ -517,6 +517,7 @@ struct MapScreen: View {
             }
             if navigationViewModel.isActive, !carHasTheMap {
                 navigationOverlay
+                    .environment(\.navigationMapIsDark, mapLook.drawsDark(in: colorScheme))
                     #if DEBUG
                     // `-WaypointDebugRailInset 190` reserves that much more of the trailing
                     // edge, as a real closed Duo does and the simulator does not.

@@ -89,6 +89,7 @@ struct NavigationBottomBar: View {
     var body: some View {
         TripCardReveal(pull: pull, isExpanded: isExpanded, listHeight: listHeight + Self.listBottom) {
             summaryRow
+                .navigationPanelText()
                 .padding(.horizontal, 18)
                 // Apple's trip bar is a tall, thumb-sized slab: the numbers sit in its middle
                 // with plenty of glass above and below.
@@ -241,7 +242,7 @@ struct NavigationBottomBar: View {
                 .minimumScaleFactor(0.7)
             Text(label)
                 .font(.title3.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary.opacity(NavigationPanel.labelOpacity))
         }
     }
 

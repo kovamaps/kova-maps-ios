@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- The turn banner and the trip card are much clearer glass: the streets under them show through in light and dark instead of a milky or gray panel. Their small labels are a little stronger, so everything stays easy to read, also with a Day map on a dark phone (#244).
 - The buttons on the right follow the iPhone Duo's status column as it grows and shrinks: music or a Live Activity in the Dynamic Island, a location arrow, a recording dot. They glide with it straight away instead of jumping up to a second later, step beside a column too tall to stand under, and an open floor list stops below the clock (#243).
 - A shop shows once when Apple and OpenStreetMap name it a little differently: Paik's Noodle and Araz at Royal Plaza, Papa Johns and CAO Bakery at Pinecrest, Pam's Hallmark at Calvert. A center no longer has a pin for itself among its stores. Shops whose names differ by more than a word for what they sell stay apart (#235).
 - Open-air malls such as Easton, Tanger Kansas City, Mizner Park and Whalers Village stand on the streets between their stores. A mall whose stores cover little of its property is no longer drawn as one solid floor with everything around it dimmed (#211).
