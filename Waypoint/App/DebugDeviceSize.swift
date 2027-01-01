@@ -15,7 +15,15 @@ enum DebugDeviceSize {
     }()
 
     /// Status bar and home indicator insets of a Dynamic Island iPhone.
-    static let insets = UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0)
+    /// `-WaypointDebugTopInsets 20,40` stands in for a phone without the island (iPhone SE's 20pt
+    /// status bar), going to the second height 8s after launch, as the taller bar of a call or a
+    /// hotspot does.
+    static var insets: UIEdgeInsets {
+        let tops = UserDefaults.standard.string(forKey: "WaypointDebugTopInsets")?.split(separator: ",").compactMap { Double($0) } ?? []
+        let top = (Date().timeIntervalSince(started) > 8 ? tops.last : tops.first) ?? 62
+        return UIEdgeInsets(top: top, left: 0, bottom: tops.isEmpty ? 34 : 0, right: 0)
+    }
+    private static let started = Date()
 }
 
 struct DebugDeviceSizeInstaller: UIViewRepresentable {
