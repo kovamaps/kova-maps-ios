@@ -54,7 +54,7 @@ final class IndoorFollowUpFixTests: XCTestCase {
 
     func testAnEnclosedMallKeepsItsFloor() throws {
         for (name, id, place) in [
-            ("Redi", 1449865954, (60.18692, 24.97931)), ("Danbury Fair", 30731810, (41.37949, -73.48049)),
+            ("Redi", 1449865954, (60.18692, 24.97931)), ("Danbury Fair", 11673986, (41.38043, -73.48068)),
             ("Square One", 680646318, (43.59299, -79.64402)), ("Clackamas Town Center", 32206457, (45.43560, -122.57351)),
             ("Governor's Square", 518565737, (30.43660, -84.25375)), ("Mall of the Emirates", 175115425, (25.11754, 55.20039)),
             ("Melbourne Central", 109230466, (-37.81094, 144.96330)), ("SM Megamall", 789037700, (14.58390, 121.05618)),
